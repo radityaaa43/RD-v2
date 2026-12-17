@@ -3,9 +3,9 @@ import type pg from 'pg';
 import { audit } from './audit.ts';
 import { hashPassword } from './auth.ts';
 import type { Role } from './config.ts';
-import { decodeCursor, pageQuerySchema, pageSchema, toPage } from './pagination.ts';
-import { Problem, problemResponse } from './problem.ts';
-import { breaksSegregation, businessRoles, roleNames, type BusinessRole } from './roles.ts';
+import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { errorResponses as errors, Problem } from './problem.ts';
+import { breaksSegregation, businessRoles, roleNames, userAdmins, type BusinessRole } from './roles.ts';
 
 /** Ensures one User per Business Role of this Organization, named after the role (spec AC-01.1). Idempotent. */
 export async function seedUsers(pool: pg.Pool, role: Role, password: string) {
@@ -18,8 +18,6 @@ export async function seedUsers(pool: pg.Pool, role: Role, password: string) {
     if (rows[0]) await pool.query('INSERT INTO user_role (user_id, role) VALUES ($1, $2)', [rows[0].id, businessRole]);
   }
 }
-
-const userAdmins = ['bi.user-admin', 'bank.user-admin'] as const;
 
 interface UserRow {
   id: string;
@@ -61,7 +59,6 @@ export async function userRoutes(app: FastifyInstance, { pool, role }: { pool: p
       createdAt: { type: 'string', format: 'date-time' },
     },
   };
-  const errors = { 400: problemResponse, 401: problemResponse, 403: problemResponse, 404: problemResponse, 409: problemResponse };
   const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } };
 
   const findUser = async (db: pg.Pool | pg.PoolClient, id: string) => {
@@ -80,6 +77,16 @@ export async function userRoutes(app: FastifyInstance, { pool, role }: { pool: p
     if (id !== request.user!.id) return;
     await audit(pool, request, action, 'refused', request.user!.username);
     throw new Problem(403, 'self-administration', 'A User Administrator cannot administer itself');
+  };
+
+  /**
+   * User Administrators come only from seeding: one cannot create, re-role or revoke another, so it cannot have a
+   * second administrator grant it transaction authority (spec §6.5).
+   */
+  const protectAdministrators = async (request: Parameters<typeof audit>[1], roles: readonly BusinessRole[], action: string, target: string) => {
+    if (!roles.some((r) => (userAdmins as readonly string[]).includes(r))) return;
+    await audit(pool, request, action, 'refused', target);
+    throw new Problem(403, 'administrator-protected', 'User Administrators are not administered through the API');
   };
 
   /** Runs `work` in a transaction; role changes and revocation also end every session of the User. */
@@ -114,10 +121,7 @@ export async function userRoutes(app: FastifyInstance, { pool, role }: { pool: p
             GROUP BY u.id ORDER BY u.created_at, u.id LIMIT $3`,
           [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
         )
-        .catch((err: { code?: string }) => {
-          if (after && err.code?.startsWith('22')) throw new Problem(400, 'invalid-cursor', 'Invalid cursor');
-          throw err;
-        });
+        .catch(rethrowInvalidCursor(after));
       return toPage(rows, limit, toUser, (r) => [r.created_at_key, r.id]);
     },
   );
@@ -144,6 +148,7 @@ export async function userRoutes(app: FastifyInstance, { pool, role }: { pool: p
     },
     async (request, reply) => {
       const { username, displayName, password, roles } = request.body;
+      await protectAdministrators(request, roles, 'create-user', username);
       await checkSegregation(request, roles, username);
       const passwordHash = await hashPassword(password);
       const user = await inTransaction(async (client) => {
@@ -182,6 +187,7 @@ export async function userRoutes(app: FastifyInstance, { pool, role }: { pool: p
       const { roles } = request.body;
       await refuseSelf(request, id, 'assign-roles');
       const target = await findUser(pool, id);
+      await protectAdministrators(request, [...target.roles, ...roles], 'assign-roles', target.username);
       await checkSegregation(request, roles, target.username);
       return toUser(
         await inTransaction(async (client) => {
@@ -204,9 +210,10 @@ export async function userRoutes(app: FastifyInstance, { pool, role }: { pool: p
     async (request) => {
       const { id } = request.params;
       await refuseSelf(request, id, 'revoke-user');
+      const target = await findUser(pool, id);
+      await protectAdministrators(request, target.roles, 'revoke-user', target.username);
       return toUser(
         await inTransaction(async (client) => {
-          const target = await findUser(client, id);
           await client.query('UPDATE app_user SET revoked_at = coalesce(revoked_at, now()) WHERE id = $1', [id]);
           await client.query('DELETE FROM user_session WHERE user_id = $1', [id]);
           await audit(client, request, 'revoke-user', 'allowed', target.username);

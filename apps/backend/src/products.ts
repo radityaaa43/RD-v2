@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
-import { decodeCursor, pageQuerySchema, pageSchema, toPage } from './pagination.ts';
-import { Problem, problemResponse } from './problem.ts';
+import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { problemResponse } from './problem.ts';
 
 const productSchema = {
   type: 'object',
@@ -37,11 +37,7 @@ export async function productRoutes(app: FastifyInstance, { pool }: { pool: pg.P
           WHERE $1::timestamptz IS NULL OR (created_at, id) > ($1::timestamptz, $2::uuid)
           ORDER BY created_at, id LIMIT $3`,
         [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
-      ).catch((err: { code?: string }) => {
-        // SQLSTATE class 22 (data exception): the cursor's values do not parse as a timestamp and uuid.
-        if (after && err.code?.startsWith('22')) throw new Problem(400, 'invalid-cursor', 'Invalid cursor');
-        throw err;
-      });
+      ).catch(rethrowInvalidCursor(after));
       return toPage(
         rows,
         limit,

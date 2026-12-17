@@ -1,6 +1,7 @@
 /* Tokens from DESIGN.md. */
 :root {
   --night: #171721;
+  --raised-night: #1e1e2a;
   --canvas: #fbfcfd;
   --surface: #ffffff;
   --lavender: #edecfb;
@@ -288,14 +289,44 @@ tbody tr:hover {
   }
 }
 
+.user-menu {
+  position: relative;
+  margin-left: auto;
+}
+
 .user-pill {
   display: flex;
   align-items: center;
   gap: 10px;
-  margin-left: auto;
-  padding: 4px 6px 4px 4px;
+  height: 44px;
+  padding: 4px 12px 4px 4px;
+  border: 0;
   border-radius: 999px;
-  background: #1e1e2a;
+  background: var(--raised-night);
+  color: var(--on-night);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chevron {
+  color: var(--fog);
+  font-size: 12px;
+}
+
+.menu {
+  position: absolute;
+  right: 0;
+  top: 52px;
+  padding: 8px;
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: 0 8px 24px rgb(40 37 59 / 10%);
+}
+
+.menu .quiet {
+  margin: 0;
+  white-space: nowrap;
 }
 
 .avatar {
@@ -323,18 +354,6 @@ tbody tr:hover {
 .user-role {
   font-size: 12px;
   color: var(--fog);
-}
-
-.sign-out {
-  height: 32px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 999px;
-  background: none;
-  color: var(--on-night);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
 }
 
 .sign-in {

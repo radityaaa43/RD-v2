@@ -60,7 +60,7 @@ describe('User administration on a bank stack', () => {
 
   it.each([
     ['maker and checker', ['bank.operator', 'bank.approver']],
-    ['administration and maker', ['bank.user-admin', 'bank.operator']],
+    ['audit and maker', ['bank.viewer', 'bank.operator']],
     ['audit and checker', ['bank.viewer', 'bank.approver']],
   ])('refuses roles that combine %s', async (_, roles) => {
     const res = await createUser(`sod-${roles.join('-')}`, roles);
@@ -119,6 +119,35 @@ describe('User administration on a bank stack', () => {
 
     expect((await stack.app.inject({ method: 'GET', url: '/v1/session', cookies: session.cookies })).statusCode).toBe(401);
     await expect(stack.signIn('rudi', password)).rejects.toThrow('401');
+  });
+
+  it('refuses creating a second User Administrator, who could grant the first one transaction authority', async () => {
+    const res = await createUser('admin2', ['bank.user-admin']);
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ type: 'urn:rd-v2:problem:administrator-protected' });
+  });
+
+  it('refuses a User Administrator changing or revoking another User Administrator', async () => {
+    // A second administrator can only come from seeding; it must not be able to reach the first.
+    const { rows } = await stack.pool.query<{ id: string }>(
+      `INSERT INTO app_user (username, display_name, password_hash)
+       SELECT 'admin3', 'Admin 3', password_hash FROM app_user WHERE username = 'bank.user-admin' RETURNING id`,
+    );
+    await stack.pool.query(`INSERT INTO user_role VALUES ($1, 'bank.user-admin')`, [rows[0]!.id]);
+    const other = await stack.signIn('admin3');
+
+    const roles = await stack.app.inject({
+      method: 'PUT',
+      url: `/v1/users/${admin.user.id}/roles`,
+      ...other,
+      payload: { roles: ['bank.operator'] },
+    });
+    const revoke = await stack.app.inject({ method: 'POST', url: `/v1/users/${admin.user.id}/revoke`, ...other });
+
+    expect(roles.statusCode).toBe(403);
+    expect(roles.json()).toMatchObject({ type: 'urn:rd-v2:problem:administrator-protected' });
+    expect(revoke.statusCode).toBe(403);
   });
 
   it('refuses a User Administrator revoking itself', async () => {

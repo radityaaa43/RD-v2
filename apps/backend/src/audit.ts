@@ -1,7 +1,8 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
-import { decodeCursor, pageQuerySchema, pageSchema, toPage } from './pagination.ts';
-import { Problem, problemResponse } from './problem.ts';
+import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { problemResponse } from './problem.ts';
+import { auditors } from './roles.ts';
 
 /**
  * Records an authentication, role change, approval or refusal in the Organization's audit log (#73).
@@ -54,7 +55,7 @@ export async function auditRoutes(app: FastifyInstance, { pool }: { pool: pg.Poo
   app.get<{ Querystring: { limit: number; cursor?: string } }>(
     '/v1/audit-events',
     {
-      config: { access: ['bank.viewer', 'bi.supervisor'] },
+      config: { access: auditors },
       schema: {
         summary: 'Read the audit log, oldest first',
         querystring: pageQuerySchema,
@@ -71,10 +72,7 @@ export async function auditRoutes(app: FastifyInstance, { pool }: { pool: pg.Poo
             ORDER BY at, id LIMIT $3`,
           [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
         )
-        .catch((err: { code?: string }) => {
-          if (after && err.code?.startsWith('22')) throw new Problem(400, 'invalid-cursor', 'Invalid cursor');
-          throw err;
-        });
+        .catch(rethrowInvalidCursor(after));
       return toPage(
         rows,
         limit,

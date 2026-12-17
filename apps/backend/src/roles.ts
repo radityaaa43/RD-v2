@@ -11,6 +11,12 @@ export const businessRoles = {
 
 export type BusinessRole = (typeof businessRoles)[Role][number];
 
+/** Roles that read the audit log and every instruction, and nothing more. */
+export const auditors = ['bank.viewer', 'bi.supervisor'] as const satisfies readonly BusinessRole[];
+
+/** User administration roles. */
+export const userAdmins = ['bi.user-admin', 'bank.user-admin'] as const satisfies readonly BusinessRole[];
+
 export const roleNames: Record<BusinessRole, string> = {
   'bi.operator': 'BI Operator',
   'bi.approver': 'BI Approver',

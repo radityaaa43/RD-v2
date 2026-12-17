@@ -5,7 +5,7 @@ import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { audit } from './audit.ts';
 import { Problem, problemResponse } from './problem.ts';
-import type { BusinessRole } from './roles.ts';
+import { roleNames, type BusinessRole } from './roles.ts';
 
 /** Who may call a route: anyone, any signed-in User, or Users holding one of the listed Business Roles. */
 export type Access = 'public' | 'signed-in' | readonly BusinessRole[];
@@ -65,19 +65,20 @@ const sessionSchema = {
   properties: {
     user: {
       type: 'object',
-      required: ['id', 'username', 'displayName', 'roles'],
+      required: ['id', 'username', 'displayName', 'roles', 'roleNames'],
       properties: {
         id: { type: 'string', format: 'uuid' },
         username: { type: 'string' },
         displayName: { type: 'string' },
         roles: { type: 'array', items: { type: 'string' } },
+        roleNames: { type: 'array', items: { type: 'string' } },
       },
     },
     csrfToken: { type: 'string', description: 'Send as the x-csrf-token header on every write' },
   },
 } as const;
 
-const toSessionBody = ({ csrfToken, ...user }: SessionUser) => ({ user, csrfToken });
+const toSessionBody = ({ csrfToken, ...user }: SessionUser) => ({ user: { ...user, roleNames: user.roles.map((r) => roleNames[r]) }, csrfToken });
 
 /**
  * Local accounts, server-side sessions and backend RBAC (spec §3.4, §6.5). Every /v1 route must declare its access;
@@ -108,6 +109,10 @@ export async function registerAuth(app: FastifyInstance, pool: pg.Pool, modules:
       await audit(pool, request, 'access', 'refused', `${request.method} ${request.routeOptions.url}`);
       throw new Problem(403, 'forbidden', 'Not allowed for your Business Roles');
     }
+    // BI Supervisor access is audited (spec §6.5).
+    if (Array.isArray(access) && request.method === 'GET' && user.roles.includes('bi.supervisor')) {
+      await audit(pool, request, 'supervisor-read', 'allowed', `GET ${request.routeOptions.url}`);
+    }
   });
 
   app.post<{ Body: { username: string; password: string } }>(
@@ -134,7 +139,8 @@ export async function registerAuth(app: FastifyInstance, pool: pg.Pool, modules:
       const found = rows[0];
       const valid = await verify(found?.password_hash ?? unknownUserHash, password);
       if (!found || !valid) {
-        await audit(pool, request, 'sign-in', 'refused', username, null);
+        // An unknown username is not recorded: it may be a password typed into the wrong field.
+        await audit(pool, request, 'sign-in', 'refused', found ? username : null, null);
         throw new Problem(401, 'sign-in-failed', 'Wrong username or password');
       }
 

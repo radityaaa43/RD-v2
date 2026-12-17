@@ -64,6 +64,16 @@ describe('audit log on a bank stack', () => {
     expect(res.body).not.toContain('bank-b.rd.settlement');
   });
 
+  it('records a refused sign-in of an unknown username without the typed text', async () => {
+    await stack.signIn('typed-a-password-here', 'x').catch(() => {});
+    const viewer = await stack.signIn('bank.viewer');
+
+    const res = await stack.app.inject({ method: 'GET', url: '/v1/audit-events?limit=100', cookies: viewer.cookies });
+
+    expect(res.body).not.toContain('typed-a-password-here');
+    expect(res.json().items).toContainEqual(expect.objectContaining({ action: 'sign-in', outcome: 'refused', target: null }));
+  });
+
   it('is not readable by a Bank Operator', async () => {
     const operator = await stack.signIn('bank.operator');
 
@@ -87,5 +97,16 @@ describe('audit log on the BI stack', () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.json().items).toContainEqual(expect.objectContaining({ action: 'sign-in', outcome: 'allowed', target: 'bi.supervisor' }));
+  });
+
+  it('audits every read by the BI Supervisor', async () => {
+    const supervisor = await stack.signIn('bi.supervisor');
+    await stack.app.inject({ method: 'GET', url: '/v1/instructions', cookies: supervisor.cookies });
+
+    const res = await stack.app.inject({ method: 'GET', url: '/v1/audit-events?limit=100', cookies: supervisor.cookies });
+
+    expect(res.json().items).toContainEqual(
+      expect.objectContaining({ actorId: supervisor.user.id, action: 'supervisor-read', outcome: 'allowed', target: 'GET /v1/instructions' }),
+    );
   });
 });

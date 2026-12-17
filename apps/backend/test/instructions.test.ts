@@ -113,6 +113,24 @@ describe('maker-checker on a bank stack', () => {
     expect(res.json()).toMatchObject({ type: 'urn:rd-v2:problem:own-instruction' });
   });
 
+  it('refuses approval of an instruction whose maker has been revoked', async () => {
+    const admin = await stack.signIn('bank.user-admin');
+    const created = await stack.app.inject({
+      method: 'POST',
+      url: '/v1/users',
+      ...admin,
+      payload: { username: 'leaver', displayName: 'Leaver', password: 'a-long-enough-password', roles: ['bank.operator'] },
+    });
+    const leaver = await stack.signIn('leaver', 'a-long-enough-password');
+    const { id } = (await submit(transfer, leaver)).json();
+    await stack.app.inject({ method: 'POST', url: `/v1/users/${created.json().id}/revoke`, ...admin });
+
+    const res = await decide(id, 'approve');
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ type: 'urn:rd-v2:problem:maker-revoked' });
+  });
+
   it('lets the Viewer/Auditor read instructions in cursor pages, and nothing more', async () => {
     const viewer = await stack.signIn('bank.viewer');
 

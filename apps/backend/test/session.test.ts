@@ -17,7 +17,13 @@ describe('sign-in with a local account', () => {
 
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({
-      user: { id: expect.any(String), username: 'bank.operator', displayName: 'Bank Operator', roles: ['bank.operator'] },
+      user: {
+        id: expect.any(String),
+        username: 'bank.operator',
+        displayName: 'Bank Operator',
+        roles: ['bank.operator'],
+        roleNames: ['Bank Operator'],
+      },
       csrfToken: expect.any(String),
     });
     const sid = res.cookies.find((c) => c.name === 'sid');

@@ -3,14 +3,13 @@ import type pg from 'pg';
 import { audit } from './audit.ts';
 import type { OrganizationConfig } from './config.ts';
 import { operations, resolveSigner, type Operation, type OperationName } from './operations.ts';
-import { decodeCursor, pageQuerySchema, pageSchema, toPage } from './pagination.ts';
-import { Problem, problemResponse } from './problem.ts';
-import type { BusinessRole } from './roles.ts';
+import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { errorResponses as errors, Problem } from './problem.ts';
+import { auditors, type BusinessRole } from './roles.ts';
 
 const all = Object.values(operations) as Operation[];
 const makers = [...new Set(all.flatMap((o) => o.makers))];
 const checkers = [...new Set(all.flatMap((o) => o.checkers))];
-const auditors: BusinessRole[] = ['bank.viewer', 'bi.supervisor'];
 
 interface InstructionRow {
   id: string;
@@ -58,7 +57,6 @@ const instructionSchema = {
   },
 } as const;
 
-const errors = { 400: problemResponse, 401: problemResponse, 403: problemResponse, 404: problemResponse, 409: problemResponse };
 const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } };
 
 /** Generic maker-checker for every business instruction (spec §6.5). */
@@ -74,6 +72,9 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
     if (!rows[0]) throw new Problem(404, 'instruction-not-found', 'Instruction not found');
     return rows[0];
   };
+
+  const makerRevoked = async (makerId: string) =>
+    (await pool.query('SELECT 1 FROM app_user WHERE id = $1 AND revoked_at IS NOT NULL', [makerId])).rowCount === 1;
 
   app.post<{ Body: { operation: OperationName; payload: object } }>(
     '/v1/instructions',
@@ -123,10 +124,7 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
             ORDER BY created_at, id LIMIT $3`,
           [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
         )
-        .catch((err: { code?: string }) => {
-          if (after && err.code?.startsWith('22')) throw new Problem(400, 'invalid-cursor', 'Invalid cursor');
-          throw err;
-        });
+        .catch(rethrowInvalidCursor(after));
       return toPage(rows, limit, toInstruction, (r) => [r.created_at_key, r.id]);
     },
   );
@@ -161,6 +159,9 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
         }
         if (instruction.maker_id === request.user!.id) {
           await refuse(request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+        }
+        if (decision === 'approve' && (await makerRevoked(instruction.maker_id))) {
+          await refuse(request, action, target, new Problem(409, 'maker-revoked', 'The maker of this instruction has been revoked'));
         }
         const signer = decision === 'approve' ? resolveSigner(organization, operation) : null;
         const { rows } = await pool.query<InstructionRow>(

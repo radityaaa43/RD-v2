@@ -95,7 +95,8 @@ function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
 }
 
 function UserPill({ session, onSignedOut }: { session: Session; onSignedOut: () => void }) {
-  const { displayName, roles } = session.user;
+  const { displayName, roleNames } = session.user;
+  const [open, setOpen] = useState(false);
   const initials = displayName
     .split(/\s+/)
     .map((word) => word[0])
@@ -109,17 +110,26 @@ function UserPill({ session, onSignedOut }: { session: Session; onSignedOut: () 
   };
 
   return (
-    <div className="user-pill">
-      <span className="avatar" aria-hidden="true">
-        {initials}
-      </span>
-      <span>
-        <span className="user-name">{displayName}</span>
-        <span className="user-role">{roles.join(', ')}</span>
-      </span>
-      <button type="button" className="sign-out" onClick={signOut}>
-        Sign out
+    <div className="user-menu">
+      <button type="button" className="user-pill" aria-expanded={open} aria-haspopup="menu" onClick={() => setOpen(!open)}>
+        <span className="avatar" aria-hidden="true">
+          {initials}
+        </span>
+        <span>
+          <span className="user-name">{displayName}</span>
+          <span className="user-role">{roleNames.join(', ')}</span>
+        </span>
+        <span className="chevron" aria-hidden="true">
+          ▾
+        </span>
       </button>
+      {open && (
+        <div className="menu" role="menu">
+          <button type="button" role="menuitem" className="quiet" onClick={signOut}>
+            Sign out
+          </button>
+        </div>
+      )}
     </div>
   );
 }

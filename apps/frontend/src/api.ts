@@ -22,7 +22,7 @@ export interface Product {
 }
 
 export interface Session {
-  user: { id: string; username: string; displayName: string; roles: string[] };
+  user: { id: string; username: string; displayName: string; roles: string[]; roleNames: string[] };
   /** Sent as x-csrf-token on every write. */
   csrfToken: string;
 }
