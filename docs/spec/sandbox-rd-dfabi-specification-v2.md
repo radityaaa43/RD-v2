@@ -2,15 +2,15 @@
 
 | | |
 |---|---|
-| **Status** | **DRAFT — Pending Gate A Validation** |
-| **Readiness** | Design decisions completed provisionally; specification assembly and platform feasibility validation pending. |
+| **Status** | **READY FOR BUILD** |
+| **Readiness** | Design complete. Platform feasibility was not validated live: Gate A was closed out of scope on 2026-12-17, and every `[PROVISIONAL]` capability stays unvalidated. |
 | **Date** | 2026-12-17 |
 | **Map** | [Sandbox RD & DFABI Specification v2](https://github.com/radityaaa43/RD-v2/issues/1) |
 | **Assembly ticket** | [Specification assembly and final review](https://github.com/radityaaa43/RD-v2/issues/52) |
-| **Decision records** | `docs/adr/0001` to `docs/adr/0018` |
+| **Decision records** | `docs/adr/0001` to `docs/adr/0019` |
 | **Vocabulary** | `GLOSSARY.md` (terms are capitalized as defined there) |
 
-This document is the implementation baseline of the RD & DFABI sandbox v2. It consolidates the decisions of ADR-0001 to ADR-0018 and of the closed tickets of the map. It decides nothing new: where assembly found a gap, the gap is listed in [Appendix B](#appendix-b-open-design-questions-and-editorial-reconciliations) and is not filled by assumption.
+This document is the implementation baseline of the RD & DFABI sandbox v2. It consolidates the decisions of ADR-0001 to ADR-0019 and of the closed tickets of the map. It decides nothing new: where assembly found a gap, the gap is listed in [Appendix B](#appendix-b-open-design-questions-and-editorial-reconciliations) and is not filled by assumption.
 
 ## Document control
 
@@ -18,18 +18,18 @@ This document is the implementation baseline of the RD & DFABI sandbox v2. It co
 
 | Status | Meaning | Condition |
 |---|---|---|
-| Draft | design consolidated, platform feasibility unproven | current |
-| Ready for Build | design complete; platform feasibility, security and design validated | Gate A passed (§11.3) and the open design questions of Appendix B.1 resolved in [Inter-Organization Data and Interface Contract Design](https://github.com/radityaaa43/RD-v2/issues/65) |
+| Draft | design consolidated, platform feasibility unproven | superseded |
+| Ready for Build | design complete; open design questions resolved; platform feasibility not validated live | the open design questions of Appendix B.1 resolved in [Inter-Organization Data and Interface Contract Design](https://github.com/radityaaa43/RD-v2/issues/65) (met 2026-12-17). Gate A is not a condition (decision of 2026-12-17, §11.3) |
 | Implementation Validated | functional, security and integration acceptance | Gate B passed: every criterion of §11.4 and every Core criterion of §11.5 |
 | Performance Characterized | throughput, latency and saturation measured | Gate C procedures executed (§11.6) |
 
-Gate B and Gate C are defined here and executed after build, outside the map. A Gate A result that contradicts an accepted ADR reopens that ADR and revises this document. Nothing in this document is labelled `ready-for-agent` before Gate A passes. Merging this draft is not approval to start implementation.
+Gate B and Gate C are defined here and executed after build, outside the map. Implementation tickets derived from this document may be labelled `ready-for-agent`. A later test result that contradicts an accepted ADR reopens that ADR and revises this document.
 
 ### Conventions
 
 - **MUST**, **MUST NOT**, **MAY** are normative.
 - **[Core]** is required for implementation acceptance. **[Extended]** is documented so the architecture supports it, and never blocks Core acceptance. **Out of scope** is listed in §14.
-- **[PROVISIONAL: Tn]** marks a capability whose feasibility or security depends on the named Gate A test. The full register is [Appendix A](#appendix-a-provisional-capability-register).
+- **[PROVISIONAL: Tn]** marks a capability whose feasibility or security depends on the named test, defined in §11.3 and not executed. The full register is [Appendix A](#appendix-a-provisional-capability-register).
 - Performance figures carry an evidence class: *measured live*, *measured offline* or *estimated*.
 - Validation statuses: `MET`, `MET WITH DOCUMENTED RESIDUALS`, `NOT MET`, `PENDING VALIDATION`. Test results: `PASSED`, `FAILED`, `INCONCLUSIVE`, `NOT_TESTED`. Only `PASSED` counts as passed. Nothing untested is stated `MET`. Evidence from the existing platform never proves an RD-v2 requirement by itself.
 - Policy values are synthetic sandbox defaults, not official Bank Indonesia or Government terms.
@@ -132,7 +132,7 @@ All fifteen functional requirements are **[Core]**. Verification criteria are in
 3. No unnecessary components: no OPA, no external policy engine, no shared broker, no shared identity provider, no shared CA, no automated auction engine, no Merkle proofs.
 4. Ledger as canonical truth: off-ledger calculates; the ledger validates and settles.
 5. Organization autonomy with a trusted BI notary, without claiming R2.
-6. Evidence-based validation: provisional decisions are subject to Gate A.
+6. Evidence-based validation: provisional decisions stay marked until a test proves them.
 
 ### 1.8 User stories
 
@@ -298,7 +298,7 @@ Organization, User, Business Role, Wallet and Signing Identity are distinct enti
 | `<bank>.rd.settlement` | each bank | RD Issuance, transfer, DvP cash leg, RD Redemption, coupon and Redemption receipts |
 | `<bank>.dfabi.holding` | each bank | holds every Series (each Series is a separate Noto) |
 | `bi.rd.treasury` | BI | Treasury Wallet: receives Primary Award proceeds, pays coupons and Redemptions; never mints |
-| `bi.custodian` | BI | DFABI inventory between mint and distribution |
+| `bi.custodian` | BI | DFABI inventory between mint and distribution; issuer inventory, never circulating supply |
 
 More function Wallets per bank MAY be added by configuration. Eligibility is evaluated per Wallet, Product, Series and operation type.
 
@@ -308,6 +308,7 @@ More function Wallets per bank MAY be added by configuration. Eligibility is eva
 |---|---|---|
 | `<instance>.notary` (for example `rd.notary`, `srbi-001.notary`) | notary of one Asset Instance | never a Minting Wallet; no issuer rights at hook-policy level |
 | `bi.rd.minter` | authorizes RD mint | never holds a balance |
+| `bi.dfabi.minter` | authorizes the mint of every DFABI Series (the Series' Minting Wallet), only to `bi.custodian` | never holds a balance; one identity for all Series in the sandbox, each Series' hook still checks its own authorization and caps |
 | `bi.rd.redemption` | delegate for RD Redemption burn-locks | never owns RD |
 | `bi.policy.admin` | changes private policy parameters | cannot change immutable parameters |
 | `bi.asset.registrar` | writes `AssetRegistry` registrations, metadata and status | under maker-checker |
@@ -326,12 +327,12 @@ Issuer, custodian and notary are distinct functions. For SBN the Government stay
 | **Noto** | ownership, supply, spendability, mint, transfer, burn and lock state | |
 | **Pente** (BI-only group per Asset Instance) | private policy state and business-rule enforcement; Entitlement commitments; payment authorizations | a source of ownership: the hook mirror is derived and must be reconciled against Noto before it is used for enforcement |
 | **Besu** | finality, atomic settlement, the public settlement guard, `AssetRegistry` | |
-| **`AssetRegistry`** | terms CID, Asset Instance binding, metadata, lifecycle status | a source of ownership; a status change there alone never activates or stops an instance |
+| **`AssetRegistry`** | Terms Manifest CID, Asset Instance binding, metadata, lifecycle status | a source of ownership; a status change there alone never activates or stops an instance |
 | **Mock RTGS** | simulated Giro Account balances and funding accounts | |
 | **Mock D-ETP** | Auctions and Awards | settlement status, which comes from the ledger |
 | **IPFS** (private swarm) | approved terms and non-confidential documents | confidential data, even encrypted |
 | **Application database** (per Organization) | business workflow, operational records, read models, commitment preimages and salts | the source of balances or ownership; never hand-edited to replace ledger truth |
-| **BI backend** | the versioned business calendar | |
+| **BI backend** | the versioned Business Calendar (authoritative source; distributed per §7.9) | |
 
 Three architecture invariants hold throughout:
 
@@ -341,7 +342,7 @@ Three architecture invariants hold throughout:
 
 ### 2.5 Series terms and the BDT document
 
-A Series' approved contractual terms are recorded as an ICMA Bond Data Taxonomy v2.1 XML document, pinned to the private IPFS swarm and bound on-ledger by its CID (ADR-0006, [Dynamic asset and instrument series deployment](https://github.com/radityaaa43/RD-v2/issues/10)). Three things are kept apart: structured BDT data (canonical, machine-readable, used for calculation), the human-readable term sheet, and the ledger reference to the version in force. Calculations read structured data.
+A Series' approved contractual terms are recorded as an ICMA Bond Data Taxonomy v2.1 XML document, pinned to the private IPFS swarm and bound on-ledger through the Terms Manifest that references its CID (ADR-0006, [Dynamic asset and instrument series deployment](https://github.com/radityaaa43/RD-v2/issues/10)). Three things are kept apart: structured BDT data (canonical, machine-readable, used for calculation), the human-readable term sheet, and the ledger reference to the version in force. Calculations read structured data.
 
 **Series terms (minimum).**
 
@@ -364,9 +365,20 @@ A Series' approved contractual terms are recorded as an ICMA Bond Data Taxonomy 
 
 - The BDT holds approved terms only: no `SmartContract` entries, no contract addresses, no mint time (`Issuance/ExecutionTime` is omitted), no per-bank prices, nominals or Award results.
 - The generator MUST pass the three official BDT v2.1 XSDs and business validation before a document can be approved and used by the deployment saga.
-- Every change yields a new CID and terms version; earlier versions remain as history. A new version never changes terms that already bind earlier holders.
+- Every change yields a new BDT CID, a new Terms Manifest and CID, and a new terms version; earlier versions remain available for audit, reconciliation and historical reconstruction. A new version never changes terms that already bind earlier holders.
 - Three times are kept apart: contractual Issue Date (Series terms), Mint Timestamp (actual ledger mint, which may precede the Primary Award) and Settlement Timestamp (Primary Award finality).
-- Terms BDT v2.1 cannot express stay sandbox extensions held as structured data: the discount convention, coupon rounding, the business days in the Record Date offset, auction mechanics, per-winner prices, ledger scale and token symbol. How these extension terms are versioned and made available to banks is open (Appendix B, ODQ-1).
+- Terms BDT v2.1 cannot express are sandbox extensions carried in the Terms Manifest (below): the discount convention, coupon rounding, the business days in the Record Date offset, the ex-coupon convention, ledger scale, token symbol and the Business Calendar reference. Auction mechanics and per-winner prices are not terms and stay in BI's backend and Mock D-ETP.
+
+**Terms Manifest** ([Inter-Organization Data and Interface Contract Design](https://github.com/radityaaa43/RD-v2/issues/65), ODQ-1). One JSON document per terms version, pinned to the private IPFS swarm. The ledger binds exactly one `termsManifestCid` per Asset Instance (`AssetRegistry`, §2.6) and is the authoritative reference to the version in force; IPFS lets every Organization fetch and verify the document independently.
+
+| Manifest | Content |
+|---|---|
+| DFABI Series | manifest version; Series identity (code, Product reference); BDT CID; extension terms: discount convention, coupon rounding, Record Date offset in business days, ex-coupon convention, ledger scale, token symbol; Business Calendar reference; applicable configuration references |
+| RD Cash Token | the same structure with an RD attribute schema: token name, symbol, currency (IDR), ledger scale, Mock RTGS conversion account reference; Business Calendar reference |
+
+- Every approved change yields a new manifest and CID; earlier manifests stay available.
+- `ledgerScale` never changes through a manifest change on a token instance already in circulation.
+- A manifest holds only information authorized for distribution to the Organizations concerned (§2.10).
 
 **Product presets** (configuration, from [Pre-deploy configuration fields for Cash and Bond asset templates](https://github.com/radityaaa43/RD-v2/issues/21) and [Roles and policy parameters per asset template: best practice](https://github.com/radityaaa43/RD-v2/issues/22)):
 
@@ -390,7 +402,7 @@ Only data a contract must read to enforce policy or settle goes on-ledger.
 
 | Location | Data |
 |---|---|
-| **`AssetRegistry`** (Besu, public) per Asset Instance | Asset Instance id and Series code; terms version and CID; module version; bound Noto, group and hook addresses; lifecycle status. For bond Series also: `tradingCutoff`, maturity date, and an optional Record Date freeze window (Record Date checkpoint and payment date). RD has no `tradingCutoff`. |
+| **`AssetRegistry`** (Besu, public) per Asset Instance | Asset Instance id and Series code; terms version and `termsManifestCid`; module version; bound Noto, group and hook addresses; lifecycle status. For bond Series also: `tradingCutoff`, maturity date, and an optional Record Date freeze window (Record Date checkpoint and payment date). RD has no `tradingCutoff`. |
 | **Atom** (Besu, public) | operation list, per-atom executor and canceller addresses, settlement deadline, Award or trade commitment, cancellation calldata |
 | **Pente private state** | authorized Signing Identities; eligibility registry; Denomination; supply caps per Tranche and cumulative; limits; freeze and pause flags (a per-Wallet freeze stays private); market status; lifecycle status; Conversion References; Entitlement batch commitments; payment authorizations; policy version; the mirror |
 | **Noto** | asset identity, ownership, spendability, mint, transfer, burn and lock state |
@@ -446,7 +458,7 @@ Each Organization's application database holds the records below. Fields listed 
 | Organization, User, Business Role assignment | each Organization | local accounts; role assignments; User → Business Role → authorized operation → Signing Identity mapping |
 | Wallet reference | each Organization | Wallet, function, its Signing Identity reference (keys stay in the Paladin key manager) |
 | Product | BI | §2.1 content; selected Contract Module versions |
-| Series, Tranche | BI (banks hold a read model from the registry and BDT) | Series terms (§2.5); terms version and CID; Tranche Reference; approved cap; approval trail |
+| Series, Tranche | BI (banks hold a read model from the registry, the Terms Manifest and the BDT) | Series terms (§2.5); terms version, Terms Manifest CID and BDT CID; Tranche Reference; approved cap; approval trail |
 | Deployment saga | BI | status `DRAFT → PENDING_APPROVAL → APPROVED → DEPLOYING → DEPLOYED → ACTIVE`; per step: deployment reference, transaction id, receipt, contract address, verification status |
 | Asset Instance read model | each Organization | registry fields; implementation address and bytecode hash baseline; integrity status |
 | Auction, bid | Mock D-ETP (source of truth); bidder holds its own bids | Series, Tranche, date, target Nominal, bid window, method; bid Nominal and yield or price |
@@ -470,7 +482,7 @@ A private IPFS swarm (shared swarm key, no public peering, no public gateway), o
 
 | On IPFS | Never on IPFS, not even encrypted |
 |---|---|
-| approved term sheets, instrument metadata, reference documents | Award results, holdings, RD and DFABI balances, transaction details, Entitlements, confidential Wallet data, settlement instructions, private business agreements |
+| approved term sheets, BDT documents, Terms Manifests, instrument metadata, reference documents | Award results, holdings, RD and DFABI balances, transaction details, Entitlements, confidential Wallet data, settlement instructions, private business agreements |
 
 ---
 
@@ -595,7 +607,7 @@ Every artifact is pinned and its provenance recorded.
 | contract | source hash, ABI, creation and runtime bytecode |
 | deployment | chain identity, address, deployment transaction, block reference |
 | proxy | proxy address, implementation address, implementation bytecode hash (proxy and implementation verified separately) |
-| asset binding | Asset Instance id, approved module version, terms CID, policy binding |
+| asset binding | Asset Instance id, approved module version, Terms Manifest CID, policy binding |
 
 ### 3.8 Technology stack
 
@@ -662,7 +674,7 @@ Common to the RD and DFABI core hooks:
 
 **DFABI core hook, in addition:**
 
-- Mint only by the Series' authorized minting Signing Identity (not yet named: Appendix B, ODQ-5), only to `bi.custodian`, within the Tranche and cumulative caps, idempotent per Tranche Reference.
+- Mint only when `sender == bi.dfabi.minter` (the minter address is fixed in the Series configuration) and `msg.sender == notary`, only to `bi.custodian`, only while the Series status allows it, only against an approved Tranche and its Tranche Reference, for the authorized amount, within the Tranche and cumulative caps, and never twice for the same Tranche Reference.
 - For a FoP transfer, emits a `PenteExternalCall` to the public settlement guard before the Noto transfer, in the same Besu transaction; a guard revert reverts the whole transition [PROVISIONAL: T17-A, T5].
 - Record Date freeze flag where the Product enables it.
 - Inventory burn only of custodian balance that is unsold, unlocked, undelegated and tied to no active Award. No forced burn of bank holdings; no `burnFrom`.
@@ -779,7 +791,7 @@ Saga in BI's backend, idempotent and resumable. Status: `DRAFT → PENDING_APPRO
 |---|---|---|
 | 1 | configure the Product from approved, versioned Contract Modules | BI Operator |
 | 2 | prepare the Series and submit; approve (maker-checker, terms validation); for SBN, Issuer Representative approval | BI Operator, BI Approver, Issuer Representative |
-| 3 | prepare the asset document: generate the BDT v2.1 XML, validate against the three XSDs and business rules, approve, pin to private IPFS, verify the CID (DFABI); prepare Cash Token metadata (RD) | BI backend |
+| 3 | prepare the asset documents: generate the BDT v2.1 XML, validate against the three XSDs and business rules, approve, pin to private IPFS, verify the CID (DFABI); build the Terms Manifest (DFABI: BDT CID and extension terms; RD: Cash Token metadata), pin it and verify its CID | BI backend |
 | 4 | resolve the notary Signing Identity | BI backend |
 | 5 | create the BI-only Pente group with external calls enabled | deployment identity |
 | 6 | deploy the module and the core hook into the group (inactive; notary address as constructor argument) | deployment identity |
@@ -857,7 +869,7 @@ Validation: bids only inside the window; eligible participants only; bid and Awa
 
 One atomic DvP between two Noto tokens (ADR-0008), one `RestrictedAtom` per Award.
 
-**Inventory.** BI mints the total approved Award Nominal of the Tranche to `bi.custodian`, idempotently per Tranche Reference, never above the approved Tranche cap or the cumulative Series cap. The Tranche target may differ from the Awards. No `createMintLock`.
+**Inventory.** `bi.dfabi.minter` mints the total approved Award Nominal of the Tranche to `bi.custodian`, idempotently per Tranche Reference, never above the approved Tranche cap or the cumulative Series cap. The Tranche target may differ from the Awards. No `createMintLock`. DFABI in `bi.custodian` is issuer inventory, never circulating supply; reconciliation keeps Approved Award, minted supply, issuer inventory, circulating supply and finalized settlement consistent.
 
 **Atom operations.**
 
@@ -1063,7 +1075,7 @@ No application authorization decision may override a ledger-enforced asset invar
 
 | # | Rule | Enforced by |
 |---|---|---|
-| 1 | mint only by the Minting Wallet (`sender == bi.rd.minter`, `msg.sender == notary`) | hook |
+| 1 | mint only by the Minting Wallet (`sender == bi.rd.minter` for RD, `sender == bi.dfabi.minter` for DFABI; `msg.sender == notary`) | hook |
 | 2 | mint only after confirmed Mock RTGS funding | BI backend verifies with Mock RTGS; the hook rejects a reused or voided Conversion Reference |
 | 3 | holder eligibility, sender and receiver, RD and DFABI | hook |
 | 4 | BI's RD limits (§6.3) | RD hook, reading the reconciled mirror |
@@ -1149,7 +1161,7 @@ Pente's `block.timestamp` is the originating node's last indexed Besu block; for
 |---|---|
 | lifecycle transitions (market open, trading closed, matured) | explicit private status flags moved by BI's backend |
 | deadlines every party must respect | the public settlement guard on Besu `block.timestamp` at inclusion |
-| business dates, holidays | the versioned calendar in BI's backend |
+| business dates, holidays | the versioned Business Calendar in BI's backend, distributed per §7.9 |
 
 `stateTimeout` never replaces a business settlement deadline or a recovery grace period.
 
@@ -1161,7 +1173,7 @@ The Noto lock is the authoritative reservation. Available balance is the canonic
 
 ## 7. API and event data standards
 
-This section fixes the cross-Organization data standards that were decided. Items not decided are listed as open design questions (Appendix B, ODQ-2 to ODQ-4) and are not specified here.
+This section fixes the cross-Organization data standards (ADR-0005, ADR-0019, and [Inter-Organization Data and Interface Contract Design](https://github.com/radityaaa43/RD-v2/issues/65)).
 
 ### 7.1 Principles
 
@@ -1184,20 +1196,29 @@ Sent backend to backend over mTLS. Every Business Message carries at least:
 | `timestamp` | creation time |
 | `schemaVersion` | payload schema version |
 | `payload` | the instruction |
+| `keyId` | identifies the sender's signing key in the receiver's peer key directory |
+| `signatureProfile` | version of the signature profile (`ed25519-jcs-v1`), for crypto agility |
 | `signature` | the sender's Business Message signature |
+
+**Signature profile** (ADR-0019). Ed25519 over the RFC 8785 (JCS) canonical form of the whole envelope except `signature`; signature encoded base64url. Each Organization keeps a peer public key directory (no shared CA) with key activation, rotation and revocation. The Business Message signing key is separate from every ledger Signing Identity, notary key and Wallet key. Transport is mTLS with peer authentication.
+
+**Replay protection.** A new message whose `timestamp` is outside ±5 minutes is rejected. Deduplication is durable on `messageId`, with a payload fingerprint: the same `messageId` with different content is rejected and raises an alert; an identical duplicate produces no new business effect. A retry after the timestamp window keeps its business and idempotency references. No separate nonce store.
 
 The receiver verifies the signature, applies replay protection and idempotency, and persists the message in its inbox before acting. The sender persists it in its outbox and resends from there when delivery is delayed. Signing keys carry a versioned key id and support controlled rotation and peer revocation.
 
-**Message types implied by the decided flows.** Their names and payload schemas are not decided (Appendix B, ODQ-3).
+**Message types.** Names use lowercase `domain.action`. Each type has a versioned JSON Schema, written and tested in its implementation ticket.
 
 | Flow | Messages | Parties |
 |---|---|---|
-| RD conversion | conversion request (`requestId`, Wallet, amount); conversion result | bank ↔ BI |
-| Auction | bid | bank → BI |
-| Primary Award | Award notification; prepared settlement reference; atom reference for verification | BI ↔ winning bank |
-| Secondary Settlement | Trade Proposal; Trade Acceptance; rejection; prepared settlement and atom references | seller ↔ buyer only |
-| Coupon and Redemption | Entitlement notification (own Entitlements, checkpoint, commitment) | BI → each bank |
-| Incident | Asset Instance `COMPROMISED` notice | BI → every bank |
+| RD conversion | `conversion.request` (`requestId`, Wallet, amount); `conversion.result` | bank ↔ BI |
+| Auction | `auction.bid` | bank → BI |
+| Primary Award | `award.notification`; prepared settlement reference; atom reference for verification | BI ↔ winning bank |
+| Secondary Settlement | `trade.proposal`; `trade.acceptance`; `trade.rejection`; prepared settlement and atom references | seller ↔ buyer only |
+| Coupon and Redemption | `entitlement.notification` (own Entitlements, checkpoint, commitment) | BI → each bank |
+| Incident | `instance.compromised` | BI → every bank |
+| Business Calendar | `calendar.version` | BI → every bank |
+
+Names of the settlement and atom reference messages are fixed in their implementation tickets under the same convention.
 
 ### 7.3 Idempotency references
 
@@ -1236,7 +1257,7 @@ The state machines of §5 are the standard status values every application expos
 - Amounts: integers in raw ledger units, carried as decimal strings or BigInt; never floating point.
 - Commitments: EIP-712 struct hashes per §2.8.
 - Checkpoints: Besu block number, hash and timestamp.
-- Business dates: BI's calendar, WIB.
+- Business dates: BI's Business Calendar, WIB; every date-dependent message carries `calendarVersion`.
 
 ### 7.7 Logging and observability
 
@@ -1247,6 +1268,41 @@ The state machines of §5 are the standard status values every application expos
 Redaction happens at source, including error handlers, SDK logging, HTTP request tracing and database query logging. A sensitive audit trail needed for supervision is stored separately in the Organization's private storage with access control and a retention policy. Each Organization keeps its own logs.
 
 ---
+
+### 7.8 API conventions
+
+| Item | Convention |
+|---|---|
+| specification | OpenAPI 3.1 |
+| versioning | URL path `/v1` |
+| errors | RFC 9457 Problem Details |
+| pagination | cursor-based |
+| frontend to own backend | REST with polling; no WebSocket or SSE in v2 |
+| inter-Organization | `POST /v1/messages` receives a Business Message; `GET /v1/messages/{messageId}` returns its processing status to an authorized Organization |
+
+`POST /v1/messages` returns `202 Accepted` only after authentication, signature verification, schema validation and persistence in the inbox. Results travel as separate Business Messages. Inbox and outbox are transactional and carry delivery, retry and deduplication.
+
+Three processing statuses are kept apart, and `202 Accepted` means only the first:
+
+| Status | Meaning |
+|---|---|
+| Message Accepted | received, verified and stored |
+| Business Processed | the instruction was processed by the business logic |
+| Settlement Finalized | the resulting ledger transaction reached finality (§5.0) |
+
+Business Messages, internal domain events and ledger events are three separate categories. Business data models keep semantic alignment with ISO 20022 where relevant. The common envelope is a shared contract fixed before implementation.
+
+### 7.9 Business Calendar distribution
+
+BI is the authoritative source of the Business Calendar.
+
+- Calendar changes use maker-checker in BI's backend.
+- Each version carries an identifier, version, effective date, timezone (WIB), business days and holidays. A regular change takes effect on the next business day.
+- BI sends each version as a signed `calendar.version` Business Message to every bank, and serves past and current versions over the REST API.
+- Each Organization stores every version it receives and acknowledges it. Historical versions stay available for audit and recalculation.
+- Every date-dependent Business Message (Trade Proposal, Award, Entitlement) carries `calendarVersion`. The receiver validates against the version relevant to the transaction; a version it does not hold is fetched before processing.
+- A calendar change never cancels a historical transaction or changes a final result.
+- The same calculation formulas, day count conventions and rounding rules (Terms Manifest) are applied by every Organization, so that one calendar yields one result.
 
 ## 8. Privacy and security
 
@@ -1397,7 +1453,7 @@ From [Privacy, data visibility and disclosure model](https://github.com/radityaa
 
 ### 8.11 Residual risk register
 
-Risk owner for every entry: the driving developer, within the sandbox project. Impact, likelihood and residual level are an **initial assessment**, approved by the risk owner on 2026-12-17 as the starting baseline (Appendix B, E-11), and are reassessed after Gate A against actual test evidence. "Accepted" means accepted for the synthetic-data sandbox only. Approving the initial ratings accepts no breach of confidentiality, integrity, authorization or atomic settlement: those stay non-waivable (§8.9).
+Risk owner for every entry: the driving developer, within the sandbox project. Impact, likelihood and residual level are an **initial assessment**, approved by the risk owner on 2026-12-17 as the starting baseline (Appendix B, E-11), and are reassessed against actual test evidence when the tests of §11.3 or Gate B run. "Accepted" means accepted for the synthetic-data sandbox only. Approving the initial ratings accepts no breach of confidentiality, integrity, authorization or atomic settlement: those stay non-waivable (§8.9).
 
 | ID | Threat scenario | Impact / likelihood | Existing controls | Validation evidence | Residual | Decision | Review trigger |
 |---|---|---|---|---|---|---|---|
@@ -1405,7 +1461,7 @@ Risk owner for every entry: the driving developer, within the sandbox project. I
 | RR-02 | a non-party or Besu observer infers parties from public metadata, timing, funding and four-Organization patterns | medium / likely | per-atom identities; commitment-only `data`; no plaintext in atoms | T24, T25-A, T25-B, AC-PRIV | medium | accepted (conditional class) | more Organizations; real data |
 | RR-03 | a party deliberately encodes secrets into public `data` | low / unlikely | `data` format restrictions; commitment verification in hooks | T31 | low | accepted | |
 | RR-04 | a non-member node reaches a BI-only Pente group over the Paladin transport (endorsement request, coordinator takeover, receipt injection) | critical / unknown | BI-only groups; receipts never finality; reconciliation | T8, T9, T10-A, T10-B | pending | **not acceptable if breached**: patch the fork (§3.6) | Gate A result |
-| RR-05 | a caller on BI's node submits as another BI identity, mints around the hook or deploys into a group | critical / low | backend as sole RPC client; allowlists; NetworkPolicy; deployment identity; integrity monitoring | T7, T11-A, T11-B, T12-A, T12-B | high | accepted as trust boundary (BI node administrator) | any non-BI member in a hook group |
+| RR-05 | a caller on BI's node submits as another BI identity, mints around the hook or deploys into a group | critical / low | backend as sole RPC client; allowlists; NetworkPolicy; deployment identity; integrity monitoring | T7, T11-A, T11-B, T12-A, T12-B | high | accepted as trust boundary (BI node administrator); **known to occur**: a T7 run on the existing platform (2026-12-17, [Gate A: Platform Feasibility and Security Validation](https://github.com/radityaaa43/RD-v2/issues/18)) showed an identity on BI's node that the hook does not authorize reading the group's private state, deploying into a BI-only group and minting on Noto around the hook, while the hook's own entry points refused it | any non-BI member in a hook group |
 | RR-06 | confidential data leaks through logs, Business Messages or observability | medium / possible | redaction at source; no shared log aggregator; per-Organization logs | AC-N04.2, AC-PRIV | low | accepted | |
 | RR-07 | false RD funding confirmation from a compromised BI backend or Mock RTGS creates unbacked RD | critical / low | single-use Conversion References; `T = S + I_p + R_p`; maker-checker | T30, AC-03.4 | medium (detective only) | accepted | independent funding attestation available |
 | RR-08 | unauthorized Noto upgrade or rogue contract in a hook group | critical / low | no deployment into active groups; no generic external calls; ERC-1967 monitoring; `COMPROMISED` status | T11-A, T11-B, T12-A, T12-B, T31, B-COMP | medium | accepted as trust boundary; breach by an unauthorized actor is non-waivable | Gate A result |
@@ -1421,12 +1477,13 @@ Risk owner for every entry: the driving developer, within the sandbox project. I
 | RR-18 | Besu validator set misbehaves or loses quorum | critical / low | existing QBFT network; stated trust assumption | none in v2 | medium | accepted | |
 | RR-19 | shared cluster capacity or another track's change disturbs v2 | medium / possible | dedicated nodes as target; capacity assessment; change control | capacity assessment | medium | accepted | before deploying the dedicated nodes |
 | RR-20 | a compromised bank backend sends fraudulent Business Messages or disrupts settlement | medium / possible | message signatures; verification against ledger evidence before delegation; cancellation rights | T15, T16-B, AC-07.2, AC-09.1 | low | accepted | |
+| RR-21 | one raw private transaction to a Pente group the submitting node is not a member of puts that node's sequencer in a permanent busy loop (`PRIVATE_STATE_DATA_PENDING`) that survives restart | high / low | backend as sole RPC client of its own node; backends never submit Pente transactions to groups they are not a member of; recovery by a member sending the group's states (`pstate_transferPrivateState`) | observed in a T7 run, 2026-12-17 ([Gate A: Platform Feasibility and Security Validation](https://github.com/radityaaa43/RD-v2/issues/18)) | medium | accepted as an availability limit of the submitting node | the loop reaches a node other than the submitter |
 
 ---
 
 ## 9. Recovery and reconciliation
 
-ADR-0013, [Transaction failure, cancellation and recovery](https://github.com/radityaaa43/RD-v2/issues/17). Parts marked provisional depend on Gate A.
+ADR-0013, [Transaction failure, cancellation and recovery](https://github.com/radityaaa43/RD-v2/issues/17). Parts marked provisional depend on the tests of §11.3, which were not executed.
 
 ### 9.1 Principles
 
@@ -1613,7 +1670,9 @@ Modules tested in isolation behind S1: the Recovery Engine (against a scripted P
 
 ### 11.3 Gate A: platform feasibility and security validation (pre-build)
 
-Authoritative definition, prerequisites and comment history: [Gate A: Platform Feasibility and Security Validation](https://github.com/radityaaa43/RD-v2/issues/18). 27 mandatory items and optional T38. **T16-A-U is a mandatory refinement of T16-A**, not a separate item: recovery of a prepared, undelegated lock is part of the Core recovery design, so T16-A counts as `PASSED` only when T16-A-U also passes. Gate A runs at seam S3 on a disposable harness.
+**Not executed.** Gate A was closed out of scope on 2026-12-17 by the driving developer, who chose to move to development without live platform testing. The items below stay as the definition of what each `[PROVISIONAL]` capability needs before it can be called proven, and may run later, for example alongside Gate B. Two runs of T7 were made before closure; their evidence is on [Gate A: Platform Feasibility and Security Validation](https://github.com/radityaaa43/RD-v2/issues/18) and the BI-node result is recorded under RR-05.
+
+Original definition, prerequisites and comment history: [Gate A: Platform Feasibility and Security Validation](https://github.com/radityaaa43/RD-v2/issues/18). 27 mandatory items and optional T38. **T16-A-U is a mandatory refinement of T16-A**, not a separate item: recovery of a prepared, undelegated lock is part of the Core recovery design, so T16-A counts as `PASSED` only when T16-A-U also passes. Gate A runs at seam S3 on a disposable harness.
 
 **Probe priority (the security premise of BI-only hook groups).**
 
@@ -1761,7 +1820,7 @@ An integrity, atomicity or confidentiality breach found in Gate C still blocks.
 ### 11.7 Result rules and execution constraints
 
 - `PASSED`: the expected security or capability property is proven. `FAILED`: it does not hold. `INCONCLUSIVE`: evidence is insufficient. `NOT_TESTED`: not run. Only `PASSED` counts as passed.
-- Gate A is complete when all 27 mandatory items are `PASSED` (T16-A including its refinement T16-A-U), or `FAILED` items have an approved resolution that was retested; critical integrity and confidentiality items must end `PASSED`.
+- Gate A (not executed, §11.3) would be complete when all 27 mandatory items are `PASSED` (T16-A including its refinement T16-A-U), or `FAILED` items have an approved resolution that was retested; it is not a condition for Ready for Build.
 - Gate B is complete when the 23 criteria of §11.4 and the 53 Core criteria of §11.5 are `PASSED`.
 - A breach of critical integrity or confidentiality requires a patch or redesign, reopens the affected ADR, and cannot be accepted in writing.
 - A failing T33 or T34-A triggers the cherry-pick process of §3.6.
@@ -1910,17 +1969,19 @@ A capability listed here is designed but not proven on the pinned platform. A `F
 
 ## Appendix B: Open design questions and editorial reconciliations
 
-### B.1 Open design questions
+### B.1 Design questions resolved
 
-Found while assembling §2 and §7. They are **not decided** and nothing in this document assumes an answer. They are recorded on the map as one ticket, [Inter-Organization Data and Interface Contract Design](https://github.com/radityaaa43/RD-v2/issues/65) (decision of 2026-12-17). All five MUST be resolved before this document is Ready for Build; they do not block merging the draft.
+Found while assembling §2 and §7 and resolved on 2026-12-17 in [Inter-Organization Data and Interface Contract Design](https://github.com/radityaaa43/RD-v2/issues/65).
 
-| ID | Question | Why it matters | Affects |
+| ID | Question | Decision | Where |
 |---|---|---|---|
-| ODQ-1 | **Asset Terms and Metadata Standard.** How are Series terms that BDT v2.1 cannot express (discount convention, coupon rounding, Record Date offset in business days, ex-coupon convention) and the RD Cash Token metadata versioned, anchored and made available to banks: inside the terms version in BI's application database only, or as a companion document pinned to IPFS and bound by CID? | banks compute accrued interest and verify Entitlements from these terms; the CID today covers the BDT only | §2.5, §2.6, AC-N02.1 |
-| ODQ-2 | **Business Message Signing and Serialization.** Which signature scheme, key type and canonical serialization do Business Messages use, and what are the replay-protection parameters (window, nonce or id store)? | the envelope is decided, the cryptographic profile is not; it is a security-relevant interoperability contract between four deployments | §7.2, AC-N04.1 |
-| ODQ-3 | **API, Receipt and Event Contract.** Which conventions govern the backend HTTP API and the inter-Organization API: schema format, versioning, error model, pagination, and whether frontends receive pushed events or poll? Which concrete receipt and event shapes does each bank application consume? | #52 asks for "receipt and event shapes each bank app consumes"; only the envelope, the status vocabularies and the intake rules are decided | §7 |
-| ODQ-4 | **Business Calendar Distribution.** How does the versioned business calendar held by BI's backend reach the banks, so that both sides of a trade compute the same dates and accrued interest? | both counterparties must reach exactly the same settlement amount | §5.8, §6.6 |
-| ODQ-5 | **DFABI Minting Identity.** Which Signing Identity is the Minting Wallet of a DFABI Series (the identity that mints the awarded total to `bi.custodian`)? `bi.rd.minter` is named for RD only. | separation of duties: notary, minter, custodian and executor are distinct functions (ADR-0002) | §2.3, §4.3, §5.6 |
+| ODQ-1 | Asset Terms and Metadata Standard | one JSON Terms Manifest per terms version on private IPFS; the ledger binds one `termsManifestCid`; RD uses the same structure with an RD attribute schema | §2.5, §2.6, §5.1, ADR-0006 amendment |
+| ODQ-2 | Business Message Signing and Serialization | Ed25519 over RFC 8785 JCS, base64url, `keyId`, versioned `signatureProfile`; ±5 min window, durable `messageId` dedup with payload fingerprint | §7.2, ADR-0019 |
+| ODQ-3 | API, Receipt and Event Contract | OpenAPI 3.1, `/v1`, RFC 9457, cursor pagination, polling; `POST /v1/messages` with `202` after persistence; `domain.action` message types; three processing statuses | §7.2, §7.8 |
+| ODQ-4 | Business Calendar Distribution | BI authoritative; signed `calendar.version` plus REST; `calendarVersion` on every date-dependent message | §6.6, §7.9 |
+| ODQ-5 | DFABI Minting Identity | `bi.dfabi.minter` for every DFABI Series; each Series' hook checks minter, status, approved Tranche, amount, caps and duplicate prevention | §2.3, §4.3, §5.6, §6.1, ADR-0008 amendment |
+
+The notary stays one dedicated Signing Identity per Asset Instance (`<instance>.notary`, §2.3, ADR-0002).
 
 ### B.2 Editorial reconciliations
 
@@ -1943,7 +2004,7 @@ Where an earlier ticket and a later decision differ, this document follows the l
 
 ### B.3 Glossary terms added
 
-Added to `GLOSSARY.md` together with this document (decision of 2026-12-17): Custodian Wallet, RD Settlement Wallet, DFABI Holding Wallet, Redemption Event, Tranche Reference, Trade Proposal, Trade Acceptance, Payment Authorization, Checkpoint, Recovery Engine, Recovery Console, Trading Cutoff, Compromised.
+Added to `GLOSSARY.md` together with this document (decision of 2026-12-17): Custodian Wallet, RD Settlement Wallet, DFABI Holding Wallet, Redemption Event, Tranche Reference, Trade Proposal, Trade Acceptance, Payment Authorization, Checkpoint, Recovery Engine, Recovery Console, Trading Cutoff, Compromised. Added with the Ready for Build revision: Terms Manifest, Business Calendar.
 
 ---
 
@@ -1985,6 +2046,13 @@ Review of this draft by its assembler, 2026-12-17. It is not an independent revi
 5. Thirteen terms are added to `GLOSSARY.md` with this document.
 6. T16-A-U is a mandatory refinement of T16-A; T38 stays optional.
 7. Status stays `DRAFT — Pending Gate A Validation`; R2 stays `NOT MET`, every other requirement `PENDING VALIDATION`, TPS has no numerical target.
+
+**Decisions recorded on 2026-12-17, Ready for Build revision** (driving developer):
+
+1. Gate A is closed out of scope and is no longer a condition for Ready for Build; every `[PROVISIONAL]` capability stays unvalidated (§11.3, Appendix A).
+2. The T7 BI-node result is recorded as a known risk under RR-05; the raw-route loop observed in T7 run 1 is recorded as RR-21.
+3. ODQ-1 to ODQ-5 are resolved as in Appendix B.1; status `READY FOR BUILD`. R2 stays `NOT MET`, every other requirement `PENDING VALIDATION`, TPS has no numerical target.
+4. The specific technologies chosen in §7 are sandbox design decisions, not a validation of an implementation.
 
 The driving developer's approval rests on a review of this draft, in particular document control, validation gates, the risk register and the editorial reconciliations. It is not an independent audit of every ADR, research branch, source file or Paladin test result.
 

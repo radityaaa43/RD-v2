@@ -70,6 +70,10 @@ The unique reference of one **Tranche**, under which its issuance happens once.
 The status of an **Asset Instance** after a security incident: no new business is allowed on it, while cancellation and the return of locked assets stay possible. Distinct from **Retirement**, which is the business end of life.
 _Avoid_: retired, frozen
 
+**Terms Manifest**:
+The approved document of one terms version of an Asset Instance: for a **Series** it points to the BDT document and adds the terms the BDT cannot express; for **RD** it holds the token's metadata. The ledger refers to exactly one Terms Manifest as the version in force.
+_Avoid_: terms file, metadata JSON
+
 ## Parties
 
 **Organization**:
@@ -219,6 +223,10 @@ The **Redemption** of one **Series** at **Maturity**, from its **Checkpoint** un
 
 **Retirement**:
 The final removal of a **Series** from circulation once every unit is redeemed.
+
+**Business Calendar**:
+BI's versioned record of business days and holidays that every Organization uses to compute dates and accrued interest. BI is its only source; each version is distributed to every bank.
+_Avoid_: holiday list, trading calendar
 
 ## External Systems
 

@@ -1,6 +1,6 @@
 # BI Notary with BI-Only Hook Groups, and Limited Operational Continuity
 
-Status: provisional until Gate A passes ([Gate A: Platform Feasibility and Security Validation](https://github.com/radityaaa43/RD-v2/issues/18)); a contradicting result reopens it.
+Status: provisional. Gate A was closed out of scope on 2026-12-17 without validating it ([Gate A: Platform Feasibility and Security Validation](https://github.com/radityaaa43/RD-v2/issues/18)); a later contradicting test result reopens it.
 
 Under Noto hooks mode every operation needs the notary's node and every hook-group member online (static coordinator, 100% Pente endorsement), so no placement short of forking Paladin lets banks start new transactions while BI's node is down. We decided that BI is the notary of RD and of every DFABI Asset Instance, each with a dedicated notary Signing Identity and a BI-only hook group, and that Operational Decentralization is limited to executing atomic settlements already fully prepared and delegated, which any settlement party (or BI's executor) may execute on the base ledger without the notary. This keeps RD a single Settlement Asset, keeps BI's supervisory visibility and on-ledger policy enforcement, and keeps banks from seeing each other's flows.
 
@@ -21,3 +21,4 @@ Under Noto hooks mode every operation needs the notary's node and every hook-gro
 ## Amendments
 
 - 2026-12-17, [Architecture consistency review](https://github.com/radityaaa43/RD-v2/issues/59): atom parties are per-atom Signing Identities; `NotoLocks` aligned with ADR-0014; status line points to Gate A.
+- 2026-12-17, Ready for Build revision: Gate A closed out of scope; status line updated. A T7 run on the existing platform confirmed the consequence above: an identity on BI's node that the hook does not authorize could deploy into a BI-only group and mint on Noto around the hook (recorded under RR-05).
