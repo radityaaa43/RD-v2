@@ -30,7 +30,7 @@ The **Asset Template** for cash: a token minted only against confirmed funding a
 The **Asset Template** for every bond: parameterized by pricing (discount or coupon), cash-flow schedule and lifecycle, so new bond **Products** need configuration, not new design.
 
 **Product**:
-A BI-defined configuration of an **Asset Template**: default terms, eligibility, lifecycle and settlement options, and the **Contract Modules** it uses. New Products need no code while their behavior is covered by existing modules. **SRBI** and **SBN** are the first bond Products; **RD** is the Cash Token Product.
+A BI-defined configuration of an **Asset Template**: default terms, eligibility, lifecycle and settlement options, and the **Contract Modules** it uses. New Products need no code while their behavior is covered by existing modules. **SRBI** and **SBN** are the first bond Products; **RD** is the Product of the **Cash Token** template.
 _Avoid_: template, instrument type
 
 **Contract Module**:
@@ -129,7 +129,7 @@ The unique reference that ties one **RD Issuance** or **RD Redemption** across *
 BI's sale of a **Series** to banks by bidding, run in **Mock D-ETP**.
 
 **Award**:
-The result of an **Auction** for one winning bank: **Series**, quantity, price, settlement amount and date. An Award is not settled until its **Primary Award** completes.
+The result of an **Auction** for one winning bank: **Series**, **Nominal**, price, settlement amount and date. An Award is not settled until its **Primary Award** completes.
 _Avoid_: allotment
 
 **Primary Award**:
