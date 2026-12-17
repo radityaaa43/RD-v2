@@ -13,3 +13,7 @@ We chose mint-to-custodian with transfer-locks over `createMintLock` because sec
 
 - An Award cannot become `FAILED` or `CANCELLED` while a lock is unreleased, and cannot become `FAILED` once its atom is final.
 - Public atom addresses may reveal which bank settled which Award; this is assessed with privacy.
+
+## Amendments
+
+- 2026-12-17, [Inter-Organization Data and Interface Contract Design](https://github.com/radityaaa43/RD-v2/issues/65) (ODQ-5): `bi.dfabi.minter` is the Minting Wallet of every DFABI Series and never holds a balance. Each Series' hook checks the minter, the Series status, the approved Tranche and its reference, the amount, the caps and duplicate prevention. DFABI in `bi.custodian` is issuer inventory, not circulating supply.
