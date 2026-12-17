@@ -1,0 +1,126 @@
+# RD & DFABI Sandbox
+
+A non-production sandbox where BI and three banks issue, settle and service Rupiah Digital and digital financial assets on a shared ledger, each organization running its own stack.
+
+## Assets
+
+**RD (Rupiah Digital)**:
+The **Settlement Asset** of the sandbox: digital rupiah that BI issues and redeems.
+_Avoid_: cash token, digital cash
+
+**Settlement Asset**:
+The asset that pays for a **DFABI** in a **DvP** or a **Coupon Payment**. In this sandbox it is always **RD**.
+
+**DFABI**:
+A digital financial asset of one **Series**, settled in **RD**.
+_Avoid_: bond token, security token
+
+**Asset Template**:
+The kind of instrument a **Series** follows, fixing its pricing, cash flows and lifecycle. The initial templates are **SRBI** and **SBN**.
+
+**SRBI**:
+An **Asset Template** for a discount instrument: sold below face value, no periodic coupon, paid at face on **Maturity**.
+
+**SBN**:
+An **Asset Template** for a fixed-coupon instrument, simulated in the sandbox. BI acts as **Tokenization Operator**, not as its legal issuer.
+
+**Series**:
+One issue of a **DFABI** under one **Asset Template**, with its own terms, lifecycle, policy and token.
+_Avoid_: tranche (a tranche is a reopening within a Series)
+
+## Parties
+
+**Organization**:
+One of the four sandbox participants: BI, Bank A, Bank B, Bank C.
+_Avoid_: tenant, node (a node is infrastructure an Organization runs)
+
+**User**:
+A person who acts for an **Organization** in the sandbox under one or more **Business Roles**.
+
+**Business Role**:
+What a **User** may do for its **Organization**, such as approve an **Award** or request an **RD Issuance**.
+
+**Wallet**:
+A ledger account an **Organization** holds **RD** or **DFABI** in, kept for one business function. An Organization may hold several.
+_Avoid_: account, address
+
+**Signing Identity**:
+The ledger key that authorizes a transaction for a **Wallet**. Distinct from the **User** who requested it.
+_Avoid_: wallet, user
+
+**Tokenization Operator**:
+The role BI plays for a **Series** it did not legally issue: it creates and services the token on the issuer's behalf.
+_Avoid_: issuer (for SBN)
+
+## RD Conversion
+
+**Giro Account**:
+A bank's current account at BI, held in **Mock RTGS**.
+_Avoid_: reserve account, RTGS balance
+
+**RD Issuance**:
+Conversion of a bank's **Giro Account** balance into **RD**, only after **Mock RTGS** confirms the funding.
+_Avoid_: RD mint (mint is one step of it)
+
+**RD Redemption**:
+Conversion of a bank's **RD** back into **Giro Account** balance. Not atomic with the **Mock RTGS** credit.
+
+**Conversion Reference**:
+The unique reference that ties one **RD Issuance** or **RD Redemption** across **Mock RTGS** and the ledger.
+
+## Lifecycle
+
+**Auction**:
+BI's sale of a **Series** to banks by bidding, run in **Mock D-ETP**.
+
+**Award**:
+The result of an **Auction** for one winning bank: **Series**, quantity, price, settlement amount and date. An Award is not settled until its **Primary Award** completes.
+_Avoid_: allotment
+
+**Primary Award**:
+Settlement of an **Award**: the first sale of a **Series** from BI to a bank, by **DvP**.
+_Avoid_: subscription
+
+**Secondary Settlement**:
+A transfer of **DFABI** between banks after the **Primary Award**, settled by **FoP** or **DvP**.
+
+**DvP (Delivery versus Payment)**:
+Settlement where the **DFABI** leg and the **RD** leg both happen or neither happens.
+
+**FoP (Free of Payment)**:
+Settlement of a **DFABI** transfer with no **RD** leg.
+
+**Coupon Payment**:
+A periodic **RD** payment to holders of an **SBN** **Series**, per their **Entitlement**.
+
+**Record Date**:
+The date on which holdings are fixed to compute **Entitlement**.
+
+**Entitlement**:
+The amount of a **Coupon Payment** or **Redemption** a holder is owed, from its holding on the **Record Date**.
+
+**Maturity**:
+The date and state after which a **Series** can no longer be traded and is due for **Redemption**.
+
+**Redemption**:
+Payment of face value in **RD** to a holder in exchange for its **DFABI** at **Maturity**.
+_Avoid_: RD redemption (use **RD Redemption**)
+
+**Retirement**:
+The final removal of a **Series** from circulation once every unit is redeemed.
+
+## External Systems
+
+**Mock RTGS**:
+The simulated RTGS that holds every **Giro Account** and is the source of truth for conventional rupiah funding.
+
+**Mock D-ETP**:
+BI's simulated auction platform, shared by all banks, and the source of truth for **Auctions** and **Awards**.
+
+## Decentralization
+
+**Infrastructure Decentralization**:
+Each **Organization** runs its own frontend, backend, application database, ledger node and private state.
+
+**Operational Decentralization**:
+Some bank-to-bank transactions still settle while BI's node is unavailable.
