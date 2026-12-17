@@ -83,6 +83,10 @@ _Avoid_: issuer (the Issuer stays the legal party)
 The **Wallet** whose **Signing Identity** alone may mint an asset. Always a BI Wallet in this sandbox.
 _Avoid_: issuer, issuer address
 
+**Notary**:
+The function that must approve every movement of one **Asset Instance** and enforces its policy. BI holds it for **RD** and every **Series**, under a dedicated **Signing Identity** per Asset Instance.
+_Avoid_: issuer, custodian (distinct functions)
+
 **Tokenization Operator**:
 The role BI plays for a **Series** it did not legally issue: it creates and services the token on the issuer's behalf.
 _Avoid_: issuer (for SBN)
@@ -158,4 +162,5 @@ BI's simulated auction platform, shared by all banks, and the source of truth fo
 Each **Organization** runs its own frontend, backend, application database, ledger node and private state.
 
 **Operational Decentralization**:
-Some bank-to-bank transactions still settle while BI's node is unavailable.
+Atomic settlements already fully prepared and delegated can still be executed by their settlement parties while BI's node is unavailable. Starting a new transaction still needs BI.
+_Avoid_: full independence from BI
