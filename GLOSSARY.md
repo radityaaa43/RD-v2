@@ -12,20 +12,32 @@ _Avoid_: cash token, digital cash
 The asset that pays for a **DFABI** in a **DvP** or a **Coupon Payment**. In this sandbox it is always **RD**.
 
 **DFABI**:
-A digital financial asset of one **Series**, settled in **RD**.
+A digital financial asset of one **Series** of a bond **Product**, settled in **RD**.
 _Avoid_: bond token, security token
 
+**Asset Class**:
+The top-level kind of asset BI can create: **Cash** or **Bond**. Each class has its own **Asset Templates**.
+_Avoid_: asset type, token type
+
 **Asset Template**:
-The kind of instrument a **Series** follows, fixing its pricing, cash flows and lifecycle. The initial templates are **SRBI** and **SBN**.
+The configurable shape of an **Asset Class**: which parameters, roles and policies an asset of that class takes. Cash has the **Cash Token** template; Bond has the **Fixed Income Bond** template.
+_Avoid_: product, instrument
+
+**Fixed Income Bond**:
+The **Asset Template** for every bond: parameterized by pricing (discount or coupon), cash-flow schedule and lifecycle, so new bond **Products** need configuration, not new design.
+
+**Product**:
+A named preset of an **Asset Template** with fixed parameter choices: **SRBI** and **SBN** on **Fixed Income Bond**, **RD** on **Cash Token**.
+_Avoid_: template, instrument type
 
 **SRBI**:
-An **Asset Template** for a discount instrument: sold below face value, no periodic coupon, paid at face on **Maturity**.
+A **Fixed Income Bond** **Product**: discount instrument issued by BI, sold below face value, no periodic coupon, paid at face on **Maturity**.
 
 **SBN**:
-An **Asset Template** for a fixed-coupon instrument, simulated in the sandbox. BI acts as **Tokenization Operator**, not as its legal issuer.
+A **Fixed Income Bond** **Product**: fixed-coupon government instrument, simulated in the sandbox. BI acts as **Tokenization Operator**, not as its **Issuer**.
 
 **Series**:
-One issue of a **DFABI** under one **Asset Template**, with its own terms, lifecycle, policy and token.
+One issue of a bond **Product**, with its own terms, lifecycle, policy and token.
 _Avoid_: tranche (a tranche is a reopening within a Series)
 
 ## Parties
@@ -47,6 +59,14 @@ _Avoid_: account, address
 **Signing Identity**:
 The ledger key that authorizes a transaction for a **Wallet**. Distinct from the **User** who requested it.
 _Avoid_: wallet, user
+
+**Issuer**:
+The legal issuer of an asset: BI for **RD** and **SRBI**, the government for **SBN**. Recorded with the asset; it does not by itself grant the right to mint.
+_Avoid_: minter, notary
+
+**Minting Wallet**:
+The **Wallet** whose **Signing Identity** alone may mint an asset. Always a BI Wallet in this sandbox.
+_Avoid_: issuer, issuer address
 
 **Tokenization Operator**:
 The role BI plays for a **Series** it did not legally issue: it creates and services the token on the issuer's behalf.
