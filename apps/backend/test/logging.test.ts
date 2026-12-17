@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { startStack } from './stack.ts';
+import { seedPassword, startStack } from './stack.ts';
 
 // One sample per forbidden item of spec §7.7.
 const forbidden = {
@@ -18,11 +18,12 @@ const credentialHeaders = { authorization: `Bearer ${forbidden.bearerToken}`, co
 
 describe('operational logging', () => {
   const lines: string[] = [];
+  let sessionToken = '';
   let stack: Awaited<ReturnType<typeof startStack>>;
 
   beforeAll(async () => {
     stack = await startStack('bi', { logStream: { write: (line: string) => lines.push(line) } });
-    stack.app.get('/v1/failing', async () => {
+    stack.app.get('/v1/failing', { config: { access: 'public' } }, async () => {
       throw new Error(`settlement of ${forbidden.amount} for ${forbidden.walletMapping} failed`);
     });
 
@@ -39,6 +40,11 @@ describe('operational logging', () => {
         password: forbidden.password,
       },
     });
+    // A refused and an accepted sign-in carry passwords.
+    await stack.app.inject({ method: 'POST', url: '/v1/session', payload: { username: 'bi.operator', password: forbidden.password } });
+    const operator = await stack.signIn('bi.operator');
+    sessionToken = operator.cookies.sid;
+    Object.assign(credentialHeaders, { cookie: `sid=${sessionToken}` });
     // Rejected by validation, by the cursor check, and by an unexpected error.
     await stack.app.inject({ method: 'GET', url: `/v1/products?limit=${forbidden.amount}x`, headers: credentialHeaders });
     await stack.app.inject({
@@ -54,7 +60,7 @@ describe('operational logging', () => {
     const entries = lines.map((l) => JSON.parse(l));
     const completed = entries.filter((e) => e.msg === 'request completed');
 
-    expect(completed).toHaveLength(4);
+    expect(completed).toHaveLength(6);
     for (const entry of completed) {
       expect(entry.reqId).toMatch(/^[0-9a-f-]{36}$/);
       expect(entry.res.statusCode).toEqual(expect.any(Number));
@@ -63,7 +69,12 @@ describe('operational logging', () => {
     expect(entries).toContainEqual(expect.objectContaining({ msg: 'request failed', errorCategory: 'Error' }));
   });
 
-  it.each(Object.entries(forbidden))('never writes the %s', (_, value) => {
+  it('never writes the session token', () => {
+    expect(sessionToken).not.toBe('');
+    expect(lines.join('\n')).not.toContain(sessionToken);
+  });
+
+  it.each(Object.entries({ ...forbidden, seedPassword }))('never writes the %s', (_, value) => {
     expect(lines.join('\n')).not.toContain(value);
   });
 });

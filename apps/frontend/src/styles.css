@@ -287,3 +287,106 @@ tbody tr:hover {
     transition: none !important;
   }
 }
+
+.user-pill {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  padding: 4px 6px 4px 4px;
+  border-radius: 999px;
+  background: #1e1e2a;
+}
+
+.avatar {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--lavender);
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 480;
+}
+
+.user-name,
+.user-role {
+  display: block;
+  white-space: nowrap;
+}
+
+.user-name {
+  font-size: 14px;
+}
+
+.user-role {
+  font-size: 12px;
+  color: var(--fog);
+}
+
+.sign-out {
+  height: 32px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--on-night);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.sign-in {
+  display: grid;
+  place-items: start center;
+  padding: 80px 32px;
+}
+
+.sign-in form {
+  display: grid;
+  gap: 16px;
+  width: 360px;
+}
+
+label {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+input {
+  height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--fog);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+}
+
+input:focus-visible {
+  border-color: var(--indigo);
+  outline: 2px solid var(--indigo);
+  outline-offset: 0;
+}
+
+.primary {
+  height: 40px;
+  padding: 0 20px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--indigo);
+  color: #fff;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 420;
+  cursor: pointer;
+}
+
+.primary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

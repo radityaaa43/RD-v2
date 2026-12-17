@@ -2,9 +2,13 @@ import { randomUUID } from 'node:crypto';
 import swagger from '@fastify/swagger';
 import Fastify, { type FastifyError, type FastifyRequest } from 'fastify';
 import type pg from 'pg';
+import { auditRoutes } from './audit.ts';
+import { registerAuth } from './auth.ts';
 import { modulesFor, type Config } from './config.ts';
 import { registerProblemHandlers } from './problem.ts';
+import { instructionRoutes } from './instructions.ts';
 import { productRoutes } from './products.ts';
+import { userRoutes } from './users.ts';
 
 export interface AppOptions {
   config: Config;
@@ -25,6 +29,8 @@ export async function buildApp({ config, pool, logStream }: AppOptions) {
       },
     },
     genReqId: () => randomUUID(),
+    // Unknown fields are refused, not silently dropped: a request cannot carry a field the API does not define.
+    ajv: { customOptions: { removeAdditional: false } },
   });
   registerProblemHandlers(app);
   await app.register(swagger, {
@@ -33,11 +39,14 @@ export async function buildApp({ config, pool, logStream }: AppOptions) {
     refResolver: { buildLocalReference: (json, _baseUri, _fragment, i) => (json.$id as string) || `def-${i}` },
   });
 
-  app.get('/v1/openapi.json', { schema: { hide: true } }, async () => app.swagger());
+  await registerAuth(app, pool, modulesFor(config.organization.role));
+
+  app.get('/v1/openapi.json', { config: { access: 'public' }, schema: { hide: true } }, async () => app.swagger());
 
   app.get(
     '/v1/organization',
     {
+      config: { access: 'public' },
       schema: {
         summary: 'This Organization: identity, role and enabled modules, all from configuration',
         response: {
@@ -54,9 +63,32 @@ export async function buildApp({ config, pool, logStream }: AppOptions) {
         },
       },
     },
-    async () => ({ ...config.organization, modules: modulesFor(config.organization.role) }),
+    async () => {
+      const { id, name, role } = config.organization;
+      return { id, name, role, modules: modulesFor(role) };
+    },
   );
-  app.register(productRoutes, { pool, role: config.organization.role });
+  app.register(productRoutes, { pool });
+  app.register(userRoutes, { pool, role: config.organization.role });
+  app.register(instructionRoutes, { pool, organization: config.organization });
+  app.register(auditRoutes, { pool });
+
+  app.get(
+    '/v1/wallets',
+    {
+      config: { access: 'signed-in' },
+      schema: {
+        summary: "This Organization's Wallets, from configuration; Signing Identities stay in the backend",
+        response: {
+          200: {
+            type: 'array',
+            items: { type: 'object', required: ['id', 'function'], properties: { id: { type: 'string' }, function: { type: 'string' } } },
+          },
+        },
+      },
+    },
+    async () => config.organization.wallets.map(({ id, function: fn }) => ({ id, function: fn })),
+  );
 
   return app;
 }

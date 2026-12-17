@@ -1,10 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { startStack } from './stack.ts';
+import { startStack, type Session } from './stack.ts';
 
 describe('BI stack', () => {
   let stack: Awaited<ReturnType<typeof startStack>>;
+  let operator: Session;
   beforeAll(async () => {
     stack = await startStack('bi');
+    operator = await stack.signIn('bi.operator');
   });
   afterAll(() => stack.stop());
 
@@ -21,14 +23,18 @@ describe('BI stack', () => {
          ('SRBI', '2026-12-01T00:00:00Z'), ('SBN', '2026-12-02T00:00:00Z'), ('RD', '2026-12-03T00:00:00Z')`,
     );
 
-    const first = await stack.app.inject({ method: 'GET', url: '/v1/products?limit=2' });
+    const first = await stack.app.inject({ method: 'GET', url: '/v1/products?limit=2', cookies: operator.cookies });
     expect(first.statusCode).toBe(200);
     const page1 = first.json();
     expect(page1.items.map((p: { name: string }) => p.name)).toEqual(['SRBI', 'SBN']);
     expect(page1.items[0]).toEqual({ id: expect.any(String), name: 'SRBI', createdAt: '2026-12-01T00:00:00.000Z' });
     expect(page1.nextCursor).toEqual(expect.any(String));
 
-    const second = await stack.app.inject({ method: 'GET', url: `/v1/products?limit=2&cursor=${page1.nextCursor}` });
+    const second = await stack.app.inject({
+      method: 'GET',
+      url: `/v1/products?limit=2&cursor=${page1.nextCursor}`,
+      cookies: operator.cookies,
+    });
     expect(second.json()).toEqual({ items: [expect.objectContaining({ name: 'RD' })], nextCursor: null });
   });
 
@@ -36,14 +42,14 @@ describe('BI stack', () => {
     ['not a cursor', 'not-a-cursor'],
     ['a forged cursor', Buffer.from('["yesterday","not-a-uuid"]').toString('base64url')],
   ])('rejects %s with a Problem Details 400', async (_, cursor) => {
-    const res = await stack.app.inject({ method: 'GET', url: `/v1/products?cursor=${cursor}` });
+    const res = await stack.app.inject({ method: 'GET', url: `/v1/products?cursor=${cursor}`, cookies: operator.cookies });
 
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ type: 'urn:rd-v2:problem:invalid-cursor', status: 400 });
   });
 
   it('rejects an out-of-range limit with a Problem Details 400', async () => {
-    const res = await stack.app.inject({ method: 'GET', url: '/v1/products?limit=0' });
+    const res = await stack.app.inject({ method: 'GET', url: '/v1/products?limit=0', cookies: operator.cookies });
 
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ type: 'urn:rd-v2:problem:invalid-request', status: 400 });
@@ -85,7 +91,9 @@ describe('bank stack', () => {
   });
 
   it('refuses a BI-only module with a Problem Details 403', async () => {
-    const res = await stack.app.inject({ method: 'GET', url: '/v1/products' });
+    const operator = await stack.signIn('bank.operator');
+
+    const res = await stack.app.inject({ method: 'GET', url: '/v1/products', cookies: operator.cookies });
 
     expect(res.statusCode).toBe(403);
     expect(res.headers['content-type']).toMatch(/^application\/problem\+json/);
@@ -101,7 +109,7 @@ describe('framework errors', () => {
   let stack: Awaited<ReturnType<typeof startStack>>;
   beforeAll(async () => {
     stack = await startStack('bi');
-    stack.app.post('/v1/test-echo', async () => ({}));
+    stack.app.post('/v1/test-echo', { config: { access: 'public' } }, async () => ({}));
   });
   afterAll(() => stack.stop());
 

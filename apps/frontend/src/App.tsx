@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { usePoll, type Organization, type Page, type Problem, type Product } from './api.ts';
+import { useState, type FormEvent, type ReactNode } from 'react';
+import { send, usePoll, type Organization, type Page, type Problem, type Product, type Session } from './api.ts';
 
 type View = 'dashboard' | 'products';
 
@@ -7,21 +7,29 @@ const businessDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: '
 
 export function App() {
   const { data: organization, problem } = usePoll<Organization>('/v1/organization');
+  // Polled, so a revoked User or an expired session falls back to sign-in.
+  const session = usePoll<Session>('/v1/session');
   const [view, setView] = useState<View>('dashboard');
 
-  if (!organization) {
+  if (!organization || (!session.data && !session.problem)) {
     return <main className="boot">{problem ? <ProblemNotice problem={problem} /> : <div className="skeleton" />}</main>;
+  }
+  if (!session.data) {
+    return (
+      <>
+        <TopBar organization={organization} />
+        <SignIn onSignedIn={session.reload} />
+      </>
+    );
   }
   // The menu follows what the backend reports; the backend still refuses disabled modules on its own.
   const productsEnabled = organization.modules.includes('product-series');
 
   return (
     <>
-      <header className="topbar">
-        <OrganizationMark organization={organization} />
-        <span className="topbar-name">{organization.name}</span>
-        <span className="sandbox-tag">Sandbox</span>
-      </header>
+      <TopBar organization={organization}>
+        <UserPill session={session.data} onSignedOut={session.reload} />
+      </TopBar>
       <div className="shell">
         <nav className="sidebar" aria-label="Main">
           <NavRow label="Dashboard" active={view === 'dashboard'} onClick={() => setView('dashboard')} />
@@ -37,6 +45,82 @@ export function App() {
         </main>
       </div>
     </>
+  );
+}
+
+function TopBar({ organization, children }: { organization: Organization; children?: ReactNode }) {
+  return (
+    <header className="topbar">
+      <OrganizationMark organization={organization} />
+      <span className="topbar-name">{organization.name}</span>
+      <span className="sandbox-tag">Sandbox</span>
+      {children}
+    </header>
+  );
+}
+
+function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
+  const [problem, setProblem] = useState<Problem>();
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setBusy(true);
+    const result = await send<Session>('POST', '/v1/session', { username: form.get('username'), password: form.get('password') });
+    setBusy(false);
+    if (result.problem) setProblem(result.problem);
+    else onSignedIn();
+  };
+
+  return (
+    <main className="sign-in">
+      <form className="card" onSubmit={submit}>
+        <h1>Sign in</h1>
+        <label>
+          Username
+          <input name="username" autoComplete="username" required />
+        </label>
+        <label>
+          Password
+          <input name="password" type="password" autoComplete="current-password" required />
+        </label>
+        {problem && <ProblemNotice problem={problem} />}
+        <button type="submit" className="primary" disabled={busy}>
+          Sign in
+        </button>
+      </form>
+    </main>
+  );
+}
+
+function UserPill({ session, onSignedOut }: { session: Session; onSignedOut: () => void }) {
+  const { displayName, roles } = session.user;
+  const initials = displayName
+    .split(/\s+/)
+    .map((word) => word[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+
+  const signOut = async () => {
+    await send('DELETE', '/v1/session', undefined, session.csrfToken);
+    onSignedOut();
+  };
+
+  return (
+    <div className="user-pill">
+      <span className="avatar" aria-hidden="true">
+        {initials}
+      </span>
+      <span>
+        <span className="user-name">{displayName}</span>
+        <span className="user-role">{roles.join(', ')}</span>
+      </span>
+      <button type="button" className="sign-out" onClick={signOut}>
+        Sign out
+      </button>
+    </div>
   );
 }
 
