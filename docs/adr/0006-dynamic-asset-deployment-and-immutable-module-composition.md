@@ -21,3 +21,4 @@ BI's backend deploys through an idempotent, resumable saga gated by maker-checke
 ## Amendments
 
 - 2026-12-17, [Architecture consistency review](https://github.com/radityaaa43/RD-v2/issues/59): registry write authority and fields (maturity date, freeze window per ADR-0010 and ADR-0011); `COMPROMISED` versus `RETIRED`.
+- 2026-12-17, [Remaining design decisions](https://github.com/radityaaa43/RD-v2/issues/60): v2 uses no Cash Module; RD is Noto plus the RD core hook, which carries conversion references and typed payment authorizations (ADR-0018).
