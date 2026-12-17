@@ -23,12 +23,23 @@ _Avoid_: asset type, token type
 The configurable shape of an **Asset Class**: which parameters, roles and policies an asset of that class takes. Cash has the **Cash Token** template; Bond has the **Fixed Income Bond** template.
 _Avoid_: product, instrument
 
+**Cash Token**:
+The **Asset Template** for cash: a token minted only against confirmed funding and redeemed back to it, with no interest or maturity.
+
 **Fixed Income Bond**:
 The **Asset Template** for every bond: parameterized by pricing (discount or coupon), cash-flow schedule and lifecycle, so new bond **Products** need configuration, not new design.
 
 **Product**:
-A named preset of an **Asset Template** with fixed parameter choices: **SRBI** and **SBN** on **Fixed Income Bond**, **RD** on **Cash Token**.
+A BI-defined configuration of an **Asset Template**: default terms, eligibility, lifecycle and settlement options, and the **Contract Modules** it uses. New Products need no code while their behavior is covered by existing modules. **SRBI** and **SBN** are the first bond Products; **RD** is the Cash Token Product.
 _Avoid_: template, instrument type
+
+**Contract Module**:
+A reusable, versioned, approved smart contract implementation that provides a defined set of business behaviors and policy enforcement for compatible **Products**, such as the Discount Module or the Fixed Coupon Module.
+_Avoid_: contract template
+
+**Asset Instance**:
+The deployed ledger representation of one **Series** (or of **RD**): its token, its policy binding and its contract addresses. Created when a Series is approved for the ledger, never when a Product is created.
+_Avoid_: token, deployment
 
 **SRBI**:
 A **Fixed Income Bond** **Product**: discount instrument issued by BI, sold below face value, no periodic coupon, paid at face on **Maturity**.
@@ -37,7 +48,7 @@ A **Fixed Income Bond** **Product**: discount instrument issued by BI, sold belo
 A **Fixed Income Bond** **Product**: fixed-coupon government instrument, simulated in the sandbox. BI acts as **Tokenization Operator**, not as its **Issuer**.
 
 **Series**:
-One issue of a bond **Product**, with its own terms, lifecycle, policy and token.
+One issue of a bond **Product** with its own contractual terms and lifecycle, represented on the ledger by one **Asset Instance**.
 _Avoid_: tranche (a tranche is a reopening within a Series)
 
 ## Parties
