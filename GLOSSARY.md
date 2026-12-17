@@ -163,7 +163,7 @@ The date on which holdings are fixed to compute **Entitlement**.
 The amount of a **Coupon Payment** or **Redemption** a holder is owed, from its holding on the **Record Date**.
 
 **Maturity**:
-The date and state after which a **Series** can no longer be traded and is due for **Redemption**.
+The contractual date on which the principal of a **Series** becomes due and **Redemption** becomes eligible for execution. Trading terminates separately at the applicable Trading Cutoff.
 
 **Redemption**:
 Payment of face value in **RD** to a holder in exchange for its **DFABI** at **Maturity**.
