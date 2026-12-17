@@ -1,0 +1,18 @@
+# Dynamic Asset Deployment and Immutable Contract Module Composition
+
+Each Series, and the one live RD, becomes its own Asset Instance: a dedicated notary Signing Identity, a BI-only Pente group holding a reusable core policy hook plus exactly one Contract Module (Discount for SRBI, Fixed Coupon for SBN, and a Cash Module for RD only if the core hook does not already cover it), and a Noto token in hooks mode. The core hook is the only policy entry point; the module is bound at deployment, traceable by version and artifact hash, and never swapped: a new module version applies only to new Series. Asset Instances share nothing on-ledger except public contracts: an `AssetRegistry` that every Organization's backend listens to for discovery, plus the atom factory and deadline guard. The registry is a directory, never a source of ownership truth, and a status change there alone never activates or stops an instance.
+
+BI's backend deploys through an idempotent, resumable saga gated by maker-checker (and, for SBN, a simulated Issuer Representative), only once contractual terms are final: the Series' ICMA BDT v2.1 document is generated, validated against the official XSDs, approved and pinned to private IPFS first, then the contracts are deployed and the CID bound in the registry. The BDT therefore holds approved terms only, with no contract addresses, mint time or synthetic ISIN, so finishing a deployment never changes its CID. Reopening adds a Tranche to the same instance with its own approved cap. On-ledger data is limited to what contracts must read: registry directory fields and a `tradingCutoff` per bond Series, policy state in Pente, ownership in Noto; coupon terms, dates and formulas stay off-ledger.
+
+## Considered Options
+
+- **One configurable hook (A)**: rejected; policy complexity grows with every feature in one contract.
+- **Specialized hook variants per capability set (C)**: rejected; duplicated code and variant sprawl.
+- **Hook group shared by several Asset Instances**: rejected; one sequencer for all, and any contract in the group could move another instance's token.
+- **Pin the BDT after deployment, with addresses**: rejected; it yields a second CID for unchanged terms.
+
+## Consequences
+
+- Retries must never produce two active Asset Instances for one Series; abandoned partial deployments stay inactive and unregistered.
+- Deployment order has no cycle, because Noto fixes its group and hook addresses at deploy: Pente group, module and core hook, Noto, a one-time `bindNoto`, registry entry as deployed, then activation. The hook refuses every operation until activated.
+- In hooks mode the hook group is Noto's notary and can upgrade Noto, which weakens the immutable binding; how to close that is still open.

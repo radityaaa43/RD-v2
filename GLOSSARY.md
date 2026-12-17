@@ -55,6 +55,10 @@ _Avoid_: units, quantity of notes
 The smallest Nominal increment a **Series** may be issued, held or moved in, such as Rp1,000,000. Unit count is Nominal divided by Denomination.
 _Avoid_: lot, face value per unit
 
+**Tranche**:
+One issuance into a **Series**. The first issuance is the first Tranche; each reopening adds another under the same terms, with its own approved size.
+_Avoid_: reissue, batch
+
 **Series**:
 One issue of a bond **Product** with its own contractual terms and lifecycle, represented on the ledger by one **Asset Instance**.
 _Avoid_: tranche (a tranche is a reopening within a Series)
