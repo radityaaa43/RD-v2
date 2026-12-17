@@ -158,6 +158,10 @@ The final removal of a **Series** from circulation once every unit is redeemed.
 
 ## External Systems
 
+**Business Message**:
+A signed off-ledger instruction sent from one **Organization** to another, such as an **Award** notification or a trade proposal. It never counts as settlement; only the ledger does.
+_Avoid_: notification, event
+
 **Mock RTGS**:
 The simulated RTGS that holds every **Giro Account** and is the source of truth for conventional rupiah funding.
 
