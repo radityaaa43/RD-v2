@@ -1,0 +1,69 @@
+# BI and Bank A stacks from the same two images (spec §3.1). Each stack has its own network and PostgreSQL;
+# nothing is shared between them but code. Start: `pnpm stack:up`. BI: http://localhost:8080, Bank A: http://localhost:8081.
+name: rd-v2-local
+
+x-backend: &backend
+  build: { context: ../.., dockerfile: apps/backend/Dockerfile }
+  image: rd-v2-backend:local
+
+x-frontend: &frontend
+  build: { context: ../.., dockerfile: apps/frontend/Dockerfile }
+  image: rd-v2-frontend:local
+
+x-db: &db
+  image: postgres:17-alpine
+  environment:
+    POSTGRES_PASSWORD: local-only # local development database, never deployed
+  healthcheck:
+    test: ["CMD", "pg_isready", "-U", "postgres"]
+    interval: 2s
+    retries: 15
+
+services:
+  bi-db:
+    <<: *db
+    networks: [bi]
+    volumes: [bi-db:/var/lib/postgresql/data]
+  bi-backend:
+    <<: *backend
+    networks: [bi]
+    depends_on: { bi-db: { condition: service_healthy } }
+    environment:
+      ORGANIZATION_ID: bi
+      ORGANIZATION_NAME: Bank Indonesia
+      ORGANIZATION_ROLE: bi
+      DATABASE_URL: postgres://postgres:local-only@bi-db:5432/postgres
+  bi-frontend:
+    <<: *frontend
+    networks: [bi]
+    depends_on: [bi-backend]
+    environment: { BACKEND_URL: "http://bi-backend:3000" }
+    ports: ["8080:8080"]
+
+  bank-a-db:
+    <<: *db
+    networks: [bank-a]
+    volumes: [bank-a-db:/var/lib/postgresql/data]
+  bank-a-backend:
+    <<: *backend
+    networks: [bank-a]
+    depends_on: { bank-a-db: { condition: service_healthy } }
+    environment:
+      ORGANIZATION_ID: bank-a
+      ORGANIZATION_NAME: Bank A
+      ORGANIZATION_ROLE: bank
+      DATABASE_URL: postgres://postgres:local-only@bank-a-db:5432/postgres
+  bank-a-frontend:
+    <<: *frontend
+    networks: [bank-a]
+    depends_on: [bank-a-backend]
+    environment: { BACKEND_URL: "http://bank-a-backend:3000" }
+    ports: ["8081:8080"]
+
+networks:
+  bi:
+  bank-a:
+
+volumes:
+  bi-db:
+  bank-a-db:

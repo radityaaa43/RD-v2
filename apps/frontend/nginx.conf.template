@@ -1,0 +1,16 @@
+# The browser reaches only this origin: /v1 is proxied to this Organization's own backend (BACKEND_URL),
+# and connect-src 'self' stops the page from calling any other backend.
+server {
+  listen 8080;
+  root /usr/share/nginx/html;
+
+  add_header Content-Security-Policy "default-src 'self'; connect-src 'self'; font-src 'self' data:; img-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'" always;
+
+  location /v1/ {
+    proxy_pass ${BACKEND_URL};
+  }
+
+  location / {
+    try_files $uri /index.html;
+  }
+}

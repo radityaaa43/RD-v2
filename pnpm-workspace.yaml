@@ -1,0 +1,11 @@
+# Workspace layout (spec §3.1). Folders are created as tickets need them:
+#   apps/*      backend and frontend apps (one image each, every Organization)
+#   packages/*  shared code and data contracts: Business Messages, JSON Schemas, financial calculations
+#   services/*  Mock RTGS and Mock D-ETP
+#   tests/*     cross-seam tests
+# Contracts (contracts/) and infrastructure (infra/) live outside the pnpm workspace.
+packages:
+  - apps/*
+  - packages/*
+  - services/*
+  - tests/*

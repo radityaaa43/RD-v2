@@ -1,0 +1,41 @@
+import { Problem } from './problem.ts';
+
+/** Cursor pagination for every list (spec §7.8): `?limit&cursor` in, `{ items, nextCursor }` out. */
+export const pageQuerySchema = {
+  type: 'object',
+  properties: {
+    limit: { type: 'integer', minimum: 1, maximum: 100, default: 50 },
+    cursor: { type: 'string', description: 'Opaque; the nextCursor of the previous page' },
+  },
+  additionalProperties: false,
+} as const;
+
+export function pageSchema(item: object) {
+  return {
+    type: 'object',
+    required: ['items', 'nextCursor'],
+    properties: { items: { type: 'array', items: item }, nextCursor: { type: ['string', 'null'] } },
+  } as const;
+}
+
+/** The cursor carries the sort key of the last item returned. */
+export function encodeCursor(key: string[]): string {
+  return Buffer.from(JSON.stringify(key)).toString('base64url');
+}
+
+export function decodeCursor(cursor: string, length: number): string[] {
+  try {
+    const key: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
+    if (Array.isArray(key) && key.length === length && key.every((k) => typeof k === 'string')) return key;
+  } catch {
+    // reported below
+  }
+  throw new Problem(400, 'invalid-cursor', 'Invalid cursor');
+}
+
+/** Turns `limit + 1` fetched rows into a page. */
+export function toPage<R, T>(rows: R[], limit: number, item: (row: R) => T, key: (row: R) => string[]) {
+  const items = rows.slice(0, limit);
+  const last = items.at(-1);
+  return { items: items.map(item), nextCursor: rows.length > limit && last ? encodeCursor(key(last)) : null };
+}
