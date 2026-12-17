@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
-import type { Role } from './config.ts';
+import { modulesFor, type Role } from './config.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, toPage } from './pagination.ts';
 import { Problem, problemResponse } from './problem.ts';
 
@@ -21,7 +21,7 @@ interface ProductRow {
 /** Product and Series management, a BI-only module (spec §3.1). */
 export async function productRoutes(app: FastifyInstance, { pool, role }: { pool: pg.Pool; role: Role }) {
   app.addHook('onRequest', async () => {
-    if (role !== 'bi') throw new Problem(403, 'module-disabled', 'Module not enabled for this Organization');
+    if (!modulesFor(role).includes('product-series')) throw new Problem(403, 'module-disabled', 'Module not enabled for this Organization');
   });
 
   app.get<{ Querystring: { limit: number; cursor?: string } }>(

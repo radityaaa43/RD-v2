@@ -96,3 +96,24 @@ describe('bank stack', () => {
     });
   });
 });
+
+describe('framework errors', () => {
+  let stack: Awaited<ReturnType<typeof startStack>>;
+  beforeAll(async () => {
+    stack = await startStack('bi');
+    stack.app.post('/v1/test-echo', async () => ({}));
+  });
+  afterAll(() => stack.stop());
+
+  it('titles a framework 4xx error with the HTTP status text, not an internal code', async () => {
+    const res = await stack.app.inject({
+      method: 'POST',
+      url: '/v1/test-echo',
+      headers: { 'content-type': 'text/xml' },
+      payload: '<x/>',
+    });
+
+    expect(res.statusCode).toBe(415);
+    expect(res.json()).toMatchObject({ type: 'about:blank', title: 'Unsupported Media Type', status: 415 });
+  });
+});

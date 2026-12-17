@@ -1,19 +1,18 @@
+import { STATUS_CODES } from 'node:http';
 import type { FastifyError, FastifyInstance } from 'fastify';
 
-/** An error the API reports as RFC 9457 Problem Details. `detail` must not carry forbidden data (spec §7.7). */
+/** An error the API reports as RFC 9457 Problem Details. */
 export class Problem extends Error {
   readonly type: string;
   readonly title: string;
   readonly status: number;
-  readonly detail?: string;
 
-  constructor(status: number, slug: string, title: string, detail?: string) {
+  constructor(status: number, slug: string, title: string) {
     super(title);
     this.name = 'Problem';
     this.type = `urn:rd-v2:problem:${slug}`;
     this.title = title;
     this.status = status;
-    this.detail = detail;
   }
 }
 
@@ -48,11 +47,11 @@ export function registerProblemHandlers(app: FastifyInstance) {
   app.setErrorHandler((err: FastifyError | Problem, request, reply) => {
     let body: { type: string; title: string; status: number; detail?: string };
     if (err instanceof Problem) {
-      body = { type: err.type, title: err.title, status: err.status, detail: err.detail };
+      body = { type: err.type, title: err.title, status: err.status };
     } else if (err.validation) {
       body = { type: 'urn:rd-v2:problem:invalid-request', title: 'Invalid request', status: 400, detail: err.message };
     } else if (err.statusCode && err.statusCode >= 400 && err.statusCode < 500) {
-      body = { type: 'about:blank', title: err.code ?? 'Bad Request', status: err.statusCode };
+      body = { type: 'about:blank', title: STATUS_CODES[err.statusCode] ?? 'Bad Request', status: err.statusCode };
     } else {
       // Only the error category is logged: messages may carry forbidden data (spec §7.7).
       request.log.error({ errorCategory: err.code ?? err.name }, 'request failed');

@@ -116,7 +116,9 @@ function ProductsPage() {
                 {page.items.map((p) => (
                   <tr key={p.id}>
                     <td>{p.name}</td>
-                    <td className="mono">{p.id}</td>
+                    <td className="mono" title={p.id}>
+                      {middleTruncate(p.id)}
+                    </td>
                     <td className="num">{businessDate.format(new Date(p.createdAt))}</td>
                   </tr>
                 ))}
@@ -143,6 +145,11 @@ function ProductsPage() {
       </section>
     </>
   );
+}
+
+/** A reference shown as its start and end, the full value in the tooltip (DESIGN.md §4, Tables). */
+function middleTruncate(reference: string) {
+  return reference.length > 14 ? `${reference.slice(0, 8)}…${reference.slice(-4)}` : reference;
 }
 
 function ProblemNotice({ problem }: { problem: Problem }) {

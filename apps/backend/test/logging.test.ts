@@ -6,6 +6,7 @@ const forbidden = {
   amount: '987654321012345',
   walletMapping: '0x9f8e7d6c5b4a39281706f5e4d3c2b1a098765432',
   awardPayload: 'AWD-SECRET-7731',
+  entitlementPayload: 'ENT-SECRET-4410',
   rawRpcPayload: 'ptx_sendTransaction',
   privateKey: '0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318',
   bearerToken: 's3cr3t-t0ken',
@@ -32,6 +33,7 @@ describe('operational logging', () => {
       headers: credentialHeaders,
       payload: {
         award: { awardId: forbidden.awardPayload, nominal: forbidden.amount },
+        entitlement: { entitlementId: forbidden.entitlementPayload },
         rpc: { jsonrpc: '2.0', method: forbidden.rawRpcPayload },
         privateKey: forbidden.privateKey,
         password: forbidden.password,
