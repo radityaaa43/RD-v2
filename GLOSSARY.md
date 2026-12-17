@@ -63,6 +63,13 @@ _Avoid_: reissue, batch
 One issue of a bond **Product** with its own contractual terms and lifecycle, represented on the ledger by one **Asset Instance**.
 _Avoid_: tranche (a tranche is a reopening within a Series)
 
+**Tranche Reference**:
+The unique reference of one **Tranche**, under which its issuance happens once.
+
+**Compromised**:
+The status of an **Asset Instance** after a security incident: no new business is allowed on it, while cancellation and the return of locked assets stay possible. Distinct from **Retirement**, which is the business end of life.
+_Avoid_: retired, frozen
+
 ## Parties
 
 **Organization**:
@@ -94,6 +101,18 @@ _Avoid_: issuer (the Issuer stays the legal party)
 **Treasury Wallet**:
 BI's **Wallet** that receives and pays **RD** for BI's own business: **Primary Award** proceeds, **Coupon Payments** and **Redemption** payments. It never mints.
 _Avoid_: BI wallet, reserve
+
+**Custodian Wallet**:
+BI's **Wallet** that holds the **DFABI** of a **Series** between its mint and its sale by **Primary Award**. What it holds is unsold inventory and earns no **Entitlement**.
+_Avoid_: issuer wallet, treasury
+
+**RD Settlement Wallet**:
+A bank's **Wallet** for **RD**: it receives **RD Issuance**, pays and receives in **DvP**, receives **Coupon Payments** and **Redemption**, and is the source of **RD Redemption**.
+_Avoid_: cash account
+
+**DFABI Holding Wallet**:
+A bank's **Wallet** that holds its **DFABI** of every **Series**.
+_Avoid_: securities account, custody account
 
 **Minting Wallet**:
 The **Wallet** whose **Signing Identity** alone may mint an asset. Always a BI Wallet in this sandbox.
@@ -139,6 +158,14 @@ _Avoid_: subscription
 **Secondary Settlement**:
 A transfer of **DFABI** between banks after the **Primary Award**, settled by **FoP** or **DvP**.
 
+**Trade Proposal**:
+A seller's signed offer of one **Secondary Settlement** to one buyer: **Series**, **Nominal**, price, settlement amount, **DvP** or **FoP**, and deadline. Each change is a new version.
+_Avoid_: quote, order
+
+**Trade Acceptance**:
+The buyer's signed agreement to one exact version of a **Trade Proposal**.
+_Avoid_: confirmation
+
 **DvP (Delivery versus Payment)**:
 Settlement where the **DFABI** leg and the **RD** leg both happen or neither happens.
 
@@ -152,6 +179,12 @@ A periodic **RD** payment to holders of an **SBN** **Series**, per their **Entit
 One try at settling a business obligation, such as an **Award**, a trade, an **Entitlement** or a conversion. An obligation may need several attempts but settles at most once.
 _Avoid_: retry, transaction
 
+**Recovery Engine**:
+The part of each **Organization**'s application that brings every **Settlement Attempt** to a known end: settled, cancelled with assets returned, or escalated.
+
+**Recovery Console**:
+Where an **Organization**'s **Users** monitor **Settlement Attempts** and approve recovery actions within their own authority.
+
 **Coupon Event**:
 One scheduled **Coupon Payment** of a **Series**, from its **Record Date** snapshot until every **Entitlement** is paid or settled.
 _Avoid_: coupon run, payout batch
@@ -159,15 +192,30 @@ _Avoid_: coupon run, payout batch
 **Record Date**:
 The date on which holdings are fixed to compute **Entitlement**.
 
+**Checkpoint**:
+The single point in ledger history at which holdings are fixed, for a **Record Date** or for **Redemption**.
+_Avoid_: snapshot time, cut-off
+
 **Entitlement**:
 The amount of a **Coupon Payment** or **Redemption** a holder is owed, from its holding on the **Record Date**.
+
+**Payment Authorization**:
+BI's approval of one specific **RD** payment from the **Treasury Wallet**: a **Coupon Payment**, a **Redemption** or the return of **Primary Award** proceeds to the **Issuer**. Usable once.
+_Avoid_: payment instruction
 
 **Maturity**:
 The contractual date on which the principal of a **Series** becomes due and **Redemption** becomes eligible for execution. Trading terminates separately at the applicable Trading Cutoff.
 
+**Trading Cutoff**:
+The last moment a **Series** may be traded before **Maturity**. After it only **Redemption** remains.
+_Avoid_: market close (a daily state)
+
 **Redemption**:
 Payment of face value in **RD** to a holder in exchange for its **DFABI** at **Maturity**.
 _Avoid_: RD redemption (use **RD Redemption**)
+
+**Redemption Event**:
+The **Redemption** of one **Series** at **Maturity**, from its **Checkpoint** until every holder is paid.
 
 **Retirement**:
 The final removal of a **Series** from circulation once every unit is redeemed.
