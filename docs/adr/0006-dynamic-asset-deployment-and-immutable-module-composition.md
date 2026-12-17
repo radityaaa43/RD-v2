@@ -15,4 +15,5 @@ BI's backend deploys through an idempotent, resumable saga gated by maker-checke
 
 - Retries must never produce two active Asset Instances for one Series; abandoned partial deployments stay inactive and unregistered.
 - Deployment order has no cycle, because Noto fixes its group and hook addresses at deploy: Pente group, module and core hook, Noto, a one-time `bindNoto`, registry entry as deployed, then activation. The hook refuses every operation until activated.
-- In hooks mode the hook group is Noto's notary and can upgrade Noto, which weakens the immutable binding; how to close that is still open.
+- Noto stays technically upgradeable (UUPS, authorized by its notary, which in hooks mode is the hook group), so its immutability is policy-enforced, not technical: v2 has no upgrade path, nothing may be deployed into an active hook group, hooks and modules never forward arbitrary calls, and every Organization checks the implementation address and bytecode hash against the deployment baseline. A bug is fixed only in a new Asset Instance; ownership migration is out of scope. The module binding is technical only while the Noto implementation stays unchanged.
+- An unauthorized implementation change marks the Asset Instance compromised and blocks new operations in every backend; a hook pause is best effort, since a compromised group may ignore it.
