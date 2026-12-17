@@ -148,6 +148,10 @@ Settlement of a **DFABI** transfer with no **RD** leg.
 **Coupon Payment**:
 A periodic **RD** payment to holders of an **SBN** **Series**, per their **Entitlement**.
 
+**Coupon Event**:
+One scheduled **Coupon Payment** of a **Series**, from its **Record Date** snapshot until every **Entitlement** is paid or settled.
+_Avoid_: coupon run, payout batch
+
 **Record Date**:
 The date on which holdings are fixed to compute **Entitlement**.
 
