@@ -148,6 +148,10 @@ Settlement of a **DFABI** transfer with no **RD** leg.
 **Coupon Payment**:
 A periodic **RD** payment to holders of an **SBN** **Series**, per their **Entitlement**.
 
+**Settlement Attempt**:
+One try at settling a business obligation, such as an **Award**, a trade, an **Entitlement** or a conversion. An obligation may need several attempts but settles at most once.
+_Avoid_: retry, transaction
+
 **Coupon Event**:
 One scheduled **Coupon Payment** of a **Series**, from its **Record Date** snapshot until every **Entitlement** is paid or settled.
 _Avoid_: coupon run, payout batch
