@@ -91,6 +91,10 @@ _Avoid_: minter, notary
 A simulated **Business Role**, held by a BI **User**, that gives issuer approvals on behalf of an **Issuer** that is not an **Organization**, such as the government for **SBN**. Separate from BI's operator, approver and notary functions.
 _Avoid_: issuer (the Issuer stays the legal party)
 
+**Treasury Wallet**:
+BI's **Wallet** that receives and pays **RD** for BI's own business: **Primary Award** proceeds, **Coupon Payments** and **Redemption** payments. It never mints.
+_Avoid_: BI wallet, reserve
+
 **Minting Wallet**:
 The **Wallet** whose **Signing Identity** alone may mint an asset. Always a BI Wallet in this sandbox.
 _Avoid_: issuer, issuer address
