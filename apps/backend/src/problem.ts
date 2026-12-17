@@ -34,6 +34,15 @@ export const problemSchema = {
 /** A route's error response, for its schema. */
 export const problemResponse = { content: { 'application/problem+json': { schema: { $ref: 'Problem#' } } } } as const;
 
+/** The error responses of an authenticated route, for its schema. */
+export const errorResponses = {
+  400: problemResponse,
+  401: problemResponse,
+  403: problemResponse,
+  404: problemResponse,
+  409: problemResponse,
+} as const;
+
 export function registerProblemHandlers(app: FastifyInstance) {
   app.addSchema(problemSchema);
 

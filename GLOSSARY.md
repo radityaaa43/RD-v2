@@ -94,6 +94,10 @@ _Avoid_: account, address
 The ledger key that authorizes a transaction for a **Wallet**. Distinct from the **User** who requested it.
 _Avoid_: wallet, user
 
+**Instruction**:
+One operation a **User** submits for its **Organization** that a second User must approve before the backend resolves its **Signing Identity**. Its maker and checker are always two different Users.
+_Avoid_: request, payment instruction
+
 **Issuer**:
 The legal issuer of an asset: BI for **RD** and **SRBI**, the government for **SBN**. Recorded with the asset; it does not by itself grant the right to mint.
 _Avoid_: minter, notary

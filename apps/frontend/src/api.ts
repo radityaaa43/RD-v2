@@ -21,6 +21,12 @@ export interface Product {
   createdAt: string;
 }
 
+export interface Session {
+  user: { id: string; username: string; displayName: string; roles: string[]; roleNames: string[] };
+  /** Sent as x-csrf-token on every write. */
+  csrfToken: string;
+}
+
 /** RFC 9457 Problem Details as the backend returns them. */
 export interface Problem {
   title: string;
@@ -31,19 +37,38 @@ export interface Problem {
 
 type State<T> = { data?: T; problem?: Problem };
 
-/** Fetches `path` now and every few seconds while mounted. */
-export function usePoll<T>(path: string): State<T> {
+async function toState<T>(res: Response): Promise<State<T>> {
+  if (res.status === 204) return {};
+  return res.ok ? { data: (await res.json()) as T } : { problem: (await res.json()) as Problem };
+}
+
+const unreachable: State<never> = { problem: { title: 'Backend unreachable', status: 0 } };
+
+/** A write to this Organization's backend; the session cookie travels on its own, the CSRF token as a header. */
+export async function send<T>(method: 'POST' | 'PUT' | 'DELETE', path: string, body?: object, csrfToken?: string): Promise<State<T>> {
+  const headers: Record<string, string> = { accept: 'application/json' };
+  if (body) headers['content-type'] = 'application/json';
+  if (csrfToken) headers['x-csrf-token'] = csrfToken;
+  try {
+    return await toState<T>(await fetch(path, { method, headers, body: body && JSON.stringify(body) }));
+  } catch {
+    return unreachable;
+  }
+}
+
+/** Fetches `path` now and every few seconds while mounted; `reload` fetches again at once. */
+export function usePoll<T>(path: string): State<T> & { reload: () => void } {
   const [state, setState] = useState<State<T>>({});
+  const [reloads, setReloads] = useState(0);
 
   useEffect(() => {
     let active = true;
     const load = async () => {
       let next: State<T>;
       try {
-        const res = await fetch(path, { headers: { accept: 'application/json' } });
-        next = res.ok ? { data: (await res.json()) as T } : { problem: (await res.json()) as Problem };
+        next = await toState<T>(await fetch(path, { headers: { accept: 'application/json' } }));
       } catch {
-        next = { problem: { title: 'Backend unreachable', status: 0 } };
+        next = unreachable;
       }
       if (active) setState(next);
     };
@@ -53,7 +78,7 @@ export function usePoll<T>(path: string): State<T> {
       active = false;
       clearInterval(timer);
     };
-  }, [path]);
+  }, [path, reloads]);
 
-  return state;
+  return { ...state, reload: () => setReloads((n) => n + 1) };
 }

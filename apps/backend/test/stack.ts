@@ -1,18 +1,44 @@
 import { randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { buildApp, type AppOptions } from '../src/app.ts';
-import type { Config } from '../src/config.ts';
+import type { Config, OrganizationConfig } from '../src/config.ts';
 import { migrate } from '../src/db.ts';
+import { seedUsers } from '../src/users.ts';
 
 // A PostgreSQL server where tests may create databases. CI sets it; locally see README.
 const serverUrl = process.env.TEST_DATABASE_URL ?? 'postgres://postgres:postgres@localhost:55432/postgres';
 
-const organizations = {
-  bi: { id: 'bi', name: 'Bank Indonesia', role: 'bi' },
-  bank: { id: 'bank-a', name: 'Bank A', role: 'bank' },
-} as const;
+export const seedPassword = 'local-seed-password';
 
-/** One Organization's backend on its own fresh, migrated database. */
+const organizations: Record<'bi' | 'bank', OrganizationConfig> = {
+  bi: {
+    id: 'bi',
+    name: 'Bank Indonesia',
+    role: 'bi',
+    wallets: [
+      { id: 'bi.rd.treasury', function: 'rd.treasury', signingIdentity: 'bi.rd.treasury' },
+      { id: 'bi.custodian', function: 'custodian', signingIdentity: 'bi.custodian' },
+    ],
+  },
+  bank: {
+    id: 'bank-a',
+    name: 'Bank A',
+    role: 'bank',
+    wallets: [
+      { id: 'bank-a.rd.settlement', function: 'rd.settlement', signingIdentity: 'bank-a.rd.settlement' },
+      { id: 'bank-a.dfabi.holding', function: 'dfabi.holding', signingIdentity: 'bank-a.dfabi.holding' },
+    ],
+  },
+};
+
+/** A signed-in User's credentials for inject(): the session cookie and, for writes, the CSRF header. */
+export interface Session {
+  cookies: { sid: string };
+  headers: { 'x-csrf-token': string };
+  user: { id: string; username: string; roles: string[] };
+}
+
+/** One Organization's backend on its own fresh, migrated database, with a seeded User per Business Role. */
 export async function startStack(role: keyof typeof organizations, options: Partial<AppOptions> = {}) {
   const database = `test_${randomUUID().replaceAll('-', '')}`;
   const admin = new pg.Client({ connectionString: serverUrl });
@@ -24,8 +50,12 @@ export async function startStack(role: keyof typeof organizations, options: Part
   url.pathname = `/${database}`;
   const pool = new pg.Pool({ connectionString: url.toString() });
   await migrate(pool);
+  await seedUsers(pool, organizations[role].role, seedPassword);
 
-  const config: Config = { organization: organizations[role], databaseUrl: url.toString(), port: 0,
+  const config: Config = {
+    organization: organizations[role],
+    databaseUrl: url.toString(),
+    port: 0,
     logLevel: options.logStream ? 'info' : 'silent',
   };
   const app = await buildApp({ config, pool, ...options });
@@ -33,6 +63,13 @@ export async function startStack(role: keyof typeof organizations, options: Part
   return {
     app,
     pool,
+    async signIn(username: string, password = seedPassword): Promise<Session> {
+      const res = await app.inject({ method: 'POST', url: '/v1/session', payload: { username, password } });
+      if (res.statusCode !== 200) throw new Error(`sign-in of ${username} failed: ${res.statusCode} ${res.body}`);
+      const sid = res.cookies.find((c) => c.name === 'sid');
+      if (!sid) throw new Error('no session cookie');
+      return { cookies: { sid: sid.value }, headers: { 'x-csrf-token': res.json().csrfToken }, user: res.json().user };
+    },
     async stop() {
       await app.close();
       await pool.end();

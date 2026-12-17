@@ -21,9 +21,15 @@ One TypeScript monorepo (pnpm workspaces), one backend image and one frontend im
 | `infra/local` | Docker Compose file for the local BI and Bank A stacks |
 | `packages/`, `services/`, `tests/`, `contracts/` | shared packages, Mock RTGS and Mock D-ETP, cross-seam tests and contracts; created when a ticket needs them |
 
-An Organization's identity and role come from the backend's environment: `ORGANIZATION_ID`, `ORGANIZATION_NAME`,
-`ORGANIZATION_ROLE` (`bi` or `bank`) and `DATABASE_URL`. The `bi` role switches on the BI-only modules; a bank
-backend refuses them with `403`.
+Each backend reads its Organization configuration from the JSON file named by `ORGANIZATION_CONFIG`
+(examples: `infra/local/organizations/`): identity, role (`bi` or `bank`) and Wallets with their Signing Identities.
+A bank needs exactly one `rd.settlement` and one `dfabi.holding` Wallet, BI one `rd.treasury` and one `custodian`;
+further Wallets are free. The `bi` role switches on the BI-only modules; a bank backend refuses them with `403`.
+Other settings: `DATABASE_URL`, `PORT`, `LOG_LEVEL`, and `SEED_USER_PASSWORD`, which seeds one User per Business
+Role, named after the role (local development only).
+
+Every `/v1` route declares who may call it; the backend refuses everything else. Users sign in at `POST /v1/session`
+and send the session's CSRF token as `x-csrf-token` on every write.
 
 ## Develop
 
@@ -31,7 +37,8 @@ Requires Node 22.18+, pnpm (`corepack enable`) and Docker.
 
 ```sh
 pnpm install
-pnpm stack:up      # BI on http://localhost:8080, Bank A on http://localhost:8081, each with its own PostgreSQL
+pnpm stack:up      # BI on http://localhost:8080, Bank A on http://localhost:8081, each with its own PostgreSQL;
+                   # sign in as e.g. bank.operator / local-only-password
 pnpm stack:down
 ```
 

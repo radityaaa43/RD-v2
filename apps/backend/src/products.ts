@@ -1,8 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
-import { modulesFor, type Role } from './config.ts';
-import { decodeCursor, pageQuerySchema, pageSchema, toPage } from './pagination.ts';
-import { Problem, problemResponse } from './problem.ts';
+import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { problemResponse } from './problem.ts';
 
 const productSchema = {
   type: 'object',
@@ -19,18 +18,15 @@ interface ProductRow {
 }
 
 /** Product and Series management, a BI-only module (spec §3.1). */
-export async function productRoutes(app: FastifyInstance, { pool, role }: { pool: pg.Pool; role: Role }) {
-  app.addHook('onRequest', async () => {
-    if (!modulesFor(role).includes('product-series')) throw new Problem(403, 'module-disabled', 'Module not enabled for this Organization');
-  });
-
+export async function productRoutes(app: FastifyInstance, { pool }: { pool: pg.Pool }) {
   app.get<{ Querystring: { limit: number; cursor?: string } }>(
     '/v1/products',
     {
+      config: { access: ['bi.operator', 'bi.approver', 'bi.supervisor'], module: 'product-series' },
       schema: {
         summary: 'List Products (BI only)',
         querystring: pageQuerySchema,
-        response: { 200: pageSchema(productSchema), 400: problemResponse, 403: problemResponse },
+        response: { 200: pageSchema(productSchema), 400: problemResponse, 401: problemResponse, 403: problemResponse },
       },
     },
     async (request) => {
@@ -41,11 +37,7 @@ export async function productRoutes(app: FastifyInstance, { pool, role }: { pool
           WHERE $1::timestamptz IS NULL OR (created_at, id) > ($1::timestamptz, $2::uuid)
           ORDER BY created_at, id LIMIT $3`,
         [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
-      ).catch((err: { code?: string }) => {
-        // SQLSTATE class 22 (data exception): the cursor's values do not parse as a timestamp and uuid.
-        if (after && err.code?.startsWith('22')) throw new Problem(400, 'invalid-cursor', 'Invalid cursor');
-        throw err;
-      });
+      ).catch(rethrowInvalidCursor(after));
       return toPage(
         rows,
         limit,

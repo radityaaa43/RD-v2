@@ -33,6 +33,14 @@ export function decodeCursor(cursor: string, length: number): string[] {
   throw new Problem(400, 'invalid-cursor', 'Invalid cursor');
 }
 
+/** For a keyset query's .catch: a cursor whose values do not parse (SQLSTATE class 22) is the client's error. */
+export function rethrowInvalidCursor(after: unknown) {
+  return (err: { code?: string }): never => {
+    if (after && err.code?.startsWith('22')) throw new Problem(400, 'invalid-cursor', 'Invalid cursor');
+    throw err;
+  };
+}
+
 /** Turns `limit + 1` fetched rows into a page. */
 export function toPage<R, T>(rows: R[], limit: number, item: (row: R) => T, key: (row: R) => string[]) {
   const items = rows.slice(0, limit);

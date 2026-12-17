@@ -29,10 +29,10 @@ services:
     networks: [bi]
     depends_on: { bi-db: { condition: service_healthy } }
     environment:
-      ORGANIZATION_ID: bi
-      ORGANIZATION_NAME: Bank Indonesia
-      ORGANIZATION_ROLE: bi
+      ORGANIZATION_CONFIG: /etc/rd-v2/organization.json
       DATABASE_URL: postgres://postgres:local-only@bi-db:5432/postgres
+      SEED_USER_PASSWORD: local-only-password # seeds one User per Business Role; local development only
+    volumes: ["./organizations/bi.json:/etc/rd-v2/organization.json:ro"]
   bi-frontend:
     <<: *frontend
     networks: [bi]
@@ -49,10 +49,10 @@ services:
     networks: [bank-a]
     depends_on: { bank-a-db: { condition: service_healthy } }
     environment:
-      ORGANIZATION_ID: bank-a
-      ORGANIZATION_NAME: Bank A
-      ORGANIZATION_ROLE: bank
+      ORGANIZATION_CONFIG: /etc/rd-v2/organization.json
       DATABASE_URL: postgres://postgres:local-only@bank-a-db:5432/postgres
+      SEED_USER_PASSWORD: local-only-password # seeds one User per Business Role; local development only
+    volumes: ["./organizations/bank-a.json:/etc/rd-v2/organization.json:ro"]
   bank-a-frontend:
     <<: *frontend
     networks: [bank-a]
