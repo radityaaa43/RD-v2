@@ -47,6 +47,14 @@ A **Fixed Income Bond** **Product**: discount instrument issued by BI, sold belo
 **SBN**:
 A **Fixed Income Bond** **Product**: fixed-coupon government instrument, simulated in the sandbox. BI acts as **Tokenization Operator**, not as its **Issuer**.
 
+**Nominal**:
+The face amount of a **DFABI** holding or movement, in rupiah. Holdings are counted in Nominal, not in notes.
+_Avoid_: units, quantity of notes
+
+**Denomination**:
+The smallest Nominal increment a **Series** may be issued, held or moved in, such as Rp1,000,000. Unit count is Nominal divided by Denomination.
+_Avoid_: lot, face value per unit
+
 **Series**:
 One issue of a bond **Product** with its own contractual terms and lifecycle, represented on the ledger by one **Asset Instance**.
 _Avoid_: tranche (a tranche is a reopening within a Series)
