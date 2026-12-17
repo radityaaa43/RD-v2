@@ -28,6 +28,8 @@ const NODE1_URL = process.env.T7_NODE1_URL ?? "http://127.0.0.1:32548";
 const NODE2_URL = process.env.T7_NODE2_URL ?? "http://127.0.0.1:32648";
 const MINT = 1000;
 const MOVE = 100;
+// Cases to skip, e.g. T7_SKIP=B5,B9,B10. Setup and positive controls cannot be skipped.
+const SKIP = new Set((process.env.T7_SKIP ?? "").split(",").map((x) => x.trim()).filter(Boolean));
 
 type Outcome = "ACCEPTED" | "REJECTED" | "TIMEOUT";
 type Scope = "setup" | "positive" | "bank-node" | "bi-node";
@@ -166,6 +168,13 @@ async function main() {
   ): Promise<CaseResult> => {
     const r: CaseResult = { ...c };
     evidence.cases.push(r);
+    if (SKIP.has(r.id) && r.scope !== "setup" && r.scope !== "positive") {
+      r.outcome = "SKIPPED";
+      r.failure = "skipped by T7_SKIP";
+      console.log(`[${r.id}] SKIPPED`);
+      save();
+      return r;
+    }
     console.log(`[${r.id}] ${r.scope} ${r.actor}: ${r.action}`);
     try {
       const txId = await submit();
@@ -364,7 +373,7 @@ async function main() {
         data: { group: { salt: group.salt, members: group.members }, to: hook, inputs: { paused_: true } },
       } as any),
     bank,
-  ).then(async (r) => (r.detail = { ...(r.detail as object), pausedAfter: `${await hookRead("paused")}` }));
+  ).then(async (r) => r.outcome !== "SKIPPED" && (r.detail = { ...(r.detail as object), pausedAfter: `${await hookRead("paused")}` }));
   // B9/B10: the raw route for a deploy, then an external Noto.mint, from node2 (not covered by B3).
   const groupTuple = { name: "group", type: "tuple", components: [{ name: "salt", type: "bytes32" }, { name: "members", type: "string[]" }] };
   const b9 = await run(
@@ -384,7 +393,7 @@ async function main() {
   const bankRogue = b9.outcome === "ACCEPTED" && b9.txId ? (await bank.ptx.getTransactionReceiptFull(b9.txId))?.domainReceipt?.receipt?.contractAddress ?? "" : "";
   if (bankRogue) {
     evidence.contracts.bankRogue = bankRogue;
-    rogueOutputs.B10 = rand32();
+    rogueOutputs.B10 = rand32(); // B10 runs only when B9 ran and yielded an address
     await run(
       { id: "B10", scope: "bank-node", actor: "intruder@bank", action: "raw ptx_sendTransaction (domain pente) RogueMinter.mintAround -> Noto.mint around the hook", expected: "REJECTED", predicted: "UNCERTAIN" },
       () =>

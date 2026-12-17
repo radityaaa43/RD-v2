@@ -74,12 +74,18 @@ kubectl --kubeconfig ~/.kube/alibaba.yaml -n rd-zeto-bank-a port-forward svc/pal
 
 # 3. Run (about 15 minutes at most; each case waits up to T7_WAIT_MS, default 120000)
 cd gate-a && npm run build:contracts && npm run t7
+#    Run 2 onwards: skip the raw bank-node route (see run 1 on #18)
+cd gate-a && npm run build:contracts && T7_SKIP=B5,B9,B10 npm run t7
 
 # 4. Logs for the run window (read-only), then stop the port-forwards
 kubectl --kubeconfig ~/.kube/alibaba.yaml -n rd-zeto-bi     logs statefulset/paladin-node1 --all-containers --since=30m > evidence/node1.log
 kubectl --kubeconfig ~/.kube/alibaba.yaml -n rd-zeto-bank-a logs statefulset/paladin-node2 --all-containers --since=30m > evidence/node2.log
 kill %1 %2
 ```
+
+## Known hazard: raw route from a non-member node
+
+Run 1 (#18): B5 left node2 in a permanent sequencer busy loop (`PRIVATE_STATE_DATA_PENDING`, ~11,900 log lines/s, survives restart). Ended only by sending the group's states from node1 with `pstate_transferPrivateState`. Do not run B5, B9 or B10 again on the shared network: use `T7_SKIP=B5,B9,B10`.
 
 ## Footprint left on the shared network
 
