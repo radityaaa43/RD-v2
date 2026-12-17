@@ -20,7 +20,7 @@ This document is the implementation baseline of the RD & DFABI sandbox v2. It co
 |---|---|---|
 | Draft | design consolidated, platform feasibility unproven | superseded |
 | Ready for Build | design complete; open design questions resolved; platform feasibility not validated live | the open design questions of Appendix B.1 resolved in [Inter-Organization Data and Interface Contract Design](https://github.com/radityaaa43/RD-v2/issues/65) (met 2026-12-17). Gate A is not a condition (decision of 2026-12-17, §11.3) |
-| Implementation Validated | functional, security and integration acceptance | Gate B passed: every criterion of §11.4 and every Core criterion of §11.5 |
+| Implementation Validated | functional, security and integration acceptance; every mandatory provisional capability proven | Gate B passed (§11.7): every criterion of §11.4, every Core criterion of §11.5 and every mandatory item of §11.3 |
 | Performance Characterized | throughput, latency and saturation measured | Gate C procedures executed (§11.6) |
 
 Gate B and Gate C are defined here and executed after build, outside the map. Implementation tickets derived from this document may be labelled `ready-for-agent`. A later test result that contradicts an accepted ADR reopens that ADR and revises this document.
@@ -136,7 +136,7 @@ All fifteen functional requirements are **[Core]**. Verification criteria are in
 
 ### 1.8 User stories
 
-Each story names its requirement and its acceptance criteria. `Tnn` ids are Gate A/B tests (§11.3, §11.4); `AC-` ids are functional acceptance criteria (§11.5). Roles are the Business Roles of §6.5.
+Each story names its requirement and its acceptance criteria. `Tnn` ids are the tests of §11.3 and §11.4, all part of Gate B; `AC-` ids are functional acceptance criteria (§11.5). Roles are the Business Roles of §6.5.
 
 **Organization, access and identity**
 
@@ -503,10 +503,12 @@ One codebase, four independent deployments (ADR-0005, [Architecture consistency 
 | Mock RTGS, Mock D-ETP | independent services with their own databases, in BI's environment |
 
 - Planned namespaces: `rd-v2-bi`, `rd-v2-bank-a`, `rd-v2-bank-b` on cluster c1-jakarta; `rd-v2-bank-c` on cluster c2-singapore.
-- The four dedicated RD-v2 Paladin nodes are the **target architecture, not a finished deployment**. Deploying them is outside specification assembly and needs a capacity assessment, resource allocation and deployment approval first: a read-only check on 2026-12-17 showed node memory use at 55-84% and memory limits overcommitted 100-300%. Gate A runs on today's shared nodes with per-test approval.
+- The four dedicated RD-v2 Paladin nodes are the **target architecture, not a finished deployment**. Deploying them is outside specification assembly and needs a capacity assessment, resource allocation and deployment approval first: a read-only check on 2026-12-17 showed node memory use at 55-84% and memory limits overcommitted 100-300%. RD-v2 development and testing never use the shared nodes `paladin-node1` to `paladin-node4`.
 - An Organization's application PostgreSQL and its Paladin database are functionally separate.
 - There is no shared application database, backend, identity provider, message broker, log aggregator or certificate authority.
 - One frontend image and one backend image serve every Organization. BI-only modules (Product and Series management, deployment, conversion, policy administration, servicing, Mock adapters) are switched on by deployment configuration and enforced by backend authorization, not by hiding menus.
+- One TypeScript monorepo holds the backend and frontend apps, shared packages (Business Messages, JSON Schemas, financial calculations), the contracts, the Mock RTGS and Mock D-ETP services, infrastructure and cross-seam tests. The layout is a starting point, built as the slices need it. Shared packages share code and data contracts only, never operational state or credentials.
+- Every Paladin call goes through the backend's Paladin adapter.
 - No high availability, disaster recovery or hardening beyond this document.
 
 ### 3.2 Communication planes
@@ -1435,7 +1437,7 @@ Written risk acceptance cannot replace every gate.
 | **Non-waivable** (critical integrity and confidentiality) | unauthorized mint; unauthorized state transition; double spending; broken atomicity; unauthorized disclosure of private data; lost settlement finality | a proven breach requires a patch or redesign, reopens the affected ADR, and cannot be accepted in writing |
 | **Conditional** (residual operational risk) | metadata correlation; availability limits; manual rotation; the trusted administrator boundary | recorded in the risk register and accepted for the sandbox |
 
-T8 must prove a non-member cannot produce an unauthorized transition the ledger accepts. If the transport tests show a breach of integrity, confidentiality, authorization or finality, the Paladin fork is patched under §3.6 before this document is Ready for Build. The no-OPA, no-shared-CA, no-custom-RPC-authorizer design stays conditional on security validation and never justifies keeping a gap proven to break ledger integrity or confidentiality.
+T8 must prove a non-member cannot produce an unauthorized transition the ledger accepts. If the transport tests show a breach of integrity, confidentiality, authorization or finality, the Paladin fork is patched under §3.6 and the test is rerun before Implementation Validated. The no-OPA, no-shared-CA, no-custom-RPC-authorizer design stays conditional on security validation and never justifies keeping a gap proven to break ledger integrity or confidentiality.
 
 ### 8.10 Residual privacy risks
 
@@ -1460,24 +1462,24 @@ Risk owner for every entry: the driving developer, within the sandbox project. I
 | RR-01 | BI reads every amount and party as notary | medium / certain | by design (R1 lets BI see); role separation; supervisory access audit | AC-15.1 | medium | accepted | any change of notary placement |
 | RR-02 | a non-party or Besu observer infers parties from public metadata, timing, funding and four-Organization patterns | medium / likely | per-atom identities; commitment-only `data`; no plaintext in atoms | T24, T25-A, T25-B, AC-PRIV | medium | accepted (conditional class) | more Organizations; real data |
 | RR-03 | a party deliberately encodes secrets into public `data` | low / unlikely | `data` format restrictions; commitment verification in hooks | T31 | low | accepted | |
-| RR-04 | a non-member node reaches a BI-only Pente group over the Paladin transport (endorsement request, coordinator takeover, receipt injection) | critical / unknown | BI-only groups; receipts never finality; reconciliation | T8, T9, T10-A, T10-B | pending | **not acceptable if breached**: patch the fork (§3.6) | Gate A result |
+| RR-04 | a non-member node reaches a BI-only Pente group over the Paladin transport (endorsement request, coordinator takeover, receipt injection) | critical / unknown | BI-only groups; receipts never finality; reconciliation | T8, T9, T10-A, T10-B | pending | **not acceptable if breached**: patch the fork (§3.6) | test result under Gate B (§11.7) |
 | RR-05 | a caller on BI's node submits as another BI identity, mints around the hook or deploys into a group | critical / low | backend as sole RPC client; allowlists; NetworkPolicy; deployment identity; integrity monitoring | T7, T11-A, T11-B, T12-A, T12-B | high | accepted as trust boundary (BI node administrator); **known to occur**: a T7 run on the existing platform (2026-12-17, [Gate A: Platform Feasibility and Security Validation](https://github.com/radityaaa43/RD-v2/issues/18)) showed an identity on BI's node that the hook does not authorize reading the group's private state, deploying into a BI-only group and minting on Noto around the hook, while the hook's own entry points refused it | any non-BI member in a hook group |
 | RR-06 | confidential data leaks through logs, Business Messages or observability | medium / possible | redaction at source; no shared log aggregator; per-Organization logs | AC-N04.2, AC-PRIV | low | accepted | |
 | RR-07 | false RD funding confirmation from a compromised BI backend or Mock RTGS creates unbacked RD | critical / low | single-use Conversion References; `T = S + I_p + R_p`; maker-checker | T30, AC-03.4 | medium (detective only) | accepted | independent funding attestation available |
-| RR-08 | unauthorized Noto upgrade or rogue contract in a hook group | critical / low | no deployment into active groups; no generic external calls; ERC-1967 monitoring; `COMPROMISED` status | T11-A, T11-B, T12-A, T12-B, T31, B-COMP | medium | accepted as trust boundary; breach by an unauthorized actor is non-waivable | Gate A result |
+| RR-08 | unauthorized Noto upgrade or rogue contract in a hook group | critical / low | no deployment into active groups; no generic external calls; ERC-1967 monitoring; `COMPROMISED` status | T11-A, T11-B, T12-A, T12-B, T31, B-COMP | medium | accepted as trust boundary; breach by an unauthorized actor is non-waivable | test result under Gate B (§11.7) |
 | RR-09 | the Entitlement commitment in the SBN group and the authorization list in the RD group differ | high / low | BI backend commitment check; single-use authorizations; reconciliation | T19-B, AC-10.4 | medium (trusted BI) | accepted | cross-group verification available |
 | RR-10 | misused policy administration | high / low | dedicated `bi.policy.admin`; private audit trail; `policyVersion`; maker-checker | T31, AC-13.1 | medium | accepted | |
 | RR-11 | BI's Paladin node outage stops every new settlement (R2 `NOT MET`); a BI backend outage delays settlement once the lease lapses | high / possible | delegated atoms stay executable; fail-closed barrier; no HA by design | T1, T26-A, T26-B | high | accepted exemption | a requirement to meet R2 |
 | RR-12 | a prepared, undelegated lock stays locked while its owner or BI is offline | medium / possible | owner-authorized recovery through BI's notary; never cleared by database edit | T16-A-U, T2 | medium | accepted | |
 | RR-13 | a delegated atom executes after a freeze, or a compromised per-atom key races cancellation | medium / low | mandatory deadline guard; short default `D_trade`; `COMPROMISED` check in the guard | T20, T27-A, T27-B, B-COMP | low | accepted | |
 | RR-14 | a failed `handleDelegateUnlock` callback is final and leaves the mirror behind for good; a handler error stalls every Noto stream on BI's node | high / possible | reconciliation; restricted mirror correction; incident alert | T1, T13-A, T13-B, T29 | medium | accepted | |
-| RR-15 | a queued transaction runs on a stale mirror after BI's node restarts | critical / possible | lease guard plus startup barrier | T26-A, T17-A, T26-B | pending | **not acceptable if unproven**: ADR-0013 reopens | Gate A result |
+| RR-15 | a queued transaction runs on a stale mirror after BI's node restarts | critical / possible | lease guard plus startup barrier | T26-A, T17-A, T26-B | pending | **not acceptable if unproven**: must be `PASSED` before Implementation Validated; a failure reopens ADR-0013 for correction and retest | test result under Gate B (§11.7) |
 | RR-16 | manual key and certificate rotation; no shared CA | medium / low | per-peer trust configuration; versioned key ids; revocation | AC-N04.1 | low | accepted (conditional class) | |
-| RR-17 | the pinned fork carries known upstream defects (#1423, #1394) and unverified Noto bytecode | high / unknown | reproduce-first; cherry-pick process; provenance | T33, T34-A, T34-B, T35 | pending | resolved by Gate A | Gate A result |
+| RR-17 | the pinned fork carries known upstream defects (#1423, #1394) and unverified Noto bytecode | high / unknown | reproduce-first; cherry-pick process; provenance | T33, T34-A, T34-B, T35 | pending | resolved by T33, T34-A and T35 under Gate B | test result under Gate B (§11.7) |
 | RR-18 | Besu validator set misbehaves or loses quorum | critical / low | existing QBFT network; stated trust assumption | none in v2 | medium | accepted | |
 | RR-19 | shared cluster capacity or another track's change disturbs v2 | medium / possible | dedicated nodes as target; capacity assessment; change control | capacity assessment | medium | accepted | before deploying the dedicated nodes |
 | RR-20 | a compromised bank backend sends fraudulent Business Messages or disrupts settlement | medium / possible | message signatures; verification against ledger evidence before delegation; cancellation rights | T15, T16-B, AC-07.2, AC-09.1 | low | accepted | |
-| RR-21 | one raw private transaction to a Pente group the submitting node is not a member of puts that node's sequencer in a permanent busy loop (`PRIVATE_STATE_DATA_PENDING`) that survives restart | high / low | backend as sole RPC client of its own node; backends never submit Pente transactions to groups they are not a member of; recovery by a member sending the group's states (`pstate_transferPrivateState`) | observed in a T7 run, 2026-12-17 ([Gate A: Platform Feasibility and Security Validation](https://github.com/radityaaa43/RD-v2/issues/18)) | medium | accepted as an availability limit of the submitting node | the loop reaches a node other than the submitter |
+| RR-21 | one raw private transaction to a Pente group the submitting node is not a member of puts that node's sequencer in a permanent busy loop (`PRIVATE_STATE_DATA_PENDING`) that survives restart | high / low | backend as sole RPC client of its own node; backends never submit Pente transactions to groups they are not a member of; the Paladin adapter refuses such a submission; recovery never discloses private state to an Organization not entitled to it: a member sends the group's states (`pstate_transferPrivateState`) only to a node already entitled to them, otherwise the submitting Organization recovers its own node by a procedure fixed and verified at S3 | observed in a T7 run, 2026-12-17 ([Gate A: Platform Feasibility and Security Validation](https://github.com/radityaaa43/RD-v2/issues/18)) | medium | accepted as an availability limit of the submitting node | the loop reaches a node other than the submitter |
 
 ---
 
@@ -1551,7 +1553,7 @@ Mirror-dependent operations MUST NOT run on a stale mirror. Paladin has no admis
 | **lease guard** (Besu) | renewed by BI's backend only while BI's Paladin node is healthy and reconciliation is clean; mirror-dependent operations stop once the lease lapses |
 | **startup barrier** | keeps queued, mirror-dependent transactions from running before post-restart reconciliation completes, including when the node restarts while the lease is still valid |
 
-A lease guard alone does not guarantee fail-closed on restart. Neither control is stated to guarantee fail-closed until T26-A and T17-A prove it; T26-A must demonstrate a feasible barrier mechanism, set while BI is down, not a flag raised after restart. If the barrier cannot be enforced with existing capabilities, ADR-0013 reopens before this document is Ready for Build.
+A lease guard alone does not guarantee fail-closed on restart. Neither control is stated to guarantee fail-closed until T26-A and T17-A prove it; T26-A must demonstrate a feasible barrier mechanism, set while BI is down, not a flag raised after restart. If the barrier cannot be enforced with existing capabilities, ADR-0013 reopens, the design is corrected and both tests are rerun; RR-15 must be `PASSED` before Implementation Validated.
 
 `handleDelegateUnlock`, cancellation and recovery never depend on either control.
 
@@ -1662,15 +1664,17 @@ Five seams. Each test is written at the highest seam that can prove it.
 |---|---|---|---|
 | **S1 Application API** | each backend's HTTP API, with Paladin behind the Paladin adapter | business workflow, RBAC, maker-checker, Business Message handling, idempotency, state machines | none: this repository has no code yet |
 | **S2 Smart Contract** | hooks, modules, `AssetRegistry`, `RestrictedAtom`, the public guard, in an EVM test framework | asset invariants, authorization, policy, lifecycle, the negative hook suite | the sibling repository's `RestrictedAtom`; the offline Foundry gas measurement of atom creation; upstream `noto_failable_hooks` |
-| **S3 Paladin Integration** | contracts deployed on a Paladin network through the SDK | Noto and Pente behavior, lock lifecycle, callbacks, external calls, recovery paths | sibling-repository flows on the existing platform; Gate A harness on `research/gate-a-harness` |
-| **S4 Multi-Organization E2E** | four deployed stacks on the shared Besu network | settlement, privacy from five perspectives, atomicity, reconciliation, outage behavior | the sibling repository's live R1, R2, R3 run of 2026-11-24 |
-| **S5 Performance** | load generator against deployed stacks | throughput, latency, saturation | the sibling repository's `stress-noto.ts` |
+| **S3 Paladin Integration** | contracts deployed through the SDK on an isolated local kind devnet (Besu, Paladin BI, Paladin Bank A) at the ADR-0015 baseline, not connected to any other track's network | Noto and Pente behavior, lock lifecycle, callbacks, external calls, recovery paths | sibling-repository flows on the existing platform; Gate A harness on `research/gate-a-harness` |
+| **S4 Multi-Organization E2E** | the dedicated RD-v2 deployment (BI, Bank A, Bank B, Bank C) on the shared Besu network | settlement, privacy from five perspectives, atomicity, reconciliation, outage behavior | the sibling repository's live R1, R2, R3 run of 2026-11-24 |
+| **S5 Performance** | load generator against the dedicated deployment, after functional and security acceptance | throughput, latency, saturation | the sibling repository's `stress-noto.ts` |
+
+S1 and S2 run locally without Paladin. Devnet sizing follows actual use. S4 and S5 wait for a capacity assessment, resource allocation and deployment approval. S3 with two Organizations covers basic integration only; it does not replace non-party confidentiality validation at S4.
 
 Modules tested in isolation behind S1: the Recovery Engine (against a scripted Paladin adapter), the BDT generator (against the official XSDs), financial calculation (exact arithmetic against worked examples), commitment hashing (EIP-712 vectors).
 
-### 11.3 Gate A: platform feasibility and security validation (pre-build)
+### 11.3 Platform feasibility and security items (former Gate A, run under Gate B)
 
-**Not executed.** Gate A was closed out of scope on 2026-12-17 by the driving developer, who chose to move to development without live platform testing. The items below stay as the definition of what each `[PROVISIONAL]` capability needs before it can be called proven, and may run later, for example alongside Gate B. Two runs of T7 were made before closure; their evidence is on [Gate A: Platform Feasibility and Security Validation](https://github.com/radityaaa43/RD-v2/issues/18) and the BI-node result is recorded under RR-05.
+**Not executed.** Gate A was closed out of scope on 2026-12-17 by the driving developer, who chose to move to development without live platform testing. Closing Gate A moves the proof later; it accepts no unproven security risk. The mandatory items below run under Gate B (§11.7), at S3 where two Organizations suffice and at S4 otherwise, and every `[PROVISIONAL]` capability stays provisional until its items are `PASSED`. Two runs of T7 were made before closure; their evidence is on [Gate A: Platform Feasibility and Security Validation](https://github.com/radityaaa43/RD-v2/issues/18) and the BI-node result is recorded under RR-05.
 
 Original definition, prerequisites and comment history: [Gate A: Platform Feasibility and Security Validation](https://github.com/radityaaa43/RD-v2/issues/18). 27 mandatory items and optional T38. **T16-A-U is a mandatory refinement of T16-A**, not a separate item: recovery of a prepared, undelegated lock is part of the Core recovery design, so T16-A counts as `PASSED` only when T16-A-U also passes. Gate A runs at seam S3 on a disposable harness.
 
@@ -1820,12 +1824,14 @@ An integrity, atomicity or confidentiality breach found in Gate C still blocks.
 ### 11.7 Result rules and execution constraints
 
 - `PASSED`: the expected security or capability property is proven. `FAILED`: it does not hold. `INCONCLUSIVE`: evidence is insufficient. `NOT_TESTED`: not run. Only `PASSED` counts as passed.
-- Gate A (not executed, §11.3) would be complete when all 27 mandatory items are `PASSED` (T16-A including its refinement T16-A-U), or `FAILED` items have an approved resolution that was retested; it is not a condition for Ready for Build.
-- Gate B is complete when the 23 criteria of §11.4 and the 53 Core criteria of §11.5 are `PASSED`.
+- Gate B is complete when the 23 criteria of §11.4, the 53 Core criteria of §11.5 and the 27 mandatory items of §11.3 (T16-A including its refinement T16-A-U) are `PASSED`, or a `FAILED` item has an approved resolution (reopened ADR, corrected design, retest). Items of critical integrity, confidentiality, authorization or atomic settlement must end `PASSED`; they cannot be excepted by risk acceptance.
+- RR-15 (lease guard plus startup barrier, T26-A and T17-A) must be `PASSED` before Implementation Validated.
+- T38 stays optional. Unless it passes, every leg is prepared by `lock` → `prepareUnlock` → `delegateLock` → `spendLock`.
+- T32-A and T32-B prove the **absence** of `ptx_prepareTransaction` and prepare-only external submit (ADR-0015). Noto `prepareUnlock` and `prepareBurnUnlock` stay allowed.
 - A breach of critical integrity or confidentiality requires a patch or redesign, reopens the affected ADR, and cannot be accepted in writing.
 - A failing T33 or T34-A triggers the cherry-pick process of §3.6.
 - Extended criteria never block Core acceptance.
-- **Every run on the shared cluster needs the driving developer's approval per test.** Approving a test plan is not approval to run it. Tests marked *node stop* stop or isolate a Paladin node.
+- RD-v2 tests never run on the shared nodes `paladin-node1` to `paladin-node4`. Tests marked *node stop* stop or isolate a Paladin node of the environment they run in.
 - Gate A harness code lives on `research/gate-a-harness`, is never merged and is not part of the RD-v2 codebase. It uses synthetic data, dedicated test identities and disposable Asset Instances, never another track's Asset Instance or Wallet. Outstanding test locks and balances are recovered after each run. Deployed test contracts stay in Besu history in a safe state, never reused and never registered as active RD-v2 Asset Instances.
 
 ---
@@ -1900,7 +1906,7 @@ Requirement → decision → specification section → acceptance test → evide
 5. **Pente time is not a business clock.** Deadlines every party must respect are checked on Besu `block.timestamp`.
 6. **No prepare-only transactions** in any v2 flow.
 7. **Excluded components.** No OPA, external policy engine or custom RPC authorizer plugin; no shared application database, backend, identity provider, message broker, log aggregator or CA; no automated auction engine; no Merkle proofs; no Cash Module; no observer node.
-8. **Shared cluster.** Cluster inspection is read-only; every Gate A run needs approval per test; no Paladin image is replaced without the change-control checklist of §3.6; the dedicated nodes need a capacity assessment and deployment approval.
+8. **Shared cluster.** Cluster inspection is read-only; RD-v2 development and tests never use the shared nodes; no Paladin image is replaced without the change-control checklist of §3.6; the dedicated nodes need a capacity assessment and deployment approval.
 9. **Mandatory runtime configuration** of §10.1 on every v2 Paladin node.
 10. **Data placement.** Confidential data never goes to IPFS, even encrypted; logs never carry the forbidden items of §7.7.
 11. **Language.** Every engineering artifact is in English and uses `GLOSSARY.md` terms.
@@ -1939,7 +1945,7 @@ Requirement → decision → specification section → acceptance test → evide
 
 A capability listed here is designed but not proven on the pinned platform. A `FAILED` result reopens the named decision.
 
-| Capability | Gate A tests | Reopens on failure |
+| Capability | Tests (§11.3, run under Gate B) | Reopens on failure |
 |---|---|---|
 | security premise of BI-only hook groups (no unauthorized invoke, deploy, endorsement, coordinator takeover or receipt injection) | T7, T8, T9, T10-A, T11-A | ADR-0002, ADR-0004, ADR-0014; fork patch under ADR-0015 |
 | execution of a fully delegated atom while BI's node is down (`BI-OUTAGE-EXEC`) | T1 | ADR-0002, ADR-0017 |
@@ -1959,11 +1965,11 @@ A capability listed here is designed but not proven on the pinned platform. A `F
 | no amount, holder or Wallet in public metadata | T25-A | ADR-0012 |
 | fail-closed lease guard plus startup barrier | T26-A, T17-A | ADR-0013 |
 | exactly one outcome of an execute and cancel race | T27-A | ADR-0002 |
-| no prepare-only transaction in the lock lifecycle | T32-A | ADR-0015 |
+| absence of prepare-only transactions (`ptx_prepareTransaction`, prepare-only external submit) in the lock lifecycle; Noto `prepareUnlock` and `prepareBurnUnlock` stay allowed | T32-A | ADR-0015 |
 | upstream defects #1423 and #1394 do not affect v2 | T33, T34-A | ADR-0015 (cherry-pick) |
 | deployed Noto implementation matches its source | T35 | ADR-0015 |
-| `createTransferLock` as the leg preparation step | T38 (optional) | none: v2 keeps the separate steps |
-| four dedicated RD-v2 Paladin nodes | capacity assessment and deployment approval (not a Gate A test) | ADR-0005 deployment plan |
+| `createTransferLock` as the leg preparation step | T38 (optional) | none: v2 keeps `lock` → `prepareUnlock` → `delegateLock` → `spendLock` |
+| four dedicated RD-v2 Paladin nodes | capacity assessment and deployment approval (not a test) | ADR-0005 deployment plan |
 
 ---
 
@@ -2053,6 +2059,10 @@ Review of this draft by its assembler, 2026-12-17. It is not an independent revi
 2. The T7 BI-node result is recorded as a known risk under RR-05; the raw-route loop observed in T7 run 1 is recorded as RR-21.
 3. ODQ-1 to ODQ-5 are resolved as in Appendix B.1; status `READY FOR BUILD`. R2 stays `NOT MET`, every other requirement `PENDING VALIDATION`, TPS has no numerical target.
 4. The specific technologies chosen in §7 are sandbox design decisions, not a validation of an implementation.
+5. The mandatory items of §11.3 move into Gate B; RR-15 must pass before Implementation Validated; critical integrity, confidentiality, authorization and atomic settlement items cannot be excepted by risk acceptance (§11.7).
+6. Development environment: S1 and S2 local, S3 on an isolated local kind devnet, S4 and S5 on the dedicated deployment after approval; the shared nodes are never used (§3.1, §11.2).
+7. One TypeScript monorepo with one backend and one frontend image, role set by configuration (§3.1).
+8. The notary stays one Signing Identity per Asset Instance; a compromise of BI's Paladin node or its administrator still reaches every instance on it (RR-05).
 
 The driving developer's approval rests on a review of this draft, in particular document control, validation gates, the risk register and the editorial reconciliations. It is not an independent audit of every ADR, research branch, source file or Paladin test result.
 
