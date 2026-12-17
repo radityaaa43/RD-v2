@@ -75,6 +75,10 @@ _Avoid_: wallet, user
 The legal issuer of an asset: BI for **RD** and **SRBI**, the government for **SBN**. Recorded with the asset; it does not by itself grant the right to mint.
 _Avoid_: minter, notary
 
+**Issuer Representative**:
+A simulated **Business Role**, held by a BI **User**, that gives issuer approvals on behalf of an **Issuer** that is not an **Organization**, such as the government for **SBN**. Separate from BI's operator, approver and notary functions.
+_Avoid_: issuer (the Issuer stays the legal party)
+
 **Minting Wallet**:
 The **Wallet** whose **Signing Identity** alone may mint an asset. Always a BI Wallet in this sandbox.
 _Avoid_: issuer, issuer address
