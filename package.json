@@ -1,0 +1,24 @@
+{
+  "name": "rd-v2",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.19.0",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "lint": "eslint .",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "stack:up": "docker compose -f infra/local/compose.yaml up --build --detach",
+    "stack:down": "docker compose -f infra/local/compose.yaml down"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^17.15.0",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.76.0"
+  }
+}

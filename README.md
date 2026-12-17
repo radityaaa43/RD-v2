@@ -7,5 +7,40 @@ Each bank runs its own frontend, app DB and Paladin node; policy runs in Pente p
 Use cases: BI issues RD; BI issues DFABI (SRBI, SBN) to itself; BI awards DFABI to banks (DvP); RD transfer; DFABI
 transfer; coupon payment; redemption; maturity; BI asset factory (pick an asset type in the UI, deploy it).
 
-Status: planning. Research: [`docs/research/2026-12-17-rd-dfabi-sandbox-v2-research.md`](docs/research/2026-12-17-rd-dfabi-sandbox-v2-research.md)
+Status: implementation (walking skeleton). Specification: [`docs/spec/sandbox-rd-dfabi-specification-v2.md`](docs/spec/sandbox-rd-dfabi-specification-v2.md). Research: [`docs/research/2026-12-17-rd-dfabi-sandbox-v2-research.md`](docs/research/2026-12-17-rd-dfabi-sandbox-v2-research.md)
 (repo paths in it refer to Rupiah-Digital-Eksplorasi).
+
+## Layout
+
+One TypeScript monorepo (pnpm workspaces), one backend image and one frontend image for every Organization (spec §3.1).
+
+| Path | Holds |
+|---|---|
+| `apps/backend` | Fastify backend: API under `/v1`, OpenAPI 3.1 at `/v1/openapi.json`, RFC 9457 errors, cursor pagination |
+| `apps/frontend` | React + Vite console; calls only its own backend's relative `/v1` URLs, by polling |
+| `infra/local` | Docker Compose file for the local BI and Bank A stacks |
+| `packages/`, `services/`, `tests/`, `contracts/` | shared packages, Mock RTGS and Mock D-ETP, cross-seam tests and contracts; created when a ticket needs them |
+
+An Organization's identity and role come from the backend's environment: `ORGANIZATION_ID`, `ORGANIZATION_NAME`,
+`ORGANIZATION_ROLE` (`bi` or `bank`) and `DATABASE_URL`. The `bi` role switches on the BI-only modules; a bank
+backend refuses them with `403`.
+
+## Develop
+
+Requires Node 22.18+, pnpm (`corepack enable`) and Docker.
+
+```sh
+pnpm install
+pnpm stack:up      # BI on http://localhost:8080, Bank A on http://localhost:8081, each with its own PostgreSQL
+pnpm stack:down
+```
+
+Checks, as CI runs them on every pull request:
+
+```sh
+docker run -d --name rdv2-testdb -e POSTGRES_PASSWORD=postgres -p 55432:5432 postgres:17-alpine
+pnpm lint && pnpm typecheck && pnpm test
+```
+
+Backend tests create a throwaway database per stack on `TEST_DATABASE_URL`
+(default `postgres://postgres:postgres@localhost:55432/postgres`).

@@ -1,0 +1,286 @@
+/* Tokens from DESIGN.md. */
+:root {
+  --night: #171721;
+  --canvas: #fbfcfd;
+  --surface: #ffffff;
+  --lavender: #edecfb;
+  --ink: #28253b;
+  --ink-muted: #554e7b;
+  --slate: #70707d;
+  --on-night: #ededf3;
+  --fog: #c3c3cc;
+  --indigo: #5266eb;
+  --danger-ink: #b91c1c;
+  --danger-tint: #fef2f2;
+  font-family: Inter, system-ui, sans-serif;
+  font-weight: 400;
+  color: var(--ink);
+  background: var(--canvas);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+:focus-visible {
+  outline: 2px solid var(--indigo);
+  outline-offset: 2px;
+}
+
+.topbar {
+  height: 56px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 24px;
+  background: var(--night);
+  color: var(--on-night);
+}
+
+.topbar-name {
+  font-size: 15px;
+  white-space: nowrap;
+}
+
+.sandbox-tag {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #fbbf24;
+  background: rgb(180 83 9 / 20%);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+.mark {
+  display: inline-grid;
+  place-items: center;
+  font-weight: 500;
+  color: #fff;
+}
+
+.mark-bi {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: #fff;
+  color: #1e3a8a;
+  font-size: 12px;
+}
+
+.mark-bank {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-size: 13px;
+}
+
+.mark-bank-a { background: #0f766e; }
+.mark-bank-b { background: #b45309; }
+.mark-bank-c { background: #9f1239; }
+
+.shell {
+  display: flex;
+  min-height: calc(100vh - 56px);
+}
+
+.sidebar {
+  width: 240px;
+  flex: none;
+  padding: 16px 12px;
+  background: var(--surface);
+  border-right: 1px solid var(--fog);
+}
+
+.nav-row {
+  display: block;
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.nav-row[aria-current='page'] {
+  background: var(--lavender);
+}
+
+.eyebrow,
+th {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.eyebrow {
+  margin: 20px 12px 4px;
+}
+
+.content {
+  flex: 1;
+  max-width: 1440px;
+  padding: 32px;
+}
+
+.page-header {
+  padding-bottom: 16px;
+  margin-bottom: 32px;
+  border-bottom: 1px solid var(--fog);
+}
+
+.crumb {
+  margin: 0 0 4px;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+h1,
+h2 {
+  font-family: 'Space Grotesk', Inter, sans-serif;
+  font-weight: 500;
+  margin: 0;
+}
+
+h1 {
+  font-size: 28px;
+  letter-spacing: 0.42px;
+}
+
+h2 {
+  font-size: 18px;
+  margin-bottom: 16px;
+}
+
+.card {
+  background: var(--surface);
+  border-radius: 16px;
+  padding: 24px;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 24px;
+  margin: 0;
+}
+
+.facts dt {
+  color: var(--ink-muted);
+  font-size: 13px;
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.mono {
+  font-family: ui-monospace, monospace;
+  font-size: 13px;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+th {
+  text-align: left;
+  padding: 0 12px 8px;
+}
+
+td {
+  height: 52px;
+  padding: 0 12px;
+  border-top: 1px solid #ededf3;
+  white-space: nowrap;
+}
+
+tbody tr:hover {
+  background: rgb(237 236 251 / 60%);
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.table-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-top: 16px;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.quiet {
+  height: 36px;
+  padding: 0 16px;
+  margin-left: 8px;
+  border: 0;
+  border-radius: 999px;
+  background: rgb(237 236 251 / 60%);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.quiet:disabled {
+  color: var(--slate);
+  cursor: default;
+}
+
+.empty p {
+  margin: 0;
+}
+
+.helper {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--slate);
+}
+
+.skeleton {
+  height: 120px;
+  border-radius: 16px;
+  background: var(--lavender);
+}
+
+.boot {
+  padding: 32px;
+}
+
+.problem {
+  padding: 16px;
+  border-radius: 8px;
+  background: var(--danger-tint);
+  color: var(--danger-ink);
+}
+
+.problem p {
+  margin: 0 0 4px;
+}
+
+.problem-title {
+  font-weight: 500;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    transition: none !important;
+  }
+}
