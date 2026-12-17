@@ -1,6 +1,6 @@
 # BI Notary with BI-Only Hook Groups, and Limited Operational Continuity
 
-Status: provisional until the live notary-availability checks pass ([Live notary-availability checks on the cluster](https://github.com/radityaaa43/RD-v2/issues/18)); a contradicting result reopens it.
+Status: provisional until Gate A passes ([Gate A: Platform Feasibility and Security Validation](https://github.com/radityaaa43/RD-v2/issues/18)); a contradicting result reopens it.
 
 Under Noto hooks mode every operation needs the notary's node and every hook-group member online (static coordinator, 100% Pente endorsement), so no placement short of forking Paladin lets banks start new transactions while BI's node is down. We decided that BI is the notary of RD and of every DFABI Asset Instance, each with a dedicated notary Signing Identity and a BI-only hook group, and that Operational Decentralization is limited to executing atomic settlements already fully prepared and delegated, which any settlement party (or BI's executor) may execute on the base ledger without the notary. This keeps RD a single Settlement Asset, keeps BI's supervisory visibility and on-ledger policy enforcement, and keeps banks from seeing each other's flows.
 
@@ -14,6 +14,10 @@ Under Noto hooks mode every operation needs the notary's node and every hook-gro
 ## Consequences
 
 - With BI's Paladin node down: new RD and DFABI transfers and new DvP preparation do not run; a DvP whose legs are fully prepared and delegated can be executed by any of its settlement parties if the base ledger keeps quorum; proceeds cannot be spent until the notary returns.
-- Execution and cancellation authority are separate, both enforced in the atom and fixed at its creation. Any settlement party or a designated BI executor identity may execute; only settlement parties may cancel, so BI cancels only atoms where it is itself a party (for example a Primary Award), never a bank-to-bank trade. Execute and cancel are allowed only while pending, are mutually exclusive and irreversible, and cancel must release both locks.
+- Execution and cancellation authority are separate, both enforced in the atom and fixed at its creation. Each Organization takes part in an atom through a Signing Identity unique to that atom and never reused, never through a Wallet. Any settlement party or BI may execute; only settlement parties may cancel, so BI cancels only atoms where it is itself a party (for example a Primary Award), never a bank-to-bank trade. Execute and cancel are allowed only while pending, are mutually exclusive and irreversible, and cancel must release both locks.
 - Notary, minting, custody and execution use separate signing identities on BI's node. Separation of signing identities is not enforced separation of authority: the ledger does not stop a caller on BI's node from submitting as another BI identity, so the split depends on node-level access control, and the BI node administrator remains a trusted security boundary. It also does not remove the availability dependency on that node.
-- The `NotoLocks` and `handleDelegateUnlock` access gaps are acceptable only while hook groups are BI-only and must be fixed before any non-BI identity joins one.
+- v2 hooks never use upstream `NotoLocks` unguarded public mutators (ADR-0014), and every asset hook group stays BI-only; the remaining `handleDelegateUnlock` access gap is acceptable only while that holds.
+
+## Amendments
+
+- 2026-12-17, [Architecture consistency review](https://github.com/radityaaa43/RD-v2/issues/59): atom parties are per-atom Signing Identities; `NotoLocks` aligned with ADR-0014; status line points to Gate A.
