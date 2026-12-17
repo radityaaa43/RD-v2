@@ -1,0 +1,1 @@
+`INotoHooks.sol` and `IPenteExternalCall.sol` are copied unchanged from upstream Paladin `v1.0.0` (`solidity/contracts/domains/interfaces/`), Apache-2.0, via the sibling repository's vendored copy `Rupiah-Digital-Eksplorasi/platforms/besu-paladin/noto-pente/contracts/vendor/paladin-v1.0.0/`. The fork baseline `89e34e2c8` leaves these files unchanged.

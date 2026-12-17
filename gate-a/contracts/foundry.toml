@@ -1,0 +1,8 @@
+[profile.default]
+src = "src"
+test = "test"
+out = "out"
+libs = []
+solc_version = "0.8.28"
+# Must match the Pente group's evmVersion; newer opcodes make private deploys revert at assembly.
+evm_version = "shanghai"

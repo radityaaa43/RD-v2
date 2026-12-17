@@ -1,0 +1,20 @@
+{
+  "name": "rd-v2-gate-a-harness",
+  "private": true,
+  "description": "Gate A harness (research/gate-a-harness, never merged). Disposable, synthetic.",
+  "scripts": {
+    "build:contracts": "cd contracts && forge build",
+    "test:contracts": "cd contracts && forge test",
+    "typecheck": "tsc --noEmit -p .",
+    "t7": "ts-node t7.ts"
+  },
+  "dependencies": {
+    "@lfdecentralizedtrust/paladin-sdk": "1.0.0",
+    "ethers": "6.17.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.0",
+    "ts-node": "10.9.2",
+    "typescript": "5.9.3"
+  }
+}
