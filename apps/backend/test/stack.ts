@@ -63,6 +63,7 @@ export async function startStack(role: keyof typeof organizations, options: Part
   return {
     app,
     pool,
+    config,
     async signIn(username: string, password = seedPassword): Promise<Session> {
       const res = await app.inject({ method: 'POST', url: '/v1/session', payload: { username, password } });
       if (res.statusCode !== 200) throw new Error(`sign-in of ${username} failed: ${res.statusCode} ${res.body}`);

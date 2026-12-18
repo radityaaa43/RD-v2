@@ -1,0 +1,15 @@
+{
+  "test.ping": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "test.ping v1: a test message; the receiver answers a ping without replyTo with a ping that names it",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["note"],
+      "properties": {
+        "note": { "type": "string", "maxLength": 200 },
+        "replyTo": { "type": "string", "format": "uuid", "description": "messageId of the ping this one answers" }
+      }
+    }
+  }
+}

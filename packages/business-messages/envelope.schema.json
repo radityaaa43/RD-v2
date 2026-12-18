@@ -1,0 +1,37 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "urn:rd-v2:business-message:envelope",
+  "title": "Business Message envelope (spec §7.2)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "messageId",
+    "messageType",
+    "senderOrganizationId",
+    "recipientOrganizationId",
+    "correlationId",
+    "timestamp",
+    "schemaVersion",
+    "payload",
+    "keyId",
+    "signatureProfile",
+    "signature"
+  ],
+  "properties": {
+    "messageId": { "type": "string", "format": "uuid", "description": "Unique id; the idempotency reference of the message" },
+    "messageType": { "type": "string", "pattern": "^[a-z]+(\\.[a-z]+)+$", "description": "The instruction kind, lowercase domain.action" },
+    "senderOrganizationId": { "type": "string", "pattern": "^[a-z]+$", "maxLength": 32 },
+    "recipientOrganizationId": { "type": "string", "pattern": "^[a-z]+$", "maxLength": 32 },
+    "correlationId": { "type": "string", "minLength": 1, "maxLength": 200, "description": "Links the messages of one business object" },
+    "timestamp": { "type": "string", "format": "date-time", "description": "When the sender signed it; refused when new and more than five minutes from the receiver's clock" },
+    "schemaVersion": { "type": "integer", "minimum": 1, "description": "Version of the payload schema of messageType" },
+    "payload": { "type": "object", "description": "The instruction, validated against message-types.json[messageType][schemaVersion]" },
+    "keyId": { "type": "string", "minLength": 1, "maxLength": 200, "description": "The sender's signing key in the receiver's peer key directory" },
+    "signatureProfile": { "const": "ed25519-jcs-v1" },
+    "signature": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{86}$",
+      "description": "Ed25519 over the RFC 8785 (JCS) form of the envelope without signature, base64url without padding"
+    }
+  }
+}

@@ -7,27 +7,33 @@ import { registerAuth } from './auth.ts';
 import { modulesFor, type Config } from './config.ts';
 import { registerProblemHandlers } from './problem.ts';
 import { instructionRoutes } from './instructions.ts';
+import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { productRoutes } from './products.ts';
 import { userRoutes } from './users.ts';
 
 export interface AppOptions {
   config: Config;
   pool: pg.Pool;
+  /** BI's only way to Mock RTGS; absent on a bank backend. */
+  mockRtgs?: MockRtgsAdapter;
   /** Where log lines go; stdout when absent. */
   logStream?: { write(line: string): void };
 }
 
-export async function buildApp({ config, pool, logStream }: AppOptions) {
+/** Logger options of every listener of this backend. */
+export const loggerOptions = (level: string, stream?: AppOptions['logStream']) => ({
+  level,
+  stream,
+  // Allow-list only (spec §7.7): never the raw URL, headers, body or error message, which can carry forbidden data.
+  serializers: {
+    req: (req: FastifyRequest) => ({ method: req.method, route: req.routeOptions.url ?? 'unmatched' }),
+    err: (err: FastifyError) => ({ type: err.code ?? err.name, message: '[redacted]', stack: '[redacted]' }),
+  },
+});
+
+export async function buildApp({ config, pool, mockRtgs, logStream }: AppOptions) {
   const app = Fastify({
-    logger: {
-      level: config.logLevel,
-      stream: logStream,
-      // Allow-list only (spec §7.7): never the raw URL, headers, body or error message, which can carry forbidden data.
-      serializers: {
-        req: (req: FastifyRequest) => ({ method: req.method, route: req.routeOptions.url ?? 'unmatched' }),
-        err: (err: FastifyError) => ({ type: err.code ?? err.name, message: '[redacted]', stack: '[redacted]' }),
-      },
-    },
+    logger: loggerOptions(config.logLevel, logStream),
     genReqId: () => randomUUID(),
     // Unknown fields are refused, not silently dropped: a request cannot carry a field the API does not define.
     ajv: { customOptions: { removeAdditional: false } },
@@ -72,6 +78,7 @@ export async function buildApp({ config, pool, logStream }: AppOptions) {
   app.register(userRoutes, { pool, role: config.organization.role });
   app.register(instructionRoutes, { pool, organization: config.organization });
   app.register(auditRoutes, { pool });
+  app.register(rtgsRoutes, { mockRtgs });
 
   app.get(
     '/v1/wallets',
