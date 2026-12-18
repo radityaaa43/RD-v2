@@ -14,6 +14,10 @@ import {TrancheModule} from "./TrancheModule.sol";
 contract FixedCouponModule is TrancheModule, ICouponModule {
     string public constant VERSION = "fixed-coupon-module/1.0.0";
 
+    constructor() {
+        deployer = msg.sender;
+    }
+
     /// @dev The one canonical commitment domain (spec §2.8): `RD-v2`, version 1, the sandbox chain id 1337 (never the
     ///      private EVM's), `verifyingContract` fixed per commitment kind. Same as apps/backend/src/commitments.ts.
     bytes32 internal constant DOMAIN_SEPARATOR = keccak256(

@@ -29,6 +29,7 @@ abstract contract TrancheModule is IContractModule {
         bool minted;
     }
 
+    /// @notice The deployment identity; each module sets it in its own constructor, so the constructor is in its ABI.
     address public deployer;
     /// @notice The one hook this module serves; set once by the deployment identity, never swapped.
     address public hook;
@@ -38,10 +39,6 @@ abstract contract TrancheModule is IContractModule {
     /// @notice Everything minted for the Series so far, counted against `cumulativeCap`.
     uint256 public issued;
     mapping(bytes32 trancheReference => Tranche) internal _tranches;
-
-    constructor() {
-        deployer = msg.sender;
-    }
 
     modifier onlyHook() {
         if (msg.sender != hook || hook == address(0)) revert Unauthorized();

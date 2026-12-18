@@ -8,4 +8,8 @@ import {TrancheModule} from "./TrancheModule.sol";
 ///         `TrancheModule`. Redemption arrives with the Maturity ticket.
 contract DiscountModule is TrancheModule {
     string public constant VERSION = "discount-module/1.0.0";
+
+    constructor() {
+        deployer = msg.sender;
+    }
 }
