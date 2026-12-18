@@ -95,5 +95,25 @@ describe('AC-N06.1: provenance record on the devnet', () => {
       expect(p.implementationContract, p.name).toBe(p.name.replace(/-proxy$/, ''));
       expect(p.implementationBytecodeHash, p.name).toMatch(/^0x[0-9a-f]{64}$/);
     }
-  }, WAIT_MS);
+
+    // Asset binding: every Asset Instance an S3 deployment saga registered, with its AssetRegistry, its hook group and
+    // Noto (proxy and implementation verified separately) and its hook, each deployed on this chain.
+    expect(record.assetBindings.length).toBeGreaterThan(0);
+    const deployed = { chainId: 1337, address: expect.stringMatching(/^0x[0-9a-f]{40}$/), transaction: expect.stringMatching(/^0x[0-9a-f]{64}$/) };
+    const notoImplementation = record.contracts.find((c) => c.name === 'noto')!.deployment.address.toLowerCase();
+    for (const b of record.assetBindings) {
+      expect(b, b.instanceId).toMatchObject({
+        instanceId: expect.stringMatching(/^0x[0-9a-f]{64}$/),
+        moduleVersion: expect.stringMatching(/^RdCoreHook@0x[0-9a-f]{64}$/),
+        termsManifestCid: expect.stringMatching(/^b[a-z2-7]{58}$/),
+        registry: { deployment: deployed, runtimeBytecodeHash: expect.stringMatching(/^0x[0-9a-f]{64}$/) },
+        registration: { transaction: expect.stringMatching(/^0x[0-9a-f]{64}$/) },
+        group: { deployment: deployed, implementationBytecodeHash: expect.stringMatching(/^0x[0-9a-f]{64}$/) },
+        noto: { deployment: deployed, implementationBytecodeHash: expect.stringMatching(/^0x[0-9a-f]{64}$/) },
+        hook: { address: expect.stringMatching(/^0x[0-9a-f]{40}$/), group: b.group.deployment.address },
+      });
+      // A COMPROMISED instance may be one whose implementation changed (spec §8.7): the record shows the change.
+      if (b.status !== 'COMPROMISED') expect(b.noto.implementation, b.instanceId).toBe(notoImplementation);
+    }
+  }, 5 * WAIT_MS);
 });
