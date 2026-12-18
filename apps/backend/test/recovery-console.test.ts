@@ -82,8 +82,8 @@ describe('Recovery Console (bank)', { timeout: 30_000 }, () => {
     expect((await decide(made.json().id, 'approve', operator)).statusCode).toBe(403); // a maker never checks
     expect((await decide(made.json().id, 'approve')).statusCode).toBe(200);
 
-    const ended = await until(async () => (await attempt(a.id)).json(), (x) => x.status === 'CANCELLED');
-    expect(ended.recoveries).toEqual([expect.objectContaining({ instructionId: made.json().id, outcome: 'cancelled' })]);
+    const ended = await until(async () => (await attempt(a.id)).json(), (x) => x.recoveries[0]?.outcome != null); // recorded once the pass ends
+    expect(ended).toMatchObject({ status: 'CANCELLED', recoveries: [{ instructionId: made.json().id, outcome: 'cancelled' }] });
     expect(BigInt(await node.notoBalance(rd, 'bri.rd.settlement'))).toBe(before + 1000n);
     const audit = (await stack.app.inject({ method: 'GET', url: '/v1/audit-events?limit=100', cookies: viewer.cookies })).json().items as { action: string; target: string | null }[];
     expect(audit.map((e) => e.action)).toEqual(expect.arrayContaining(['submit-instruction', 'approve-instruction', 'manual-recovery']));

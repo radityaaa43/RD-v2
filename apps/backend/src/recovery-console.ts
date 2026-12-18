@@ -6,6 +6,7 @@ import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { auditSystem } from './audit.ts';
 import type { OrganizationConfig } from './config.ts';
+import { transaction } from './db.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 import { currentDfabiPause, currentPause } from './reconciliation.ts';
@@ -58,8 +59,10 @@ export function manualRecoveries({ pool, engine, log }: { pool: pg.Pool; engine:
           return undefined;
         });
         if (!outcome || outcome === 'waiting') continue;
-        await pool.query('UPDATE manual_recovery SET outcome = $2, updated_at = now() WHERE instruction_id = $1', [r.instruction_id, outcome]);
-        await auditSystem(pool, 'manual-recovery', 'allowed', `settlement-attempt.recover ${r.instruction_id} ${outcome}`);
+        await transaction(pool, async (db) => {
+          await db.query('UPDATE manual_recovery SET outcome = $2, updated_at = now() WHERE instruction_id = $1', [r.instruction_id, outcome]);
+          await auditSystem(db, 'manual-recovery', 'allowed', `settlement-attempt.recover ${r.instruction_id} ${outcome}`);
+        });
       }
     },
   };
