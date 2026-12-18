@@ -5,6 +5,7 @@ import {Test, Vm} from "forge-std/Test.sol";
 import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
 import {IPenteExternalCall} from "paladin/domains/interfaces/IPenteExternalCall.sol";
 import {AssetRegistry} from "../src/AssetRegistry.sol";
+import {LeaseGuard} from "../src/LeaseGuard.sol";
 import {RdCoreHook} from "../src/RdCoreHook.sol";
 
 /// Shared fixture. `_transition` stands in for Pente: it runs one private call and replays every
@@ -25,19 +26,25 @@ abstract contract RdCoreHookBase is Test {
     address policyAdmin = makeAddr("bi.policy.admin");
     address redemptionDelegate = makeAddr("bi.rd.redemption");
     address registrar = makeAddr("bi.asset.registrar");
+    address leaseKeeper = makeAddr("bi.lease.keeper");
     address group = makeAddr("rd group");
     address noto = makeAddr("rd noto");
     address bri = makeAddr("bri.rd.settlement");
     address mandiri = makeAddr("mandiri.rd.settlement");
 
     AssetRegistry registry;
+    LeaseGuard lease;
     RdCoreHook hook;
 
     function setUp() public virtual {
         registry = new AssetRegistry(registrar);
+        lease = new LeaseGuard(leaseKeeper);
+        vm.prank(leaseKeeper);
+        lease.renew(600);
         vm.prank(deployer);
-        hook =
-            new RdCoreHook(notary, minter, conversionRegistrar, policyAdmin, redemptionDelegate, address(registry), RD);
+        hook = new RdCoreHook(
+            notary, minter, conversionRegistrar, policyAdmin, redemptionDelegate, address(registry), address(lease), RD
+        );
     }
 
     function _bindAndRegister() internal {
@@ -114,6 +121,11 @@ abstract contract RdCoreHookBase is Test {
             (ok, ret) = target.call(encodedCall);
             if (!ok) _bubble(ret);
         }
+    }
+
+    /// `_transition` as an external call, so `vm.expectRevert` sees a revert of any of its external calls.
+    function transitionThroughPente(address caller, bytes memory privateCall) external {
+        _transition(caller, privateCall);
     }
 
     function _bubble(bytes memory ret) internal pure {

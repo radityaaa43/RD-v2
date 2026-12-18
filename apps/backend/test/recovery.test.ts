@@ -112,6 +112,30 @@ describe('Recovery Engine', () => {
     expect(settled.status === 'success' && after.transactions.write).toEqual(settled.status === 'success' && settled.receipt);
   });
 
+  it('holds a new operation behind a closed startup barrier and sends nothing, while recovery still runs (§9.6)', async () => {
+    let open_ = false;
+    engine = recoveryEngine({ pool: stack.pool, paladin: biNode, barrier: { open: () => open_, state: () => 'EVENT_CATCH_UP' }, now: () => clock, log: stack.app.log, pollMs: 10 });
+    const a = await open({ signingIdentities: ['bi.rd.treasury'] });
+    const send = (key: string) => biNode.createHookGroup(key, 'bi.notary').then((g) => g.receipt);
+
+    expect(await engine.submit(a, 'mint', send, { newOperation: true })).toEqual({ status: 'pending', reason: 'held by the startup barrier (EVENT_CATCH_UP)', held: true });
+    expect(script.submitted).toEqual([]);
+    expect(await engine.get(a.id)).toMatchObject({ status: 'PENDING' });
+    expect(await engine.submit(a, 'register', send)).toMatchObject({ status: 'success' }); // not a new operation
+
+    // Recovery of a prepared lock past its grace period is never held.
+    const { lock } = await preparedLock(biNode, a.businessReference, 'bi.rd.treasury', 'bri.rd.settlement@bri');
+    await engine.track(a, { lock });
+    engine.start();
+    clock = new Date(a.deadline.getTime() + minutes(5));
+    await until(() => engine.get(a.id), (x) => x.status === 'CANCELLED');
+    expect(await balance(biNode, 'bi.rd.treasury')).toBe('10000');
+
+    open_ = true;
+    const b = await open();
+    expect(await engine.submit(b, 'mint', send, { newOperation: true })).toMatchObject({ status: 'success' });
+  });
+
   it('recovers a prepared, undelegated lock through the owner-authorized path of §9.4 once the grace period has passed, never before', async () => {
     const a = await open({ signingIdentities: ['bi.rd.treasury'] });
     const { lock } = await preparedLock(biNode, a.businessReference, 'bi.rd.treasury', 'bri.rd.settlement@bri');

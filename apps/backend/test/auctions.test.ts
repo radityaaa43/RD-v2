@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { OrganizationConfig } from '../src/config.ts';
 import { mockDetpAdapter } from '../src/mock-detp.ts';
 import { apiToken, detpClock, startMockDetp } from '../../../services/mock-detp/test/stack.ts';
-import { until } from './issuance-stacks.ts';
+import { until, leaseGuardAddress } from './issuance-stacks.ts';
 import { call, credentials, peerEntry, signed, startPeerStack } from './peer-stack.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
 import { scriptedBesu } from './scripted-besu.ts';
@@ -56,7 +56,7 @@ beforeAll(async () => {
       'bi',
       creds.bi,
       { paladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockDetp },
-      { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 20, notoBaseline: ledger.baseline },
+      { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 20, notoBaseline: ledger.baseline, leaseGuardAddress },
     ),
     startPeerStack('bank', creds.bri),
     startPeerStack('bank', creds.mandiri, {}, { organization: bank('mandiri', 'Bank Mandiri') }),

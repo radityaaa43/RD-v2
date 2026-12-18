@@ -133,3 +133,53 @@ export async function approvedNotoBaseline() {
   const implementation = deployment.status.contractAddress.toLowerCase();
   return { implementation, codeHash: keccak256(await besu<string>('eth_getCode', [implementation, 'latest'])) };
 }
+
+/**
+ * Deploys a LeaseGuard (spec §9.6) from BI's node, whose keeper is BI's lease Signing Identity, and returns its address. A
+ * BI backend configured with it renews the lease; a fixture no backend serves passes `validForSeconds` to renew it once.
+ */
+export async function deployLeaseGuard(key: string, validForSeconds = 0): Promise<string> {
+  const artifact = JSON.parse(readFileSync(new URL('../contracts/LeaseGuard.json', import.meta.url), 'utf8')) as { abi: Abi; bytecode: string };
+  const paladin = paladinOf('bi');
+  const keeper = 'bi.lease.keeper';
+  const keeperAddress = await paladin.ptx.resolveVerifier(keeper, sdk.Algorithms.ECDSA_SECP256K1, sdk.Verifiers.ETH_ADDRESS);
+  const send = async (suffix: string, tx: Record<string, unknown>) => {
+    const id = await paladin.ptx.sendTransaction({ idempotencyKey: `${key}/${suffix}`, type: sdk.TransactionType.PUBLIC, abi: artifact.abi as never, from: keeper, ...tx } as never);
+    const receipt = (await paladin.pollForReceipt(id, 120_000)) as { success: boolean; contractAddress?: string; failureMessage?: string } | undefined;
+    if (!receipt?.success) throw new Error(`LeaseGuard ${suffix} failed: ${receipt?.failureMessage ?? 'no receipt'}`);
+    return receipt;
+  };
+  const guard = (await send('deploy', { bytecode: artifact.bytecode, function: '', data: { keeper_: keeperAddress } })).contractAddress!;
+  if (validForSeconds > 0) await send('renew', { function: 'renew', to: guard, data: { validFor: validForSeconds } });
+  return guard;
+}
+
+/**
+ * Stops an Organization's Paladin node: its StatefulSet to zero replicas (the operator keeps the replica count), until the
+ * pod is gone. Besu, IPFS and the other nodes keep running. Devnet nodes are shared: run under the devnet flock and always
+ * call `startNode` afterwards.
+ */
+export function stopNode(org: string) {
+  kubectl('scale', 'statefulset', `paladin-${org}`, '--replicas=0');
+  try {
+    kubectl('wait', '--for=delete', 'pod', `paladin-${org}-0`, '--timeout=300s');
+  } catch (err) {
+    if (!String(err).includes('NotFound')) throw err;
+  }
+}
+
+/** Starts a node `stopNode` stopped and waits until its RPC answers again. */
+export async function startNode(org: string) {
+  kubectl('scale', 'statefulset', `paladin-${org}`, '--replicas=1');
+  kubectl('rollout', 'status', `statefulset/paladin-${org}`, '--timeout=600s');
+  const deadline = Date.now() + 600_000;
+  for (;;) {
+    try {
+      await paladinOf(org).transport.nodeName();
+      return;
+    } catch (err) {
+      if (Date.now() > deadline) throw err;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+}

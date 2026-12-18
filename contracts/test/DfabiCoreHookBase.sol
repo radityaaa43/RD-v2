@@ -7,6 +7,7 @@ import {IPenteExternalCall} from "paladin/domains/interfaces/IPenteExternalCall.
 import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {DfabiCoreHook} from "../src/DfabiCoreHook.sol";
 import {DiscountModule} from "../src/DiscountModule.sol";
+import {LeaseGuard} from "../src/LeaseGuard.sol";
 import {SettlementDeadlineGuard} from "../src/SettlementDeadlineGuard.sol";
 import {TrancheModule} from "../src/TrancheModule.sol";
 
@@ -35,6 +36,7 @@ abstract contract DfabiCoreHookBase is Test {
     address custodian = makeAddr("bi.custodian");
     address policyAdmin = makeAddr("bi.policy.admin");
     address registrar = makeAddr("bi.asset.registrar");
+    address leaseKeeper = makeAddr("bi.lease.keeper");
     address group = makeAddr("srbi-2027-01 group");
     address noto = makeAddr("srbi-2027-01 noto");
     address bri = makeAddr("bri.dfabi.holding");
@@ -42,12 +44,17 @@ abstract contract DfabiCoreHookBase is Test {
 
     AssetRegistry registry;
     SettlementDeadlineGuard guard;
+    LeaseGuard lease;
     TrancheModule module;
     DfabiCoreHook hook;
 
     function setUp() public virtual {
         registry = new AssetRegistry(registrar);
         guard = new SettlementDeadlineGuard(registry);
+        lease = new LeaseGuard(leaseKeeper);
+        // Suites move Besu time across the Series' calendar; a lapsed lease is tested on its own.
+        vm.prank(leaseKeeper);
+        lease.renew(1_000_000_000);
         vm.startPrank(deployer);
         module = _newModule();
         hook = new DfabiCoreHook(_configuration());
@@ -68,6 +75,7 @@ abstract contract DfabiCoreHookBase is Test {
             policyAdmin: policyAdmin,
             registry: address(registry),
             guard: address(guard),
+            leaseGuard: address(lease),
             instanceId: SERIES,
             module: address(module),
             denomination: DENOMINATION

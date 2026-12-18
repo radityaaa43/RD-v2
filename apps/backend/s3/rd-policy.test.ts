@@ -11,7 +11,7 @@ import { paladinAdapter, type HookGroup } from '../src/paladin.ts';
 import { createPeerDirectory } from '../src/peers.ts';
 import { credentials, peerEntry } from '../test/peer-stack.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployAssetRegistry, fn, nodeOf, paladinOf, runId as run, saveEvidence, type Abi } from './devnet.ts';
+import { approvedNotoBaseline, deployLeaseGuard, deployAssetRegistry, fn, nodeOf, paladinOf, runId as run, saveEvidence, type Abi } from './devnet.ts';
 
 const bi = nodeOf('bi');
 const minutes = (n: number) => n * 60_000;
@@ -58,7 +58,7 @@ describe('RD policy administration on the devnet', () => {
       'bi',
       // BI's peer directory: the banks of the approved Organization configuration.
       { paladin, besu: besuAdapter(bi.besuUrl), ipfs: ipfsAdapter(bi.ipfsUrl), peers: createPeerDirectory(['bri', 'mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1'))) },
-      { assetRegistryAddress: registry, registryPollMs: 2000, notoBaseline: await approvedNotoBaseline() },
+      { assetRegistryAddress: registry, registryPollMs: 2000, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/rd-policy/lease-guard`) },
     );
     const [operator, approver] = await Promise.all([stack.signIn('bi.operator'), stack.signIn('bi.approver')]);
     admin = await stack.signIn('bi.policy-admin');

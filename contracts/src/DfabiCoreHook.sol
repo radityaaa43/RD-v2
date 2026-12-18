@@ -5,6 +5,7 @@ import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
 import {AssetRegistry} from "./AssetRegistry.sol";
 import {IContractModule} from "./IContractModule.sol";
 import {ICouponModule} from "./ICouponModule.sol";
+import {LeaseGuard} from "./LeaseGuard.sol";
 import {SettlementDeadlineGuard} from "./SettlementDeadlineGuard.sol";
 import {TransferLocks} from "./TransferLocks.sol";
 
@@ -14,10 +15,11 @@ import {TransferLocks} from "./TransferLocks.sol";
 ///         canonical for ownership; the mirror here is derived from hook callbacks.
 /// @dev Security standard §4.7: every Noto entry point checks `msg.sender == notary`, activation and the bound Noto;
 ///      the only external calls are the prepared Noto call (Noto address and expected selector), the public settlement
-///      guard and the registry's activation. The transfer-lock path of a DvP leg (spec §5.0) is open: policy gates
-///      each new step, never the return of a lock to its owner (§6.4). Burn, mint-lock, burn-lock and direct unlock
-///      paths are refused until they are delivered; those that name an owner check the owner's own Signing Identity
-///      first, so nothing ever burns or moves a holding for its owner.
+///      guard, the lease guard before every new operation (§9.6) and the registry's activation. The transfer-lock
+///      path of a DvP leg (spec §5.0) is open: policy gates each new step, never the return of a lock to its owner
+///      (§6.4). Burn, mint-lock, burn-lock and direct unlock paths are refused until they are delivered; those that
+///      name an owner check the owner's own Signing Identity first, so nothing ever burns or moves a holding for its
+///      owner.
 contract DfabiCoreHook is INotoHooks {
     using TransferLocks for TransferLocks.Book;
 
@@ -64,6 +66,8 @@ contract DfabiCoreHook is INotoHooks {
         address policyAdmin;
         address registry;
         address guard;
+        /// The lease guard (spec §9.6), checked before the Noto call of every new operation.
+        address leaseGuard;
         bytes32 instanceId;
         address module;
         /// The Series Denomination in raw units at `LEDGER_SCALE`.
@@ -94,6 +98,7 @@ contract DfabiCoreHook is INotoHooks {
     address public immutable deployer;
     address public immutable registry;
     address public immutable guard;
+    address public immutable leaseGuard;
     bytes32 public immutable instanceId;
     /// @notice The Contract Module, bound at deployment and never swapped.
     IContractModule public immutable module;
@@ -124,8 +129,8 @@ contract DfabiCoreHook is INotoHooks {
 
     constructor(Configuration memory c) {
         if (
-            c.registry == address(0) || c.guard == address(0) || c.module == address(0) || c.denomination == 0
-                || c.instanceId == bytes32(0)
+            c.registry == address(0) || c.guard == address(0) || c.leaseGuard == address(0) || c.module == address(0)
+                || c.denomination == 0 || c.instanceId == bytes32(0)
         ) {
             revert InvalidConfiguration();
         }
@@ -143,6 +148,7 @@ contract DfabiCoreHook is INotoHooks {
         deployer = msg.sender;
         registry = c.registry;
         guard = c.guard;
+        leaseGuard = c.leaseGuard;
         instanceId = c.instanceId;
         module = IContractModule(c.module);
         moduleCodehash = c.module.codehash;
@@ -192,6 +198,11 @@ contract DfabiCoreHook is INotoHooks {
 
     function lockedBalanceOf(address wallet) external view returns (uint256) {
         return _locks.lockedBalanceOf[wallet];
+    }
+
+    /// @notice The locks the mirror holds as delegated: BI's backend checks them during post-restart event catch-up.
+    function delegatedLocks() external view returns (bytes32[] memory) {
+        return _locks.delegated;
     }
 
     function lockOf(bytes32 lockId) external view returns (TransferLocks.Lock memory) {
@@ -328,7 +339,7 @@ contract DfabiCoreHook is INotoHooks {
 
         totalSupply += amount;
         balanceOf[to] += amount;
-        _submit(prepared, NOTO_MINT);
+        _submitNew(prepared, NOTO_MINT);
     }
 
     /// @notice A Wallet moves only its own spendable DFABI, while `ACTIVE`, unpaused and the market is open, between
@@ -355,7 +366,7 @@ contract DfabiCoreHook is INotoHooks {
         balanceOf[from] -= amount;
         balanceOf[to] += amount;
         emit PenteExternalCall(guard, abi.encodeCall(SettlementDeadlineGuard.checkTransfer, (instanceId)));
-        _submit(prepared, NOTO_TRANSFER);
+        _submitNew(prepared, NOTO_TRANSFER);
     }
 
     /// @dev No forced burn: only the holder's own Signing Identity may ever burn its holding. The inventory burn and
@@ -384,7 +395,7 @@ contract DfabiCoreHook is INotoHooks {
         _checkDenomination(amount);
         if (balanceOf[from] < amount) revert InsufficientBalance();
         _locks.open(balanceOf, lockId, from, amount);
-        _submit(prepared, NOTO_CREATE_LOCK);
+        _submitNew(prepared, NOTO_CREATE_LOCK);
     }
 
     function onCreateTransferLock(
@@ -472,6 +483,7 @@ contract DfabiCoreHook is INotoHooks {
                 if (frozen[to]) revert WalletFrozen();
                 _checkDenomination(recipients[i].amount);
             }
+            _checkLease();
         }
         _submit(prepared, NOTO_UPDATE_LOCK);
     }
@@ -482,7 +494,10 @@ contract DfabiCoreHook is INotoHooks {
         external
         fromNoto(prepared)
     {
-        if (!_locks.delegate(lockId, sender, delegate)) _checkNewOperation(sender);
+        if (!_locks.delegate(lockId, sender, delegate)) {
+            _checkNewOperation(sender);
+            _checkLease();
+        }
         _submit(prepared, NOTO_DELEGATE_LOCK);
     }
 
@@ -518,6 +533,17 @@ contract DfabiCoreHook is INotoHooks {
     /// @dev The hook's Signing Identities never hold DFABI (spec §2.3); `bi.custodian` is a Wallet, not one of them.
     function _isSigningIdentity(address account) internal view returns (bool) {
         return account == notary || account == minter || account == policyAdmin || account == deployer;
+    }
+
+    /// @dev A new operation: the lease guard first, then the Noto call, in one transition.
+    function _submitNew(PreparedTransaction calldata prepared, bytes4 selector) internal {
+        _checkLease();
+        _submit(prepared, selector);
+    }
+
+    /// @dev The lease and the startup barrier (spec §9.6): reverts the whole transition on Besu while either is closed.
+    function _checkLease() internal {
+        emit PenteExternalCall(leaseGuard, abi.encodeCall(LeaseGuard.check, (noto, _locks.delegated)));
     }
 
     /// @dev Passes the prepared Noto call on, only if it is the call this hook path expects.
