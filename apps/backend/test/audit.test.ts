@@ -24,7 +24,7 @@ describe('audit log on a bank stack', () => {
       method: 'POST',
       url: '/v1/instructions',
       ...operator,
-      payload: { operation: 'rd.transfer', payload: { to: 'bank-b.rd.settlement', amount: '1000' } },
+      payload: { operation: 'rd.transfer', payload: { to: 'mandiri.rd.settlement', amount: '1000' } },
     });
     await stack.app.inject({ method: 'POST', url: `/v1/instructions/${instruction.json().id}/approve`, ...approver });
     await stack.app.inject({ method: 'GET', url: '/v1/users', cookies: operator.cookies }); // refused
@@ -61,7 +61,7 @@ describe('audit log on a bank stack', () => {
 
     const res = await stack.app.inject({ method: 'GET', url: '/v1/audit-events?limit=100', cookies: viewer.cookies });
 
-    expect(res.body).not.toContain('bank-b.rd.settlement');
+    expect(res.body).not.toContain('mandiri.rd.settlement');
   });
 
   it('records a refused sign-in of an unknown username without the typed text', async () => {

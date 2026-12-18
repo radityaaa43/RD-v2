@@ -1,13 +1,19 @@
-# Points the local BI and Bank A backends at their own devnet Paladin node, each at its own and no other (spec §3.3).
+# Points the local BI, Bank BRI, Bank Mandiri and Bank BCA backends at their own devnet Paladin node, each at its own and no other (spec §3.3).
 # With the devnet up: docker compose -f infra/local/compose.yaml -f infra/devnet/compose.yaml up --build --detach
 # The backends join kind's Docker network and reach the node's RPC NodePort on the kind node.
 services:
   bi-backend:
     networks: [bi, kind]
     environment: { PALADIN_URL: "http://rd-v2-devnet-control-plane:31548" }
-  bank-a-backend:
-    networks: [bank-a, kind]
+  bri-backend:
+    networks: [bri, kind]
     environment: { PALADIN_URL: "http://rd-v2-devnet-control-plane:31648" }
+  mandiri-backend:
+    networks: [mandiri, kind]
+    environment: { PALADIN_URL: "http://rd-v2-devnet-control-plane:31748" }
+  bca-backend:
+    networks: [bca, kind]
+    environment: { PALADIN_URL: "http://rd-v2-devnet-control-plane:31848" }
 
 networks:
   kind: { external: true }

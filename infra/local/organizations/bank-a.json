@@ -1,9 +1,0 @@
-{
-  "id": "bank-a",
-  "name": "Bank A",
-  "role": "bank",
-  "wallets": [
-    { "id": "bank-a.rd.settlement", "function": "rd.settlement", "signingIdentity": "bank-a.rd.settlement" },
-    { "id": "bank-a.dfabi.holding", "function": "dfabi.holding", "signingIdentity": "bank-a.dfabi.holding" }
-  ]
-}

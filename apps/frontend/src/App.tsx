@@ -136,8 +136,11 @@ function UserPill({ session, onSignedOut }: { session: Session; onSignedOut: () 
 
 function OrganizationMark({ organization }: { organization: Organization }) {
   if (organization.role === 'bi') return <span className="mark mark-bi">BI</span>;
-  return <span className={`mark mark-bank mark-${organization.id}`}>{organization.name.at(-1)}</span>;
+  return <span className={`mark mark-bank mark-${organization.id}`}>{bankMarkLetters[organization.id] ?? organization.name.at(-1)}</span>;
 }
+
+/** The letter on each bank's mark (DESIGN.md, Organization marks): BRI and BCA share their first letter. */
+const bankMarkLetters: Record<string, string> = { bri: 'R', mandiri: 'M', bca: 'C' };
 
 function NavRow({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
   return (

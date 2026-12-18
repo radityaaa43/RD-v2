@@ -18,7 +18,7 @@ One TypeScript monorepo (pnpm workspaces), one backend image and one frontend im
 |---|---|
 | `apps/backend` | Fastify backend: API under `/v1`, OpenAPI 3.1 at `/v1/openapi.json`, RFC 9457 errors, cursor pagination |
 | `apps/frontend` | React + Vite console; calls only its own backend's relative `/v1` URLs, by polling |
-| `infra/local` | Docker Compose file for the local BI and Bank A stacks |
+| `infra/local` | Docker Compose file for the local BI, Bank BRI, Bank Mandiri and Bank BCA stacks |
 | `infra/devnet` | isolated kind devnet with Besu and a Paladin node per Organization, for S3 tests ([README](infra/devnet/README.md)) |
 | `packages/`, `services/`, `tests/`, `contracts/` | shared packages, Mock RTGS and Mock D-ETP, cross-seam tests and contracts; created when a ticket needs them |
 
@@ -38,7 +38,7 @@ Requires Node 22.18+, pnpm (`corepack enable`) and Docker.
 
 ```sh
 pnpm install
-pnpm stack:up      # BI on http://localhost:8080, Bank A on http://localhost:8081, each with its own PostgreSQL;
+pnpm stack:up      # BI on http://localhost:8080, Bank BRI :8081, Bank Mandiri :8082, Bank BCA :8083, each with its own PostgreSQL;
                    # sign in as e.g. bank.operator / local-only-password
 pnpm stack:down
 ```

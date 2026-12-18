@@ -1,0 +1,9 @@
+{
+  "id": "mandiri",
+  "name": "Bank Mandiri",
+  "role": "bank",
+  "wallets": [
+    { "id": "mandiri.rd.settlement", "function": "rd.settlement", "signingIdentity": "mandiri.rd.settlement" },
+    { "id": "mandiri.dfabi.holding", "function": "dfabi.holding", "signingIdentity": "mandiri.dfabi.holding" }
+  ]
+}

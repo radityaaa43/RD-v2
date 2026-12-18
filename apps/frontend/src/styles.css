@@ -16,9 +16,9 @@
   --hairline: #ededf3;
   --sandbox-amber: #fbbf24; /* Sandbox Amber text on night */
   --bi-navy: #1e3a8a;
-  --bank-a: #0f766e; /* Deep Teal */
-  --bank-b: #b45309; /* Burnt Amber */
-  --bank-c: #9f1239; /* Crimson */
+  --bri: #0f766e; /* Deep Teal */
+  --mandiri: #b45309; /* Burnt Amber */
+  --bca: #9f1239; /* Crimson */
   font-family: 'Inter Variable', system-ui, sans-serif;
   font-weight: 400;
   color: var(--ink);
@@ -87,9 +87,9 @@ body {
   font-size: 13px;
 }
 
-.mark-bank-a { background: var(--bank-a); }
-.mark-bank-b { background: var(--bank-b); }
-.mark-bank-c { background: var(--bank-c); }
+.mark-bri { background: var(--bri); }
+.mark-mandiri { background: var(--mandiri); }
+.mark-bca { background: var(--bca); }
 
 .shell {
   display: flex;

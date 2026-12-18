@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/auth.ts';
 import { startStack, type Session } from './stack.ts';
 
-const transfer = { operation: 'rd.transfer', payload: { to: 'bank-b.rd.settlement', amount: '250000000' } };
+const transfer = { operation: 'rd.transfer', payload: { to: 'mandiri.rd.settlement', amount: '250000000' } };
 
 describe('maker-checker on a bank stack', () => {
   let stack: Awaited<ReturnType<typeof startStack>>;
@@ -24,8 +24,8 @@ describe('maker-checker on a bank stack', () => {
     const res = await stack.app.inject({ method: 'GET', url: '/v1/wallets', cookies: operator.cookies });
 
     expect(res.json()).toEqual([
-      { id: 'bank-a.rd.settlement', function: 'rd.settlement' },
-      { id: 'bank-a.dfabi.holding', function: 'dfabi.holding' },
+      { id: 'bri.rd.settlement', function: 'rd.settlement' },
+      { id: 'bri.dfabi.holding', function: 'dfabi.holding' },
     ]);
   });
 
@@ -55,7 +55,7 @@ describe('maker-checker on a bank stack', () => {
     expect(res.json()).toMatchObject({
       status: 'approved',
       checkerId: approver.user.id,
-      from: 'bank-a.rd.settlement',
+      from: 'bri.rd.settlement',
       method: 'transfer',
       decidedAt: expect.any(String),
     });
@@ -80,10 +80,10 @@ describe('maker-checker on a bank stack', () => {
   });
 
   it.each([
-    ['a Signing Identity next to the instruction', { ...transfer, from: 'bank-a.dfabi.holding' }],
+    ['a Signing Identity next to the instruction', { ...transfer, from: 'bri.dfabi.holding' }],
     ['a Signing Identity inside the payload', { ...transfer, payload: { ...transfer.payload, signingIdentity: 'x' } }],
     ['an unknown operation', { operation: 'rd.mint', payload: transfer.payload }],
-    ['a payload that is not the operation’s', { operation: 'rd.transfer', payload: { to: 'bank-b.rd.settlement' } }],
+    ['a payload that is not the operation’s', { operation: 'rd.transfer', payload: { to: 'mandiri.rd.settlement' } }],
   ])('refuses %s', async (_, body) => {
     const res = await submit(body);
 
