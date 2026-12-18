@@ -60,8 +60,9 @@ describe('RD Issuance between BI and Bank BRI', () => {
     expect(others).toEqual([]);
     expect(only).toMatchObject({ amount: '500000000', wallet: 'bri.rd.settlement' });
     expect(await env.mockRtgs.find('debit', only!.conversionReference!)).toMatchObject({ amount: '500000000' });
-    expect((await env.bi.deliver()).delivered).toHaveLength(2); // ISSUED for the request, REJECTED for its reuse
-    expect(await env.bri.process()).toBe(2);
+    // ACCEPTED with the same Conversion Reference for the duplicate, ISSUED for the request, REJECTED for its reuse.
+    expect((await env.bi.deliver()).delivered).toHaveLength(3);
+    expect(await env.bri.process()).toBe(3);
   });
 
   it('refuses a request whose Wallet is not the RD Settlement Wallet of the requesting bank: no debit, no mint', async () => {

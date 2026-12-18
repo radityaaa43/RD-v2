@@ -160,7 +160,12 @@ export async function receiveConversionRequest(db: pg.PoolClient, e: Envelope, m
     `SELECT ${columns} FROM conversion WHERE organization_id = $1 AND conversion_type = $2 AND request_id = $3`,
     [e.senderOrganizationId, request.conversionType, request.requestId],
   );
-  if (known[0]!.wallet === request.wallet && known[0]!.amount === request.amount) return; // the same request: no new effect
+  if (known[0]!.wallet === request.wallet && known[0]!.amount === request.amount) {
+    // The same request: no new effect. An issuance's duplicate is answered with its Conversion Reference (#79); a
+    // redemption's reference goes out only with BI's acceptance, which tells the bank to lock.
+    if (request.conversionType === 'ISSUANCE') await enqueueMessage(db, statusOf(known[0]!, 'ACCEPTED'));
+    return;
+  }
   await enqueueMessage(db, {
     ...resultOf(
       { request_id: request.requestId, wallet: request.wallet, amount: request.amount, conversion_type: request.conversionType },
@@ -183,19 +188,21 @@ export const statusOf = (
 });
 
 /**
- * conversion.status on a bank. OVERDUE only marks the escalation; VOIDED moves a conversion without an outcome. Either may
- * arrive after the outcome, which it never overrides.
+ * conversion.status on a bank. ACCEPTED carries only the Conversion Reference; OVERDUE only marks the escalation; VOIDED
+ * moves a conversion without an outcome. Any may arrive after the outcome, which it never overrides.
  */
 export async function receiveConversionStatus(db: pg.PoolClient, e: Envelope) {
   if (e.senderOrganizationId !== 'bi') {
     console.error(JSON.stringify({ alert: 'conversion-status-not-from-bi', senderOrganizationId: e.senderOrganizationId }));
     return;
   }
-  const n = e.payload as { requestId: string; wallet: string; amount: string; conversionReference: string; status: 'OVERDUE' | 'VOIDED' };
+  const n = e.payload as { requestId: string; wallet: string; amount: string; conversionReference: string; status: 'ACCEPTED' | 'OVERDUE' | 'VOIDED' };
   const change =
-    n.status === 'OVERDUE'
-      ? 'overdue_at = coalesce(overdue_at, now())'
-      : `status = 'VOIDED', history = history || jsonb_build_array(jsonb_build_object('status', 'VOIDED', 'at', now()))`;
+    n.status === 'ACCEPTED'
+      ? 'overdue_at = overdue_at' // the reference alone (#79): a duplicate request's answer
+      : n.status === 'OVERDUE'
+        ? 'overdue_at = coalesce(overdue_at, now())'
+        : `status = 'VOIDED', history = history || jsonb_build_array(jsonb_build_object('status', 'VOIDED', 'at', now()))`;
   await db.query(
     `UPDATE conversion SET ${change}, reference = $4, updated_at = now()
       WHERE conversion_type = 'ISSUANCE' AND request_id = $1 AND wallet = $2 AND amount = $3 AND status NOT IN (${finalList})`,

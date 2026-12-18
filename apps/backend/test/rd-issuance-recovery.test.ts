@@ -79,6 +79,27 @@ describe('RD Issuance failure handling and recovery', () => {
     await env.bri.process();
   });
 
+  it('answers a duplicate conversion.request with the same Conversion Reference, before the outcome (#79)', async () => {
+    env.ledger.ledgerBarrierClosed = true; // keeps the issuance short of its outcome
+    const requestId = await env.requestIssuance('670000000');
+    await env.bri.deliver();
+    await env.bi.process();
+    const held = await env.biUntil(requestId, (c) => c.status === 'MINT_PENDING');
+    expect((await env.atBri(requestId))?.conversionReference).toBeNull();
+
+    await env.sendRequest({ requestId, conversionType: 'ISSUANCE', wallet: 'bri.rd.settlement', amount: '670000000' });
+    await env.bi.process();
+    await env.bi.deliver();
+    await env.bri.process();
+    expect(await env.atBri(requestId)).toMatchObject({ conversionReference: held.conversionReference, status: expect.not.stringMatching(/ISSUED|VOIDED/) });
+    expect(await env.atBi(requestId)).toHaveLength(1);
+
+    env.ledger.ledgerBarrierClosed = false;
+    await env.biUntil(requestId, (c) => c.status === 'ISSUED');
+    await env.bi.deliver();
+    await env.bri.process();
+  });
+
   it('holds a timed-out mint as UNKNOWN, never resubmits it under a new key, and settles it from canonical state (T28)', async () => {
     env.biScript.queue = 'mintNoto'; // the mint waits in the node's queue: its submission times out
     const before = mints();
