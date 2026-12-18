@@ -153,6 +153,7 @@ describe('RD Asset Instance deployment on the devnet', () => {
         conversionRegistrar: rdSigningIdentities.conversionRegistrar,
         policyAdmin: rdSigningIdentities.policyAdmin,
         redemptionDelegate: rdSigningIdentities.redemption,
+        couponServicer: rdSigningIdentities.couponServicer,
         registry,
         leaseGuard,
         instanceId: keccakText(key),

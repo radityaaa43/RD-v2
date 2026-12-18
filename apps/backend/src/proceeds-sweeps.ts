@@ -5,13 +5,13 @@
 // authorizes a single-use ISSUANCE_PROCEEDS_SWEEP payment in the RD hook, keyed by the reference's commitment;
 // bi.rd.treasury burns exactly that amount, which consumes the authorization in the same Pente transition; the burn is final
 // once its Noto Transfer is in a confirmed block; only then Mock RTGS credits the issuer's account (CREDIT_PENDING until it
-// does, retried, never answered by a re-mint). Event allocations in the Treasury Wallet are never touched: the burn is bound
-// to the Tranche's proceeds alone.
+// does, retried, never answered by a re-mint). Coupon Event funding in the Treasury Wallet is never touched: the burn is
+// bound to the Tranche's proceeds, and the hook refuses any burn that reaches RD reserved for a Coupon Event.
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger, FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { audit } from './audit.ts';
-import { conversionReferenceCommitment, conversionTypes } from './commitments.ts';
+import { conversionReferenceCommitment } from './commitments.ts';
 import { withConversionLock } from './conversions.ts';
 import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
@@ -69,7 +69,7 @@ const sweepSchema = {
     checkerId: { type: ['string', 'null'] },
     createdAt: { type: 'string', format: 'date-time' },
     decidedAt: { type: ['string', 'null'], format: 'date-time' },
-    authorization: { ...evidence, description: "The RD hook's ISSUANCE_PROCEEDS_SWEEP authorization transaction" },
+    authorization: { ...evidence, description: "The RD hook's ISSUANCE_PROCEEDS_SWEEP Payment Authorization transaction" },
     burned: { ...evidence, description: "The burn from bi.rd.treasury once final: its Noto Transfer's transaction and block" },
     credit: {
       type: ['object', 'null'],
@@ -133,9 +133,8 @@ export function proceedsSweeps({ pool, paladin, mockRtgs, treasury, barrier, log
       const rd = await rdInstance(pool);
       if (!rd) return wait(w.id, 'RD is not deployed');
       if (!w.authorization_receipt) {
-        const receipt = await paladin.sendToHook(keyOf(w.reference, 'authorize'), rd.group, rd.hook, rdSigningIdentities.conversionRegistrar, 'authorizePayment', [
+        const receipt = await paladin.sendToHook(keyOf(w.reference, 'authorize'), rd.group, rd.hook, rdSigningIdentities.conversionRegistrar, 'authorizeProceedsSweep', [
           w.commitment,
-          conversionTypes.ISSUANCE_PROCEEDS_SWEEP,
           w.wallet,
           w.amount,
         ]);

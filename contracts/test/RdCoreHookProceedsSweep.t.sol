@@ -6,29 +6,34 @@ import {LeaseGuard} from "../src/LeaseGuard.sol";
 import {RdCoreHook} from "../src/RdCoreHook.sol";
 import {RdCoreHookBase} from "./RdCoreHookBase.sol";
 
-/// Primary Award proceeds sweep (spec §5.11, §4.3, AC-12.2): `bi.rd.conversion.registrar` authorizes one typed
-/// `ISSUANCE_PROCEEDS_SWEEP` payment, keyed by the commitment of its Conversion Reference, for the Treasury Wallet and the
-/// RD the Tranche actually received; the Treasury Wallet's burn consumes it in the same Pente transition. Noto v1.0.0
+/// Primary Award proceeds sweep (spec §5.11, §4.3, AC-12.2): `bi.rd.conversion.registrar` records one
+/// `ISSUANCE_PROCEEDS_SWEEP` Payment Authorization, keyed by the commitment of its Conversion Reference, for the Treasury
+/// Wallet and the RD the Tranche actually received; the Treasury Wallet's burn consumes it in the same Pente transition
+/// and never reaches RD reserved for a Coupon Event. Noto v1.0.0
 /// submits a burn as its base-ledger `transfer` with no output for the burned amount.
 contract RdCoreHookProceedsSweepTest is RdCoreHookBase {
     bytes32 constant FUNDING = keccak256("treasury funding");
+    bytes32 constant COUPON_FUNDING = keccak256("coupon event funding");
     bytes32 constant SWEEP = keccak256("proceeds sweep conversion reference");
     uint256 constant PROCEEDS = 9_825_000_000_000; // Rp982,500,000 at ledger scale 4
-    uint256 constant ALLOCATED = 500_000_000_000; // a Coupon Event's allocation, also in the Treasury Wallet
+    uint256 constant ALLOCATED = 500_000_000_000; // a Coupon Event's funding, reserved in the same Treasury Wallet
     address treasury = makeAddr("bi.rd.treasury");
 
     function setUp() public override {
         super.setUp();
         _deployActive();
-        _register(FUNDING, treasury, PROCEEDS + ALLOCATED);
-        _mint(minter, treasury, PROCEEDS + ALLOCATED, FUNDING);
+        _register(FUNDING, treasury, PROCEEDS);
+        _mint(minter, treasury, PROCEEDS, FUNDING);
+        vm.prank(conversionRegistrar);
+        hook.registerCouponFundingReference(
+            COUPON_FUNDING, keccak256("coupon event"), treasury, ALLOCATED, keccak256("rtgs")
+        );
+        _mint(minter, treasury, ALLOCATED, COUPON_FUNDING);
     }
 
-    function _authorize(address sender, bytes32 key, RdCoreHook.PaymentType paymentType, address from, uint256 amount)
-        internal
-    {
+    function _authorize(address sender, bytes32 key, address from, uint256 amount) internal {
         vm.prank(sender);
-        hook.authorizePayment(key, paymentType, from, amount);
+        hook.authorizeProceedsSweep(key, from, amount);
     }
 
     function _burnCall(address sender, address from, uint256 amount, bytes memory data)
@@ -44,8 +49,8 @@ contract RdCoreHookProceedsSweepTest is RdCoreHookBase {
     }
 
     function test_theTreasuryBurnsTheAuthorizedProceedsOnceAndTheEventAllocationStays() public {
-        _authorize(conversionRegistrar, SWEEP, RdCoreHook.PaymentType.ISSUANCE_PROCEEDS_SWEEP, treasury, PROCEEDS);
-        assertEq(uint8(hook.paymentAuthorization(SWEEP).status), uint8(RdCoreHook.AuthorizationStatus.AUTHORIZED));
+        _authorize(conversionRegistrar, SWEEP, treasury, PROCEEDS);
+        assertEq(uint8(hook.proceedsSweepAuthorization(SWEEP).status), uint8(RdCoreHook.AuthorizationStatus.AUTHORIZED));
 
         bytes32[] memory none;
         vm.expectEmit(address(hook));
@@ -54,7 +59,7 @@ contract RdCoreHookProceedsSweepTest is RdCoreHookBase {
         emit IPenteExternalCall.PenteExternalCall(noto, _prepared(NOTO_TRANSFER).encodedCall);
         _sweep(treasury, PROCEEDS);
 
-        assertEq(uint8(hook.paymentAuthorization(SWEEP).status), uint8(RdCoreHook.AuthorizationStatus.CONSUMED));
+        assertEq(uint8(hook.proceedsSweepAuthorization(SWEEP).status), uint8(RdCoreHook.AuthorizationStatus.CONSUMED));
         assertEq(hook.balanceOf(treasury), ALLOCATED, "the Coupon Event's allocation is never swept");
         assertEq(hook.totalSupply(), ALLOCATED);
 
@@ -67,21 +72,21 @@ contract RdCoreHookProceedsSweepTest is RdCoreHookBase {
         address[4] memory others = [minter, policyAdmin, treasury, notary];
         for (uint256 i; i < others.length; i++) {
             vm.expectRevert(RdCoreHook.Unauthorized.selector);
-            _authorize(others[i], SWEEP, RdCoreHook.PaymentType.ISSUANCE_PROCEEDS_SWEEP, treasury, PROCEEDS);
+            _authorize(others[i], SWEEP, treasury, PROCEEDS);
         }
-        _authorize(conversionRegistrar, SWEEP, RdCoreHook.PaymentType.ISSUANCE_PROCEEDS_SWEEP, treasury, PROCEEDS);
-        vm.expectRevert(RdCoreHook.AlreadyRegistered.selector);
-        _authorize(conversionRegistrar, SWEEP, RdCoreHook.PaymentType.ISSUANCE_PROCEEDS_SWEEP, treasury, 100);
+        _authorize(conversionRegistrar, SWEEP, treasury, PROCEEDS);
+        vm.expectRevert(RdCoreHook.AlreadyAuthorized.selector);
+        _authorize(conversionRegistrar, SWEEP, treasury, 100);
     }
 
     function test_anAuthorizationNamesAWalletAndAWholeSenAmount() public {
         vm.startPrank(conversionRegistrar);
         vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
-        hook.authorizePayment(SWEEP, RdCoreHook.PaymentType.ISSUANCE_PROCEEDS_SWEEP, address(0), PROCEEDS);
+        hook.authorizeProceedsSweep(SWEEP, address(0), PROCEEDS);
         vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
-        hook.authorizePayment(SWEEP, RdCoreHook.PaymentType.ISSUANCE_PROCEEDS_SWEEP, treasury, 0);
+        hook.authorizeProceedsSweep(SWEEP, treasury, 0);
         vm.expectRevert(RdCoreHook.NotWholeSen.selector);
-        hook.authorizePayment(SWEEP, RdCoreHook.PaymentType.ISSUANCE_PROCEEDS_SWEEP, treasury, PROCEEDS + 1);
+        hook.authorizeProceedsSweep(SWEEP, treasury, PROCEEDS + 1);
         vm.stopPrank();
     }
 
@@ -90,25 +95,26 @@ contract RdCoreHookProceedsSweepTest is RdCoreHookBase {
         vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
         _sweep(treasury, PROCEEDS);
 
-        _authorize(conversionRegistrar, SWEEP, RdCoreHook.PaymentType.ISSUANCE_PROCEEDS_SWEEP, treasury, PROCEEDS);
+        _authorize(conversionRegistrar, SWEEP, treasury, PROCEEDS);
         vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
         _sweep(treasury, PROCEEDS + ALLOCATED);
         vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
         this.transitionThroughPente(notary, _burnCall(treasury, treasury, PROCEEDS, ""));
 
-        // Another payment type never burns.
-        bytes32 coupon = keccak256("coupon authorization");
-        _authorize(conversionRegistrar, coupon, RdCoreHook.PaymentType.COUPON, treasury, PROCEEDS);
-        vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
-        this.transitionThroughPente(notary, _burnCall(treasury, treasury, PROCEEDS, abi.encode(coupon)));
+        // Even an authorization for it never burns RD reserved for a Coupon Event: one sen past the proceeds is refused.
+        bytes32 reserved = keccak256("a sweep reaching reserved RD");
+        _authorize(conversionRegistrar, reserved, treasury, PROCEEDS + 100);
+        vm.expectRevert(RdCoreHook.ReservedFunds.selector);
+        this.transitionThroughPente(notary, _burnCall(treasury, treasury, PROCEEDS + 100, abi.encode(reserved)));
         assertEq(hook.balanceOf(treasury), PROCEEDS + ALLOCATED);
+        assertEq(hook.reservedOf(treasury), ALLOCATED);
     }
 
     /// No forced burn: only the authorized Wallet burns, its own RD; a bank's RD is never burned this way.
     function test_onlyTheAuthorizedWalletBurnsItsOwnRd() public {
         _register(keccak256("bri funding"), bri, PROCEEDS);
         _mint(minter, bri, PROCEEDS, keccak256("bri funding"));
-        _authorize(conversionRegistrar, SWEEP, RdCoreHook.PaymentType.ISSUANCE_PROCEEDS_SWEEP, treasury, PROCEEDS);
+        _authorize(conversionRegistrar, SWEEP, treasury, PROCEEDS);
 
         vm.expectRevert(RdCoreHook.Unauthorized.selector);
         this.transitionThroughPente(notary, _burnCall(conversionRegistrar, treasury, PROCEEDS, abi.encode(SWEEP)));
@@ -118,7 +124,7 @@ contract RdCoreHookProceedsSweepTest is RdCoreHookBase {
     }
 
     function test_theConversionPauseAndTheTokenPauseHoldTheSweep() public {
-        _authorize(conversionRegistrar, SWEEP, RdCoreHook.PaymentType.ISSUANCE_PROCEEDS_SWEEP, treasury, PROCEEDS);
+        _authorize(conversionRegistrar, SWEEP, treasury, PROCEEDS);
         vm.prank(policyAdmin);
         hook.setConversionPaused(true);
         vm.expectRevert(RdCoreHook.ConversionPaused.selector);
@@ -131,15 +137,15 @@ contract RdCoreHookProceedsSweepTest is RdCoreHookBase {
         hook.setPaused(next, true);
         vm.expectRevert(RdCoreHook.TokenPaused.selector);
         _sweep(treasury, PROCEEDS);
-        assertEq(uint8(hook.paymentAuthorization(SWEEP).status), uint8(RdCoreHook.AuthorizationStatus.AUTHORIZED));
+        assertEq(uint8(hook.proceedsSweepAuthorization(SWEEP).status), uint8(RdCoreHook.AuthorizationStatus.AUTHORIZED));
     }
 
     function test_onceTheLeaseLapsesTheSweepRevertsWithItsConsumption() public {
-        _authorize(conversionRegistrar, SWEEP, RdCoreHook.PaymentType.ISSUANCE_PROCEEDS_SWEEP, treasury, PROCEEDS);
+        _authorize(conversionRegistrar, SWEEP, treasury, PROCEEDS);
         vm.warp(lease.validUntil());
         vm.expectRevert(LeaseGuard.LeaseLapsed.selector);
         _sweep(treasury, PROCEEDS);
-        assertEq(uint8(hook.paymentAuthorization(SWEEP).status), uint8(RdCoreHook.AuthorizationStatus.AUTHORIZED));
+        assertEq(uint8(hook.proceedsSweepAuthorization(SWEEP).status), uint8(RdCoreHook.AuthorizationStatus.AUTHORIZED));
         assertEq(hook.balanceOf(treasury), PROCEEDS + ALLOCATED);
     }
 }
