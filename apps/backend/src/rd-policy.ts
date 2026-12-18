@@ -80,12 +80,13 @@ const changeSchema = {
 } as const;
 const versionSchema = {
   type: 'object',
-  required: ['version', 'change', 'policy', 'changedBy', 'transactionHash', 'createdAt'],
+  required: ['version', 'change', 'policy', 'changedBy', 'changedByName', 'transactionHash', 'createdAt'],
   properties: {
     version: { type: 'integer' },
     change: { type: 'object', additionalProperties: true, properties: { change: { type: 'string' } } },
     policy: policySchema,
     changedBy: { type: ['string', 'null'], description: 'The BI Policy Administrator; null for the deployment' },
+    changedByName: { type: ['string', 'null'] },
     transactionHash: { type: ['string', 'null'] },
     createdAt: { type: 'string', format: 'date-time' },
   },
@@ -98,6 +99,7 @@ interface VersionRow {
   change: RdPolicyChange | { change: 'initialize' };
   policy: RdPolicy;
   changed_by: string | null;
+  changed_by_name?: string | null;
   transaction_hash: string | null;
   created_at: Date;
 }
@@ -107,6 +109,7 @@ const toVersion = (r: VersionRow) => ({
   change: r.change,
   policy: r.policy,
   changedBy: r.changed_by,
+  changedByName: r.changed_by_name ?? null,
   transactionHash: r.transaction_hash,
   createdAt: r.created_at.toISOString(),
 });
@@ -204,7 +207,8 @@ export async function changeRdPolicy(pool: pg.Pool, paladin: PaladinAdapter, cha
         try {
           const receipt = await paladin.sendToHook(`rd-policy/${rd.instanceId}/${row.version}`, rd.group, rd.hook, rdSigningIdentities.policyAdmin, method, args);
           const { rows } = await client.query<VersionRow>(
-            `UPDATE rd_policy_version SET status = 'APPLIED', transaction_hash = $3 WHERE instance_id = $1 AND version = $2 RETURNING *`,
+            `UPDATE rd_policy_version v SET status = 'APPLIED', transaction_hash = $3 WHERE instance_id = $1 AND version = $2
+             RETURNING v.*, (SELECT display_name FROM app_user WHERE id = v.changed_by) AS changed_by_name`,
             [rd.instanceId, row.version, receipt.transactionHash],
           );
           return rows[0]!;
@@ -280,7 +284,8 @@ export async function rdPolicyRoutes(app: FastifyInstance, { pool, paladin }: { 
       const after = cursor ? decodeCursor(cursor, 1) : null;
       const { rows } = await pool
         .query<VersionRow>(
-          `SELECT v.* FROM rd_policy_version v JOIN asset_instance a ON a.instance_id = v.instance_id
+          `SELECT v.*, u.display_name AS changed_by_name
+             FROM rd_policy_version v JOIN asset_instance a ON a.instance_id = v.instance_id LEFT JOIN app_user u ON u.id = v.changed_by
             WHERE a.series_code = 'RD' AND a.status = 'ACTIVE' AND v.status = 'APPLIED' AND ($1::integer IS NULL OR v.version < $1::integer)
             ORDER BY v.version DESC LIMIT $2`,
           [after?.[0] ?? null, limit + 1],

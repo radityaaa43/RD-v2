@@ -101,7 +101,7 @@ describe('RD policy administration (FR-13)', () => {
     const items = res.json().items as { version: number; change: { change: string }; changedBy: string | null }[];
     expect(items.map((v) => v.version)).toEqual([8, 7, 6, 5, 4, 3, 2, 1]);
     expect(items.at(-1)).toMatchObject({ change: { change: 'initialize' }, changedBy: null });
-    expect(items[0]).toMatchObject({ change: { change: 'pause', paused: false }, changedBy: admin.user.id });
+    expect(items[0]).toMatchObject({ change: { change: 'pause', paused: false }, changedBy: admin.user.id, changedByName: expect.any(String) });
   });
 
   it('audits every change', async () => {
