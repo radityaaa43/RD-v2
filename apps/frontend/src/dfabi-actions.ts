@@ -83,10 +83,25 @@ export const instructionCheckers: Record<string, string> = {
   'rd.issuance': 'bank.approver',
   'rd.redemption': 'bank.approver',
   'auction.bid': 'bank.approver',
+  'trade.proposal': 'bank.approver',
+  'trade.acceptance': 'bank.approver',
+  'trade.rejection': 'bank.approver',
   'rd.conversion-pause.lift': 'bi.approver',
   'rd.issuance.void': 'bi.approver',
   'rd.issuance.reversal': 'bi.approver',
 };
+
+export type TradeAction = 'accept' | 'reject' | 'revise';
+
+/**
+ * What a Bank Operator may start on a secondary trade (spec §5.8): as buyer, accept or reject the proposal's current version
+ * before its deadline; as seller, propose a new version until the transfer exists. A Bank Approver then decides it.
+ */
+export function tradeActions(trade: { side: 'SELL' | 'BUY'; status: string; deadline: string }, user: User, now: Date): TradeAction[] {
+  if (!user.roles.includes('bank.operator')) return [];
+  if (trade.side === 'BUY') return trade.status === 'PROPOSED' && new Date(trade.deadline) > now ? ['accept', 'reject'] : [];
+  return ['PROPOSED', 'ACCEPTED', 'REJECTED'].includes(trade.status) ? ['revise'] : [];
+}
 
 export function decidesInstruction(instruction: { operation: string; status: string; makerId: string }, user: User): boolean {
   const checker = instructionCheckers[instruction.operation];

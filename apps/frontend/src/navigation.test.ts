@@ -33,11 +33,11 @@ test('a BI Policy Administrator reaches Reconciliation for the conversion pause'
   ]);
 });
 
-test('a bank gets the bank stack: RD wallet, Conversions, Transfers, Auctions and Settlements, no BI-only module', () => {
+test('a bank gets the bank stack: RD wallet, Conversions, Transfers, Auctions, Secondary market and Settlements, no BI-only module', () => {
   assert.deepEqual(labels(sidebar(bank, ['bank.approver'])), [
     ['Workspace', ['Dashboard', 'Approvals']],
     ['Rupiah Digital', ['RD wallet', 'Conversions', 'Transfers']],
-    ['DFABI', ['Auctions']],
+    ['DFABI', ['Auctions', 'Secondary market']],
     ['Operations', ['Settlements']],
   ]);
   assert.deepEqual(labels(sidebar(bank, ['bank.user-admin'])), [['Workspace', ['Dashboard']]]);
@@ -64,4 +64,9 @@ test('a BI module the backend reports disabled is not offered', () => {
     ['DFABI', ['Products & series']],
     ['Operations', ['Settlements', 'Reconciliation']],
   ]);
+});
+
+test("BI's Secondary market is the BI Supervisor's: Secondary Settlements as BI's notary node sees them", () => {
+  assert.deepEqual(labels(sidebar(bi, ['bi.supervisor'])).find(([g]) => g === 'DFABI'), ['DFABI', ['Products & series', 'Auctions', 'Secondary market']]);
+  assert.ok(!sidebar(bi, ['bi.operator']).some((g) => g.items.some((i) => i.view === 'secondary')));
 });

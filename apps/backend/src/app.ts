@@ -28,6 +28,7 @@ import { redemptionRoutes, redemptions } from './redemptions.ts';
 import { recoveryEngine } from './recovery.ts';
 import { startupBarrier, startupBarrierRoutes } from './startup-barrier.ts';
 import { registryListener, registryRoutes } from './registry.ts';
+import { secondaryTradeRoutes, secondaryTrades } from './secondary-trades.ts';
 import { seriesRoutes } from './series.ts';
 import { trancheRoutes } from './tranches.ts';
 import { transferRoutes, transfers } from './transfers.ts';
@@ -127,7 +128,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   app.register(productRoutes, { pool });
   app.register(seriesRoutes, { pool, ipfs, dltPlatformIdentifier: config.dltPlatformIdentifier ?? 'besu-qbft:1337' });
   app.register(userRoutes, { pool, role: config.organization.role });
-  app.register(instructionRoutes, { pool, organization: config.organization, chainId: config.chainId });
+  app.register(instructionRoutes, { pool, organization: config.organization, chainId: config.chainId, now });
   app.register(auditRoutes, { pool });
   app.register(outboxRoutes, { pool });
   app.register(registryRoutes, { pool, ipfs });
@@ -238,6 +239,12 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   });
   app.addHook('onReady', async () => awarding.start());
   app.register(primaryAwardRoutes, { pool, paladin, organization: config.organization });
+  // Secondary FoP (spec §5.7): agreed bank to bank, the seller transfers; BI only sees what reaches the ledger.
+  if (config.organization.role === 'bank') {
+    const trading = secondaryTrades({ pool, engine, organization: config.organization, chainId: config.chainId, paladin, now, log: app.log });
+    app.addHook('onReady', async () => trading.start());
+  }
+  app.register(secondaryTradeRoutes, { pool, paladin, organization: config.organization, peers });
   app.register(calendarChangeRoutes, { pool, now, peers });
   app.register(calendarVersionRoutes, {
     pool,

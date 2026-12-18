@@ -61,7 +61,10 @@ const instructionSchema = {
 const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } };
 
 /** Generic maker-checker for every business instruction (spec §6.5). */
-export async function instructionRoutes(app: FastifyInstance, { pool, organization, chainId }: { pool: pg.Pool; organization: OrganizationConfig; chainId: number }) {
+export async function instructionRoutes(
+  app: FastifyInstance,
+  { pool, organization, chainId, now = () => new Date() }: { pool: pg.Pool; organization: OrganizationConfig; chainId: number; now?: () => Date },
+) {
   const holdsOne = (request: FastifyRequest, roles: readonly BusinessRole[]) => roles.some((r) => request.user!.roles.includes(r));
 
   const find = async (id: string) => {
@@ -97,7 +100,7 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
       }
       const op: Operation = operations[operation];
       if (op.seriesCode) await assertOperable(pool, op.seriesCode).catch((problem: Problem) => refuse(pool, request, 'submit-instruction', operation, problem));
-      await op.check?.(pool, payload, organization).catch((err: unknown) => (err instanceof Problem ? refuse(pool, request, 'submit-instruction', operation, err) : Promise.reject(err)));
+      await op.check?.(pool, payload, organization, now()).catch((err: unknown) => (err instanceof Problem ? refuse(pool, request, 'submit-instruction', operation, err) : Promise.reject(err)));
       const { rows } = await pool.query<InstructionRow>(
         `INSERT INTO instruction (operation, payload, maker_id) VALUES ($1, $2, $3) RETURNING ${columns}`,
         [operation, payload, request.user!.id],
@@ -176,7 +179,7 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
             [instruction.id, decision === 'approve' ? 'approved' : 'rejected', request.user!.id, signer?.from ?? null, signer?.method ?? null],
           );
           if (!rows[0]) throw new Problem(409, 'instruction-decided', 'Instruction already decided');
-          if (decision === 'approve') await operation.approved?.(client, rows[0], organization, chainId);
+          if (decision === 'approve') await operation.approved?.(client, rows[0], organization, chainId, now());
           await audit(client, request, action, 'allowed', target);
           await client.query('COMMIT');
           return toInstruction(rows[0]);

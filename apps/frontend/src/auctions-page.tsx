@@ -28,7 +28,7 @@ const rateLabels: Record<Auction['quote'], string> = { PRICE: 'Price (% of face)
 const percentPattern = '[0-9]{1,4}(\\.[0-9]{1,4})?';
 
 /** A `datetime-local` value read as WIB, as an instant. */
-const wibInstant = (local: string) => new Date(`${local}:00+07:00`).toISOString();
+export const wibInstant = (local: string) => new Date(`${local}:00+07:00`).toISOString();
 
 export function AuctionsPage({ session, isBank, focus }: { session: Session; isBank: boolean; focus?: string }) {
   return isBank ? <BankAuctions session={session} focus={focus} /> : <BiAuctions session={session} focus={focus} />;

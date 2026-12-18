@@ -13,6 +13,7 @@ export type View =
   | 'supply'
   | 'products'
   | 'auctions'
+  | 'secondary'
   | 'settlements'
   | 'reconciliation'
   | 'policy';
@@ -39,7 +40,7 @@ interface Page<T> {
 interface PendingInstruction {
   id: string;
   operation: string;
-  payload: { amount?: string; reason?: string; nominal?: string; price?: string; yield?: string };
+  payload: { amount?: string; reason?: string; nominal?: string; price?: string; yield?: string; seriesCode?: string; version?: number };
   status: string;
   makerId: string;
   createdAt: string;
@@ -54,6 +55,9 @@ const instructionKinds: Record<string, { what: string; view?: View; subject: (p:
     view: 'auctions',
     subject: (p) => `Nominal ${formatNominal(p.nominal ?? '0')} at ${p.price ? `price ${p.price}%` : `yield ${p.yield}%`}`,
   },
+  'trade.proposal': { what: 'Trade Proposal', view: 'secondary', subject: (p) => `${p.seriesCode} · Nominal ${formatNominal(p.nominal ?? '0')}` },
+  'trade.acceptance': { what: 'Trade Acceptance', view: 'secondary', subject: (p) => `Version ${p.version}` },
+  'trade.rejection': { what: 'Trade Rejection', view: 'secondary', subject: (p) => `Version ${p.version}` },
   'rd.conversion-pause.lift': { what: 'Lift of the conversion pause', view: 'reconciliation', subject: (p) => p.reason ?? '' },
   'rd.issuance.void': { what: 'Void of an RD Issuance', view: 'conversions', subject: () => 'Compensation step' },
   'rd.issuance.reversal': { what: 'Reversal of an RD Issuance', view: 'conversions', subject: () => 'Compensation step' },

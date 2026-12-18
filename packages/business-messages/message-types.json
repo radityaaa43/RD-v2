@@ -375,5 +375,72 @@
         "atom": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$" }
       }
     }
+  },
+  "trade.proposal": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "trade.proposal v1: the seller's signed Trade Proposal of one Secondary Settlement, one version (spec §5.8 agreement, §5.7), seller to buyer only; BI never receives it",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tradeId", "version", "seller", "buyer", "seriesCode", "seriesInstance", "settlementMode", "nominal", "settlementDate", "calendarVersion", "deadline", "salt", "commitment"],
+      "properties": {
+        "tradeId": { "type": "string", "format": "uuid", "description": "The seller's first Trade Proposal Instruction id" },
+        "version": { "type": "integer", "minimum": 1, "description": "Each change of the terms is a new version" },
+        "seller": { "type": "string", "pattern": "^[a-z0-9-]+$", "maxLength": 50 },
+        "buyer": { "type": "string", "pattern": "^[a-z0-9-]+$", "maxLength": 50 },
+        "seriesCode": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "seriesInstance": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The Asset Instance id of the Series on AssetRegistry" },
+        "settlementMode": { "type": "string", "enum": ["FOP"], "description": "Free of payment; DvP arrives with its own ticket" },
+        "nominal": { "type": "string", "pattern": "^[1-9][0-9]{0,17}$", "description": "Rupiah" },
+        "settlementDate": { "type": "string", "format": "date" },
+        "calendarVersion": { "type": "integer", "minimum": 1, "description": "The Business Calendar version in effect on the settlement date (spec §7.9)" },
+        "deadline": { "type": "integer", "minimum": 1, "description": "The FoP trade deadline, Unix seconds: the seller creates no transfer at or after it" },
+        "salt": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "commitment": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The TradeProposal commitment of this version" }
+      }
+    }
+  },
+  "trade.acceptance": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "trade.acceptance v1: the buyer's signed agreement to one exact Trade Proposal version and its commitment (spec §5.8), buyer to seller",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tradeId", "version", "commitment"],
+      "properties": {
+        "tradeId": { "type": "string", "format": "uuid" },
+        "version": { "type": "integer", "minimum": 1 },
+        "commitment": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The commitment of the accepted version" }
+      }
+    }
+  },
+  "trade.rejection": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "trade.rejection v1: the buyer refuses one Trade Proposal version (spec §5.8), buyer to seller",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tradeId", "version", "reason"],
+      "properties": {
+        "tradeId": { "type": "string", "format": "uuid" },
+        "version": { "type": "integer", "minimum": 1 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 500 }
+      }
+    }
+  },
+  "trade.transfer": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "trade.transfer v1: the FoP transfer of an accepted trade, in a confirmed block (spec §5.7), seller to buyer; the buyer checks it on its own node",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tradeId", "version", "transactionHash", "blockNumber"],
+      "properties": {
+        "tradeId": { "type": "string", "format": "uuid" },
+        "version": { "type": "integer", "minimum": 1 },
+        "transactionHash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "blockNumber": { "type": "integer", "minimum": 0 }
+      }
+    }
   }
 }
