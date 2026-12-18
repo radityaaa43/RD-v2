@@ -1,6 +1,6 @@
 {
   "test": "T35",
-  "runId": "s3-mxsjr5ur",
+  "runId": "s3-mxsx8chk",
   "solc": "0.8.30+commit.73712a01.Emscripten.clang",
   "sourceHashes": {
     "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol": "0xdb4d24ee2c087c391d587cd17adfe5b3f9d93b3110b1388c2ab6c7c0ad1dcd05",
@@ -23,19 +23,19 @@
     "contracts/domains/interfaces/IConfidentialToken.sol": "0x64113d9acd0d6d9f63b172a6bf6021539988d1519d8cab45309f9474dfe89ced",
     "contracts/domains/interfaces/ILockableCapability.sol": "0x678050593efc11bd1395b9dbe3bc45c63c73c73e1ebe1cd4756fe0614ff9f265",
     "contracts/domains/interfaces/INoto.sol": "0x6d823c08372a105020e7b5624cf0fc5532af786507ce360875c75370bc448761",
-    "contracts/domains/interfaces/INotoErrors.sol": "0x7ee0803f3d47dbf5249e37ee8138b78e9ed2b0ca170f8a3acba9ed29beb59ca6",
+    "contracts/domains/interfaces/INotoErrors.sol": "0x90d05918664eaf50972d604ce7667151bdf00f511804983de3ea3e76e4372906",
     "contracts/domains/noto/Noto.sol": "0x18ee0798ae99d2a1201da82e4bd6f09da3e0ecfc33ad61817845a10c477e99e2"
   },
   "implementation": {
-    "address": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
-    "operatorDeployment": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+    "address": "0x5aa4340f2f1db7ad75c279212b7eed293e885253",
+    "operatorDeployment": "0x5aa4340f2f1db7ad75c279212b7eed293e885253",
     "immutables": [
-      "0x0000000000000000000000008f1f7d408a34331d6bb144bc6a62b369a88eb26e",
-      "0x0000000000000000000000008f1f7d408a34331d6bb144bc6a62b369a88eb26e"
+      "0x0000000000000000000000005aa4340f2f1db7ad75c279212b7eed293e885253",
+      "0x0000000000000000000000005aa4340f2f1db7ad75c279212b7eed293e885253"
     ]
   },
   "proxy": {
-    "address": "0xdc0e48c1be2814cc927cfe35f17bc7db99ce9b1e",
+    "address": "0x29dec39ad11337ddd58c9b95ccdc48cc93aeaef0",
     "sourceHashes": {
       "@openzeppelin/contracts/interfaces/IERC1967.sol": "0xbf2aefe54b76d7f7bcd4f6da1080b7b1662611937d870b880db584d09cea56b5",
       "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol": "0xa3066ff86b94128a9d3956a63a0511fa1aae41bd455772ab587b32ff322acb2e",

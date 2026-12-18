@@ -57,14 +57,14 @@ Evidence: `evidence/109/T35.json`.
   - its creation bytecode equals the compiled creation bytecode;
   - its runtime bytecode equals the compiled runtime bytecode, metadata hash included, once the two immutables are set aside;
   - both immutables hold the implementation's own address, as UUPS requires.
-- **Proxy** `0xb60f…331a`, a disposable Noto instance: its runtime bytecode is exactly the compiled `ERC1967Proxy`, which has no immutables. Its slot points to the verified implementation.
+- **Proxy** `0x29de…aef0`, a disposable Noto instance: its runtime bytecode is exactly the compiled `ERC1967Proxy`, which has no immutables. Its slot points to the verified implementation.
 - **Mutation check:** after one comment line was appended to the vendored `Noto.sol`, the implementation comparison failed.
 
 **Not covered:** the address in §3.6, `0xca6AbE53…a953`, is the shared network's implementation. RD-v2 stays off the shared cluster, so that address is verified with the dedicated deployment (S4). It stays `[PROVISIONAL: T35]` until then.
 
 ## AC-N06.1: provenance record
 
-`apps/backend/s3/provenance.ts` builds the §3.7 record from what runs: the pods, the operator's SmartContractDeployments and the chain. `provenance.test.ts` checks the record for completeness and against the pinned baseline in `infra/devnet/devnet.sh`. Evidence: `evidence/109/provenance.json`, which lists 30 contracts, 3 proxies, 17 containers and 34 asset bindings.
+`apps/backend/s3/provenance.ts` builds the §3.7 record from what runs: the pods, the operator's SmartContractDeployments and the chain. `provenance.test.ts` checks the record for completeness and against the pinned baseline in `infra/devnet/devnet.sh`. Evidence: `evidence/109/provenance.json`, which lists 32 contracts, 3 proxies, 17 containers and 12 asset bindings.
 
 | §3.7 class | Recorded |
 |---|---|
@@ -73,7 +73,7 @@ Evidence: `evidence/109/T35.json`.
 | contract | for every deployment: source repository and commit, solc version and metadata hash from the bytecode, ABI hash, creation bytecode hash and runtime bytecode hash |
 | deployment | chain id, genesis hash, address, deployment transaction, receipt status, block number and block hash |
 | proxy | `noto-factory-proxy`, `pente-factory-proxy` and `zeto-factory-proxy`: the proxy, the implementation from the ERC-1967 slot and the implementation's bytecode hash. Noto instance proxies: T35 |
-| asset binding | every RD Asset Instance the S3 deployment saga (`s3/deployment.test.ts`) registered: instance id, Series code, registry status, Terms Manifest CID and version, module version; its `AssetRegistry` (address, deployment transaction and block, runtime bytecode hash); the registration transaction; its hook group and Noto, each a proxy with deployment transaction, ERC-1967 implementation and the implementation's bytecode hash; its hook by address, group and module version. Every Noto that is not `COMPROMISED` points at the operator's `noto` implementation; the four `COMPROMISED` ones were upgraded on purpose by B-COMP (`s3/integrity.test.ts`), run on the same devnet |
+| asset binding | every RD Asset Instance the S3 deployment saga (`s3/deployment.test.ts`) registered: instance id, Series code, registry status, Terms Manifest CID and version, module version; its `AssetRegistry` (address, deployment transaction and block, runtime bytecode hash); the registration transaction; its hook group and Noto, each a proxy with deployment transaction, ERC-1967 implementation and the implementation's bytecode hash; its hook by address, group and module version. Every Noto that is not `COMPROMISED` points at the operator's `noto` implementation; the `COMPROMISED` one was upgraded on purpose by B-COMP (`s3/integrity.test.ts`), run on the same devnet |
 
 **Limits.**
 
