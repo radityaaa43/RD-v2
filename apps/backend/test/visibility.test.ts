@@ -69,6 +69,8 @@ describe('BI: who reads what (spec §8.4)', () => {
       'GET /v1/auctions/{id}/awards': biBusiness,
       'GET /v1/auctions/{id}/bids': biBusiness,
       'GET /v1/primary-awards': biBusiness,
+      'GET /v1/coupon-events': biBusiness,
+      'GET /v1/coupon-events/schedule': biBusiness,
       'GET /v1/dfabi/balances': biBusiness,
       'GET /v1/conversions': biBusiness,
       'GET /v1/rd/balance': biBusiness,
@@ -118,7 +120,11 @@ describe('a bank: who reads what (spec §6.5)', () => {
       'GET /v1/rd/transfer-limits': bankBusiness,
       'GET /v1/dfabi/balances': bankBusiness,
       'GET /v1/primary-awards': bankBusiness,
+<<<<<<< HEAD
       'GET /v1/secondary-trades': bankBusiness,
+=======
+      'GET /v1/coupon-events': bankBusiness,
+>>>>>>> origin/feat/99-coupon-event
       'GET /v1/auctions': bankBusiness,
       'GET /v1/bids': bankBusiness,
       'GET /v1/calendar-versions': bankBusiness,
