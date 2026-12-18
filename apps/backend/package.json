@@ -15,6 +15,7 @@
     "@lfdecentralizedtrust/paladin-sdk": "1.0.0",
     "@node-rs/argon2": "^2.2.2",
     "@rd-v2/business-messages": "workspace:*",
+    "@rd-v2/convention": "workspace:*",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
     "axios": "^1.22.0",

@@ -2,7 +2,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import swagger from '@fastify/swagger';
 import Fastify, { type FastifyError, type FastifyRequest } from 'fastify';
 import type pg from 'pg';
-import { conventionProblem, priceFromYield, settlementAmount, type Convention } from './convention.ts';
+import { conventionProblem, priceFromYield, settlementAmount, type Convention } from '@rd-v2/convention';
 
 export interface AppOptions {
   pool: pg.Pool;

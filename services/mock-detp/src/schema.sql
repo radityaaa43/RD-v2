@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS auction (
   method text NOT NULL CHECK (method IN ('MULTIPLE_PRICE', 'UNIFORM_PRICE')),
   quote text NOT NULL CHECK (quote IN ('PRICE', 'YIELD')),
   participants text[] NOT NULL CHECK (cardinality(participants) > 0), -- the eligible banks
-  convention jsonb NOT NULL, -- the Series' calculation convention (src/convention.ts)
+  convention jsonb NOT NULL, -- the Series' calculation convention (packages/convention)
   created_by uuid NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   -- The Awards under maker-checker: proposed by a BI Operator, approved by another User; approved, they never change.

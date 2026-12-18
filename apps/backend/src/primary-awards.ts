@@ -32,7 +32,8 @@ import { biOrganizationId, type OrganizationConfig } from './config.ts';
 import { transaction } from './conversions.ts';
 import { dfabiSigningIdentities, rdInstance } from './deployments.ts';
 import { enqueueMessage, markSettlementFinalized, type Messaging } from './messaging.ts';
-import type { MockDetpAdapter } from './mock-detp.ts';
+import { priceFromYield, settlementAmount } from '@rd-v2/convention';
+import type { Convention, MockDetpAdapter, PricingMethod } from './mock-detp.ts';
 import type { HookGroup, PaladinAdapter, PreparedLock } from './paladin.ts';
 import { audit, refuse } from './audit.ts';
 import { burnInventory } from './inventory-burns.ts';
@@ -69,6 +70,19 @@ export const defaultAtomDeadlineMs = 30 * 60_000;
 const ledgerUnitsPerRupiah = 10_000n; // ADR-0003
 
 type Leg = Omit<PreparedLock, 'receipt'>;
+
+/** What a bank keeps of an auction.announcement that its Award is checked against. */
+interface AuctionAnnouncement {
+  settlementDate: string;
+  method: PricingMethod;
+  convention: Convention;
+}
+
+/** A percent (up to four decimals) as an integer of ten-thousandths, as `priceFromYield` returns it. */
+const percentUnits = (value: string) => {
+  const [whole, fraction = ''] = value.split('.');
+  return BigInt(whole! + fraction.padEnd(4, '0'));
+};
 
 interface AwardRow {
   award_reference: string;
@@ -686,12 +700,35 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
   // ---- the winning bank ----
 
   /** What the bank checks before it locks anything (spec §5.6 step 4): never BI's message alone. */
+  /**
+   * The Award's figures against the bank's own bid and the Auction announcement (spec §5.6, decisions item 5): the price is
+   * never worse than the bid (its price, or the price its yield gives), equal under MULTIPLE_PRICE; the settlement amount
+   * is what the convention gives for that price; the settlement date is the announced one.
+   */
+  function againstBid(w: AwardRow, bid: { nominal: string; price: string | null; yield: string | null; announcement: AuctionAnnouncement }) {
+    const problems: string[] = [];
+    const { convention, settlementDate, method } = bid.announcement;
+    if (BigInt(w.nominal) > BigInt(bid.nominal)) problems.push('the Award Nominal is above the bid');
+    if (w.settlement_date !== settlementDate) problems.push(`the settlement date ${w.settlement_date} is not the announced ${settlementDate}`);
+    const bidPrice = bid.price !== null ? percentUnits(bid.price) : priceFromYield(convention, settlementDate, bid.yield!);
+    const price = percentUnits(w.price);
+    if (method === 'MULTIPLE_PRICE' ? price !== bidPrice : price > bidPrice) {
+      problems.push(`the price ${w.price} is ${method === 'MULTIPLE_PRICE' ? 'not' : 'above'} the bid's ${bid.price ?? `${bid.yield} % yield price`}`);
+    }
+    const amount = settlementAmount(convention, w.settlement_date, w.nominal, w.price);
+    if (amount?.toString() !== w.settlement_amount) problems.push(`the settlement amount ${w.settlement_amount} is not the ${amount ?? 'whole-sen amount'} the convention gives`);
+    return problems;
+  }
+
   async function validate(w: AwardRow, paladin: PaladinAdapter) {
     const problems: string[] = [];
     if (!same(commitmentOf(chainId, w), w.commitment)) problems.push('the Award commitment does not match the Award');
-    const { rows } = await pool.query<{ nominal: string }>(`SELECT nominal::text FROM bid WHERE id = $1 AND auction_id = $2 AND status = 'ACCEPTED'`, [w.bid_id, w.auction_id]);
+    const { rows } = await pool.query<{ nominal: string; price: string | null; yield: string | null; announcement: AuctionAnnouncement }>(
+      `SELECT b.nominal::text, b.price, b.yield, a.announcement FROM bid b JOIN auction a ON a.id = b.auction_id WHERE b.id = $1 AND b.auction_id = $2 AND b.status = 'ACCEPTED'`,
+      [w.bid_id, w.auction_id],
+    );
     if (!rows[0]) problems.push('the Award is for no accepted bid of this bank');
-    else if (BigInt(w.nominal) > BigInt(rows[0].nominal)) problems.push('the Award Nominal is above the bid');
+    else problems.push(...againstBid(w, rows[0]));
     const [series, rd] = [await registered(pool, w.series_code), await registered(pool, 'RD')];
     if (series?.instanceId !== w.series_instance || rd?.instanceId !== w.rd_instance) problems.push('the Asset Instances are not the active ones in AssetRegistry');
     if (series) {

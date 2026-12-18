@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@fastify/swagger": "^9.10.0",
+    "@rd-v2/convention": "workspace:*",
     "fastify": "^5.12.10",
     "pg": "^8.23.1"
   },

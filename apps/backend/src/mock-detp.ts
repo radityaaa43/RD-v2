@@ -1,18 +1,13 @@
 // The Mock D-ETP adapter (spec §3.5): the only code in BI's backend that calls Mock D-ETP. It speaks Mock D-ETP's API contract
 // (services/mock-detp), so a real D-ETP can replace the mock behind this interface.
 
+import type { Convention } from '@rd-v2/convention';
+
 export type PricingMethod = 'MULTIPLE_PRICE' | 'UNIFORM_PRICE';
 export type Quote = 'PRICE' | 'YIELD';
 
 /** The Series' approved calculation convention (Terms Manifest), against which Mock D-ETP checks prices and amounts. */
-export interface Convention {
-  type: 'true-discount-act-360' | 'fixed-coupon-act-act-icma';
-  issueDate: string;
-  maturityDate: string;
-  /** Fixed coupon only: annual rate in percent. */
-  couponRate?: string;
-  firstCouponDate?: string;
-}
+export type { Convention };
 
 export interface NewAuction {
   seriesCode: string;

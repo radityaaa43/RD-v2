@@ -314,6 +314,29 @@ describe('Primary Award recovery by lock state (spec §5.6, §9.3, AC-07.3, T16-
     s.ledger.now = () => Date.now();
   });
 
+  it("the bank checks BI's figures against its own bid and the Auction announcement: a price other than its bid, another settlement amount or date is refused", async () => {
+    const series = await deployedSeries(12);
+    const award = await awarded(series.tranche, '1000000000');
+    // What the bank holds disagrees with BI's figures, as it would if BI's message did: its bid named Rp98.00, the
+    // announcement another settlement date and a coupon convention that accrues interest.
+    const bank = s.bri.stack.pool;
+    const { rows } = await bank.query<{ id: string }>("SELECT a.id FROM auction a WHERE a.announcement->>'trancheReference' = $1", [series.tranche.trancheReference]);
+    await bank.query("UPDATE bid SET price = '98' WHERE auction_id = $1", [rows[0]!.id]);
+    await bank.query(
+      `UPDATE auction SET announcement = announcement || jsonb_build_object('settlementDate', '2030-01-02', 'convention', announcement->'convention' || '{"type": "fixed-coupon-act-act-icma", "issueDate": "2026-01-15", "couponRate": "6", "firstCouponDate": "2026-07-15"}'::jsonb) WHERE id = $1`,
+      [rows[0]!.id],
+    );
+    await authorizeMint(series.tranche);
+
+    const refused = await reach(award.awardReference, (bi, bri) => bri?.status === 'CANCELLING' || ended.includes(bri?.status ?? ''));
+    expect(refused.bri.failure).toMatch(/refused the Award before locking anything/);
+    expect(refused.bri.failure).toMatch(/price 98.25 is not the bid's 98/);
+    expect(refused.bri.failure).toMatch(/settlement date .* is not the announced 2030-01-02/);
+    expect(refused.bri.failure).toMatch(/settlement amount .* is not the .* the convention gives/);
+    s.ledger.flush();
+    await reach(award.awardReference, (bi, bri) => ended.includes(bi?.status ?? '') && ended.includes(bri?.status ?? ''));
+  }, 60_000);
+
   it('not locked / prepared, not delegated: a bank refusal reaches BI, which recovers its leg at once; neither side ends while that lock is active', async () => {
     const series = await deployedSeries(4);
     const award = await awarded(series.tranche, '1000000000');

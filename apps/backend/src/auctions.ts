@@ -228,7 +228,8 @@ export async function auctionRoutes(
         await audit(pool, request, 'create-auction', 'refused', `tranche ${trancheId}`);
         throw problem;
       });
-      const announcement = Object.fromEntries(announced.map((k) => [k === 'id' ? 'auctionId' : k, auction[k as keyof typeof auction]]));
+      // The convention too: each bank checks its Award's price and settlement amount against it (spec §5.6).
+      const announcement = { ...Object.fromEntries(announced.map((k) => [k === 'id' ? 'auctionId' : k, auction[k as keyof typeof auction]])), convention: auction.convention };
       const client = await pool.connect();
       try {
         // ponytail: created in Mock D-ETP before this commits; a crash in between leaves an Auction no bank was told of.

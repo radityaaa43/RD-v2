@@ -4,6 +4,7 @@ RUN corepack enable
 WORKDIR /repo
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY services/mock-detp services/mock-detp
+COPY packages/convention packages/convention
 RUN pnpm install --frozen-lockfile --filter @rd-v2/mock-detp \
  && pnpm --filter @rd-v2/mock-detp deploy --prod --legacy /out
 
