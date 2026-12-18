@@ -2,7 +2,7 @@
 // peering and no public gateway.
 import { describe, expect, test } from 'vitest';
 import { documentCid, fetchVerified, ipfsAdapter, pinVerified } from '../src/ipfs.ts';
-import { devnetNodes } from './devnet.ts';
+import { nodes as devnetNodes } from './devnet.ts';
 
 const rpc = async (url: string, path: string) => (await (await fetch(new URL(path, url), { method: 'POST' })).json()) as Record<string, unknown>;
 

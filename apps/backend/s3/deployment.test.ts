@@ -1,8 +1,6 @@
 // S3 (spec §11.2): the RD Asset Instance deployment saga (spec §5.1) through BI's backend against the devnet's real
 // Paladin nodes and private IPFS swarm: AC-02.4, AC-02.5 activation, AC-02.6 discovery by a bank backend, T11-A, T11-B.
 // S3 tests may call the SDK and node RPC directly. Each run deploys its own AssetRegistry, so runs never meet.
-import { createRequire } from 'node:module';
-import type paladinSdk from '@lfdecentralizedtrust/paladin-sdk';
 import { TransactionType } from '@lfdecentralizedtrust/paladin-sdk';
 import { id as keccakText, Interface, randomBytes, hexlify } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
@@ -10,13 +8,10 @@ import { assertGroupOpenForDeployment, rdSigningIdentities } from '../src/deploy
 import { documentCid, ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter, type PaladinAdapter } from '../src/paladin.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { devnetNode } from './devnet.ts';
+import { nodeOf, paladinOf, runId as run } from './devnet.ts';
 
-const { default: PaladinClient } = createRequire(import.meta.url)('@lfdecentralizedtrust/paladin-sdk') as typeof paladinSdk;
-
-const bi = devnetNode('bi');
-const bri = devnetNode('bri');
-const run = `s3-${Date.now().toString(36)}`;
+const bi = nodeOf('bi');
+const bri = nodeOf('bri');
 const minutes = (n: number) => n * 60_000;
 
 const rdTerms = {
@@ -176,7 +171,7 @@ describe('RD Asset Instance deployment on the devnet', () => {
 
   test('every unauthorized deployment path tried against the activated group is refused or has no accepted effect (T11-A)', async () => {
     // Worst case: the intruder on a bank node knows the group id, its address and every contract address.
-    const bank = new PaladinClient({ url: bri.paladinUrl, onError: () => {} });
+    const bank = paladinOf('bri');
     const intruder = `${run}.intruder`;
     const group = groupOf(deployed);
     const rogue = '0x60006000f3'; // returns empty code

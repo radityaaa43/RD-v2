@@ -1,0 +1,366 @@
+import { randomUUID, type KeyObject } from 'node:crypto';
+import { request as httpsRequest } from 'node:https';
+import type { TLSSocket } from 'node:tls';
+import Fastify from 'fastify';
+import type pg from 'pg';
+import { loggerOptions } from './app.ts';
+import { audit } from './audit.ts';
+import { calendarPeerRoutes, receiveCalendarAcknowledgement, receiveCalendarVersion } from './calendar.ts';
+import { fingerprint, isEnvelope, payloadProblem, signEnvelope, verifyEnvelope, type Envelope } from './business-message.ts';
+import type { Peer, PeerDirectory } from './peers.ts';
+import { Problem, registerProblemHandlers } from './problem.ts';
+
+/** What this Organization's Business Message service needs (spec §3.3). */
+export interface Messaging {
+  organizationId: string;
+  pool: pg.Pool;
+  peers: PeerDirectory;
+  /** The Business Message signing key: an Ed25519 key of its own, never a ledger Signing Identity (ADR-0019). */
+  signingKeyId: string;
+  signingKey: KeyObject;
+  /** This Organization's mTLS certificate and key, PEM; one pair serves the listener and the outbox. */
+  tls: { key: string; cert: string };
+  now: () => Date;
+}
+
+declare module 'fastify' {
+  interface FastifyRequest {
+    /** The Organization whose pinned certificate authenticated this request. */
+    peer: Peer | null;
+  }
+}
+
+/** A new message must be timestamped within this much of the receiver's clock (ADR-0019). */
+const timestampWindowMs = 5 * 60_000;
+
+interface InboxRow {
+  sender_organization_id: string;
+  message_id: string;
+  message_type: string;
+  correlation_id: string;
+  fingerprint: string;
+  envelope: Envelope;
+  accepted_at: Date;
+  business_processed_at: Date | null;
+  settlement_finalized_at: Date | null;
+}
+
+const toStatus = (r: InboxRow) => ({
+  messageId: r.message_id,
+  messageType: r.message_type,
+  correlationId: r.correlation_id,
+  status: r.settlement_finalized_at ? 'SETTLEMENT_FINALIZED' : r.business_processed_at ? 'BUSINESS_PROCESSED' : 'MESSAGE_ACCEPTED',
+  acceptedAt: r.accepted_at.toISOString(),
+  businessProcessedAt: r.business_processed_at?.toISOString() ?? null,
+  settlementFinalizedAt: r.settlement_finalized_at?.toISOString() ?? null,
+});
+
+export interface NewMessage {
+  messageType: string;
+  recipientOrganizationId: string;
+  correlationId: string;
+  schemaVersion: number;
+  payload: Record<string, unknown>;
+}
+
+/**
+ * Puts a Business Message in the outbox. Pass the client of the business change's transaction so the message is sent if,
+ * and only if, that change commits. A payload that fails its schema is refused here, before it can leave.
+ */
+export async function enqueueMessage(db: pg.Pool | pg.PoolClient, m: NewMessage): Promise<string> {
+  if (payloadProblem(m.messageType, m.schemaVersion, m.payload)) {
+    throw new Error(`payload does not match ${m.messageType} v${m.schemaVersion}`);
+  }
+  const { rows } = await db.query<{ message_id: string }>(
+    `INSERT INTO outbox_message (message_type, recipient_organization_id, correlation_id, schema_version, payload)
+     VALUES ($1, $2, $3, $4, $5) RETURNING message_id`,
+    [m.messageType, m.recipientOrganizationId, m.correlationId, m.schemaVersion, m.payload],
+  );
+  return rows[0]!.message_id;
+}
+
+/** Business logic per message type, run in the transaction that records Business Processed. */
+const handlers: Record<string, (db: pg.PoolClient, e: Envelope) => Promise<void>> = {
+  'test.ping': async (db, e) => {
+    if (e.payload.replyTo) return;
+    // The result travels back as a separate Business Message (spec §7.8).
+    await enqueueMessage(db, {
+      messageType: 'test.ping',
+      recipientOrganizationId: e.senderOrganizationId,
+      correlationId: e.correlationId,
+      schemaVersion: 1,
+      payload: { note: 'answer', replyTo: e.messageId },
+    });
+  },
+  // Arrow functions: calendar.ts imports this module, so its exports are read at call time.
+  'calendar.version': (db, e) => receiveCalendarVersion(db, e),
+  'calendar.acknowledgement': (db, e) => receiveCalendarAcknowledgement(db, e),
+};
+
+/** The listener other Organizations' backends deliver Business Messages to: mTLS with per-peer pinned certificates. */
+export async function buildPeerApp(m: Messaging, { logLevel = 'info', logStream }: { logLevel?: string; logStream?: { write(line: string): void } } = {}) {
+  const { pool, peers, organizationId } = m;
+  const app = Fastify({
+    logger: loggerOptions(logLevel, logStream),
+    genReqId: () => randomUUID(),
+    https: { key: m.tls.key, cert: m.tls.cert, ca: peers.trustedCertificates(m.now()), requestCert: true, rejectUnauthorized: true },
+  });
+  registerProblemHandlers(app);
+  app.decorateRequest('peer', null);
+
+  // Checked on every request, so a certificate revoked after the handshake is refused on its open connection too.
+  app.addHook('onRequest', async (request) => {
+    const socket = request.raw.socket as TLSSocket;
+    const certificate = socket.authorized ? socket.getPeerCertificate() : undefined;
+    const peer = certificate?.fingerprint256 ? peers.byCertificate(certificate.fingerprint256, m.now()) : undefined;
+    if (!peer) throw new Problem(401, 'peer-unauthenticated', 'Unknown or revoked peer certificate');
+    request.peer = peer;
+  });
+
+  const findInbox = async (sender: string, messageId: string) =>
+    (await pool.query<InboxRow>('SELECT * FROM inbox_message WHERE sender_organization_id = $1 AND message_id = $2', [sender, messageId])).rows[0];
+
+  app.post('/v1/messages', async (request, reply) => {
+    const peer = request.peer!;
+    const envelope = request.body;
+    if (!isEnvelope(envelope)) throw new Problem(400, 'invalid-envelope', 'Not a Business Message envelope');
+    if (envelope.senderOrganizationId !== peer.organizationId) {
+      throw new Problem(403, 'sender-mismatch', 'The sender is not the authenticated Organization');
+    }
+    if (envelope.recipientOrganizationId !== organizationId) throw new Problem(403, 'wrong-recipient', 'This Organization is not the recipient');
+    const now = m.now();
+    const key = peers.signingKey(peer.organizationId, envelope.keyId, now);
+    if (!key || !verifyEnvelope(envelope, key)) {
+      throw new Problem(401, 'invalid-signature', 'Unknown, inactive or revoked signing key, or a wrong signature');
+    }
+
+    const bound = fingerprint(envelope);
+    const answerKnown = async (known: InboxRow) => {
+      if (known.fingerprint !== bound) {
+        request.log.warn({ alert: 'business-message-conflict', senderOrganizationId: peer.organizationId }, 'messageId reused with different content');
+        await audit(pool, request, 'business-message-conflict', 'refused', `${peer.organizationId} ${envelope.messageId}`, null);
+        throw new Problem(409, 'message-conflict', 'This messageId is already bound to a different message');
+      }
+      return reply.code(202).send(toStatus(known)); // an identical duplicate: no new business effect
+    };
+    const known = await findInbox(peer.organizationId, envelope.messageId);
+    if (known) return answerKnown(known);
+
+    if (Math.abs(now.getTime() - Date.parse(envelope.timestamp)) > timestampWindowMs) {
+      throw new Problem(400, 'outside-timestamp-window', 'A new message must be timestamped within five minutes of the receiver clock');
+    }
+    const problem = payloadProblem(envelope.messageType, envelope.schemaVersion, envelope.payload);
+    if (problem === 'unknown-type') throw new Problem(400, 'unknown-message-type', 'Unknown message type or schema version');
+    if (problem) throw new Problem(400, 'invalid-payload', 'The payload does not match its message type schema');
+
+    const { rows } = await pool.query<InboxRow>(
+      `INSERT INTO inbox_message (sender_organization_id, message_id, message_type, correlation_id, fingerprint, envelope)
+       VALUES ($1, $2, $3, $4, $5, $6)
+       ON CONFLICT DO NOTHING RETURNING *`,
+      [peer.organizationId, envelope.messageId, envelope.messageType, envelope.correlationId, bound, envelope],
+    );
+    // No row: the same messageId arrived concurrently and was stored first.
+    if (!rows[0]) return answerKnown((await findInbox(peer.organizationId, envelope.messageId))!);
+    return reply.code(202).send(toStatus(rows[0]));
+  });
+
+  // Only the sender learns a message's status; to anyone else it does not exist.
+  app.get<{ Params: { messageId: string } }>(
+    '/v1/messages/:messageId',
+    { schema: { params: { type: 'object', required: ['messageId'], properties: { messageId: { type: 'string', format: 'uuid' } } } } },
+    async (request) => {
+      const known = await findInbox(request.peer!.organizationId, request.params.messageId);
+      if (!known) throw new Problem(404, 'message-not-found', 'Message not found');
+      return toStatus(known);
+    },
+  );
+
+  // BI serves Business Calendar versions to the banks, which fetch one they do not hold (spec §7.9).
+  if (organizationId === 'bi') await app.register(calendarPeerRoutes, { pool });
+
+  return {
+    app,
+    /** Applies a newly approved peer configuration to requests and to new TLS handshakes. */
+    reloadPeers(raw: unknown) {
+      peers.replace(raw);
+      app.server.setSecureContext({ key: m.tls.key, cert: m.tls.cert, ca: peers.trustedCertificates(m.now()) });
+    },
+  };
+}
+
+/** Runs the business logic of accepted messages, each in one transaction with its Business Processed status. */
+export async function processInbox({ pool }: Messaging): Promise<number> {
+  const { rows: due } = await pool.query<{ sender_organization_id: string; message_id: string }>(
+    'SELECT sender_organization_id, message_id FROM inbox_message WHERE business_processed_at IS NULL ORDER BY accepted_at LIMIT 50',
+  );
+  let processed = 0;
+  for (const { sender_organization_id: sender, message_id: messageId } of due) {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows } = await client.query<InboxRow>(
+        `SELECT * FROM inbox_message WHERE sender_organization_id = $1 AND message_id = $2 AND business_processed_at IS NULL
+           FOR UPDATE SKIP LOCKED`,
+        [sender, messageId],
+      );
+      if (rows[0]) {
+        const handler = handlers[rows[0].message_type];
+        if (!handler) throw new Error(`no handler for ${rows[0].message_type}`);
+        await handler(client, rows[0].envelope);
+        await client.query('UPDATE inbox_message SET business_processed_at = now() WHERE sender_organization_id = $1 AND message_id = $2', [sender, messageId]);
+        processed++;
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      // ponytail: retried on every run without limit; add an attempt count and an incident alert when a handler can fail for good.
+      console.error(JSON.stringify({ event: 'inbox-handler-failed', errorCategory: (err as Error).name }));
+    } finally {
+      client.release();
+    }
+  }
+  return processed;
+}
+
+/** Records that the ledger transaction resulting from a message reached finality (spec §5.0, §7.8). */
+export async function markSettlementFinalized(db: pg.Pool | pg.PoolClient, senderOrganizationId: string, messageId: string) {
+  const { rowCount } = await db.query(
+    `UPDATE inbox_message SET settlement_finalized_at = now()
+      WHERE sender_organization_id = $1 AND message_id = $2 AND business_processed_at IS NOT NULL AND settlement_finalized_at IS NULL`,
+    [senderOrganizationId, messageId],
+  );
+  if (rowCount !== 1) throw new Error('only a processed, not yet finalized message can be finalized');
+}
+
+interface OutboxRow {
+  message_id: string;
+  message_type: string;
+  recipient_organization_id: string;
+  correlation_id: string;
+  schema_version: number;
+  payload: Record<string, unknown>;
+  attempts: number;
+}
+
+type Outcome = { result: 'delivered' } | { result: 'failed' | 'retry'; error: string };
+
+/** One request to a peer over mTLS, pinning the peer's certificate in place of a hostname check. Rejects on a network error. */
+function peerRequest(peer: Peer, m: Messaging, method: 'GET' | 'POST', path: string, body?: unknown): Promise<{ status: number; text: string }> {
+  const now = m.now();
+  const trusted = peer.certificates.filter((c) => c.revokedAt === null || c.revokedAt > now);
+  const pinned = new Set(trusted.map((c) => c.fingerprint));
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest(`${peer.url}${path}`, {
+      method,
+      key: m.tls.key,
+      cert: m.tls.cert,
+      ca: trusted.map((c) => c.pem),
+      checkServerIdentity: (_host, cert) => (pinned.has(cert.fingerprint256) ? undefined : new Error('peer certificate not pinned')),
+      agent: false,
+      timeout: 10_000,
+      headers: body === undefined ? {} : { 'content-type': 'application/json' },
+    });
+    req.on('response', (res) => {
+      let text = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk) => (text += chunk));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, text }));
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+    req.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+}
+
+/** A GET to another Organization's peer listener; rejects when it cannot be reached. */
+export async function peerGet(m: Messaging, organizationId: string, path: string): Promise<{ status: number; body: unknown }> {
+  const peer = m.peers.get(organizationId);
+  if (!peer) throw new Error(`unknown peer ${organizationId}`);
+  const { status, text } = await peerRequest(peer, m, 'GET', path);
+  return { status, body: text ? JSON.parse(text) : null };
+}
+
+/** POSTs one envelope to a peer. */
+async function post(peer: Peer, m: Messaging, envelope: Envelope): Promise<Outcome> {
+  let status: number;
+  let body: string;
+  try {
+    ({ status, text: body } = await peerRequest(peer, m, 'POST', '/v1/messages', envelope));
+  } catch (err) {
+    return { result: 'retry', error: (err as NodeJS.ErrnoException).code ?? (err as Error).message };
+  }
+  if (status === 202) return { result: 'delivered' };
+  let error = `http-${status}`;
+  try {
+    error = JSON.parse(body).type ?? error;
+  } catch {
+    // not Problem Details; keep the status
+  }
+  // A refusal is final; anything else (5xx, 408, 429) may pass on a later attempt.
+  return { result: status >= 400 && status < 500 && status !== 408 && status !== 429 ? 'failed' : 'retry', error };
+}
+
+/**
+ * Sends every due outbox message. Each attempt is signed afresh with the current timestamp and signing key, keeping the
+ * messageId, correlationId and payload, so a retry after the timestamp window is accepted, and is a duplicate if an earlier
+ * attempt already arrived. A timeout is never a definitive failure: it is retried with backoff.
+ */
+export async function deliverOutbox(m: Messaging) {
+  const outcome = { delivered: [] as string[], failed: [] as string[], retrying: [] as string[] };
+  const client = await m.pool.connect();
+  try {
+    await client.query('BEGIN');
+    const now = m.now();
+    const { rows } = await client.query<OutboxRow>(
+      `SELECT * FROM outbox_message WHERE delivered_at IS NULL AND failed_at IS NULL AND next_attempt_at <= $1
+        ORDER BY next_attempt_at LIMIT 20 FOR UPDATE SKIP LOCKED`,
+      [now],
+    );
+    for (const row of rows) {
+      const peer = m.peers.get(row.recipient_organization_id);
+      const sent: Outcome = peer
+        ? await post(
+            peer,
+            m,
+            signEnvelope(
+              {
+                messageId: row.message_id,
+                messageType: row.message_type,
+                senderOrganizationId: m.organizationId,
+                recipientOrganizationId: row.recipient_organization_id,
+                correlationId: row.correlation_id,
+                timestamp: now.toISOString(),
+                schemaVersion: row.schema_version,
+                payload: row.payload,
+                keyId: m.signingKeyId,
+                signatureProfile: 'ed25519-jcs-v1',
+              },
+              m.signingKey,
+            ),
+          )
+        : { result: 'retry', error: 'unknown-peer' };
+      if (sent.result === 'delivered') {
+        await client.query('UPDATE outbox_message SET attempts = attempts + 1, delivered_at = $2, last_error = NULL WHERE message_id = $1', [row.message_id, now]);
+        outcome.delivered.push(row.message_id);
+      } else if (sent.result === 'failed') {
+        await client.query('UPDATE outbox_message SET attempts = attempts + 1, failed_at = $2, last_error = $3 WHERE message_id = $1', [row.message_id, now, sent.error]);
+        outcome.failed.push(row.message_id);
+      } else {
+        const backoffMs = Math.min(2 ** row.attempts, 300) * 1000;
+        await client.query('UPDATE outbox_message SET attempts = attempts + 1, next_attempt_at = $2, last_error = $3 WHERE message_id = $1', [
+          row.message_id,
+          new Date(now.getTime() + backoffMs),
+          sent.error,
+        ]);
+        outcome.retrying.push(row.message_id);
+      }
+    }
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+  return outcome;
+}

@@ -5,12 +5,14 @@ import type pg from 'pg';
 import { assetInstanceRoutes } from './asset-instances.ts';
 import { auditRoutes } from './audit.ts';
 import { registerAuth } from './auth.ts';
+import { calendarChangeRoutes, calendarVersionRoutes } from './calendar.ts';
 import { modulesFor, type Config } from './config.ts';
 import { deployments as createDeployments } from './deployments.ts';
 import type { IpfsAdapter } from './ipfs.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import { registerProblemHandlers } from './problem.ts';
 import { instructionRoutes } from './instructions.ts';
+import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { productRoutes } from './products.ts';
 import { registryListener, registryRoutes } from './registry.ts';
 import { userRoutes } from './users.ts';
@@ -22,21 +24,28 @@ export interface AppOptions {
   paladin?: PaladinAdapter;
   /** This Organization's own node of the private IPFS swarm. */
   ipfs?: IpfsAdapter;
+  /** BI's only way to Mock RTGS; absent on a bank backend. */
+  mockRtgs?: MockRtgsAdapter;
   /** Where log lines go; stdout when absent. */
   logStream?: { write(line: string): void };
+  /** The clock business dates are taken from; the system clock when absent. */
+  now?: () => Date;
 }
 
-export async function buildApp({ config, pool, paladin, ipfs, logStream }: AppOptions) {
+/** Logger options of every listener of this backend. */
+export const loggerOptions = (level: string, stream?: AppOptions['logStream']) => ({
+  level,
+  stream,
+  // Allow-list only (spec §7.7): never the raw URL, headers, body or error message, which can carry forbidden data.
+  serializers: {
+    req: (req: FastifyRequest) => ({ method: req.method, route: req.routeOptions.url ?? 'unmatched' }),
+    err: (err: FastifyError) => ({ type: err.code ?? err.name, message: '[redacted]', stack: '[redacted]' }),
+  },
+});
+
+export async function buildApp({ config, pool, paladin, ipfs, mockRtgs, logStream, now = () => new Date() }: AppOptions) {
   const app = Fastify({
-    logger: {
-      level: config.logLevel,
-      stream: logStream,
-      // Allow-list only (spec §7.7): never the raw URL, headers, body or error message, which can carry forbidden data.
-      serializers: {
-        req: (req: FastifyRequest) => ({ method: req.method, route: req.routeOptions.url ?? 'unmatched' }),
-        err: (err: FastifyError) => ({ type: err.code ?? err.name, message: '[redacted]', stack: '[redacted]' }),
-      },
-    },
+    logger: loggerOptions(config.logLevel, logStream),
     genReqId: () => randomUUID(),
     // Unknown fields are refused, not silently dropped: a request cannot carry a field the API does not define.
     ajv: { customOptions: { removeAdditional: false } },
@@ -93,6 +102,13 @@ export async function buildApp({ config, pool, paladin, ipfs, logStream }: AppOp
     // A restart interrupts deployments; they resume from their last recorded step.
     app.addHook('onReady', () => deployments.resumeAll());
   }
+  app.register(rtgsRoutes, { mockRtgs });
+  app.register(calendarChangeRoutes, { pool, now });
+  app.register(calendarVersionRoutes, {
+    pool,
+    now,
+    access: ['bi.operator', 'bi.approver', 'bi.supervisor', 'bank.operator', 'bank.approver', 'bank.viewer'],
+  });
 
   app.get(
     '/v1/wallets',

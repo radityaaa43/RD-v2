@@ -6,10 +6,10 @@ name: S3 devnet
 on:
   workflow_dispatch:
   pull_request:
-    paths: [apps/backend/src/paladin.ts, apps/backend/src/ipfs.ts, apps/backend/src/deployments.ts, apps/backend/src/registry.ts, apps/backend/contracts/**, apps/backend/s3/**, infra/devnet/**, .github/workflows/s3-devnet.yml]
+    paths: [apps/backend/src/paladin.ts, apps/backend/src/ipfs.ts, apps/backend/src/deployments.ts, apps/backend/src/registry.ts, apps/backend/contracts/**, apps/backend/s3/**, contracts/test/s3/**, contracts/vendor/**, infra/devnet/**, .github/workflows/s3-devnet.yml]
   push:
     branches: [main]
-    paths: [apps/backend/src/paladin.ts, apps/backend/src/ipfs.ts, apps/backend/src/deployments.ts, apps/backend/src/registry.ts, apps/backend/contracts/**, apps/backend/s3/**, infra/devnet/**, .github/workflows/s3-devnet.yml]
+    paths: [apps/backend/src/paladin.ts, apps/backend/src/ipfs.ts, apps/backend/src/deployments.ts, apps/backend/src/registry.ts, apps/backend/contracts/**, apps/backend/s3/**, contracts/test/s3/**, contracts/vendor/**, infra/devnet/**, .github/workflows/s3-devnet.yml]
 
 jobs:
   smoke:
@@ -31,6 +31,11 @@ jobs:
         run: |
           [ -n "$GHCR_READ_TOKEN" ] || { echo "::error::secret GHCR_READ_TOKEN is missing: run infra/devnet/setup-ci-secret.sh"; exit 1; }
       - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.7.1
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
@@ -51,3 +56,10 @@ jobs:
       - name: Devnet state on failure
         if: failure()
         run: kubectl --context kind-rd-v2-devnet -n rd-v2-devnet get pods,smartcontractdeployments,paladinregistrations,statefulsets || true
+      - name: S3 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: s3-evidence
+          path: apps/backend/s3/evidence/
+          if-no-files-found: ignore

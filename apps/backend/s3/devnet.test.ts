@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import { parseOrganizationConfig } from '../src/config.ts';
 import { paladinAdapter } from '../src/paladin.ts';
-import { devnetNodes } from './devnet.ts';
+import { besu, nodes as devnetNodes } from './devnet.ts';
 
 const nodes = devnetNodes.map(({ org, paladinUrl, besuUrl }) => ({
   org,
@@ -12,16 +12,6 @@ const nodes = devnetNodes.map(({ org, paladinUrl, besuUrl }) => ({
   adapter: paladinAdapter(paladinUrl),
   signingIdentities: signingIdentitiesOf(org),
 }));
-
-/** One JSON-RPC call to a Besu node. */
-async function besu(url: string, method: string, params: unknown[] = []) {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-  });
-  return ((await res.json()) as { result: unknown }).result;
-}
 
 /** The Organization's Signing Identities from its local configuration. */
 function signingIdentitiesOf(org: string) {
@@ -31,8 +21,8 @@ function signingIdentitiesOf(org: string) {
 
 describe('Besu network of the devnet', () => {
   test.each(nodes)('$org Besu runs chain id 1337 with one QBFT validator per Organization', async ({ besuUrl }) => {
-    expect(await besu(besuUrl, 'eth_chainId')).toBe('0x539');
-    expect(await besu(besuUrl, 'qbft_getValidatorsByBlockNumber', ['latest'])).toHaveLength(nodes.length);
+    expect(await besu('eth_chainId', [], besuUrl)).toBe('0x539');
+    expect(await besu('qbft_getValidatorsByBlockNumber', ['latest'], besuUrl)).toHaveLength(nodes.length);
   });
 });
 

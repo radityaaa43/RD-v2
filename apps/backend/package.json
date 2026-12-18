@@ -13,14 +13,20 @@
     "@fastify/swagger": "^9.10.0",
     "@lfdecentralizedtrust/paladin-sdk": "1.0.0",
     "@node-rs/argon2": "^2.2.2",
+    "@rd-v2/business-messages": "workspace:*",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
     "axios": "^1.22.0",
     "ethers": "^6.17.0",
     "fastify": "^5.12.10",
     "pg": "^8.23.1"
   },
   "devDependencies": {
+    "@openzeppelin/contracts": "5.4.0",
+    "@openzeppelin/contracts-upgradeable": "5.4.0",
     "@types/node": "^22.20.8",
     "@types/pg": "^8.23.1",
+    "solc": "0.8.30",
     "vitest": "^5.1.2"
   }
 }

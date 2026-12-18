@@ -1,15 +1,73 @@
-// The local devnet's nodes for S3 tests (spec §11.2), from DEVNET_NODES, which `pnpm devnet:smoke` sets:
-// "bi=<Paladin RPC>,<Besu RPC>,<IPFS RPC> bri=..." for every Organization.
-if (!process.env.DEVNET_NODES) throw new Error('Run the S3 tests with pnpm devnet:smoke, which sets DEVNET_NODES');
+// What every S3 test (spec §11.2) needs from the local devnet: its nodes, raw Besu and kubectl access, the Paladin SDK, the
+// S3 contract fixtures and a place for evidence. S3 tests may call the SDK and node RPC directly.
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import type paladinSdk from '@lfdecentralizedtrust/paladin-sdk';
 
-export const devnetNodes = process.env.DEVNET_NODES.split(' ').map((entry) => {
+const require = createRequire(import.meta.url);
+// CommonJS: see src/paladin.ts.
+export const sdk = require('@lfdecentralizedtrust/paladin-sdk') as typeof paladinSdk;
+export type PaladinClient = InstanceType<typeof sdk.default>;
+
+// "bi=<Paladin RPC>,<Besu RPC>,<IPFS RPC> bri=..." for every Organization, set by devnet.sh smoke.
+if (!process.env.DEVNET_NODES) throw new Error('Run the S3 tests with pnpm devnet:smoke, which sets DEVNET_NODES');
+export const nodes = process.env.DEVNET_NODES.split(' ').map((entry) => {
   const [org = '', urls = ''] = entry.split('=');
   const [paladinUrl = '', besuUrl = '', ipfsUrl = ''] = urls.split(',');
   return { org, paladinUrl, besuUrl, ipfsUrl };
 });
 
-export function devnetNode(org: string) {
-  const node = devnetNodes.find((n) => n.org === org);
+/** An Organization's devnet nodes. */
+export function nodeOf(org: string) {
+  const node = nodes.find((n) => n.org === org);
   if (!node) throw new Error(`the devnet has no ${org} node`);
   return node;
 }
+
+/** A Paladin SDK client for an Organization's node. */
+export function paladinOf(org: string): PaladinClient {
+  return new sdk.default({ url: nodeOf(org).paladinUrl, onError: () => {} });
+}
+
+/** One JSON-RPC call to a Besu node (BI's by default). */
+export async function besu<T = unknown>(method: string, params: unknown[] = [], url = nodes[0]!.besuUrl): Promise<T> {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+  const body = (await res.json()) as { result: T; error?: { message: string } };
+  if (body.error) throw new Error(`${method}: ${body.error.message}`);
+  return body.result;
+}
+
+/** kubectl on the devnet's own context and namespace, never the current context (CODING_STANDARDS.md). */
+export function kubectl(...args: string[]): string {
+  return execFileSync('kubectl', ['--context', 'kind-rd-v2-devnet', '-n', 'rd-v2-devnet', ...args], { encoding: 'utf8' });
+}
+
+/** ABI and creation bytecode of an S3 fixture contract, built by `forge build` in contracts/. */
+export function fixture(file: string, contract: string) {
+  const path = new URL(`../../../contracts/out/${file}/${contract}.json`, import.meta.url);
+  const json = JSON.parse(readFileSync(path, 'utf8')) as { abi: Abi; bytecode: { object: string } };
+  return { abi: json.abi, bytecode: json.bytecode.object };
+}
+export type Abi = { type: string; name?: string }[];
+
+/** The function fragment `name` of an ABI. */
+export function fn(abi: Abi, name: string) {
+  const fragment = abi.find((e) => e.type === 'function' && e.name === name);
+  if (!fragment) throw new Error(`no function ${name}`);
+  return fragment;
+}
+
+/** Writes a test's evidence to s3/evidence/<name>.json (not committed; results cite it). */
+export function saveEvidence(name: string, evidence: unknown) {
+  const dir = new URL('./evidence/', import.meta.url);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(new URL(`${name}.json`, dir), `${JSON.stringify(evidence, null, 2)}\n`);
+}
+
+/** A fresh name per run, so identities and contracts are never reused (spec §11.7). */
+export const runId = `s3-${Date.now().toString(36)}`;

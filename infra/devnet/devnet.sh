@@ -19,7 +19,9 @@ read -r -a ORGS <<<"bi ${BANKS:-bri mandiri bca}"
 # Private IPFS swarm (spec §2.10): one kubo node per Organization.
 KUBO_IMAGE=ipfs/kubo:v0.38.2@sha256:8bc99f94ea109f27ac408354e92b74f4f6f804fe0b4576f424520a20475dc88e
 
-# Platform baseline (spec §3.6). Images by digest; the tag is kept for readers.
+# Platform baseline (spec §3.6). Images by digest; the tag is kept for readers. The S3 provenance test (AC-N06.1) checks what
+# runs against these values.
+PALADIN_SOURCE=https://github.com/radityaaa43/paladin/commit/89e34e2c80f76f2001bab6d71e7f84c34c67f0fb # the image's source commit
 PALADIN_IMAGE=ghcr.io/radityaaa43/paladin:main-zeto-v1-rsfix-1d600fc6f-prepfix2-smt1@sha256:3c8681149cfa37eb6d4e9312e61a704dbd2c179901f01d2b3ae17713c2711c77
 OPERATOR_IMAGE=docker.io/lfdecentralizedtrust/paladin-operator:v1.0.0@sha256:e778ee8123e0ce1e6a9efea9aacd64e139b0229cd2e112b1d3b30973cefcd9c3
 OPERATOR_CHART=1.0.0 # paladin-operator and paladin-operator-crd: the operator's smart contract deployments are the contract baseline
@@ -337,7 +339,9 @@ smoke() {
     done <<<"$SEQUENCER_MANAGER"
   done
   echo "devnet: every node runs the spec §10.1 runtime configuration"
-  DEVNET_NODES="${urls[*]}" pnpm --filter @rd-v2/backend test:s3
+  forge build --root "$(dirname "$0")/../../contracts" # the S3 contract fixtures
+  DEVNET_NODES="${urls[*]}" PALADIN_SOURCE=$PALADIN_SOURCE PALADIN_IMAGE=$PALADIN_IMAGE OPERATOR_IMAGE=$OPERATOR_IMAGE \
+    OPERATOR_CHART=$OPERATOR_CHART BESU_IMAGE=$BESU_IMAGE POSTGRES_IMAGE=$POSTGRES_IMAGE KUBO_IMAGE=$KUBO_IMAGE pnpm --filter @rd-v2/backend test:s3
 }
 
 case "${1:-}" in

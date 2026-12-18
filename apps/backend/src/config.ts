@@ -1,3 +1,4 @@
+import { createPrivateKey, type KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 export type Role = 'bi' | 'bank';
@@ -32,10 +33,24 @@ export interface Config {
   assetRegistryAddress?: string;
   /** How often the registry listener polls for events; every tenth poll also reconciles from the first block. */
   registryPollMs?: number;
+  /** Mock RTGS, reached only by BI's backend through its adapter (spec §3.5). */
+  mockRtgs?: { url: string; token: string };
+  /** The listener and keys for Business Messages with other Organizations (spec §7.2); absent when PEER_PORT is unset. */
+  messaging?: MessagingConfig;
+}
+
+export interface MessagingConfig {
+  port: number;
+  /** The peer directory file (src/peers.ts), read again on SIGHUP. */
+  peersFile: string;
+  /** This Organization's mTLS certificate and key, PEM. */
+  tls: { key: string; cert: string };
+  signingKeyId: string;
+  signingKey: KeyObject;
 }
 
 /** Modules only BI's backend serves (spec §3.1). The role switches them on; backend authorization refuses them elsewhere. */
-export const biOnlyModules = ['product-series'] as const;
+export const biOnlyModules = ['product-series', 'mock-rtgs', 'business-calendar'] as const;
 
 export function modulesFor(role: Role): readonly string[] {
   return role === 'bi' ? biOnlyModules : [];
@@ -83,8 +98,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     if (!value) throw new Error(`Missing required configuration ${name}`);
     return value;
   };
+  const organization = parseOrganizationConfig(JSON.parse(readFileSync(required('ORGANIZATION_CONFIG'), 'utf8')));
   return {
-    organization: parseOrganizationConfig(JSON.parse(readFileSync(required('ORGANIZATION_CONFIG'), 'utf8'))),
+    organization,
     databaseUrl: required('DATABASE_URL'),
     port: Number(env.PORT ?? 3000),
     logLevel: env.LOG_LEVEL ?? 'info',
@@ -92,5 +108,24 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     paladinUrl: env.PALADIN_URL || undefined,
     ipfsUrl: env.IPFS_URL || undefined,
     assetRegistryAddress: env.ASSET_REGISTRY_ADDRESS || undefined,
+    mockRtgs: env.MOCK_RTGS_URL ? { url: env.MOCK_RTGS_URL, token: required('MOCK_RTGS_TOKEN') } : undefined,
+    messaging: env.PEER_PORT ? loadMessagingConfig(env, organization, required) : undefined,
+  };
+}
+
+function loadMessagingConfig(env: NodeJS.ProcessEnv, organization: OrganizationConfig, required: (name: string) => string): MessagingConfig {
+  const signingKeyId = required('MESSAGE_SIGNING_KEY_ID');
+  // ADR-0019: the Business Message signing key is never a ledger Signing Identity.
+  if (organization.wallets.some((w) => w.signingIdentity === signingKeyId)) {
+    throw new Error('The Business Message signing key must be separate from every Signing Identity');
+  }
+  const signingKey = createPrivateKey(readFileSync(required('MESSAGE_SIGNING_KEY_FILE'), 'utf8'));
+  if (signingKey.asymmetricKeyType !== 'ed25519') throw new Error('MESSAGE_SIGNING_KEY_FILE must hold an Ed25519 private key');
+  return {
+    port: Number(env.PEER_PORT),
+    peersFile: required('PEERS_CONFIG'),
+    tls: { key: readFileSync(required('TLS_KEY_FILE'), 'utf8'), cert: readFileSync(required('TLS_CERT_FILE'), 'utf8') },
+    signingKeyId,
+    signingKey,
   };
 }

@@ -4,6 +4,7 @@ RUN corepack enable
 WORKDIR /repo
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
 COPY apps/backend apps/backend
+COPY packages/business-messages packages/business-messages
 RUN pnpm install --frozen-lockfile --filter @rd-v2/backend \
  && pnpm --filter @rd-v2/backend deploy --prod --legacy /out
 
