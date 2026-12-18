@@ -129,17 +129,22 @@ describe('Noto lock lifecycle and per-atom Signing Identities between BI and Ban
 
     // T24: a per-atom identity is never reused (a new write: the same key would find the first atom).
     await expect(createAtom(ref, [legs.srbi], 3600, `${ref}/atom-again`)).rejects.toThrow(/IdentityReused|reverted/);
-    evidence.settled = { atom, executor: ids.bri, transactionHash: executed.transactionHash };
+    evidence.settled = { atom, executor: ids.bri, identities: ids, transactionHash: executed.transactionHash };
   }, minutes(15));
 
   test('with one leg delegated, cancellation releases it, and the owner recovers the prepared, undelegated leg through delegate-to-self then cancelCall (T16-A, T16-A-U)', async () => {
     const ref = `${runId}-b`;
     const legs = await prepareLegs(ref);
-    const { atom, names } = await createAtom(ref, [legs.srbi, legs.rd]);
+    const { atom, names, ids } = await createAtom(ref, [legs.srbi, legs.rd]);
     await bi.delegateLock(`${ref}/srbi/delegate`, f.srbi.noto, custodian, legs.srbi.lockId, atom);
 
-    await bri.cancelAtom(`${ref}/cancel`, atom, names.bri);
+    const cancelled = await bri.cancelAtom(`${ref}/cancel`, atom, names.bri);
     expect((await bi.atom(atom)).status).toBe('CANCELLED');
+    // T24: the cancellation is submitted by Bank BRI's canceller identity of this atom, a new one per atom.
+    const tx = await besu<{ from: string }>('eth_getTransactionByHash', [cancelled.transactionHash]);
+    expect(tx.from.toLowerCase()).toBe(ids.bri.toLowerCase());
+    const settled = (evidence.settled as { identities?: typeof ids } | undefined)?.identities;
+    if (settled) for (const org of ['bi', 'bri'] as const) expect(ids[org].toLowerCase()).not.toBe(settled[org].toLowerCase());
     expect(await bi.notoLock(f.srbi.noto, legs.srbi.lockId)).toEqual({ active: false });
 
     // T16-A-U: BI online, Bank BRI delegates its prepared lock to its own Wallet and runs the lock's cancelCall.
@@ -151,7 +156,7 @@ describe('Noto lock lifecycle and per-atom Signing Identities between BI and Ban
     await balance(bri, f.rd.noto, briSettlement, briRd);
     await until(() => f.mirror(f.srbi, f.wallets.custodian), (m) => m.locked === 0n && m.balance === custodianSrbi);
     await until(() => f.mirror(f.rd, f.wallets.briSettlement), (m) => m.locked === 0n && m.balance === briRd);
-    evidence.cancelled = { atom };
+    evidence.cancelled = { atom, canceller: ids.bri, identities: ids, transactionHash: cancelled.transactionHash };
   }, minutes(15));
 
   test('near-simultaneous execute and cancel give exactly one outcome on Besu (T27-A)', async () => {
@@ -230,5 +235,9 @@ describe('Noto lock lifecycle and per-atom Signing Identities between BI and Ban
     for (const t of publicToNoto) expect(['spendLock', 'cancelLock']).toContain(t.function);
   });
 
-  test.todo('T24 under Besu account permissioning: needs the dedicated deployment (#108); the devnet Besu runs without an account allowlist');
+  // T24 is split (driving developer, 2026-12-18): the per-atom identity part runs above; the account permissioning sub-test
+  // is NOT_TESTED, deferred to #124. Besu 25.8.0 updates an account allowlist at runtime (PERM API), but every devnet
+  // validator would have to admit every base-ledger submitter, and Pente submits from a new group-scoped identity per
+  // privacy group (docs/validation/t24-per-atom-identities.md).
+  test.todo('T24, account permissioning sub-test: NOT_TESTED, deferred to #124 (validators run without an account allowlist)');
 });

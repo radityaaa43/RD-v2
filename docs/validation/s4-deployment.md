@@ -20,4 +20,5 @@ of spec §11.7.
 The host, where the S3 harness runs, keeps its access to every node: S3 tests call node RPC directly (spec §11.2). Inside the
 cluster, only the Organization's own backend, the devnet's Paladin operator and the nodes' own peers reach a node.
 
-Not covered here: Besu account permissioning (T24) is not configured.
+Not covered here: Besu account permissioning. The T24 account permissioning sub-test is `NOT_TESTED`, deferred to #124
+(`t24-per-atom-identities.md`).

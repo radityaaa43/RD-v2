@@ -52,8 +52,8 @@ implementation refuses to run. The pin is per devnet: Noto is UUPS, so its runti
 
 ## Known gaps
 
-- Besu account permissioning (T24) is not configured: see the report of #108. The validators are the devnet's four; a local
-  allowlist would have to admit every Pente group-scoped submitter of every node as it appears.
+- Besu account permissioning is not configured: the T24 account permissioning sub-test is `NOT_TESTED`, deferred to #124
+  (`docs/validation/t24-per-atom-identities.md`).
 - The backends run without a peer listener (`PEER_PORT`): no Business Messages between the S4 stacks yet, and no
   `ASSET_REGISTRY_ADDRESS`.
 - Node sizing of §10.1 (AC-N07.1, sizing part) is deferred to cluster migration (ADR-0022).
