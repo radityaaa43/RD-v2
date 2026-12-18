@@ -61,7 +61,11 @@ export async function until<T>(read: () => Promise<T>, done: (value: T) => boole
 /** The lease guard every S1 stack binds its hooks to (spec §9.6); the scripted ledger keeps its lease. */
 export const leaseGuardAddress = '0x00000000000000000000000000000000000ea5e0';
 
-export async function startIssuanceStacks(wrapRtgs: (adapter: MockRtgsAdapter) => MockRtgsAdapter = (a) => a, briConfig: Partial<Config> = {}, biConfig: Partial<Config> = {}) {
+export async function startIssuanceStacks(
+  wrapRtgs: (adapter: MockRtgsAdapter) => MockRtgsAdapter = (a) => a,
+  briConfig: Partial<Config> = {},
+  biConfig: Partial<Config> = {},
+) {
   const biCreds = credentials('bi');
   const briCreds = credentials('bri');
   const ledger = new ScriptedLedger();
@@ -110,6 +114,7 @@ export async function startIssuanceStacks(wrapRtgs: (adapter: MockRtgsAdapter) =
     briScript,
     polling,
     hook: instance.hook as string,
+    noto: instance.noto as string,
     rtgs,
     mockRtgs,
     bi,

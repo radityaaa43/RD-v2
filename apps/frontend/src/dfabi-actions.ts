@@ -63,6 +63,7 @@ export function bidWindow(auction: { windowStart: string; windowEnd: string }, n
 export const instructionCheckers: Record<string, string> = {
   'rd.transfer': 'bank.approver',
   'rd.issuance': 'bank.approver',
+  'rd.redemption': 'bank.approver',
   'auction.bid': 'bank.approver',
   'rd.conversion-pause.lift': 'bi.approver',
   'rd.issuance.void': 'bi.approver',

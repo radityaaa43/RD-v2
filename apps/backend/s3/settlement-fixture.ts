@@ -95,14 +95,16 @@ export async function deploySettlementFixture(bi: PaladinClient, bri: PaladinCli
 
   // RD: its core hook, with the Conversion Reference rule the mint needs.
   const rdHook = fixture('RdCoreHook.sol', 'RdCoreHook');
-  const rdIds = ['rd.notary', 'bi.rd.minter', 'bi.rd.conversion.registrar', policyAdmin];
-  const [rdNotary, rdMinter, rdRegistrar, rdPolicyAdmin] = await Promise.all(rdIds.map((n) => address(bi, n)));
+  const rdIds = ['rd.notary', 'bi.rd.minter', 'bi.rd.conversion.registrar', policyAdmin, 'bi.rd.redemption'];
+  const [rdNotary, rdMinter, rdRegistrar, rdPolicyAdmin, rdRedemption] = await Promise.all(rdIds.map((n) => address(bi, n)));
   const rd = await instance('RD', 'rd.notary', rdHook.abi, (group) =>
     group
       .deploy({
         ...rdHook,
         from: deployer,
-        inputs: { notary_: rdNotary, minter_: rdMinter, conversionRegistrar_: rdRegistrar, policyAdmin_: rdPolicyAdmin, registry_: registry, leaseGuard_: leaseGuard, instanceId_: keccakText(`${runId}/RD`) },
+        inputs: { notary_: rdNotary, minter_: rdMinter, conversionRegistrar_: rdRegistrar, policyAdmin_: rdPolicyAdmin,
+          redemptionDelegate_: rdRedemption,
+          registry_: registry, leaseGuard_: leaseGuard, instanceId_: keccakText(`${runId}/RD`) },
       })
       .waitForDeploy(WAIT_MS),
     { limits_: defaultRdPolicy.limits },

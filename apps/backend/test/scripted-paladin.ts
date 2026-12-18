@@ -6,6 +6,7 @@ import type {
   HookGroup,
   LedgerReceipt,
   NodeHealth,
+  NotoLockEvent,
   NotoTransfer,
   PaladinAdapter,
   Registration,
@@ -40,6 +41,8 @@ interface Hook {
   minter: string;
   /** RD only. */
   conversionRegistrar?: string;
+  /** RD only: `bi.rd.redemption`, the only delegate of a burn-lock. */
+  redemptionDelegate?: string;
   registry: string;
   instanceId: string;
   noto?: string;
@@ -128,7 +131,16 @@ export class ScriptedLedger {
    * Noto locks by lockId (owners and spenders are addresses). The spender is the Noto's notary until the owner delegates
    * the prepared lock; a spend pays the prepared recipients, a cancel returns the amount to the owner.
    */
-  readonly locks = new Map<string, { noto: string; owner: string; amount: bigint; spender: string; recipients?: { to: string; amount: bigint }[]; active: boolean }>();
+  readonly locks = new Map<
+    string,
+    { noto: string; owner: string; amount: bigint; spender: string; recipients?: { to: string; amount: bigint }[]; active: boolean; burn?: boolean }
+  >();
+  /** Each lock's end on Besu (LockSpent, LockCancelled). While `indexing` is false, none is in a confirmed block a node indexed. */
+  readonly lockEvents: NotoLockEvent[] = [];
+  /** While set, the `handleDelegateUnlock` callback of a burn fails (T13-B): the burn is final, the hook's mirror keeps it. */
+  callbacksFail = false;
+  /** While set, a delegate's burn of a burn-lock reverts: the burn cannot land, the lock stays. */
+  burnsRevert = false;
   /** RestrictedAtoms by address (executors and cancellers are addresses). */
   readonly atoms = new Map<string, Omit<Atom, 'address' | 'commitment'>>();
   /** Locks whose release by an atom fails (LegReleaseFailed): the atom's transaction still succeeds. */
@@ -226,6 +238,9 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     return ledger.receipts.get(key) as T;
   }
 
+  const notaryOf = (noto: string) => ledger.notos.get(noto)?.notary ?? address(`notary/${noto}`);
+  /** The RD core hook of a Noto, if it has one; S1 lock tests may use a Noto without a hook. */
+  const rdHookOf = (noto: string) => [...ledger.hooks.values()].find((h) => h.kind === 'rd' && h.noto === noto);
   const hookAt = (hook: string) => {
     const found = ledger.hooks.get(hook);
     if (!found) throw new Error(`no hook at ${hook}`);
@@ -260,7 +275,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
 
     deployCoreHook: (key, group, args) =>
       write('deployCoreHook', key, (receipt) => {
-        const ids = [args.deployer, args.notary, args.minter, args.conversionRegistrar, args.policyAdmin];
+        const ids = [args.deployer, args.notary, args.minter, args.conversionRegistrar, args.policyAdmin, args.redemptionDelegate];
         if (new Set(ids).size !== ids.length) refuse('InvalidConfiguration');
         const hook = address(`hook/${key}`);
         ledger.hooks.set(hook, {
@@ -271,6 +286,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           policyAdmin: resolve(args.policyAdmin),
           minter: resolve(args.minter),
           conversionRegistrar: resolve(args.conversionRegistrar),
+          redemptionDelegate: resolve(args.redemptionDelegate),
           registry: args.registry,
           instanceId: args.instanceId,
           active: false,
@@ -445,6 +461,14 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       return found.active;
     },
 
+    async hookLock(_group, hookAddress, lockId) {
+      up();
+      hookAt(hookAddress);
+      const lock = ledger.locks.get(lockId);
+      if (!lock?.active) return null;
+      return { owner: lock.owner, amount: String(lock.amount), burn: !!lock.burn, delegate: lock.spender };
+    },
+
     async conversionReferenceStatus(_group, hook, key) {
       up();
       return hookAt(hook).references.get(key)?.status ?? 'NONE';
@@ -584,7 +608,10 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
 
     async notoSupply(noto) {
       up();
-      const balances = [...(ledger.balances.get(noto) ?? [])].filter(([, b]) => b > 0n);
+      // Canonical supply counts locked coins: an active lock is still its owner's.
+      const held = new Map(ledger.balances.get(noto) ?? []);
+      for (const lock of ledger.locks.values()) if (lock.active && lock.noto === noto) held.set(lock.owner, (held.get(lock.owner) ?? 0n) + lock.amount);
+      const balances = [...held].filter(([, b]) => b > 0n);
       return { total: String(balances.reduce((sum, [, b]) => sum + b, 0n)), balances: Object.fromEntries(balances.map(([o, b]) => [o, String(b)])) };
     },
 
@@ -618,6 +645,11 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       return ledger.indexing ? ledger.transfers.filter((t) => t.noto === noto && t.blockNumber >= fromBlock) : [];
     },
 
+    async notoLockEvents(noto, fromBlock) {
+      up();
+      return ledger.indexing ? ledger.lockEvents.filter((e) => e.noto === noto && e.blockNumber >= fromBlock) : [];
+    },
+
     async receiptOf(key) {
       up();
       const receipt = ledger.receipts.get(key) as LedgerReceipt | undefined;
@@ -635,6 +667,30 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         return { lockId, receipt };
       }),
 
+    // RD Redemption (#84): the RD core hook's onCreateBurnLock, when the Noto has one: a new conversion, so not while
+    // conversions are paused, open, within the per-redemption and minimum balance limits.
+    createBurnLock: (key, noto, owner, amount) =>
+      write('createBurnLock', key, (receipt) => {
+        const balances = ledger.balances.get(noto) ?? new Map<string, bigint>();
+        const held = balances.get(resolve(owner)) ?? 0n;
+        const hook = rdHookOf(noto);
+        if (hook) {
+          if (!hook.active) refuse('NotActive');
+          if (BigInt(amount) % 100n !== 0n) refuse('NotWholeSen');
+          if (hook.conversionPaused) refuse('ConversionPaused');
+          if (hook.paused) refuse('TokenPaused');
+          if (!hook.marketOpen) refuse('MarketClosed');
+          if (hook.frozen.has(resolve(owner))) refuse('WalletFrozen');
+          if (hook.limits!.perRedemption !== '0' && BigInt(amount) > BigInt(hook.limits!.perRedemption)) refuse('RedemptionLimitExceeded');
+          if (hook.limits!.minimumBalance !== '0' && held < BigInt(amount) + BigInt(hook.limits!.minimumBalance)) refuse('BelowMinimumBalance');
+        }
+        if (held < BigInt(amount)) refuse('insufficient funds');
+        balances.set(resolve(owner), held - BigInt(amount));
+        const lockId = hash(`lock/${key}`);
+        ledger.locks.set(lockId, { noto, owner: resolve(owner), amount: BigInt(amount), spender: notaryOf(noto), recipients: [], active: true, burn: true });
+        return { noto, lockId, spendCall: `spend:${lockId}`, cancelCall: `cancel:${lockId}`, receipt };
+      }),
+
     prepareUnlock: (key, noto, owner, lockId, recipients) =>
       write('prepareUnlock', key, (receipt) => {
         const lock = ledger.locks.get(lockId);
@@ -642,6 +698,8 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         if (lock!.owner !== resolve(owner)) refuse('NotLockOwner');
         if (lock!.spender !== (ledger.notos.get(noto)?.notary ?? address(`notary/${noto}`))) refuse('LockDelegated');
         if (recipients.reduce((sum, r) => sum + BigInt(r.amount), 0n) !== lock!.amount) refuse('AmountMismatch');
+        if (lock!.burn && rdHookOf(noto) && recipients.some((r) => resolve(r.to) !== lock!.owner)) refuse('InvalidDelegate');
+        lock!.burn = false;
         lock!.recipients = recipients.map((r) => ({ to: resolve(r.to), amount: BigInt(r.amount) }));
         return { noto, lockId, spendCall: `spend:${lockId}`, cancelCall: `cancel:${lockId}`, spendOutputs: [hash(`out/${key}`)], receipt };
       }),
@@ -653,7 +711,11 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         if (lock!.owner !== resolve(owner)) refuse('NotLockOwner');
         if (!lock!.recipients) refuse('LockNotPrepared');
         if (lock!.spender !== (ledger.notos.get(noto)?.notary ?? address(`notary/${noto}`))) refuse('LockDelegated');
-        lock!.spender = delegate.toLowerCase();
+        // The RD core hook (#84): a burn-lock goes to bi.rd.redemption only, and nothing else does; back to the owner is recovery.
+        const hook = rdHookOf(noto);
+        const to = delegate.toLowerCase();
+        if (hook && to !== lock!.owner && !!lock!.burn !== (to === hook.redemptionDelegate)) refuse('InvalidDelegate');
+        lock!.spender = to;
         return receipt;
       }),
 
@@ -663,7 +725,12 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         const lock = ledger.locks.get(lockId);
         if (!lock?.active) refuse('LockNotActive');
         if (lock!.spender !== resolve(delegate)) refuse('NotLockSpender');
+        if (lock!.burn && how === 'spend' && ledger.burnsRevert) refuse('burn refused (scripted)');
         ledger.unlock(lockId, how);
+        ledger.lockEvents.push({ noto: lock!.noto, transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber, logIndex: 0, lockId, spender: lock!.spender, outcome: how === 'spend' ? 'spent' : 'cancelled' });
+        // handleDelegateUnlock after the burn: the mirror drops by what nobody received, unless the callback fails.
+        const hook = rdHookOf(lock!.noto);
+        if (hook && lock!.burn && how === 'spend' && !ledger.callbacksFail) hook.mirror.set(lock!.owner, (hook.mirror.get(lock!.owner) ?? 0n) - lock!.amount);
         return receipt;
       }),
 

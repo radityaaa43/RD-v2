@@ -2,27 +2,8 @@
 pragma solidity ^0.8.28;
 
 import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
-import {AssetRegistry} from "../src/AssetRegistry.sol";
-import {LeaseGuard} from "../src/LeaseGuard.sol";
 import {RdCoreHook} from "../src/RdCoreHook.sol";
 import {RdCoreHookBase} from "./RdCoreHookBase.sol";
-
-/// Exposes the redemption check that the RD Redemption burn-lock path (#84) will call; the hook has no burn-lock yet.
-contract RdCoreHookRedemptionCheck is RdCoreHook {
-    constructor(
-        address notary_,
-        address minter_,
-        address registrar_,
-        address policyAdmin_,
-        address registry_,
-        address lease_,
-        bytes32 id
-    ) RdCoreHook(notary_, minter_, registrar_, policyAdmin_, registry_, lease_, id) {}
-
-    function checkRedemption(address wallet, uint256 amount) external view {
-        _checkRedemption(wallet, amount);
-    }
-}
 
 /// Garuda limits and RD policy administration (spec §6.2 to §6.4, FR-13, AC-13.1 to AC-13.3, T31 subset).
 contract RdCoreHookPolicyTest is RdCoreHookBase {
@@ -30,21 +11,17 @@ contract RdCoreHookPolicyTest is RdCoreHookBase {
 
     uint256 refCount;
 
-    RdCoreHookRedemptionCheck redemption;
     address bca = makeAddr("bca.rd.settlement");
     address atom = makeAddr("atom");
 
     function setUp() public override {
-        registry = new AssetRegistry(registrar);
-        lease = new LeaseGuard(leaseKeeper);
-        vm.prank(leaseKeeper);
-        lease.renew(600);
-        vm.prank(deployer);
-        redemption = new RdCoreHookRedemptionCheck(
-            notary, minter, conversionRegistrar, policyAdmin, address(registry), address(lease), RD
-        );
-        hook = redemption;
+        super.setUp();
         _deployActive();
+    }
+
+    function _burnLock(bytes32 id, address owner, uint256 amount) internal {
+        vm.prank(notary);
+        hook.onCreateBurnLock(owner, id, owner, amount, "", _prepared(NOTO_CREATE_LOCK));
     }
 
     function _to(address to, uint256 amount) internal pure returns (INotoHooks.UnlockRecipient[] memory r) {
@@ -201,15 +178,15 @@ contract RdCoreHookPolicyTest is RdCoreHookBase {
         vm.expectRevert(RdCoreHook.BelowMinimumBalance.selector);
         hook.onLock(bri, "second", bri, 100, "", _prepared(NOTO_CREATE_LOCK));
         vm.expectRevert(RdCoreHook.BelowMinimumBalance.selector);
-        redemption.checkRedemption(bri, 100);
+        _burnLock("burn", bri, 100);
     }
 
     function test_theRedemptionLimitRefusesALargerRedemption() public {
         _issue(bri, 5 * RP_1M);
         _setLimits(_limits(0, RP_1M, 0, 0, 0));
         vm.expectRevert(RdCoreHook.RedemptionLimitExceeded.selector);
-        redemption.checkRedemption(bri, RP_1M + 100);
-        redemption.checkRedemption(bri, RP_1M);
+        _burnLock("burn", bri, RP_1M + 100);
+        _burnLock("burn", bri, RP_1M);
     }
 
     function test_aMinimumAboveTheMaximumIsRefused() public {
@@ -253,8 +230,9 @@ contract RdCoreHookPolicyTest is RdCoreHookBase {
 
     function test_noPolicyChangeBeforePolicyIsInitialized() public {
         vm.prank(deployer);
-        RdCoreHook fresh =
-            new RdCoreHook(notary, minter, conversionRegistrar, policyAdmin, address(registry), address(lease), RD);
+        RdCoreHook fresh = new RdCoreHook(
+            notary, minter, conversionRegistrar, policyAdmin, redemptionDelegate, address(registry), address(lease), RD
+        );
         vm.expectRevert(RdCoreHook.PolicyNotInitialized.selector);
         vm.prank(policyAdmin);
         fresh.setPaused(1, true);

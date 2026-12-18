@@ -11,6 +11,7 @@ import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import type { PaladinAdapter } from './paladin.ts';
+import { lockEventsOf } from './redemptions.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 
 type FindingClass = 'EXPECTED' | 'OVERDUE' | 'UNKNOWN' | 'MISMATCH';
@@ -92,7 +93,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     const supply = rd ? await paladin.notoSupply(rd.noto) : { total: '0', balances: {} };
     const s = BigInt(supply.total);
 
-    // Final Giro debits whose mint is not final, until a compensation reverses the debit; RD Redemption (#84) adds R_p.
+    // Final Giro debits whose mint is not final, until a compensation reverses the debit.
     const { rows } = await pool.query<{ reference: string; organization_id: string; amount: string; status: string; created_at: Date; mint_final: boolean }>(
       `SELECT c.reference, c.organization_id, c.amount::text AS amount, c.status, c.created_at,
               EXISTS (SELECT 1 FROM settlement_attempt a JOIN ledger_event e ON e.transaction_hash = a.transactions->'mint'->>'transactionHash'
@@ -111,7 +112,31 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       pending.push({ ...c, amount: BigInt(c.amount) });
     }
     const iP = pending.reduce((sum, c) => sum + c.amount, 0n);
-    const rP = 0n;
+
+    // Final burns whose Giro credit is not complete (spec §5.4): the burn is final only once its LockSpent event is indexed.
+    const { rows: redemptions } = await pool.query<{ reference: string; organization_id: string; amount: string; status: string; created_at: Date; burn_final: boolean }>(
+      `SELECT c.reference, c.organization_id, c.amount::text AS amount, c.status, c.created_at,
+              EXISTS (SELECT 1 FROM ledger_event e WHERE e.listener = $1 AND e.event->>'lockId' = c.burn_lock->>'lockId' AND e.event->>'outcome' = 'spent') AS burn_final
+         FROM conversion c
+        WHERE c.conversion_type = 'REDEMPTION' AND c.salt IS NOT NULL
+          AND (c.status IN ('DELEGATED', 'BURNED', 'CREDIT_PENDING') OR (c.status = 'REDEEMED' AND c.created_at > $2))
+        ORDER BY c.created_at`,
+      [rd ? lockEventsOf(rd.noto) : '', new Date(now().getTime() - settlementLimitMs)],
+    );
+    const burned = [];
+    const unconfirmedBurns = [];
+    for (const c of redemptions) {
+      if (!c.burn_final) {
+        // A burn submitted but not yet seen final may already be out of S.
+        if (c.status === 'DELEGATED') unconfirmedBurns.push(BigInt(c.amount));
+        continue;
+      }
+      if (c.status === 'REDEEMED') continue;
+      // A credit whose reply was lost has already left T: Mock RTGS is asked, never the saga's record.
+      if (await mockRtgs.find('credit', c.reference)) continue;
+      burned.push({ ...c, amount: BigInt(c.amount) });
+    }
+    const rP = burned.reduce((sum, c) => sum + c.amount, 0n);
     const difference = t - s - iP - rP;
     // A mint submitted but not yet seen final may already be in S: until its event is indexed, the evidence is not in.
     const unconfirmed = pending.filter((c) => c.status === 'MINT_PENDING').map((c) => c.amount);
@@ -119,13 +144,19 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
 
     const findings: Finding[] = [];
     if (difference === 0n) {
-      for (const c of pending) {
+      for (const c of [...pending, ...burned]) {
         const overdue = now().getTime() - c.created_at.getTime() > settlementLimitMs;
         findings.push({ organizationId: c.organization_id, scope: 'RD_SUPPLY', subject: c.reference, class: overdue ? 'OVERDUE' : 'EXPECTED', detail: { amount: String(c.amount), status: c.status } });
       }
     } else {
-      const explainable = difference < 0n && someSumTo(unconfirmed, -difference);
-      findings.push({ organizationId, scope: 'RD_SUPPLY', subject: null, class: explainable ? 'UNKNOWN' : 'MISMATCH', detail: { ...totals, references: pending.map((c) => c.reference) } });
+      const explainable = difference < 0n ? someSumTo(unconfirmed, -difference) : someSumTo(unconfirmedBurns, difference);
+      findings.push({
+        organizationId,
+        scope: 'RD_SUPPLY',
+        subject: null,
+        class: explainable ? 'UNKNOWN' : 'MISMATCH',
+        detail: { ...totals, references: [...pending, ...burned].map((c) => c.reference) },
+      });
     }
 
     if (rd) {
@@ -133,11 +164,14 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       const mirror = await paladin.hookMirror(rd.group, rd.hook, owners);
       const differing = owners.filter((o) => mirror.balances[o] !== supply.balances[o]).map((o) => ({ owner: o, canonical: supply.balances[o], mirror: mirror.balances[o] }));
       if (mirror.totalSupply !== supply.total || differing.length > 0) {
+        // A final burn's mirror callback runs after the burn: within the conversion settlement time limit it may lag.
+        const recentBurns = redemptions.filter((c) => c.burn_final && now().getTime() - c.created_at.getTime() <= settlementLimitMs).map((c) => BigInt(c.amount));
+        const lag = BigInt(mirror.totalSupply) - BigInt(supply.total);
         findings.push({
           organizationId,
           scope: 'RD_MIRROR',
           subject: null,
-          class: unconfirmed.length > 0 ? 'UNKNOWN' : 'MISMATCH',
+          class: unconfirmed.length > 0 || (lag > 0n && someSumTo(recentBurns, lag)) ? 'UNKNOWN' : 'MISMATCH',
           detail: { canonical: supply.total, mirror: mirror.totalSupply, owners: differing },
         });
       }

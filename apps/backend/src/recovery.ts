@@ -24,6 +24,12 @@ export interface AttemptLock {
   amount: string;
   /** The prepared `cancelLock` call: recorded by whoever prepared the lock. */
   cancelCall?: string;
+  /**
+   * A named delegate the owner hands the lock to instead of an atom, such as `bi.rd.redemption` for an RD Redemption
+   * burn-lock (spec §5.4): a name on this node, or `name@node` for another Organization's. Only that delegate spends or
+   * cancels it once delegated.
+   */
+  delegate?: string;
 }
 
 /** The attempt's `RestrictedAtom` and this Organization's per-atom Signing Identity, one of its cancellers. */
@@ -78,15 +84,23 @@ export type Submission =
   | { status: 'pending'; reason?: string; held?: true }
   | { status: 'failed'; failure: string };
 
-/** A lock as canonical state shows it to this Organization. */
-export type LockView = { active: false } | { active: true; prepared: boolean; delegate: 'none' | 'atom' | 'owner' };
+/**
+ * A lock as canonical state shows it to this Organization. An inactive lock its named delegate spent or cancelled, with no
+ * cancel of this engine's on record, is `byDelegate`: its outcome is the flow's to settle from canonical evidence.
+ */
+export type LockView =
+  | { active: false; byDelegate?: boolean }
+  | { active: true; prepared: boolean; delegate: 'none' | 'atom' | 'owner' | 'named' };
 
 export interface CanonicalState {
   atom: 'NONE' | Atom['status'];
   /** Whether this Organization holds one of the atom's cancellers. */
   mayCancelAtom: boolean;
-  /** `ours`: the owner is one of this attempt's Signing Identities, so this Organization may recover the lock. */
-  locks: { ours: boolean; lock: LockView }[];
+  /**
+   * `ours`: the owner is one of this attempt's Signing Identities, so this Organization may recover the lock.
+   * `delegateOurs`: the lock's named delegate is one of them, so this Organization may cancel it as that delegate.
+   */
+  locks: { ours: boolean; delegateOurs?: boolean; lock: LockView }[];
 }
 
 export type RecoveryAction =
@@ -111,7 +125,15 @@ export function decide(s: CanonicalState): RecoveryAction {
     return s.mayCancelAtom ? { kind: 'cancel-atom' } : { kind: 'await-party', reason: 'a delegated leg waits for a canceller of the atom' };
   }
   if (toAtom >= 0) return s.mayCancelAtom ? { kind: 'retry-release', lock: toAtom } : { kind: 'await-party', reason: 'a failed release waits for a canceller' };
-  for (const [i, { ours, lock }] of s.locks.entries()) {
+  if (s.locks.some(({ lock }) => !lock.active && lock.byDelegate)) {
+    // Spent (for a burn-lock, burned) or cancelled by its delegate: never called cancelled before the flow knows which.
+    return { kind: 'await-party', reason: "a lock's delegate ended it; the flow settles it from canonical evidence" };
+  }
+  for (const [i, { ours, delegateOurs, lock }] of s.locks.entries()) {
+    if (lock.active && lock.delegate === 'named') {
+      // §9.4 as the named delegate: only it may cancel, returning the lock to its owner; anyone else waits for it.
+      return delegateOurs ? { kind: 'cancel-lock', lock: i } : { kind: 'await-party', reason: "a lock waits for its named delegate" };
+    }
     if (!lock.active || !ours) continue;
     if (lock.delegate === 'owner') return { kind: 'cancel-lock', lock: i };
     if (!lock.prepared) return { kind: 'prepare', lock: i }; // the matching Noto path: prepare back to the owner, then §9.4
@@ -326,12 +348,21 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
     const locks = await Promise.all(
       a.locks.map(async (l) => {
         const ours = a.signingIdentities.includes(l.owner);
+        const delegateOurs = !!l.delegate && a.signingIdentities.includes(l.delegate);
         const on = await paladin.notoLock(l.noto, l.lockId);
-        if (!on.active) return { ours, lock: { active: false } as const };
+        if (!on.active) return { ours, delegateOurs, lock: { active: false, byDelegate: !!l.delegate && !a.transactions[`recover/cancel-lock/${l.lockId}`] } as const };
         // The spender is the notary until the lock is delegated. Another Organization's owner is never resolved: its node
-        // may be down, and its lock is only ever released through the atom.
-        const delegate = atom && on.spender === atom.address ? 'atom' : ours && on.spender === (await paladin.resolveSigningIdentity(l.owner)).toLowerCase() ? 'owner' : 'none';
-        return { ours, lock: { active: true, prepared: on.prepared, delegate } as const };
+        // may be down, and its lock is only ever released through the atom or its named delegate.
+        const resolved = async (name: string) => (await paladin.resolveSigningIdentity(name)).toLowerCase();
+        const delegate =
+          atom && on.spender === atom.address
+            ? 'atom'
+            : ours && on.spender === (await resolved(l.owner))
+              ? 'owner'
+              : l.delegate && on.spender === (await resolved(l.delegate))
+                ? 'named'
+                : 'none';
+        return { ours, delegateOurs, lock: { active: true, prepared: on.prepared, delegate } as const };
       }),
     );
     const mayCancelAtom = !!a.atom && a.signingIdentities.includes(a.atom.canceller);
@@ -358,6 +389,10 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
       const a = await get(id);
       if (a.status === 'SETTLED') return 'settled';
       if (endStatuses.includes(a.status)) return 'cancelled';
+      // A forward write of the flow still pending on the node may yet land: nothing is decided under it (spec §9.3).
+      for (const [step, key] of Object.entries(a.idempotencyKeys)) {
+        if (!step.startsWith('recover/') && !a.transactions[step] && (await paladin.transaction(key))?.status === 'pending') return 'waiting';
+      }
       const { state, atom } = await inspect(a);
       const action = decide(state);
       if (action.kind === 'reconcile') {
@@ -399,7 +434,9 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
             await escalate(a, `the cancelCall of lock ${l.lockId} is not recorded`);
             return 'escalated';
           }
-          send = (key) => paladin.spendLock(key, l.owner, l.noto, cancelCall);
+          const view = state.locks[action.lock]!.lock;
+          const canceller = view.active && view.delegate === 'named' ? l.delegate! : l.owner;
+          send = (key) => paladin.spendLock(key, canceller, l.noto, cancelCall);
         }
       }
       const sent = await submit(a, step, send);

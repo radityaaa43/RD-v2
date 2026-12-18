@@ -244,6 +244,64 @@ describe('Recovery Engine', () => {
     expect(script.submitted).not.toContain('cancelAtom');
   });
 
+  /** An RD Redemption-shaped lock (spec §5.4): Bank BRI burn-locks on its node and delegates it to BI's `bi.rd.redemption`. */
+  async function burnLockDelegatedToBi(ref: string) {
+    const burn = await briNode.createBurnLock(`${ref}/burn-lock`, rd, 'bri.rd.settlement', '1000');
+    await briNode.delegateLock(`${ref}/delegate`, rd, 'bri.rd.settlement', burn.lockId, await biNode.resolveSigningIdentity('bi.rd.redemption'));
+    return burn;
+  }
+
+  it('cancels a lock delegated to its own named delegate through the cancelCall, as that delegate, once the grace period has passed', async () => {
+    const a = await open({ signingIdentities: ['bi.rd.redemption'] });
+    const burn = await burnLockDelegatedToBi(a.businessReference);
+    await engine.track(a, { lock: { noto: rd, lockId: burn.lockId, owner: 'bri.rd.settlement@bri', amount: '1000', cancelCall: burn.cancelCall, delegate: 'bi.rd.redemption' } });
+    expect(await balance(briNode, 'bri.rd.settlement')).toBe('9000');
+    engine.start();
+
+    clock = new Date(a.deadline.getTime() + minutes(5));
+    await until(() => engine.get(a.id), (x) => x.status === 'CANCELLED');
+    expect(await biNode.notoLock(rd, burn.lockId)).toEqual({ active: false });
+    expect(await balance(briNode, 'bri.rd.settlement')).toBe('10000'); // the RD returned to the bank
+    expect(script.submitted).toEqual(['spendLock']); // BI's only write: the cancelCall, as bi.rd.redemption
+  });
+
+  it("leaves a lock delegated to another Organization's named delegate to that delegate: the owner waits", async () => {
+    const briEngine = recoveryEngine({ pool: stack.pool, paladin: briNode, now: () => clock, log: stack.app.log });
+    const own = await briEngine.open({ operationType: 'test.flow', businessReference: `obligation-${++n}@bri`, parties: ['bi', 'bri'], signingIdentities: ['bri.rd.settlement'], deadline: clock });
+    const burn = await burnLockDelegatedToBi(own.businessReference);
+    await briEngine.track(own, { lock: { noto: rd, lockId: burn.lockId, owner: 'bri.rd.settlement', amount: '1000', cancelCall: burn.cancelCall, delegate: 'bi.rd.redemption@bi' } });
+
+    expect(await briEngine.recover(own.id)).toBe('awaiting-party');
+    expect(await biNode.notoLock(rd, burn.lockId)).toMatchObject({ active: true });
+    expect(bri.submitted).toEqual(['createBurnLock', 'delegateLock']); // nothing forced
+  });
+
+  it('never calls a lock its named delegate spent cancelled: the flow settles it from canonical evidence', async () => {
+    const a = await open({ signingIdentities: ['bi.rd.redemption'] });
+    const burn = await burnLockDelegatedToBi(a.businessReference);
+    await engine.track(a, { lock: { noto: rd, lockId: burn.lockId, owner: 'bri.rd.settlement@bri', amount: '1000', cancelCall: burn.cancelCall, delegate: 'bi.rd.redemption' } });
+    await engine.submit(a, 'spend', (key) => biNode.spendLock(key, 'bi.rd.redemption', rd, burn.spendCall));
+
+    expect(await engine.recover(a.id)).toBe('awaiting-party');
+    expect((await engine.get(a.id)).status).toBe('PENDING');
+    expect(await balance(briNode, 'bri.rd.settlement')).toBe('9000'); // burned, never returned
+  });
+
+  it("waits while one of the flow's own writes is still pending on the node, and acts only once it is known", async () => {
+    const a = await open({ signingIdentities: ['bi.rd.redemption'] });
+    const burn = await burnLockDelegatedToBi(a.businessReference);
+    await engine.track(a, { lock: { noto: rd, lockId: burn.lockId, owner: 'bri.rd.settlement@bri', amount: '1000', cancelCall: burn.cancelCall, delegate: 'bi.rd.redemption' } });
+    script.queue = 'spendLock';
+    expect(await engine.submit(a, 'spend', (key) => biNode.spendLock(key, 'bi.rd.redemption', rd, burn.spendCall))).toMatchObject({ status: 'pending' });
+    script.queue = undefined;
+
+    expect(await engine.recover(a.id)).toBe('waiting'); // the burn may still land: nothing is cancelled under it
+    expect(await biNode.notoLock(rd, burn.lockId)).toMatchObject({ active: true });
+    ledger.flush();
+    expect(await engine.recover(a.id)).toBe('awaiting-party');
+    expect(await balance(briNode, 'bri.rd.settlement')).toBe('9000');
+  });
+
   it('ends one attempt at a missed deadline, never the obligation: the next attempt has keys of its own, and one settles at most once', async () => {
     const a = await open({ signingIdentities: ['bi.rd.treasury'] });
     const { lock } = await preparedLock(biNode, a.businessReference, 'bi.rd.treasury', 'bri.rd.settlement@bri');

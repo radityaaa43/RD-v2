@@ -68,6 +68,10 @@ contract RdCoreHookLeaseTest is RdCoreHookBase {
         this.transitionThroughPente(
             notary, abi.encodeCall(RdCoreHook.onLock, (bri, LOCK, bri, SEN, "", _prepared(NOTO_CREATE_LOCK)))
         );
+        vm.expectRevert(LeaseGuard.LeaseLapsed.selector);
+        this.transitionThroughPente(
+            notary, abi.encodeCall(RdCoreHook.onCreateBurnLock, (bri, LOCK, bri, SEN, "", _prepared(NOTO_CREATE_LOCK)))
+        );
         _register(REF2, bri, SEN);
         vm.expectRevert(LeaseGuard.LeaseLapsed.selector);
         this.transitionThroughPente(
