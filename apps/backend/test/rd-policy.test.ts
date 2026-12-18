@@ -1,7 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { scriptedBesu } from './scripted-besu.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
-import { scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
+import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
 
 const rdTerms = {
@@ -21,8 +22,12 @@ async function biWithActiveRd() {
   const ledger = new ScriptedLedger();
   const script: PaladinScript = { node: 'bi', blockHeight: 1 };
   const paladin = scriptedPaladin(script, ledger);
-  const registry = (await paladin.deployAssetRegistry('bootstrap-registry', 'bi.asset.registrar')).contractAddress!;
-  const stack = await startStack('bi', { paladin, ipfs: scriptedIpfs(new Map()) }, { assetRegistryAddress: registry, registryPollMs: 20 });
+  const registry = deployScriptedRegistry(script, ledger, 'bi.asset.registrar');
+  const stack = await startStack(
+    'bi',
+    { paladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(new Map()) },
+    { assetRegistryAddress: registry, registryPollMs: 20, notoBaseline: ledger.baseline },
+  );
   const operator = await stack.signIn('bi.operator');
   const approver = await stack.signIn('bi.approver');
   const post = (url: string, session: Session, payload?: object) => stack.app.inject({ method: 'POST', url, ...session, payload });

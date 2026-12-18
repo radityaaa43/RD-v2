@@ -3,7 +3,7 @@ import type pg from 'pg';
 import { audit } from './audit.ts';
 import { hashPassword } from './auth.ts';
 import type { Role } from './config.ts';
-import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 import { breaksSegregation, businessRoles, roleNames, userAdmins, type BusinessRole } from './roles.ts';
 
@@ -112,17 +112,15 @@ export async function userRoutes(app: FastifyInstance, { pool, role }: { pool: p
       schema: { summary: 'List Users', querystring: pageQuerySchema, response: { 200: pageSchema(userSchema), ...errors } },
     },
     async (request) => {
-      const { limit, cursor } = request.query;
-      const after = cursor ? decodeCursor(cursor, 2) : null;
-      const { rows } = await pool
-        .query<UserRow>(
-          `${selectUsers}
+      return keysetPage<UserRow>(
+        pool,
+        request.query,
+        `${selectUsers}
             WHERE $1::timestamptz IS NULL OR (u.created_at, u.id) > ($1::timestamptz, $2::uuid)
             GROUP BY u.id ORDER BY u.created_at, u.id LIMIT $3`,
-          [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
-        )
-        .catch(rethrowInvalidCursor(after));
-      return toPage(rows, limit, toUser, (r) => [r.created_at_key, r.id]);
+        toUser,
+        (r) => [r.created_at_key, r.id],
+      );
     },
   );
 

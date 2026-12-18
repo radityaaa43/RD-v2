@@ -21,6 +21,8 @@ abstract contract DfabiCoreHookBase is Test {
 
     /// Rp1.000.000.000 at ledger scale 4 (the SRBI default Denomination).
     uint256 constant DENOMINATION = 1_000_000_000 * 10_000;
+    /// The cumulative Series cap, fixed at deployment: no reopening raises it.
+    uint256 constant SERIES_CAP = 20 * DENOMINATION;
     uint64 constant FREEZE_START = 1_000_000;
     uint64 constant FREEZE_END = 1_100_000;
     uint64 constant CUTOFF = 2_000_000;
@@ -115,7 +117,7 @@ abstract contract DfabiCoreHookBase is Test {
     function _deployTradable(bytes32 ref, uint256 amount) internal {
         _deployActive();
         vm.startPrank(policyAdmin);
-        hook.approveTranche(ref, amount, amount);
+        hook.approveTranche(ref, amount, SERIES_CAP);
         hook.authorizeMint(ref, amount);
         hook.setEligible(custodian, true);
         hook.setEligible(bri, true);

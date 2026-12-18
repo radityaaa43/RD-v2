@@ -5,10 +5,11 @@ import { readFileSync } from 'node:fs';
 import { id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { rdSigningIdentities } from '../src/deployments.ts';
+import { besuAdapter } from '../src/besu.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter, type HookGroup } from '../src/paladin.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { fn, nodeOf, paladinOf, runId as run, saveEvidence, type Abi } from './devnet.ts';
+import { approvedNotoBaseline, deployAssetRegistry, fn, nodeOf, paladinOf, runId as run, saveEvidence, type Abi } from './devnet.ts';
 
 const bi = nodeOf('bi');
 const minutes = (n: number) => n * 60_000;
@@ -49,8 +50,12 @@ describe('RD policy administration on the devnet', () => {
   const change = (payload: object) => stack.app.inject({ method: 'POST', url: '/v1/rd/policy/changes', ...admin, payload });
 
   beforeAll(async () => {
-    const registry = (await paladin.deployAssetRegistry(`${run}/rd-policy/asset-registry`, rdSigningIdentities.registrar)).contractAddress!;
-    stack = await startStack('bi', { paladin, ipfs: ipfsAdapter(bi.ipfsUrl) }, { assetRegistryAddress: registry, registryPollMs: 2000 });
+    const registry = await deployAssetRegistry('bi', `${run}/rd-policy/asset-registry`, rdSigningIdentities.registrar);
+    stack = await startStack(
+      'bi',
+      { paladin, besu: besuAdapter(bi.besuUrl), ipfs: ipfsAdapter(bi.ipfsUrl) },
+      { assetRegistryAddress: registry, registryPollMs: 2000, notoBaseline: await approvedNotoBaseline() },
+    );
     const [operator, approver] = await Promise.all([stack.signIn('bi.operator'), stack.signIn('bi.approver')]);
     admin = await stack.signIn('bi.policy-admin');
     const { id } = (await stack.app.inject({ method: 'POST', url: '/v1/asset-instances', ...operator, payload: { terms: rdTerms } })).json();

@@ -2,7 +2,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { buildApp } from '../src/app.ts';
 import { assertGroupOpenForDeployment } from '../src/deployments.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
-import { scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
+import { scriptedBesu } from './scripted-besu.ts';
+import type { NotoBaseline } from '../src/config.ts';
+import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
 
 const rdTerms = {
@@ -16,13 +18,19 @@ const rdTerms = {
 
 type Stack = Awaited<ReturnType<typeof startStack>>;
 
-/** A BI stack whose Paladin node and IPFS node are scripted, on a ledger where the registry is already deployed. */
-async function biStack(ledger = new ScriptedLedger(), swarm = new Map<string, Uint8Array>()) {
+/**
+ * A BI stack whose Paladin, Besu and IPFS nodes are scripted, on a ledger where the registry is already deployed. The
+ * approved Noto baseline is the ledger's implementation unless `baseline` overrides part of it.
+ */
+async function biStack(ledger = new ScriptedLedger(), swarm = new Map<string, Uint8Array>(), baseline: Partial<NotoBaseline> = {}) {
   const script: PaladinScript = { node: 'bi', blockHeight: 1, submitted: [] };
   const paladin = scriptedPaladin(script, ledger);
-  const registry = (await paladin.deployAssetRegistry('bootstrap-registry', 'bi.asset.registrar')).contractAddress!;
-  script.submitted = [];
-  const stack = await startStack('bi', { paladin, ipfs: scriptedIpfs(swarm) }, { assetRegistryAddress: registry, registryPollMs: 20 });
+  const registry = deployScriptedRegistry(script, ledger, 'bi.asset.registrar');
+  const stack = await startStack(
+    'bi',
+    { paladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(swarm) },
+    { assetRegistryAddress: registry, registryPollMs: 20, notoBaseline: { ...ledger.baseline, ...baseline } },
+  );
   return { stack, script, paladin, registry, ledger, swarm };
 }
 
@@ -70,6 +78,18 @@ describe('RD Asset Instance under maker-checker', () => {
 
     expect((await post(`/v1/asset-instances/${id}/approve`, operator)).statusCode).toBe(403);
   });
+
+  it('lets a BI Approver reject a submission back to its maker as a draft, starting no deployment', async () => {
+    const { id } = (await post('/v1/asset-instances', operator, { terms: rdTerms })).json();
+    await post(`/v1/asset-instances/${id}/submit`, operator);
+
+    expect((await post(`/v1/asset-instances/${id}/reject`, operator)).statusCode).toBe(403);
+    const res = await post(`/v1/asset-instances/${id}/reject`, approver);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ status: 'DRAFT', checkerId: null });
+    expect((await post(`/v1/asset-instances/${id}/reject`, approver)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:wrong-status' });
+  });
 });
 
 /** Polls the instance until `done` holds. */
@@ -110,9 +130,10 @@ describe('RD Asset Instance deployment saga', () => {
       'bi',
       {
         paladin: scriptedPaladin(env.script, env.ledger),
+        besu: scriptedBesu(env.ledger),
         ipfs: { add: async () => 'bafkreicqig7r64j56ichqq2t5axwusstley4wzhr6s2kllvp7s3sbemlei', cat: async () => new Uint8Array() },
       },
-      { assetRegistryAddress: env.registry },
+      { assetRegistryAddress: env.registry, notoBaseline: env.ledger.baseline },
     );
     try {
       const op = await lying.signIn('bi.operator');
@@ -156,7 +177,19 @@ describe('RD Asset Instance deployment saga', () => {
         verification: expect.any(Object),
       });
     }
-    expect(active).toMatchObject({ group: expect.any(String), hook: expect.any(String), noto: expect.any(String), failure: null });
+    expect(active).toMatchObject({ group: expect.any(String), hook: expect.any(String), noto: expect.any(String), failure: null, stoppedAt: null });
+    expect(active.steps.map((s: { name: string }) => s.name)).toEqual([
+      'Pin the Terms Manifest',
+      'Resolve Signing Identities',
+      'Create the hook group',
+      'Deploy the core hook',
+      'Deploy Noto',
+      'Verify Noto',
+      'Bind Noto to the hook',
+      'Initialize policy',
+      'Register in AssetRegistry',
+      'Activate',
+    ]);
     expect(env.script.submitted).toEqual([
       'createHookGroup',
       'deployCoreHook',
@@ -223,6 +256,7 @@ describe('an interrupted or abandoned deployment (AC-02.4)', () => {
     const id = await approve();
     const before = await stopped(id);
     expect(before.failure).toMatch(/^deploy-noto/);
+    expect(before.stoppedAt).toBe('Deploy Noto');
     expect(before.steps.map((s: { step: string }) => s.step)).toEqual(['pin-terms-manifest', 'resolve-signing-identities', 'create-hook-group', 'deploy-core-hook']);
 
     expect((await post(`/v1/asset-instances/${id}/deploy`, operator)).statusCode).toBe(202);
@@ -254,6 +288,7 @@ describe('an interrupted or abandoned deployment (AC-02.4)', () => {
       config: { ...env.stack.config },
       pool: env.stack.pool,
       paladin: scriptedPaladin(env.script, env.ledger),
+      besu: scriptedBesu(env.ledger),
       ipfs: scriptedIpfs(env.swarm),
     });
     await restarted.ready();
@@ -297,6 +332,17 @@ describe('an interrupted or abandoned deployment (AC-02.4)', () => {
     expect((await env.paladin.registryEntry(env.registry, instanceId)).status).toBe('NONE');
   });
 
+  it('cannot be abandoned while its registration is still pending on the ledger', async () => {
+    env.script.queue = 'registerInstance';
+    const id = await approve();
+    await stopped(id);
+
+    const res = await post(`/v1/asset-instances/${id}/abandon`, operator);
+    env.script.queue = undefined;
+
+    expect(res.json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:not-abandonable' });
+  });
+
   it('cannot be abandoned once the registry holds it, even when the registration reply was lost', async () => {
     env.script.interrupt = { method: 'registerInstance', after: true };
     const id = await approve();
@@ -306,6 +352,29 @@ describe('an interrupted or abandoned deployment (AC-02.4)', () => {
 
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({ type: 'urn:rd-v2:problem:not-abandonable' });
+  });
+});
+
+describe('Noto verification against the approved baseline (spec §5.1 step 8)', () => {
+  it.each([
+    ['implementation address', { implementation: '0x000000000000000000000000000000000000dead' }],
+    ['implementation bytecode hash', { codeHash: `0x${'ab'.repeat(32)}` }],
+  ])('stops before binding Noto when its %s is not the approved one', async (_, baseline) => {
+    const env = await biStack(new ScriptedLedger(), new Map(), baseline);
+    try {
+      const operator = await env.stack.signIn('bi.operator');
+      const approver = await env.stack.signIn('bi.approver');
+      const { id } = (await env.stack.app.inject({ method: 'POST', url: '/v1/asset-instances', ...operator, payload: { terms: rdTerms } })).json();
+      await env.stack.app.inject({ method: 'POST', url: `/v1/asset-instances/${id}/submit`, ...operator });
+      await env.stack.app.inject({ method: 'POST', url: `/v1/asset-instances/${id}/approve`, ...approver });
+
+      const stopped = await until(env.stack, operator, id, (i) => i.failure !== null);
+
+      expect(stopped.failure).toMatch(/^verify-noto: Noto implementation is not the approved baseline/);
+      expect(env.script.submitted).not.toContain('sendToHook');
+    } finally {
+      await env.stack.stop();
+    }
   });
 });
 

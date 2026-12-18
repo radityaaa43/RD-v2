@@ -1,7 +1,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
-import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
-import { problemResponse } from './problem.ts';
+import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
+import { problemResponse, type Problem } from './problem.ts';
 import { auditors } from './roles.ts';
 
 /**
@@ -10,7 +10,8 @@ import { auditors } from './roles.ts';
  */
 export async function audit(
   db: pg.Pool | pg.PoolClient,
-  request: FastifyRequest,
+  /** The request acted on, or for work no request started, its correlation id alone. */
+  request: Pick<FastifyRequest, 'id' | 'user'>,
   action: string,
   outcome: 'allowed' | 'refused',
   target: string | null = null,
@@ -23,6 +24,12 @@ export async function audit(
     target,
     request.id,
   ]);
+}
+
+/** Records a refused action in the audit log, then refuses it. */
+export async function refuse(db: pg.Pool | pg.PoolClient, request: FastifyRequest, action: string, target: string | null, problem: Problem): Promise<never> {
+  await audit(db, request, action, 'refused', target);
+  throw problem;
 }
 
 interface AuditRow {
@@ -63,19 +70,12 @@ export async function auditRoutes(app: FastifyInstance, { pool }: { pool: pg.Poo
       },
     },
     async (request) => {
-      const { limit, cursor } = request.query;
-      const after = cursor ? decodeCursor(cursor, 2) : null;
-      const { rows } = await pool
-        .query<AuditRow>(
-          `SELECT *, at::text AS at_key FROM audit_event
+      return keysetPage<AuditRow>(
+        pool,
+        request.query,
+        `SELECT *, at::text AS at_key FROM audit_event
             WHERE $1::timestamptz IS NULL OR (at, id) > ($1::timestamptz, $2::uuid)
             ORDER BY at, id LIMIT $3`,
-          [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
-        )
-        .catch(rethrowInvalidCursor(after));
-      return toPage(
-        rows,
-        limit,
         (r) => ({
           id: r.id,
           at: r.at.toISOString(),

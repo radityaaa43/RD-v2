@@ -68,15 +68,12 @@ export interface NotoArguments {
   hook: string;
 }
 
-/** What the ledger says about a deployed Noto: its configuration and the implementation behind its proxy. */
+/** What the ledger says about a deployed Noto's configuration. Its implementation is read from Besu (src/besu.ts). */
 export interface NotoInspection {
   name: string;
   symbol: string;
   /** The notary on Besu: in hooks mode, the hook group's address. */
   notary: string;
-  implementation: string;
-  /** The Noto factory's default implementation, the deployment baseline. */
-  baselineImplementation: string;
 }
 
 /**
@@ -197,7 +194,8 @@ export interface AtomSettlement {
   rdInstance: string;
   /** `D_trade` or `D_redemption`, in Besu seconds. */
   deadline: number;
-  commitment: string;
+  /** The private Award or trade commitment; the factory binds it to the operations into the atom's `commitment`. */
+  tradeCommitment: string;
 }
 
 export const atomStatuses = ['PENDING', 'EXECUTED', 'CANCELLED'] as const;
@@ -234,15 +232,14 @@ export interface PaladinAdapter {
   hookModule(group: HookGroup, hook: string): Promise<{ version: string; codehash: string }>;
   /** Deploys a Noto in hooks mode whose notary authority on Besu is the group. */
   deployNoto(key: string, args: NotoArguments): Promise<LedgerReceipt>;
-  inspectNoto(noto: string, deployTransactionHash: string): Promise<NotoInspection>;
-  /** One method of a contract in the group (a hook, or a Contract Module for `bindHook`), from a BI Signing Identity. */
+  inspectNoto(noto: string): Promise<NotoInspection>;
+  /** One of the hook's deployment-time methods, from a BI Signing Identity. */
   sendToHook(key: string, group: HookGroup, hook: string, from: string, method: HookMethod, args: unknown[]): Promise<LedgerReceipt>;
   hookActive(group: HookGroup, hook: string, kind?: HookKind): Promise<boolean>;
   /** A Conversion Reference's status in the RD hook, from the hook group's confirmed private state on this node. */
   conversionReferenceStatus(group: HookGroup, hook: string, key: string): Promise<ReferenceStatus>;
   /** The transaction under an idempotency key, without waiting; null when this node never received it. */
   transaction(key: string): Promise<TransactionState | null>;
-  deployAssetRegistry(key: string, registrar: string): Promise<LedgerReceipt>;
   registerInstance(key: string, registry: string, registrar: string, instanceId: string, registration: Registration): Promise<LedgerReceipt>;
   updateRegistryMetadata(key: string, registry: string, registrar: string, instanceId: string, metadata: RegistryMetadata): Promise<LedgerReceipt>;
   /** One of the registrar's authorized status changes (`TRADING_CLOSED`, `MATURED`, `RETIRED`, `COMPROMISED`). */
@@ -310,10 +307,8 @@ const fragment = (abi: JsonFragment[], name: string) => {
   return found;
 };
 
-// Upstream v1.0.0 public ABIs the adapter reads: Noto's configuration, the ERC-1967 upgrade event, the Noto factory.
+// Upstream v1.0.0 public ABI the adapter reads: Noto's configuration.
 const notoBuildConfig = { type: 'function', name: 'buildConfig', stateMutability: 'view', inputs: [{ name: 'data', type: 'bytes' }], outputs: [{ name: '', type: 'bytes' }] };
-const upgradedEvent = { type: 'event', name: 'Upgraded', anonymous: false, inputs: [{ name: 'implementation', type: 'address', indexed: true }] };
-const factoryGetImplementation = { type: 'function', name: 'getImplementation', stateMutability: 'view', inputs: [{ name: 'name', type: 'string' }], outputs: [{ name: 'implementation', type: 'address' }] };
 const instanceRegisteredTopic = eventTopic('InstanceRegistered(bytes32,string,address,address,address)');
 const notoPrivateAbi = createRequire(import.meta.url)('@lfdecentralizedtrust/paladin-sdk/build/domains/abis/INotoPrivate.json').abi as JsonFragment[];
 const notoPublic = new Interface(createRequire(import.meta.url)('@lfdecentralizedtrust/paladin-sdk/build/domains/abis/INoto.json').abi as JsonFragment[]);
@@ -537,16 +532,11 @@ export function paladinAdapter(url: string): PaladinAdapter {
       return ledgerReceipt(id, receipt, receipt.contractAddress);
     },
 
-    async inspectNoto(noto, deployTransactionHash) {
+    async inspectNoto(noto) {
       const config = hex(await callPublic(noto, notoBuildConfig, { data: '0x' }));
       // NotoConfig_V1 behind its 4-byte config id: name, symbol, decimals, notary, variant, data.
       const [name, symbol, , notary] = AbiCoder.defaultAbiCoder().decode(['string', 'string', 'uint8', 'address', 'uint64', 'bytes'], dataSlice(config, 4));
-      const events = (await client.bidx.decodeTransactionEvents(deployTransactionHash, [upgradedEvent] as SdkAbi, '')) as { address: string; soliditySignature?: string; data?: { implementation?: string } }[];
-      const upgraded = events.find((e) => e.address.toLowerCase() === noto.toLowerCase() && e.data?.implementation);
-      if (!upgraded) throw new Error(`no ERC-1967 Upgraded event for ${noto}`);
-      const [deployTx] = (await client.bidx.queryIndexedTransactions({ eq: [{ field: 'hash', value: deployTransactionHash }], limit: 1 })) as { to: string }[];
-      const baselineImplementation = hex(await callPublic(deployTx!.to, factoryGetImplementation, { name: 'default' }));
-      return { name, symbol, notary, implementation: hex(upgraded.data!.implementation), baselineImplementation };
+      return { name, symbol, notary };
     },
 
     async sendToHook(key, group, hook, from, method, args) {
@@ -592,22 +582,6 @@ export function paladinAdapter(url: string): PaladinAdapter {
         // eslint-disable-next-line preserve-caught-error -- the cause is an SDK error, a shape that stays inside the adapter
         throw new Error(`${key}: ${problemOf(err)}`);
       }
-    },
-
-    async deployAssetRegistry(key, registrar) {
-      const registrarAddress = await resolve(registrar);
-      const { id, receipt } = await submit(key, () =>
-        client.ptx.sendTransaction({
-          idempotencyKey: key,
-          type: TransactionType.PUBLIC,
-          abi: assetRegistry.abi as SdkAbi,
-          bytecode: assetRegistry.bytecode,
-          function: '',
-          from: registrar,
-          data: { registrar_: registrarAddress },
-        }),
-      );
-      return ledgerReceipt(id, receipt, receipt.contractAddress);
     },
 
     async registerInstance(key, registry, registrar, instanceId, registration) {

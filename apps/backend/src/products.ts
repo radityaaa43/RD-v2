@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { audit } from './audit.ts';
-import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import { errorResponses, Problem, problemResponse } from './problem.ts';
 
 /**
@@ -168,15 +168,15 @@ export async function productRoutes(app: FastifyInstance, { pool }: { pool: pg.P
       },
     },
     async (request) => {
-      const { limit, cursor } = request.query;
-      const after = cursor ? decodeCursor(cursor, 2) : null;
-      const { rows } = await pool.query<ProductRow>(
+      return keysetPage<ProductRow>(
+        pool,
+        request.query,
         `SELECT ${columns} FROM product
           WHERE $1::timestamptz IS NULL OR (created_at, id) > ($1::timestamptz, $2::uuid)
           ORDER BY created_at, id LIMIT $3`,
-        [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
-      ).catch(rethrowInvalidCursor(after));
-      return toPage(rows, limit, toProduct, (r) => [r.created_at_key, r.id]);
+        toProduct,
+        (r) => [r.created_at_key, r.id],
+      );
     },
   );
 }
