@@ -6,6 +6,7 @@ import type pg from 'pg';
 import { fetchVerified, type IpfsAdapter } from './ipfs.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import type { PaladinAdapter } from './paladin.ts';
+import { pollLoop } from './poll.ts';
 import { errorResponses, Problem, problemResponse } from './problem.ts';
 
 /** Every tenth poll is a reconciliation: events again from the first block, and the state of every known instance. */
@@ -13,7 +14,6 @@ const reconcileEvery = 10;
 
 export function registryListener({ pool, paladin, registry, pollMs, log }: { pool: pg.Pool; paladin: PaladinAdapter; registry: string; pollMs: number; log: FastifyBaseLogger }) {
   let polls = 0;
-  let running = false;
 
   async function sync() {
     const reconcile = polls++ % reconcileEvery === 0;
@@ -39,24 +39,12 @@ export function registryListener({ pool, paladin, registry, pollMs, log }: { poo
     );
   }
 
-  const poll = async () => {
-    if (running) return;
-    running = true;
-    try {
-      await sync();
-    } catch (err) {
-      log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'registry sync failed');
-    } finally {
-      running = false;
-    }
-  };
-  let timer: NodeJS.Timeout | undefined;
+  let stop = () => {};
   return {
     start() {
-      void poll();
-      timer = setInterval(poll, pollMs);
+      stop = pollLoop(sync, pollMs, (err) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'registry sync failed'));
     },
-    stop: () => clearInterval(timer),
+    stop: () => stop(),
   };
 }
 

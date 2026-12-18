@@ -10,6 +10,7 @@ import { modulesFor, type Config } from './config.ts';
 import { deployments as createDeployments } from './deployments.ts';
 import type { IpfsAdapter } from './ipfs.ts';
 import type { PaladinAdapter } from './paladin.ts';
+import type { PeerDirectory } from './peers.ts';
 import { registerProblemHandlers } from './problem.ts';
 import { instructionRoutes } from './instructions.ts';
 import { outboxRoutes } from './messaging.ts';
@@ -29,6 +30,8 @@ export interface AppOptions {
   mockRtgs?: MockRtgsAdapter;
   /** Where log lines go; stdout when absent. */
   logStream?: { write(line: string): void };
+  /** The other Organizations this backend exchanges Business Messages with; absent when it exchanges none. */
+  peers?: PeerDirectory;
   /** The clock business dates are taken from; the system clock when absent. */
   now?: () => Date;
 }
@@ -44,7 +47,7 @@ export const loggerOptions = (level: string, stream?: AppOptions['logStream']) =
   },
 });
 
-export async function buildApp({ config, pool, paladin, ipfs, mockRtgs, logStream, now = () => new Date() }: AppOptions) {
+export async function buildApp({ config, pool, paladin, ipfs, mockRtgs, peers, logStream, now = () => new Date() }: AppOptions) {
   const app = Fastify({
     logger: loggerOptions(config.logLevel, logStream),
     genReqId: () => randomUUID(),
@@ -105,7 +108,7 @@ export async function buildApp({ config, pool, paladin, ipfs, mockRtgs, logStrea
     app.addHook('onReady', () => deployments.resumeAll());
   }
   app.register(rtgsRoutes, { mockRtgs });
-  app.register(calendarChangeRoutes, { pool, now });
+  app.register(calendarChangeRoutes, { pool, now, peers });
   app.register(calendarVersionRoutes, {
     pool,
     now,

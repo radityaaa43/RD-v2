@@ -176,12 +176,14 @@ describe('Business Calendar distribution between BI and Bank BRI', () => {
   const versionAtBi = async (version: number) =>
     (await bi.stack.app.inject({ method: 'GET', url: `/v1/calendar-versions/${version}`, cookies: operator.cookies })).json();
 
-  it('sends each version as a signed calendar.version message to every bank; Bank BRI stores it and acknowledges it', async () => {
+  it('sends each version as a signed calendar.version message to every bank in its peer directory; Bank BRI stores it and acknowledges it', async () => {
+    bi.reloadPeers([peerEntry(briCreds, bri.url), peerEntry(credentials('mandiri'), 'https://127.0.0.1:1')]);
     const version = await approveAt('2026-12-18T03:00:00Z', [christmas]);
 
     const sent = await bi.deliver();
     expect(sent.delivered).toHaveLength(1); // to Bank BRI
-    expect(sent.retrying).toHaveLength(2); // to Bank Mandiri and Bank BCA, not reachable in this test
+    expect(sent.retrying).toHaveLength(1); // to Bank Mandiri, not reachable in this test; Bank BCA is no peer here
+    bi.reloadPeers([peerEntry(briCreds, bri.url)]);
     expect(await bri.process()).toBe(1);
 
     expect(await versionsAtBri()).toEqual([
@@ -212,15 +214,25 @@ describe('Business Calendar distribution between BI and Bank BRI', () => {
     expect((await versionsAtBri()).map((v: { version: number }) => v.version)).toContain(third);
   });
 
-  it('refuses a version BI does not know, and fails without a verdict while BI cannot be reached', async () => {
+  it('refuses a version BI does not know, and fails without a verdict while BI cannot be reached, even for a version it holds', async () => {
     expect(await checkCalendarVersion(bri.messaging, { calendarVersion: 99, businessDate: '2026-12-30' })).toBe('mismatch');
 
     bri.reloadPeers([peerEntry(biCreds, 'https://127.0.0.1:1')]);
     try {
-      await expect(checkCalendarVersion(bri.messaging, { calendarVersion: 98, businessDate: '2026-12-30' })).rejects.toThrow();
+      await expect(checkCalendarVersion(bri.messaging, { calendarVersion: 1, businessDate: '2026-12-24' })).rejects.toThrow();
     } finally {
       bri.reloadPeers([peerEntry(biCreds, bi.url)]);
     }
+  });
+
+  it('refuses a superseded version while the version replacing it is still on its way from BI', async () => {
+    const held = await approveAt('2026-12-29T03:00:00Z', [christmas, newYear]);
+    await bi.deliver();
+    await bri.process();
+    const newer = await approveAt('2026-12-30T03:00:00Z', [christmas, newYear]); // effective 31 December, not delivered
+
+    expect(await checkCalendarVersion(bri.messaging, { calendarVersion: held, businessDate: '2026-12-31' })).toBe('mismatch');
+    expect(await checkCalendarVersion(bri.messaging, { calendarVersion: newer, businessDate: '2026-12-31' })).toBe('valid');
   });
 
   it('never changes a historical version: a transaction of its business dates keeps its version and its result', async () => {

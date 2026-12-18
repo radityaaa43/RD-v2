@@ -4,6 +4,7 @@ import type { TLSSocket } from 'node:tls';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { loggerOptions } from './app.ts';
+import { biOrganizationId } from './config.ts';
 import { audit, refuse } from './audit.ts';
 import { calendarPeerRoutes, receiveCalendarAcknowledgement, receiveCalendarVersion } from './calendar.ts';
 import { fingerprint, isEnvelope, payloadProblem, signEnvelope, verifyEnvelope, type Envelope } from './business-message.ts';
@@ -176,7 +177,7 @@ export async function buildPeerApp(m: Messaging, { logLevel = 'info', logStream 
   );
 
   // BI serves Business Calendar versions to the banks, which fetch one they do not hold (spec §7.9).
-  if (organizationId === 'bi') await app.register(calendarPeerRoutes, { pool });
+  if (organizationId === biOrganizationId) await app.register(calendarPeerRoutes, { pool });
 
   return {
     app,

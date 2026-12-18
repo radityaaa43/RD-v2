@@ -4,16 +4,15 @@ import type pg from 'pg';
 import { audit, refuse } from './audit.ts';
 import type { Access } from './auth.ts';
 import { canonicalize, payloadProblem, type Envelope } from './business-message.ts';
+import { biOrganizationId } from './config.ts';
 import { addBusinessDays, versionInEffect, wibDate, type CalendarVersion } from './business-calendar.ts';
 import { enqueueMessage, peerGet, type Messaging } from './messaging.ts';
+import type { PeerDirectory } from './peers.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 
 /** The calendar.version payload schema (packages/business-messages) is the one definition of a version's fields. */
 const versionFields = messageTypes['calendar.version']['1'].properties;
-
-/** The Organizations BI sends every version to (GLOSSARY.md: Bank BRI, Bank Mandiri, Bank BCA). */
-const banks = ['bri', 'mandiri', 'bca'];
 
 /** Every version this Organization holds, oldest first. */
 export async function heldVersions(db: pg.Pool | pg.PoolClient): Promise<CalendarVersion[]> {
@@ -36,8 +35,14 @@ const findVersion = async (db: pg.Pool, version: number) =>
 
 const versionNotFound = () => new Problem(404, 'calendar-version-not-found', 'Business Calendar version not found');
 
-/** On BI's peer listener: one version as BI sent it, for a bank that does not hold it (spec §7.9). */
+/** On BI's peer listener: its newest version, and one version as BI sent it, for a bank that does not hold it (spec §7.9). */
 export async function calendarPeerRoutes(app: FastifyInstance, { pool }: { pool: pg.Pool }) {
+  // The newest version BI approved, delivered or not: what a bank checks a calendarVersion against.
+  app.get('/v1/calendar-versions/latest', async () => {
+    const latest = (await heldVersions(pool)).at(-1);
+    if (!latest) throw versionNotFound();
+    return latest;
+  });
   app.get<{ Params: { version: number } }>('/v1/calendar-versions/:version', { schema: { params: versionParams } }, async (request) => {
     const version = await findVersion(pool, request.params.version);
     if (!version) throw versionNotFound();
@@ -148,8 +153,8 @@ const makers = ['bi.operator'] as const;
 const checkers = ['bi.approver'] as const;
 
 /** Business Calendar changes under maker-checker in BI's backend, a BI-only module (spec §7.9). */
-export async function calendarChangeRoutes(app: FastifyInstance, { pool, now }: { pool: pg.Pool; now: () => Date }) {
-
+/** `peers`: the banks BI sends every version to; absent when this backend exchanges no Business Messages. */
+export async function calendarChangeRoutes(app: FastifyInstance, { pool, now, peers }: { pool: pg.Pool; now: () => Date; peers?: PeerDirectory }) {
   app.post<{ Body: ChangeRow['proposal'] }>(
     '/v1/calendar-changes',
     {
@@ -215,7 +220,7 @@ export async function calendarChangeRoutes(app: FastifyInstance, { pool, now }: 
         try {
           await client.query('BEGIN');
           // A version created for a change decided meanwhile is rolled back with the refusal.
-          const version = decision === 'approve' ? await createVersion(client, change.proposal, now()) : null;
+          const version = decision === 'approve' ? await createVersion(client, change.proposal, now(), peers?.organizationIds() ?? []) : null;
           const { rows } = await client.query<ChangeRow>(
             `UPDATE calendar_change SET status = $2, checker_id = $3, version = $4, decided_at = now()
               WHERE id = $1 AND status = 'pending' RETURNING ${columns}`,
@@ -241,7 +246,7 @@ export async function calendarChangeRoutes(app: FastifyInstance, { pool, now }: 
  * Turns an approved proposal into the next version. A regular change takes effect on the next business day (spec §7.9),
  * counted from today in WIB with the version in effect today.
  */
-async function createVersion(db: pg.PoolClient, proposal: ChangeRow['proposal'], at: Date): Promise<number> {
+async function createVersion(db: pg.PoolClient, proposal: ChangeRow['proposal'], at: Date, banks: string[]): Promise<number> {
   await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['calendar_version']); // one version number per approval
   const held = await heldVersions(db);
   const today = wibDate(at);
@@ -269,7 +274,7 @@ async function storeVersion(db: pg.Pool | pg.PoolClient, version: CalendarVersio
 
 /** calendar.version on a bank: stores the version and acknowledges it to BI, its only source (spec §7.9). */
 export async function receiveCalendarVersion(db: pg.PoolClient, e: Envelope) {
-  if (e.senderOrganizationId !== 'bi') {
+  if (e.senderOrganizationId !== biOrganizationId) {
     console.error(JSON.stringify({ alert: 'calendar-version-not-from-bi', senderOrganizationId: e.senderOrganizationId }));
     return;
   }
@@ -293,22 +298,28 @@ export async function receiveCalendarAcknowledgement(db: pg.PoolClient, e: Envel
   );
 }
 
+/** One version from BI's peer listener, checked against its schema; throws unless BI answers with it. */
+async function fetchVersion(m: Messaging, which: number | 'latest'): Promise<CalendarVersion> {
+  const fetched = await peerGet(m, biOrganizationId, `/v1/calendar-versions/${which}`);
+  if (fetched.status !== 200) throw new Error(`calendar version fetch: http-${fetched.status}`);
+  const version = fetched.body as CalendarVersion;
+  if (payloadProblem('calendar.version', 1, version) || (which !== 'latest' && version.version !== which)) throw new Error('calendar version fetch: invalid');
+  return version;
+}
+
 /**
  * The shared check of a date-dependent Business Message (Trade Proposal, Award, Entitlement; spec §7.9): its
- * `calendarVersion` must be the version in effect on the transaction's business date. A version this Organization does
- * not hold is fetched from BI first; while BI cannot be reached this throws, so the message waits unprocessed.
- * ponytail: a newer version BI has not yet delivered here is unknown to the check; query BI's current version if that window matters.
+ * `calendarVersion` must be the version in effect on the transaction's business date. A bank first asks BI for its newest
+ * version and fetches every version it does not hold, so a version BI has not yet delivered cannot let a superseded one
+ * pass. Fails closed: while BI cannot be reached this throws, so the message waits unprocessed and the inbox retries it.
  */
 export async function checkCalendarVersion(m: Messaging, { calendarVersion, businessDate }: { calendarVersion: number; businessDate: string }): Promise<'valid' | 'mismatch'> {
-  let held = await heldVersions(m.pool);
-  if (!held.some((v) => v.version === calendarVersion)) {
-    const fetched = await peerGet(m, 'bi', `/v1/calendar-versions/${calendarVersion}`);
-    if (fetched.status === 404) return 'mismatch';
-    if (fetched.status !== 200) throw new Error(`calendar version fetch: http-${fetched.status}`);
-    const version = fetched.body as CalendarVersion;
-    if (payloadProblem('calendar.version', 1, version) || version.version !== calendarVersion) throw new Error('calendar version fetch: invalid');
-    await storeVersion(m.pool, version);
-    held = await heldVersions(m.pool);
+  if (m.organizationId !== biOrganizationId) {
+    const latest = await fetchVersion(m, 'latest');
+    const held = new Set((await heldVersions(m.pool)).map((v) => v.version));
+    for (let n = 1; n <= latest.version; n++) {
+      if (!held.has(n)) await storeVersion(m.pool, n === latest.version ? latest : await fetchVersion(m, n));
+    }
   }
-  return versionInEffect(held, businessDate)?.version === calendarVersion ? 'valid' : 'mismatch';
+  return versionInEffect(await heldVersions(m.pool), businessDate)?.version === calendarVersion ? 'valid' : 'mismatch';
 }
