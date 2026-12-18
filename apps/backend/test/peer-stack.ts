@@ -7,6 +7,8 @@ import { join } from 'node:path';
 import { signEnvelope, type Envelope, type UnsignedEnvelope } from '../src/business-message.ts';
 import { buildPeerApp, deliverOutbox, processInbox, type Messaging } from '../src/messaging.ts';
 import { createPeerDirectory } from '../src/peers.ts';
+import type { AppOptions } from '../src/app.ts';
+import type { Config } from '../src/config.ts';
 import { startStack } from './stack.ts';
 
 /** One Organization's peer credentials: a self-signed mTLS certificate (no shared CA) and a Business Message signing key. */
@@ -50,8 +52,8 @@ export const peerEntry = (c: Credentials, url: string) => ({
 export const clock = { offsetMs: 0, now: () => new Date(Date.now() + clock.offsetMs) };
 
 /** A backend stack with its peer listener on mTLS, at first trusting no peer. */
-export async function startPeerStack(role: 'bi' | 'bank', creds: Credentials) {
-  const stack = await startStack(role, { now: clock.now });
+export async function startPeerStack(role: 'bi' | 'bank', creds: Credentials, options: Partial<AppOptions> = {}, configured: Partial<Config> = {}) {
+  const stack = await startStack(role, { now: clock.now, ...options }, configured);
   const messaging: Messaging = {
     organizationId: stack.config.organization.id,
     pool: stack.pool,

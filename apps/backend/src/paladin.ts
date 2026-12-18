@@ -59,7 +59,8 @@ export interface NotoInspection {
   baselineImplementation: string;
 }
 
-export type HookMethod = 'bindNoto' | 'initializePolicy' | 'activate';
+/** `setPaused` is the hook pause; the DFABI core hook has it, the RD core hook gains it with #83 and refuses it until then. */
+export type HookMethod = 'bindNoto' | 'initializePolicy' | 'activate' | 'setPaused';
 
 export const registryStatuses = ['NONE', 'DEPLOYED', 'ACTIVE', 'TRADING_CLOSED', 'MATURED', 'RETIRED', 'COMPROMISED'] as const;
 export type RegistryStatus = (typeof registryStatuses)[number];
@@ -97,6 +98,8 @@ export interface PaladinAdapter {
   hookActive(group: HookGroup, hook: string): Promise<boolean>;
   deployAssetRegistry(key: string, registrar: string): Promise<LedgerReceipt>;
   registerInstance(key: string, registry: string, registrar: string, instanceId: string, registration: Registration): Promise<LedgerReceipt>;
+  /** One of the registrar's authorized status changes (`TRADING_CLOSED`, `MATURED`, `RETIRED`, `COMPROMISED`). */
+  setRegistryStatus(key: string, registry: string, registrar: string, instanceId: string, to: RegistryStatus): Promise<LedgerReceipt>;
   registryEntry(registry: string, instanceId: string): Promise<RegistryEntry>;
   /** Instance ids from the registry's `InstanceRegistered` events in blocks from `fromBlock` on, oldest first. */
   registeredInstances(registry: string, fromBlock: number): Promise<{ instanceId: string; blockNumber: number }[]>;
@@ -117,6 +120,7 @@ const fragment = (abi: JsonFragment[], name: string) => {
 const notoBuildConfig = { type: 'function', name: 'buildConfig', stateMutability: 'view', inputs: [{ name: 'data', type: 'bytes' }], outputs: [{ name: '', type: 'bytes' }] };
 const upgradedEvent = { type: 'event', name: 'Upgraded', anonymous: false, inputs: [{ name: 'implementation', type: 'address', indexed: true }] };
 const factoryGetImplementation = { type: 'function', name: 'getImplementation', stateMutability: 'view', inputs: [{ name: 'name', type: 'string' }], outputs: [{ name: 'implementation', type: 'address' }] };
+const setPaused = { type: 'function', name: 'setPaused', stateMutability: 'nonpayable', inputs: [{ name: 'paused_', type: 'bool' }], outputs: [] };
 const instanceRegisteredTopic = eventTopic('InstanceRegistered(bytes32,string,address,address,address)');
 
 /** The SDK's ABI type, from its CommonJS copy of ethers. */
@@ -264,7 +268,15 @@ export function paladinAdapter(url: string): PaladinAdapter {
 
     async sendToHook(key, group, hook, from, method, args) {
       const { id, receipt } = await submit(key, () =>
-        client.pgroup.sendTransaction({ idempotencyKey: key, domain: 'pente', group: group.id, from, to: hook, function: fragment(coreHook.abi, method), input: args }),
+        client.pgroup.sendTransaction({
+          idempotencyKey: key,
+          domain: 'pente',
+          group: group.id,
+          from,
+          to: hook,
+          function: method === 'setPaused' ? setPaused : fragment(coreHook.abi, method),
+          input: args,
+        }),
       );
       return ledgerReceipt(id, receipt);
     },
@@ -300,6 +312,21 @@ export function paladinAdapter(url: string): PaladinAdapter {
           from: registrar,
           to: registry,
           data: { instanceId, registration },
+        }),
+      );
+      return ledgerReceipt(id, receipt);
+    },
+
+    async setRegistryStatus(key, registry, registrar, instanceId, to) {
+      const { id, receipt } = await submit(key, () =>
+        client.ptx.sendTransaction({
+          idempotencyKey: key,
+          type: TransactionType.PUBLIC,
+          abi: [fragment(assetRegistry.abi, 'setStatus')] as SdkAbi,
+          function: 'setStatus',
+          from: registrar,
+          to: registry,
+          data: { instanceId, to: registryStatuses.indexOf(to) },
         }),
       );
       return ledgerReceipt(id, receipt);

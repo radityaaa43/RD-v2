@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { audit } from './audit.ts';
 import type { OrganizationConfig } from './config.ts';
+import { assertOperable } from './integrity.ts';
 import { operations, resolveSigner, type Operation, type OperationName } from './operations.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
@@ -98,6 +99,7 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
       if (!holdsOne(request, operations[operation].makers)) {
         await refuse(request, 'submit-instruction', operation, new Problem(403, 'forbidden', 'Not allowed for your Business Roles'));
       }
+      await assertOperable(pool, operations[operation].seriesCode).catch((problem: Problem) => refuse(request, 'submit-instruction', operation, problem));
       const { rows } = await pool.query<InstructionRow>(
         `INSERT INTO instruction (operation, payload, maker_id) VALUES ($1, $2, $3) RETURNING ${columns}`,
         [operation, payload, request.user!.id],
@@ -162,6 +164,9 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
         }
         if (decision === 'approve' && (await makerRevoked(instruction.maker_id))) {
           await refuse(request, action, target, new Problem(409, 'maker-revoked', 'The maker of this instruction has been revoked'));
+        }
+        if (decision === 'approve') {
+          await assertOperable(pool, operation.seriesCode).catch((problem: Problem) => refuse(request, action, target, problem));
         }
         const signer = decision === 'approve' ? resolveSigner(organization, operation) : null;
         const { rows } = await pool.query<InstructionRow>(

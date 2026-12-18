@@ -11,6 +11,8 @@ export interface Operation {
   /** The Wallet function whose Signing Identity becomes `from`. */
   walletFunction: string;
   method: string;
+  /** The Series code of the Asset Instance it acts on: refused while that instance is COMPROMISED (spec §5.11). */
+  seriesCode: string;
   /** JSON Schema of the instruction payload; it never carries a Signing Identity. */
   payload: object;
 }
@@ -22,6 +24,7 @@ export const operations = {
     checkers: ['bank.approver'],
     walletFunction: 'rd.settlement',
     method: 'transfer',
+    seriesCode: 'RD',
     payload: {
       type: 'object',
       required: ['to', 'amount'],

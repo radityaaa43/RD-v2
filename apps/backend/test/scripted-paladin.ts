@@ -51,6 +51,12 @@ export class ScriptedLedger {
   readonly registries = new Map<string, Registry>();
   readonly receipts = new Map<string, unknown>();
   readonly implementation = address('noto-implementation');
+  /** Each Noto's ERC-1967 proxy: the implementation slot and its `Upgraded` events. Tests change them to tamper. */
+  readonly proxies = new Map<string, { implementation: string; upgrades: { implementation: string; blockNumber: number }[] }>();
+  /** keccak256 of the runtime bytecode at an address; an address without an entry has no code. */
+  readonly code = new Map<string, string>([[this.implementation, hash('noto-implementation-code')]]);
+  /** Every `setPaused` a hook accepted. The RD core hook has none yet (#83), so it refuses the call. */
+  readonly paused = new Set<string>();
 }
 
 const address = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex').slice(0, 40)}`;
@@ -131,6 +137,8 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       write('deployNoto', key, (receipt) => {
         const noto = address(`noto/${key}`);
         ledger.notos.set(noto, { name: args.name, symbol: args.symbol, notary: args.group.address, hook: args.hook });
+        // The proxy's constructor sets the implementation and emits the initialization `Upgraded` event.
+        ledger.proxies.set(noto, { implementation: ledger.implementation, upgrades: [{ implementation: ledger.implementation, blockNumber: receipt.blockNumber }] });
         return { ...receipt, contractAddress: noto };
       }),
 
@@ -154,6 +162,8 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
           if (hook.policyVersion) refuse('AlreadyInitialized');
           hook.policyVersion = args[0] as number;
+        } else if (method === 'setPaused') {
+          refuse('no setPaused on the RD core hook');
         } else {
           if (resolve(from) !== hook.deployer) refuse('Unauthorized');
           if (!hook.noto) refuse('NotoNotBound');
@@ -191,6 +201,17 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         registry.entries.set(instanceId, { status: 'DEPLOYED', registration: { ...registration } });
         registry.latest.set(registration.seriesCode, instanceId);
         registry.registered.push({ instanceId, blockNumber: receipt.blockNumber });
+        return receipt;
+      }),
+
+    setRegistryStatus: (key, registryAddress, registrar, instanceId, to) =>
+      write('setRegistryStatus', key, (receipt) => {
+        const registry = ledger.registries.get(registryAddress) ?? refuse('no registry');
+        if (resolve(registrar) !== registry.registrar) refuse('Unauthorized');
+        const entry = registry.entries.get(instanceId) ?? refuse('NotRegistered');
+        const from = entry.status;
+        if (from === 'RETIRED' || (from === 'COMPROMISED' && to !== 'RETIRED') || ['NONE', 'DEPLOYED', 'ACTIVE'].includes(to)) refuse('InvalidStatus');
+        entry.status = to;
         return receipt;
       }),
 
