@@ -22,11 +22,43 @@ contract RestrictedAtomTest is RestrictedAtomBase {
         );
         assertEq(ops[1].contractAddress, address(dfabiNoto));
         assertEq(ops[2].contractAddress, address(rdNoto));
-        assertEq(atom.commitment(), TRADE_COMMITMENT);
         assertEq(atom.getExecutors(), _trio(seller, buyer, bi));
         assertEq(atom.getCancellers(), _pair(seller, buyer));
         assertEq(atom.getCancelOperations().length, 2);
         assertEq(uint8(atom.status()), uint8(RestrictedAtom.Status.Pending));
+    }
+
+    /// §6.1 row 14: the atom's commitment binds the private trade commitment to the actual settlement operations, so a
+    /// party verifies, from the atom's public state and its own private data, what it is about to delegate to.
+    function test_theCommitmentIsBoundToTheActualSettlementOperations() public view {
+        bytes32 expected = keccak256(
+            abi.encode(
+                TRADE_COMMITMENT,
+                atom.getOperations(),
+                atom.getCancelOperations(),
+                atom.getExecutors(),
+                atom.getCancellers()
+            )
+        );
+        assertEq(atom.commitment(), expected);
+    }
+
+    function test_theSameTradeCommitmentOverOtherOperationsGivesAnotherCommitment() public {
+        RestrictedAtom.Operation[] memory legs = _legs();
+        legs[1] = RestrictedAtom.Operation(
+            address(rdNoto), abi.encodeCall(LockLedger.spendLock, (keccak256("another rd lock"), hex"b0b0", hex""))
+        );
+        address seller2 = makeAddr("bri.atom.trade-2");
+        address buyer2 = makeAddr("mandiri.atom.trade-2");
+        RestrictedAtom other = factory.create(
+            _settlement(SettlementDeadlineGuard.Kind.SECONDARY, dTrade),
+            legs,
+            _releases(),
+            _trio(seller2, buyer2, makeAddr("bi.atom.trade-2")),
+            _pair(seller2, buyer2)
+        );
+        assertTrue(other.commitment() != atom.commitment());
+        assertTrue(atom.commitment() != TRADE_COMMITMENT);
     }
 
     function test_theFactoryAnnouncesEachAtom() public {
