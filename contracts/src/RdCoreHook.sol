@@ -305,6 +305,7 @@ contract RdCoreHook is INotoHooks {
         if (wallet == address(0) || _isSigningIdentity(wallet) || amount == 0 || rtgsConfirmation == bytes32(0)) {
             revert InvalidReference();
         }
+        if (amount % SEN != 0) revert NotWholeSen();
         if (_references[key].status != ReferenceStatus.NONE) revert AlreadyRegistered();
         _references[key] =
             ConversionReference(conversionType, wallet, amount, rtgsConfirmation, ReferenceStatus.REGISTERED);
@@ -325,6 +326,7 @@ contract RdCoreHook is INotoHooks {
         PreparedTransaction calldata prepared
     ) external fromNoto(prepared) {
         if (sender != minter) revert Unauthorized();
+        if (amount % SEN != 0) revert NotWholeSen();
         _requireOpen(to);
         if (conversionPaused) revert ConversionPaused();
         if (data.length != 32) revert InvalidReference();
