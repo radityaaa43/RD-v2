@@ -67,6 +67,9 @@ export class ScriptedLedger {
   addressOf = (node: string, name: string) => address(`${node}/${name}`);
 }
 
+const notScripted = async (): Promise<never> => {
+  throw new Error('not scripted: S3 only');
+};
 const address = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex').slice(0, 40)}`;
 const hash = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex')}`;
 
@@ -263,5 +266,23 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       up();
       return ledger.indexing ? ledger.transfers.filter((t) => t.noto === noto && t.blockNumber >= fromBlock) : [];
     },
+
+    async receiptOf(key) {
+      up();
+      const receipt = ledger.receipts.get(key) as LedgerReceipt | undefined;
+      return receipt && { status: 'success', receipt };
+    },
+
+    // The lock lifecycle and atoms run at S3 only (#87); a ticket that needs them at S1 scripts them here.
+    lockNoto: notScripted,
+    prepareUnlock: notScripted,
+    delegateLock: notScripted,
+    spendLock: notScripted,
+    notoLock: notScripted,
+    notoStates: notScripted,
+    createAtom: notScripted,
+    atom: notScripted,
+    executeAtom: notScripted,
+    cancelAtom: notScripted,
   };
 }
