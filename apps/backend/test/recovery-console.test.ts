@@ -257,8 +257,8 @@ describe('Recovery Console (BI): a difference that recurs after its incident was
   };
   const incidents = async () => (await stack.app.inject({ method: 'GET', url: '/v1/incidents?limit=100', cookies: supervisor.cookies })).json().items as { id: string; status: string }[];
   const submit = (operation: string, payload: object, session: Session = operator) => stack.app.inject({ method: 'POST', url: '/v1/instructions', ...session, payload: { operation, payload } });
-  const approve = async (made: { statusCode: number; json(): { id: string } }) => {
-    expect(made.statusCode).toBe(201);
+  const approve = async (made: { statusCode: number; body: string; json(): { id: string } }) => {
+    expect(made.statusCode, made.body).toBe(201);
     expect((await stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...approver })).statusCode).toBe(200);
   };
   const resolve = async (incidentId: string) => {
@@ -266,23 +266,40 @@ describe('Recovery Console (BI): a difference that recurs after its incident was
     await approve(await submit('incident.update', { incidentId, status: 'RESOLVED', note: 'the difference is gone' }));
   };
   const pause = async () => (await stack.app.inject({ method: 'GET', url: '/v1/rd/conversion-pause', cookies: supervisor.cookies })).json() as { paused: boolean; incidentId: string | null };
+  /**
+   * Moves RD supply the way every RD conversion step does: holding the lock a reconciliation run takes exclusively while it
+   * reads, so no run sees the supply before the change and the mirror after it (which would be a different difference).
+   */
+  async function betweenRuns(change: () => void) {
+    // Read after the app has loaded every module: reconciliation.ts sits in an import cycle with the flows.
+    const { conversionsLock } = await import('../src/reconciliation.ts');
+    const client = await stack.pool.connect();
+    try {
+      await client.query('SELECT pg_advisory_lock_shared(hashtext($1))', [conversionsLock]);
+      change();
+      await client.query('SELECT pg_advisory_unlock_shared(hashtext($1))', [conversionsLock]);
+    } finally {
+      client.release();
+    }
+  }
 
   it('raises a new incident and the conversion pause again when the same RD difference recurs; the resolved one stays closed', async () => {
     const owner = ledger.addressOf('bri', 'bri.rd.settlement');
     const bypassed = 70_000_000n;
     const supplyMismatch = (fs: Finding[]) => fs.find((f) => f.scope === 'RD_SUPPLY' && f.class === 'MISMATCH');
-    ledger.bypassMint(noto, owner, bypassed);
+    await betweenRuns(() => ledger.bypassMint(noto, owner, bypassed));
     const first = supplyMismatch(await nextRun((fs) => !!supplyMismatch(fs)))!.incidentId!;
     expect(await until(pause, (p) => p.paused)).toMatchObject({ incidentId: first });
 
     // The difference goes away, the pause is lifted under maker-checker, and the incident is resolved.
-    ledger.balances.get(noto)!.set(owner, ledger.balances.get(noto)!.get(owner)! - bypassed);
+    const unmint = () => ledger.balances.get(noto)!.set(owner, ledger.balances.get(noto)!.get(owner)! - bypassed);
+    await betweenRuns(unmint);
     await nextRun((fs) => !fs.some((f) => f.class === 'MISMATCH'));
     await approve(await submit('rd.conversion-pause.lift', { reason: 'explained', incidentId: first }, policyAdmin));
     await resolve(first);
 
     // The same difference again: a new incident that pauses, never the resolved one.
-    ledger.bypassMint(noto, owner, bypassed);
+    await betweenRuns(() => ledger.bypassMint(noto, owner, bypassed));
     const second = supplyMismatch(await nextRun((fs) => !!supplyMismatch(fs)))!.incidentId!;
     expect(second).not.toBe(first);
     expect(await until(pause, (p) => p.paused)).toMatchObject({ incidentId: second });
@@ -290,8 +307,7 @@ describe('Recovery Console (BI): a difference that recurs after its incident was
     expect(all.find((i) => i.id === first)).toMatchObject({ status: 'RESOLVED' });
     expect(all.find((i) => i.id === second)).toMatchObject({ status: 'OPEN' });
 
-    // Leave the ledger clean for the next test.
-    ledger.balances.get(noto)!.set(owner, ledger.balances.get(noto)!.get(owner)! - bypassed);
+    await betweenRuns(unmint); // leave the ledger clean for the next test
   });
 
   it('raises a new incident when a Settlement Attempt difference recurs after its incident was resolved; the resolved one stays closed', async () => {
