@@ -33,7 +33,7 @@ library TransferLocks {
     error NotLockOwner();
     error AmountMismatch();
     error NotPrepared();
-    error NotDelegate();
+    error NotRecovery();
     error UnexpectedUnlock();
 
     /// @notice Moves `amount` of the owner's mirrored balance into a new lock. Reverts if the balance is short.
@@ -69,34 +69,41 @@ library TransferLocks {
         lock.spend = keccak256(abi.encode(recipients));
     }
 
-    /// @notice Records the delegate of a prepared lock: only the owner delegates.
-    /// @return toOwner whether the owner delegates to itself, the first step of recovering an undelegated lock.
+    /// @notice Records the delegate of a prepared lock: only the owner delegates. The owner delegates to itself only a
+    ///         lock prepared back to it (spec §9.4): with the spend still prepared to someone else (or as a burn), the
+    ///         owner could run that spend itself, outside the atom or the Redemption.
+    /// @return toOwner whether the owner delegates to itself, the step of recovering an undelegated lock.
     function delegate(Book storage book, bytes32 lockId, address sender, address delegate_)
         internal
         returns (bool toOwner)
     {
         Lock storage lock = _owned(book, lockId, sender);
         if (lock.spend == bytes32(0)) revert NotPrepared();
+        toOwner = delegate_ == lock.owner;
+        if (toOwner) {
+            INotoHooks.UnlockRecipient[] memory back = new INotoHooks.UnlockRecipient[](1);
+            back[0] = INotoHooks.UnlockRecipient(lock.owner, lock.amount);
+            if (lock.spend != keccak256(abi.encode(back))) revert NotRecovery();
+        }
         if (book.delegatedSlot[lockId] == 0) {
             book.delegated.push(lockId);
             book.delegatedSlot[lockId] = book.delegated.length;
         }
         lock.delegate = delegate_;
-        return delegate_ == lock.owner;
     }
 
-    /// @notice Settles the mirror after the delegate's unlock on Besu: the prepared spend, or the whole lock back to
-    ///         its owner. Anything else is refused and leaves the mirror for reconciliation (§9.6).
+    /// @notice Settles the mirror after the unlock on Besu: the prepared spend, or the whole lock back to its owner.
+    ///         Anything else is refused and leaves the mirror for reconciliation (§9.6). Who ran it is Noto's to decide:
+    ///         a delegate may hand the lock on outside the hook, and refusing a canonical outcome would only hold the
+    ///         startup barrier closed for the whole Asset Instance.
     function settle(
         Book storage book,
         mapping(address => uint256) storage balances,
         bytes32 lockId,
-        address spender,
         INotoHooks.UnlockRecipient[] calldata recipients
     ) internal {
         Lock memory lock = book.locks[lockId];
         if (lock.owner == address(0)) revert UnknownLock();
-        if (spender != lock.delegate) revert NotDelegate();
         bool returned = recipients.length == 1 && recipients[0].to == lock.owner && recipients[0].amount == lock.amount;
         if (!returned && keccak256(abi.encode(recipients)) != lock.spend) revert UnexpectedUnlock();
 

@@ -102,10 +102,12 @@ contract RdCoreHookLockTest is RdCoreHookBase {
         assertEq(hook.balanceOf(treasury), 0);
     }
 
-    /// T16-A-U at S2: a prepared, undelegated lock is recovered by its owner, delegate to self then cancel.
+    /// T16-A-U at S2: a prepared, undelegated lock is recovered by its owner: prepared back to itself, delegated to
+    /// itself, then cancelled (spec §9.4).
     function test_theOwnerRecoversAPreparedUndelegatedLock() public {
         _lock(bri, bri, AMOUNT);
         _prepare(bri, _to(treasury, AMOUNT));
+        _prepare(bri, _to(bri, AMOUNT));
         _delegate(bri, bri);
         _unlocked(bri, _to(bri, AMOUNT));
 
@@ -122,6 +124,26 @@ contract RdCoreHookLockTest is RdCoreHookBase {
         _prepare(bri, _to(treasury, AMOUNT));
         vm.expectRevert(TransferLocks.NotLockOwner.selector);
         _delegate(mandiri, mandiri);
+    }
+
+    /// Checkpoint 2 (rd C4): the owner takes its lock back only as a recovery. Delegated to itself while the spend is
+    /// still prepared to someone else, it could spend the lock itself, outside the atom.
+    function test_theOwnerDelegatesToItselfOnlyALockPreparedBackToIt() public {
+        _lock(bri, bri, AMOUNT);
+        _prepare(bri, _to(treasury, AMOUNT));
+        vm.expectRevert(TransferLocks.NotRecovery.selector);
+        _delegate(bri, bri);
+    }
+
+    /// Checkpoint 2 (settlement #3): a self-delegated lock handed on outside the hook can only return to its owner; that
+    /// return settles the mirror whoever ran it, so no callback is forced to fail and hold the startup barrier closed.
+    function test_aReturnRunByAnyoneTheDelegateHandedTheLockToSettlesTheMirror() public {
+        _lock(bri, bri, AMOUNT);
+        _prepare(bri, _to(bri, AMOUNT));
+        _delegate(bri, bri);
+        _unlocked(makeAddr("handed on outside the hook"), _to(bri, AMOUNT));
+        assertEq(hook.balanceOf(bri), AMOUNT);
+        assertEq(hook.delegatedLocks().length, 0);
     }
 
     function test_aLockNeverExceedsTheHolding() public {
@@ -155,8 +177,6 @@ contract RdCoreHookLockTest is RdCoreHookBase {
 
         vm.expectRevert(TransferLocks.UnexpectedUnlock.selector);
         _unlocked(atom, _to(mandiri, AMOUNT));
-        vm.expectRevert(TransferLocks.NotDelegate.selector);
-        _unlocked(mandiri, _to(treasury, AMOUNT));
         vm.expectRevert(TransferLocks.UnknownLock.selector);
         vm.prank(notary);
         hook.handleDelegateUnlock(atom, keccak256("other"), _to(treasury, AMOUNT), "");

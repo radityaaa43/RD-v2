@@ -75,17 +75,17 @@ contract RdCoreHookRedemptionTest is RdCoreHookBase {
         assertEq(hook.totalSupply(), AMOUNT);
     }
 
-    /// AC-05.1: `bi.rd.redemption` is the only delegate of a burn-lock; the owner may still take it back (spec §9.4).
-    function test_aBurnLockIsDelegableOnlyToTheRedemptionDelegateOrBackToItsOwner() public {
+    /// AC-05.1: `bi.rd.redemption` is the only delegate of a burn-lock. Checkpoint 2 (rd C4): never its owner while the
+    /// burn is the prepared spend, or the bank burns its own RD outside Redemption; it takes the lock back by preparing
+    /// it back to itself first (spec §9.4).
+    function test_aBurnLockIsDelegableOnlyToTheRedemptionDelegate() public {
         _burnLock(bri, bri, AMOUNT);
         vm.expectRevert(RdCoreHook.InvalidDelegate.selector);
         _delegate(bri, atom);
         vm.expectRevert(RdCoreHook.InvalidDelegate.selector);
         _delegate(bri, minter);
-
+        vm.expectRevert(TransferLocks.NotRecovery.selector);
         _delegate(bri, bri);
-        _unlocked(bri, _to(bri, AMOUNT));
-        assertEq(hook.balanceOf(bri), AMOUNT);
         assertEq(hook.totalSupply(), AMOUNT);
     }
 
@@ -124,14 +124,12 @@ contract RdCoreHookRedemptionTest is RdCoreHookBase {
         _delegate(mandiri, redemptionDelegate);
     }
 
-    /// A burn reported with recipients is not the prepared burn; a burn by anyone but the delegate is refused.
+    /// A burn reported with recipients is not the prepared burn.
     function test_onlyThePreparedBurnOrTheReturnSettlesABurnLock() public {
         _burnLock(bri, bri, AMOUNT);
         _delegate(bri, redemptionDelegate);
         vm.expectRevert(TransferLocks.UnexpectedUnlock.selector);
         _unlocked(redemptionDelegate, _to(mandiri, AMOUNT));
-        vm.expectRevert(TransferLocks.NotDelegate.selector);
-        _unlocked(bri, _none());
     }
 
     /// Spec §4.3: the conversion pause blocks a new RD Redemption.

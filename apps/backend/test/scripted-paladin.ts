@@ -841,6 +841,10 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         const hook = rdHookOf(noto);
         const to = delegate.toLowerCase();
         if (hook && to !== lock!.owner && !!lock!.burn !== (to === hook.redemptionDelegate)) refuse('InvalidDelegate');
+        // Every core hook (checkpoint 2): the owner delegates to itself only a lock prepared back to it (spec §9.4).
+        const prepared = lock!.recipients ?? [];
+        const returning = prepared.length === 1 && prepared[0]!.to === lock!.owner && prepared[0]!.amount === lock!.amount;
+        if (to === lock!.owner && !returning) refuse('NotRecovery');
         lock!.spender = to;
         return receipt;
       }),
