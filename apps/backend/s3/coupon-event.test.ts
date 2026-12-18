@@ -8,7 +8,7 @@
 // EntitlementBatch commitment in the real Fixed Coupon Module, which recomputes it.
 //
 // The devnet's Besu clock is today's, so the Checkpoint is moved from 00:00 WIB after the Record Date to an instant
-// between the trades (AppOptions.recordDateCheckpoint); everything else is the production path.
+// between the trades (BI's Besu clock shifted); everything else is the production path.
 import { TransactionType } from '@lfdecentralizedtrust/paladin-sdk';
 import { ZeroHash, id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
@@ -16,7 +16,7 @@ import { besuAdapter } from '../src/besu.ts';
 import { dfabiSigningIdentities, rdSigningIdentities } from '../src/deployments.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter, type HookGroup } from '../src/paladin.ts';
-import { recordSnapshot } from '../src/record-snapshot.ts';
+import { checkpointInstant, recordSnapshot } from '../src/record-snapshot.ts';
 import { credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
 import type { Session } from '../test/stack.ts';
 import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, fixture, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
@@ -66,6 +66,8 @@ describe('a Coupon Event of an SBN Series held by two banks on the devnet', () =
   let series: { id: string; instanceId: string; noto: string; hook: string; group: HookGroup };
   /** The Checkpoint instant the backend uses, Besu seconds; set between the trades. */
   let checkpointAt = 0;
+  /** Seconds added to Besu time as BI's backend reads it: the coupon of 2027-07-15 has its Record Date on 2027-07-13. */
+  let besuShift = 0;
   let afterCheckpoint: { mandiri: string };
   const evidence: Record<string, unknown> = {};
 
@@ -96,7 +98,8 @@ describe('a Coupon Event of an SBN Series held by two banks on the devnet', () =
       startPeerStack(
         'bi',
         creds.bi,
-        { paladin: biPaladin, besu: biBesu, ipfs: ipfsAdapter(bi.ipfsUrl), recordDateCheckpoint: () => checkpointAt },
+        // BI's backend reads Besu time shifted so that the Record Date's real Checkpoint falls between the trades.
+        { paladin: biPaladin, besu: { ...biBesu, block: async (n) => { const b = await biBesu.block(n); return { ...b, timestamp: b.timestamp + besuShift }; } }, ipfs: ipfsAdapter(bi.ipfsUrl) },
         { ...polling, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/coupon/lease-guard`) },
       ),
       startPeerStack('bank', creds.bri, { paladin: briPaladin }, polling),
@@ -152,6 +155,7 @@ describe('a Coupon Event of an SBN Series held by two banks on the devnet', () =
     await biPaladin.transferNoto(`${run}/coupon/to-mandiri`, series.noto, 'bi.custodian', 'mandiri.dfabi.holding@mandiri', raw(1_000_000), ZeroHash);
     await briPaladin.lockNoto(`${run}/coupon/bri-lock`, series.noto, 'bri.dfabi.holding', raw(1_000_000));
     checkpointAt = (await biBesu.block('latest')).timestamp + 1;
+    besuShift = checkpointInstant('2027-07-13') - checkpointAt;
     await pastInstant(checkpointAt);
 
     // After it: Bank Mandiri sells its Rp1m to Bank BRI, which the snapshot must not see.

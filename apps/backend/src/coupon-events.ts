@@ -208,12 +208,10 @@ export interface CouponEventOptions {
   registry?: string;
   /** BI's Custodian Wallet Signing Identity: its holding at the Checkpoint is unsold inventory. */
   custodian?: string;
-  /** The Checkpoint instant of a Record Date (AppOptions.recordDateCheckpoint). */
-  checkpointOf?: (recordDate: string) => number;
 }
 
 /** Coupon Events on both stacks: BI takes, approves and notifies them; a bank reads the ones it was notified of. */
-export async function couponEventRoutes(app: FastifyInstance, { pool, paladin, besu, peers, chainId, registry, custodian, checkpointOf = checkpointInstant }: CouponEventOptions) {
+export async function couponEventRoutes(app: FastifyInstance, { pool, paladin, besu, peers, chainId, registry, custodian }: CouponEventOptions) {
   const find = async (id: string) => {
     const { rows } = await pool.query<CouponEventRow>(`SELECT ${columns} WHERE e.id = $1`, [id]);
     if (!rows[0]) throw new Problem(404, 'not-found', 'No such Coupon Event');
@@ -309,7 +307,7 @@ export async function couponEventRoutes(app: FastifyInstance, { pool, paladin, b
       try {
         snapshot = await recordSnapshot(
           { paladin, besu },
-          { noto: s.noto_address, group: { id: s.group_id, address: s.group_address }, hook: s.hook_address, instant: checkpointOf(recordDate), holders },
+          { noto: s.noto_address, group: { id: s.group_id, address: s.group_address }, hook: s.hook_address, instant: checkpointInstant(recordDate), holders },
         );
       } catch (err) {
         if (!(err instanceof SnapshotRefusal)) throw err;
