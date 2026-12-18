@@ -3,7 +3,7 @@
 // BI-only hook group, with RD minted to Bank BRI's RD Settlement Wallet and SRBI minted to BI's Custodian Wallet. Until
 // the SRBI deployment saga exists (#91) both instances are deployed here with the SDK, the way the sagas do.
 import { id as keccakText } from 'ethers';
-import { deployLeaseGuard, fixture, type PaladinClient, runId, sdk } from './devnet.ts';
+import { deployLeaseGuard, fixture, leaseForTheRun, type PaladinClient, runId, sdk } from './devnet.ts';
 import { defaultRdPolicy } from '../src/rd-policy.ts';
 
 const WAIT_MS = 120_000;
@@ -45,7 +45,7 @@ export async function deploySettlementFixture(bi: PaladinClient, bri: PaladinCli
   const registry = await deployPublic(bi, registrar, 'AssetRegistry.sol', 'AssetRegistry', { registrar_: await address(bi, registrar) });
   const guard = await deployPublic(bi, deployer, 'SettlementDeadlineGuard.sol', 'SettlementDeadlineGuard', { registry_: registry });
   const factory = await deployPublic(bi, deployer, 'RestrictedAtomFactory.sol', 'RestrictedAtomFactory', { guard_: guard });
-  const leaseGuard = await deployLeaseGuard(`${runId}/settlement-fixture/lease-guard`, 24 * 3600);
+  const leaseGuard = await deployLeaseGuard(`${runId}/settlement-fixture/lease-guard`, leaseForTheRun);
   const registryAbi = fixture('AssetRegistry.sol', 'AssetRegistry').abi;
   const fn = (abi: { type: string; name?: string }[], name: string) => abi.find((e) => e.type === 'function' && e.name === name)!;
 

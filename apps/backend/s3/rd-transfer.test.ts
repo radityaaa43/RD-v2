@@ -12,7 +12,7 @@ import { paladinAdapter } from '../src/paladin.ts';
 import { createPeerDirectory } from '../src/peers.ts';
 import { credentials, peerEntry } from '../test/peer-stack.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployLeaseGuard, deployAssetRegistry, nodeOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployLeaseGuard, leaseForTheRun, deployAssetRegistry, nodeOf, runId as run, saveEvidence } from './devnet.ts';
 import { approvedRdPolicyChange } from '../test/rd-policy-change.ts';
 
 const minutes = (n: number) => n * 60_000;
@@ -79,7 +79,7 @@ describe('RD transfer on the devnet: Bank BRI pays Bank Mandiri, Bank BCA is not
       'bi',
       // BI's peer directory: the banks of the approved Organization configuration.
       { paladin: nodes.bi, besu: besuAdapter(nodeOf('bi').besuUrl), ipfs: ipfsAdapter(nodeOf('bi').ipfsUrl), peers: createPeerDirectory(['bri', 'mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1'))) },
-      { ...polling, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/rd-transfer/lease-guard`) },
+      { ...polling, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/rd-transfer/lease-guard`, leaseForTheRun) },
     );
     [bri, mandiri, bca] = await Promise.all([
       startStack('bank', { paladin: nodes.bri }, { ...polling, organization: bank('bri', 'Bank BRI', { counterparties: { mandiri: '0', bca: '0' } }) }),

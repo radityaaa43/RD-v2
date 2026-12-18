@@ -19,7 +19,7 @@ import { paladinAdapter, type HookGroup } from '../src/paladin.ts';
 import { checkpointInstant, recordSnapshot } from '../src/record-snapshot.ts';
 import { credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
 import type { Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, fixture, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, leaseForTheRun, fixture, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 
 const minutes = (n: number) => n * 60_000;
 const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
@@ -100,7 +100,7 @@ describe('a Coupon Event of an SBN Series held by two banks on the devnet', () =
         creds.bi,
         // BI's backend reads Besu time shifted so that the Record Date's real Checkpoint falls between the trades.
         { paladin: biPaladin, besu: { ...biBesu, block: async (n) => { const b = await biBesu.block(n); return { ...b, timestamp: b.timestamp + besuShift }; } }, ipfs: ipfsAdapter(bi.ipfsUrl) },
-        { ...polling, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/coupon/lease-guard`) },
+        { ...polling, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/coupon/lease-guard`, leaseForTheRun) },
       ),
       startPeerStack('bank', creds.bri, { paladin: briPaladin }, polling),
       startPeerStack('bank', creds.mandiri, { paladin: mandiriPaladin }, {
