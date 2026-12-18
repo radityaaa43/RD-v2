@@ -52,6 +52,8 @@ interface TradeRow {
   calendar_version: number;
   deadline: Date;
   salt: string;
+  /** The NotoData commitment's own salt, set once the transfer is about to be created. */
+  noto_data_salt: string | null;
   commitment: string;
   status: TradeStatus;
   history: { status: TradeStatus; version: number; at: string }[];
@@ -394,10 +396,10 @@ export function secondaryTrades({ pool, engine, organization, chainId, paladin, 
       if (now() >= t.deadline) return end(t, 'EXPIRED', 'Past the FoP trade deadline before the transfer was created');
       // A new version approved meanwhile leaves the row: the transfer is never created for terms no longer accepted.
       const { rowCount } = await pool.query(
-        `UPDATE secondary_trade SET status = 'TRANSFER_PENDING', failure = NULL, updated_at = now(),
+        `UPDATE secondary_trade SET status = 'TRANSFER_PENDING', failure = NULL, updated_at = now(), noto_data_salt = $3,
                 history = history || jsonb_build_array(jsonb_build_object('status', 'TRANSFER_PENDING', 'version', version, 'at', now()))
           WHERE trade_id = $1 AND status = 'ACCEPTED' AND version = $2`,
-        [t.trade_id, t.version],
+        [t.trade_id, t.version, hexlify(randomBytes(32))],
       );
       return rowCount === 1;
     }
@@ -405,7 +407,7 @@ export function secondaryTrades({ pool, engine, organization, chainId, paladin, 
     const attempt = await openAttempt(t);
     if (t.status === 'TRANSFER_PENDING') {
       const raw = nominalRaw(t.nominal);
-      const data = notoDataCommitment(chainId, { operationType, reference: t.trade_id, wallet: holdingOf(t.buyer), amount: raw, salt: t.salt });
+      const data = notoDataCommitment(chainId, { operationType, reference: t.trade_id, wallet: holdingOf(t.buyer), amount: raw, salt: t.noto_data_salt! });
       const sent = await engine.submit(attempt, 'transfer', (key) => paladin.transferNoto(key, series.noto, holding, `${holdingOf(t.buyer)}@${t.buyer}`, raw, data));
       if (sent.status === 'pending') return wait(t, `the transfer's outcome is unknown: ${sent.reason ?? 'submitted, not confirmed'}`);
       if (sent.status === 'failed') return end(t, 'FAILED', `The DFABI core hook or the settlement guard refused the transfer: ${sent.failure}`, attempt);

@@ -6,7 +6,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { hexlify } from 'ethers';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { OrganizationConfig } from '../src/config.ts';
-import { tradeCommitment } from '../src/commitments.ts';
+import { notoDataCommitment, tradeCommitment } from '../src/commitments.ts';
 import { startIssuanceStacks, until } from './issuance-stacks.ts';
 import { call, clock, credentials, peerEntry, signed, startPeerStack } from './peer-stack.ts';
 import { scriptedPaladin, type PaladinScript } from './scripted-paladin.ts';
@@ -190,6 +190,14 @@ describe('a FoP trade agreed bank to bank settles in one Noto transfer between t
     const transfer = s.ledger.transfers.find((t) => t.transactionHash === settled.bri.ledger!.transactionHash)!;
     // Noto data carries only a NotoData commitment: no Organization, Wallet, amount or trade id in plaintext.
     expect(s.ledger.notoData.get(transfer.transactionHash)).toMatch(/^0x[0-9a-f]{64}$/);
+  });
+
+  it('the NotoData commitment has a salt of its own, never the Trade Proposal salt (spec §2.8)', async () => {
+    const transfer = s.ledger.transfers.find((t) => t.transactionHash === settled.bri.ledger!.transactionHash)!;
+    const { rows } = await s.bri.stack.pool.query<{ trade_id: string; salt: string; nominal: string }>("SELECT trade_id, salt, nominal::text AS nominal FROM secondary_trade WHERE side = 'SELL'");
+    const trade = rows.find((r) => r.trade_id === settled.bri.tradeId)!;
+    const withProposalSalt = notoDataCommitment(1337, { operationType: 'dfabi.secondary-fop', reference: trade.trade_id, wallet: 'mandiri.dfabi.holding', amount: (BigInt(trade.nominal) * unitsPerRupiah).toString(), salt: trade.salt });
+    expect(s.ledger.notoData.get(transfer.transactionHash)).not.toBe(withProposalSalt);
   });
 
   it("BI's backend runs no matching service and receives no negotiation message; a non-party bank receives nothing either", async () => {
