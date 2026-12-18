@@ -3,6 +3,7 @@ import pg from 'pg';
 import { buildApp } from './app.ts';
 import { loadConfig } from './config.ts';
 import { migrate } from './db.ts';
+import { ipfsAdapter } from './ipfs.ts';
 import { buildPeerApp, deliverOutbox, processInbox } from './messaging.ts';
 import { mockRtgsAdapter } from './mock-rtgs.ts';
 import { paladinAdapter } from './paladin.ts';
@@ -16,10 +17,12 @@ if (config.seedPassword) await seedUsers(pool, config.organization.role, config.
 
 // Mock RTGS is BI's alone: a bank backend never builds the adapter, whatever its environment says.
 const mockRtgs = config.organization.role === 'bi' && config.mockRtgs ? mockRtgsAdapter(config.mockRtgs.url, config.mockRtgs.token) : undefined;
-const app = await buildApp({ config, pool, mockRtgs });
+const paladin = config.paladinUrl ? paladinAdapter(config.paladinUrl) : undefined;
+const ipfs = config.ipfsUrl ? ipfsAdapter(config.ipfsUrl) : undefined;
+const app = await buildApp({ config, pool, paladin, ipfs, mockRtgs });
 await app.listen({ host: '0.0.0.0', port: config.port });
 // Not awaited: an unresponsive node must not hold up start or the signal handlers below.
-if (config.paladinUrl) void paladinAdapter(config.paladinUrl).health().then((paladin) => app.log.info({ paladin }, 'Paladin node'));
+if (paladin) void paladin.health().then((health) => app.log.info({ paladin: health }, 'Paladin node'));
 
 const stopMessaging = await startMessaging();
 

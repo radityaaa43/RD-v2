@@ -2,19 +2,28 @@ import { randomUUID } from 'node:crypto';
 import swagger from '@fastify/swagger';
 import Fastify, { type FastifyError, type FastifyRequest } from 'fastify';
 import type pg from 'pg';
+import { assetInstanceRoutes } from './asset-instances.ts';
 import { auditRoutes } from './audit.ts';
 import { registerAuth } from './auth.ts';
 import { calendarChangeRoutes, calendarVersionRoutes } from './calendar.ts';
 import { modulesFor, type Config } from './config.ts';
+import { deployments as createDeployments } from './deployments.ts';
+import type { IpfsAdapter } from './ipfs.ts';
+import type { PaladinAdapter } from './paladin.ts';
 import { registerProblemHandlers } from './problem.ts';
 import { instructionRoutes } from './instructions.ts';
 import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { productRoutes } from './products.ts';
+import { registryListener, registryRoutes } from './registry.ts';
 import { userRoutes } from './users.ts';
 
 export interface AppOptions {
   config: Config;
   pool: pg.Pool;
+  /** This Organization's own Paladin node; absent, nothing reaches the ledger. */
+  paladin?: PaladinAdapter;
+  /** This Organization's own node of the private IPFS swarm. */
+  ipfs?: IpfsAdapter;
   /** BI's only way to Mock RTGS; absent on a bank backend. */
   mockRtgs?: MockRtgsAdapter;
   /** Where log lines go; stdout when absent. */
@@ -34,7 +43,7 @@ export const loggerOptions = (level: string, stream?: AppOptions['logStream']) =
   },
 });
 
-export async function buildApp({ config, pool, mockRtgs, logStream, now = () => new Date() }: AppOptions) {
+export async function buildApp({ config, pool, paladin, ipfs, mockRtgs, logStream, now = () => new Date() }: AppOptions) {
   const app = Fastify({
     logger: loggerOptions(config.logLevel, logStream),
     genReqId: () => randomUUID(),
@@ -81,6 +90,18 @@ export async function buildApp({ config, pool, mockRtgs, logStream, now = () => 
   app.register(userRoutes, { pool, role: config.organization.role });
   app.register(instructionRoutes, { pool, organization: config.organization });
   app.register(auditRoutes, { pool });
+  app.register(registryRoutes, { pool, ipfs });
+  if (paladin && config.assetRegistryAddress) {
+    const listener = registryListener({ pool, paladin, registry: config.assetRegistryAddress, pollMs: config.registryPollMs ?? 5000, log: app.log });
+    app.addHook('onReady', async () => listener.start());
+    app.addHook('onClose', async () => listener.stop());
+  }
+  if (config.organization.role === 'bi') {
+    const deployments = createDeployments({ pool, paladin, ipfs, registry: config.assetRegistryAddress, log: app.log });
+    app.register(assetInstanceRoutes, { pool, deployments });
+    // A restart interrupts deployments; they resume from their last recorded step.
+    app.addHook('onReady', () => deployments.resumeAll());
+  }
   app.register(rtgsRoutes, { mockRtgs });
   app.register(calendarChangeRoutes, { pool, now });
   app.register(calendarVersionRoutes, {

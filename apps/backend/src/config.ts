@@ -27,6 +27,12 @@ export interface Config {
   seedPassword?: string;
   /** JSON-RPC URL of this Organization's own Paladin node, its only one (spec §3.3). */
   paladinUrl?: string;
+  /** HTTP RPC URL of this Organization's own node of the private IPFS swarm (spec §2.10). */
+  ipfsUrl?: string;
+  /** The `AssetRegistry` on Besu, a public contract every backend listens to (spec §4.4); Asset Instances are discovered from it. */
+  assetRegistryAddress?: string;
+  /** How often the registry listener polls for events; every tenth poll also reconciles from the first block. */
+  registryPollMs?: number;
   /** Mock RTGS, reached only by BI's backend through its adapter (spec §3.5). */
   mockRtgs?: { url: string; token: string };
   /** The listener and keys for Business Messages with other Organizations (spec §7.2); absent when PEER_PORT is unset. */
@@ -100,6 +106,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     logLevel: env.LOG_LEVEL ?? 'info',
     seedPassword: env.SEED_USER_PASSWORD || undefined,
     paladinUrl: env.PALADIN_URL || undefined,
+    ipfsUrl: env.IPFS_URL || undefined,
+    assetRegistryAddress: env.ASSET_REGISTRY_ADDRESS || undefined,
     mockRtgs: env.MOCK_RTGS_URL ? { url: env.MOCK_RTGS_URL, token: required('MOCK_RTGS_TOKEN') } : undefined,
     messaging: env.PEER_PORT ? loadMessagingConfig(env, organization, required) : undefined,
   };

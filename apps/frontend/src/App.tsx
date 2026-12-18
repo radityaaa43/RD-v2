@@ -1,8 +1,21 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { send, usePoll, type Organization, type Page, type Problem, type Product, type RtgsAccount, type RtgsEntry, type Session } from './api.ts';
+import {
+  send,
+  usePoll,
+  type AssetInstance,
+  type Organization,
+  type Page,
+  type Problem,
+  type Product,
+  type RegistryInstance,
+  type RtgsAccount,
+  type RtgsEntry,
+  type Session,
+  type TermsManifest,
+} from './api.ts';
 import { formatRupiah } from './format.ts';
 
-type View = 'dashboard' | 'products' | 'rtgs';
+type View = 'dashboard' | 'asset-instances' | 'products' | 'rtgs';
 
 const businessDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' });
 const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Jakarta' });
@@ -36,12 +49,9 @@ export function App() {
       <div className="shell">
         <nav className="sidebar" aria-label="Main">
           <NavRow label="Dashboard" active={view === 'dashboard'} onClick={() => setView('dashboard')} />
-          {rtgsEnabled && (
-            <>
-              <p className="eyebrow">Rupiah Digital</p>
-              <NavRow label="Mock RTGS" active={view === 'rtgs'} onClick={() => setView('rtgs')} />
-            </>
-          )}
+          <p className="eyebrow">Rupiah Digital</p>
+          <NavRow label="Asset Instance" active={view === 'asset-instances'} onClick={() => setView('asset-instances')} />
+          {rtgsEnabled && <NavRow label="Mock RTGS" active={view === 'rtgs'} onClick={() => setView('rtgs')} />}
           {productsEnabled && (
             <>
               <p className="eyebrow">DFABI</p>
@@ -52,6 +62,8 @@ export function App() {
         <main className="content">
           {view === 'products' && productsEnabled ? (
             <ProductsPage />
+          ) : view === 'asset-instances' ? (
+            <AssetInstancesPage deploymentEnabled={productsEnabled} />
           ) : view === 'rtgs' && rtgsEnabled ? (
             <RtgsPage />
           ) : (
@@ -367,6 +379,201 @@ function RtgsPage() {
         )}
       </section>
     </>
+  );
+}
+
+/** One row of the Asset Instance table, from BI's deployment saga or from this backend's registry listener. */
+interface InstanceRow {
+  key: string;
+  seriesCode: string;
+  instanceId: string;
+  status: string;
+  termsManifestCid: string | null;
+  failure: string | null;
+}
+
+/**
+ * Asset Instances with their status and Terms Manifest. BI sees its deployments (spec §5.1); every Organization sees
+ * what its backend discovered from AssetRegistry, so a bank needs no address entered by hand.
+ */
+function AssetInstancesPage({ deploymentEnabled }: { deploymentEnabled: boolean }) {
+  const [selected, setSelected] = useState<InstanceRow>();
+  return (
+    <>
+      <PageHeader crumb="Rupiah Digital" title="Asset Instance" />
+      {deploymentEnabled ? <DeploymentsTable selected={selected} onSelect={setSelected} /> : <RegistryTable selected={selected} onSelect={setSelected} />}
+      {selected && deploymentEnabled && <DeploymentSteps id={selected.key} />}
+      {selected?.termsManifestCid && <TermsManifestCard cid={selected.termsManifestCid} />}
+    </>
+  );
+}
+
+type Selection = { selected?: InstanceRow; onSelect: (row: InstanceRow) => void };
+
+function DeploymentsTable(selection: Selection) {
+  const { data, problem } = usePoll<Page<AssetInstance>>('/v1/asset-instances?limit=50');
+  const rows = data?.items.map((i) => ({ key: i.id, seriesCode: i.seriesCode, instanceId: i.instanceId, status: i.status, termsManifestCid: i.termsManifestCid, failure: i.failure }));
+  return <InstanceTable rows={rows} problem={problem} empty="No Asset Instance yet" helper="A BI Operator creates the RD Asset Instance; a BI Approver approves its deployment." {...selection} />;
+}
+
+function RegistryTable(selection: Selection) {
+  const { data, problem } = usePoll<Page<RegistryInstance>>('/v1/asset-registry?limit=50');
+  const rows = data?.items.map((i) => ({ key: i.instanceId, seriesCode: i.seriesCode, instanceId: i.instanceId, status: i.status, termsManifestCid: i.termsManifestCid, failure: null }));
+  return <InstanceTable rows={rows} problem={problem} empty="No Asset Instance discovered yet" helper="Asset Instances appear here once BI registers them in AssetRegistry." {...selection} />;
+}
+
+function InstanceTable({ rows, problem, empty, helper, selected, onSelect }: Selection & { rows?: InstanceRow[]; problem?: Problem; empty: string; helper: string }) {
+  return (
+    <section className="card" aria-live="polite">
+      {problem ? (
+        <ProblemNotice problem={problem} />
+      ) : !rows ? (
+        <div className="skeleton" />
+      ) : rows.length === 0 ? (
+        <div className="empty">
+          <p>{empty}</p>
+          <p className="helper">{helper}</p>
+        </div>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Series</th>
+              <th scope="col">Asset Instance</th>
+              <th scope="col">Terms Manifest</th>
+              <th scope="col">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr
+                key={row.key}
+                className="selectable"
+                aria-selected={selected?.key === row.key}
+                tabIndex={0}
+                onClick={() => onSelect(row)}
+                onKeyDown={(event) => (event.key === 'Enter' || event.key === ' ') && onSelect(row)}
+              >
+                <td>{row.seriesCode}</td>
+                <td className="mono" title={row.instanceId}>
+                  {middleTruncate(row.instanceId)}
+                </td>
+                <td className="mono" title={row.termsManifestCid ?? undefined}>
+                  {row.termsManifestCid ? middleTruncate(row.termsManifestCid) : '—'}
+                </td>
+                <td>
+                  <StatusPill status={row.status} />
+                  {row.failure && <span className="helper"> Stopped at {row.failure.split(':')[0]}</span>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}
+
+const statusTone: Record<string, string> = {
+  ACTIVE: 'success',
+  DRAFT: 'neutral',
+  ABANDONED: 'neutral',
+  RETIRED: 'neutral',
+  COMPROMISED: 'danger',
+};
+
+/** The backend's own status value, as dot and word (DESIGN.md §4, Status pills). */
+function StatusPill({ status }: { status: string }) {
+  return <span className={`status status-${statusTone[status] ?? 'pending'}`}>{status.replaceAll('_', ' ')}</span>;
+}
+
+function DeploymentSteps({ id }: { id: string }) {
+  const { data, problem } = usePoll<AssetInstance>(`/v1/asset-instances/${id}`);
+  return (
+    <section className="card">
+      <h2>Deployment</h2>
+      {problem ? (
+        <ProblemNotice problem={problem} />
+      ) : !data ? (
+        <div className="skeleton" />
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th scope="col" className="num">Step</th>
+              <th scope="col">Action</th>
+              <th scope="col">Transaction</th>
+              <th scope="col">Contract</th>
+              <th scope="col" className="num">Completed</th>
+            </tr>
+          </thead>
+          <tbody>
+            {data.steps?.map((s) => (
+              <tr key={s.step}>
+                <td className="num">{s.position}</td>
+                <td>{stepNames[s.step] ?? s.step}</td>
+                <td className="mono" title={s.transactionId ?? undefined}>
+                  {s.transactionId ? middleTruncate(s.transactionId) : '—'}
+                </td>
+                <td className="mono" title={s.contractAddress ?? undefined}>
+                  {s.contractAddress ? middleTruncate(s.contractAddress) : '—'}
+                </td>
+                <td className="num">{businessTime.format(new Date(s.completedAt))}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}
+
+const stepNames: Record<string, string> = {
+  'pin-terms-manifest': 'Pin the Terms Manifest',
+  'resolve-signing-identities': 'Resolve Signing Identities',
+  'create-hook-group': 'Create the hook group',
+  'deploy-core-hook': 'Deploy the RD core hook',
+  'deploy-noto': 'Deploy Noto',
+  'verify-noto': 'Verify Noto',
+  'bind-noto': 'Bind Noto to the hook',
+  'initialize-policy': 'Initialize policy',
+  'register-instance': 'Register in AssetRegistry',
+  activate: 'Activate',
+};
+
+const businessTime = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' });
+
+/** The Terms Manifest by CID, as this Organization's backend fetched it from its own IPFS node and verified it. */
+function TermsManifestCard({ cid }: { cid: string }) {
+  const { data, problem } = usePoll<TermsManifest>(`/v1/terms-manifests/${cid}`);
+  return (
+    <section className="card">
+      <h2>Terms Manifest</h2>
+      {problem ? (
+        <ProblemNotice problem={problem} />
+      ) : !data ? (
+        <div className="skeleton" />
+      ) : (
+        <dl className="facts">
+          <dt>Token name</dt>
+          <dd>{data.rdAttributes.tokenName}</dd>
+          <dt>Symbol</dt>
+          <dd>{data.rdAttributes.symbol}</dd>
+          <dt>Currency</dt>
+          <dd>{data.rdAttributes.currency}</dd>
+          <dt>Ledger scale</dt>
+          <dd>{data.rdAttributes.ledgerScale}</dd>
+          <dt>Mock RTGS conversion account</dt>
+          <dd className="mono">{data.rdAttributes.mockRtgsConversionAccount}</dd>
+          <dt>Business Calendar</dt>
+          <dd className="mono">{data.businessCalendar}</dd>
+          <dt>Terms version</dt>
+          <dd>{data.termsVersion}</dd>
+          <dt>CID</dt>
+          <dd className="mono">{cid}</dd>
+        </dl>
+      )}
+    </section>
   );
 }
 

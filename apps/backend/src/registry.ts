@@ -1,0 +1,160 @@
+// Every backend's view of AssetRegistry (spec §4.4, AC-02.6): Asset Instances are discovered from the registry's
+// events through this Organization's own Paladin node, then reconciled against the registry's state, so no
+// instance address is ever entered by hand. The ledger stays the truth; registry_instance is a read model.
+import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
+import type pg from 'pg';
+import { fetchVerified, type IpfsAdapter } from './ipfs.ts';
+import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import type { PaladinAdapter } from './paladin.ts';
+import { errorResponses, Problem, problemResponse } from './problem.ts';
+
+/** Every tenth poll is a reconciliation: events again from the first block, and the state of every known instance. */
+const reconcileEvery = 10;
+
+export function registryListener({ pool, paladin, registry, pollMs, log }: { pool: pg.Pool; paladin: PaladinAdapter; registry: string; pollMs: number; log: FastifyBaseLogger }) {
+  let polls = 0;
+  let running = false;
+
+  async function sync() {
+    const reconcile = polls++ % reconcileEvery === 0;
+    const { rows } = await pool.query<{ next_block: string }>('SELECT next_block FROM registry_checkpoint WHERE registry = $1', [registry]);
+    const fromBlock = reconcile ? 0 : Number(rows[0]?.next_block ?? 0);
+    const events = await paladin.registeredInstances(registry, fromBlock);
+    const known = reconcile ? (await pool.query<{ instance_id: string }>('SELECT instance_id FROM registry_instance')).rows.map((r) => r.instance_id) : [];
+    for (const instanceId of new Set([...events.map((e) => e.instanceId), ...known])) {
+      const { status, registration: r } = await paladin.registryEntry(registry, instanceId);
+      if (status === 'NONE') continue;
+      await pool.query(
+        `INSERT INTO registry_instance (instance_id, series_code, terms_version, terms_manifest_cid, module_version, noto_address, group_address, hook_address, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         ON CONFLICT (instance_id) DO UPDATE SET status = excluded.status, reconciled_at = now()`,
+        [instanceId, r.seriesCode, r.termsVersion, r.termsManifestCid, r.moduleVersion, r.noto, r.group, r.hook, status],
+      );
+    }
+    const next = Math.max(fromBlock, ...events.map((e) => e.blockNumber + 1));
+    await pool.query(
+      `INSERT INTO registry_checkpoint (registry, next_block) VALUES ($1, $2)
+       ON CONFLICT (registry) DO UPDATE SET next_block = greatest(registry_checkpoint.next_block, excluded.next_block)`,
+      [registry, next],
+    );
+  }
+
+  const poll = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await sync();
+    } catch (err) {
+      log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'registry sync failed');
+    } finally {
+      running = false;
+    }
+  };
+  let timer: NodeJS.Timeout | undefined;
+  return {
+    start() {
+      void poll();
+      timer = setInterval(poll, pollMs);
+    },
+    stop: () => clearInterval(timer),
+  };
+}
+
+interface RegistryRow {
+  instance_id: string;
+  series_code: string;
+  terms_version: string;
+  terms_manifest_cid: string;
+  module_version: string;
+  noto_address: string;
+  group_address: string;
+  hook_address: string;
+  status: string;
+  discovered_at: Date;
+  discovered_at_key: string;
+  reconciled_at: Date;
+}
+
+const registryInstanceSchema = {
+  type: 'object',
+  required: ['instanceId', 'seriesCode', 'termsVersion', 'termsManifestCid', 'moduleVersion', 'noto', 'group', 'hook', 'status', 'discoveredAt', 'reconciledAt'],
+  properties: {
+    instanceId: { type: 'string' },
+    seriesCode: { type: 'string' },
+    termsVersion: { type: 'string' },
+    termsManifestCid: { type: 'string' },
+    moduleVersion: { type: 'string' },
+    noto: { type: 'string' },
+    group: { type: 'string' },
+    hook: { type: 'string' },
+    status: { type: 'string', description: 'Registry status, as last reconciled' },
+    discoveredAt: { type: 'string', format: 'date-time' },
+    reconciledAt: { type: 'string', format: 'date-time' },
+  },
+} as const;
+
+export async function registryRoutes(app: FastifyInstance, { pool, ipfs }: { pool: pg.Pool; ipfs?: IpfsAdapter }) {
+  app.get<{ Querystring: { limit: number; cursor?: string } }>(
+    '/v1/asset-registry',
+    {
+      config: { access: 'signed-in' },
+      schema: {
+        summary: 'Asset Instances discovered from AssetRegistry',
+        querystring: pageQuerySchema,
+        response: { 200: pageSchema(registryInstanceSchema), 400: problemResponse, 401: problemResponse },
+      },
+    },
+    async (request) => {
+      const { limit, cursor } = request.query;
+      const after = cursor ? decodeCursor(cursor, 2) : null;
+      const { rows } = await pool
+        .query<RegistryRow>(
+          `SELECT *, discovered_at::text AS discovered_at_key FROM registry_instance
+            WHERE $1::timestamptz IS NULL OR (discovered_at, instance_id) > ($1::timestamptz, $2)
+            ORDER BY discovered_at, instance_id LIMIT $3`,
+          [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
+        )
+        .catch(rethrowInvalidCursor(after));
+      return toPage(
+        rows,
+        limit,
+        (r) => ({
+          instanceId: r.instance_id,
+          seriesCode: r.series_code,
+          termsVersion: r.terms_version,
+          termsManifestCid: r.terms_manifest_cid,
+          moduleVersion: r.module_version,
+          noto: r.noto_address,
+          group: r.group_address,
+          hook: r.hook_address,
+          status: r.status,
+          discoveredAt: r.discovered_at.toISOString(),
+          reconciledAt: r.reconciled_at.toISOString(),
+        }),
+        (r) => [r.discovered_at_key, r.instance_id],
+      );
+    },
+  );
+
+  app.get<{ Params: { cid: string } }>(
+    '/v1/terms-manifests/:cid',
+    {
+      config: { access: 'signed-in' },
+      schema: {
+        summary: "A Terms Manifest by CID, from this Organization's IPFS node, verified against its CID",
+        params: { type: 'object', required: ['cid'], properties: { cid: { type: 'string', pattern: '^b[a-z2-7]{58}$' } } },
+        response: { 200: { type: 'object', additionalProperties: true }, ...errorResponses, 502: problemResponse },
+      },
+    },
+    async (request) => {
+      if (!ipfs) throw new Problem(502, 'ipfs-unconfigured', 'This Organization has no IPFS node configured');
+      let document: Uint8Array;
+      try {
+        document = await fetchVerified(ipfs, request.params.cid);
+      } catch {
+        throw new Problem(502, 'terms-manifest-unverified', 'The Terms Manifest could not be fetched and verified against its CID');
+      }
+      return JSON.parse(new TextDecoder().decode(document)) as object;
+    },
+  );
+}

@@ -19,6 +19,13 @@
   --bri: #0f766e; /* Deep Teal */
   --mandiri: #b45309; /* Burnt Amber */
   --bca: #9f1239; /* Crimson */
+  --success-ink: #047857; /* Deep Emerald */
+  --success-tint: #ecfdf5; /* Mint Mist */
+  --pending-ink: #b45309; /* Burnt Amber */
+  --pending-tint: #fffbeb; /* Cream */
+  --neutral-ink: #4b5563; /* Graphite */
+  --neutral-tint: #f3f4f6; /* Cloud Grey */
+  --danger-dot: #dc2626;
   font-family: 'Inter Variable', system-ui, sans-serif;
   font-weight: 400;
   color: var(--ink);
@@ -419,4 +426,44 @@ input:focus-visible {
 .primary:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+/* Status pills (DESIGN.md §4): dot and word, status ink on status tint. */
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentcolor;
+}
+
+.status-success { color: var(--success-ink); background: var(--success-tint); }
+.status-pending { color: var(--pending-ink); background: var(--pending-tint); }
+.status-neutral { color: var(--neutral-ink); background: var(--neutral-tint); }
+.status-danger { color: var(--danger-ink); background: var(--danger-tint); }
+.status-danger::before { background: var(--danger-dot); }
+
+tr.selectable {
+  cursor: pointer;
+}
+
+tr[aria-selected='true'] {
+  background: var(--lavender);
+}
+
+.card + .card {
+  margin-top: 24px;
 }

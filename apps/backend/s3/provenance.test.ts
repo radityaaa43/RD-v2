@@ -55,7 +55,7 @@ describe('T35: Noto implementation and proxy against upstream source', () => {
 });
 
 describe('AC-N06.1: provenance record on the devnet', () => {
-  const baseline = ['PALADIN_SOURCE', 'PALADIN_IMAGE', 'OPERATOR_IMAGE', 'OPERATOR_CHART', 'BESU_IMAGE', 'POSTGRES_IMAGE'];
+  const baseline = ['PALADIN_SOURCE', 'PALADIN_IMAGE', 'OPERATOR_IMAGE', 'OPERATOR_CHART', 'BESU_IMAGE', 'POSTGRES_IMAGE', 'KUBO_IMAGE'];
   const digest = (image: string) => /@(sha256:[0-9a-f]{64})$/.exec(image)?.[1];
 
   test('the record of spec §3.7 is complete for every deployed artifact and matches the pinned baseline', async () => {
@@ -64,7 +64,7 @@ describe('AC-N06.1: provenance record on the devnet', () => {
     saveEvidence('provenance', record);
 
     // Runtime: every running container is one of the pinned images, by digest, and every pinned image runs.
-    const pinned = ['PALADIN_IMAGE', 'OPERATOR_IMAGE', 'BESU_IMAGE', 'POSTGRES_IMAGE'].map((n) => digest(process.env[n]!));
+    const pinned = ['PALADIN_IMAGE', 'OPERATOR_IMAGE', 'BESU_IMAGE', 'POSTGRES_IMAGE', 'KUBO_IMAGE'].map((n) => digest(process.env[n]!));
     const running = record.runtime.images.map((i) => digest(i.image));
     expect(running.every((d) => d && pinned.includes(d))).toBe(true);
     expect(pinned.every((d) => running.includes(d))).toBe(true);

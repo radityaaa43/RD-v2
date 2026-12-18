@@ -40,6 +40,35 @@ export interface RtgsEntry {
   balanceAfter: string;
 }
 
+/** An Asset Instance as BI's deployment saga holds it. */
+export interface AssetInstance {
+  id: string;
+  instanceId: string;
+  seriesCode: string;
+  status: string;
+  termsManifestCid: string | null;
+  noto: string | null;
+  failure: string | null;
+  steps?: { position: number; step: string; transactionId: string | null; contractAddress: string | null; completedAt: string }[];
+}
+
+/** An Asset Instance this Organization's backend discovered from AssetRegistry. */
+export interface RegistryInstance {
+  instanceId: string;
+  seriesCode: string;
+  status: string;
+  termsManifestCid: string;
+  noto: string;
+  discoveredAt: string;
+}
+
+/** The RD Terms Manifest, as fetched by CID and verified by the backend. */
+export interface TermsManifest {
+  termsVersion: string;
+  rdAttributes: { tokenName: string; symbol: string; currency: string; ledgerScale: number; mockRtgsConversionAccount: string };
+  businessCalendar: string;
+}
+
 export interface Session {
   user: { id: string; username: string; displayName: string; roles: string[]; roleNames: string[] };
   /** Sent as x-csrf-token on every write. */

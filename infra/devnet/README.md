@@ -5,7 +5,8 @@ An isolated kind cluster for S3 Paladin integration tests (spec §11.2): a Besu 
 ```sh
 pnpm devnet:up       # BI, Bank BRI, Bank Mandiri, Bank BCA: wait for the nodes and the baseline contracts (first run about 10 minutes)
 pnpm devnet:smoke    # S3 tests: §10.1 configuration on every node, the Paladin adapter against each node, the upstream defect
-                     # checks T33 and T34-A, Noto against its source (T35) and the provenance record (AC-N06.1); needs forge
+                     # checks T33 and T34-A, Noto against its source (T35), the provenance record (AC-N06.1), the IPFS swarm
+                     # and the RD deployment saga; needs forge
 pnpm devnet:down     # delete the cluster and everything in it
 BANKS=bri pnpm devnet:up   # smaller devnet: BI and Bank BRI only; BANKS lists the bank nodes, "bri mandiri bca" by default
 ```
@@ -29,6 +30,10 @@ All of it runs in namespace `rd-v2-devnet` of the kind cluster `rd-v2-devnet`. O
 | runtime configuration | the `sequencerManager` block of spec §10.1 on every node; `devnet:smoke` checks it in the configuration the operator generated |
 
 Ports are on 127.0.0.1 only. Organization *i* gets Paladin RPC 35548+100*i* and Besu RPC 35545+100*i* (BI 35548 and 35545, Bank BRI 35648 and 35645, Bank Mandiri 35748 and 35745, Bank BCA 35848 and 35845). The NodePorts inside the cluster are 4000 lower.
+
+## Private IPFS swarm
+
+One kubo node per Organization (`ipfs-bi`, `ipfs-bri`, ...), image `ipfs/kubo:v0.38.2` by digest, each with its own volume (spec §2.10). They share one swarm key, the Secret `ipfs-swarm-key`, made once by `up` and kept: with `LIBP2P_FORCE_PNET` no node without it can connect. The bootstrap list is empty, AutoConf and delegated routing are off, and the gateway is disabled; every node peers with the others by peer id (`Peering.Peers`). Only the HTTP RPC leaves the cluster: Organization *i* at NodePort 31551+100*i* (BI 31551, Bank BRI 31651, Bank Mandiri 31751, Bank BCA 31851). It is not published on 127.0.0.1, so a devnet created before the swarm gains it with `up`, without a new cluster: from the host, use the kind node's address on Docker network `kind` (`up` prints it); the backends use `rd-v2-devnet-control-plane`.
 
 ## CI
 
@@ -65,3 +70,4 @@ the devnet means the `sequencerManager` block; the sizing follows actual use (sp
 - The operator chart also deploys the Zeto contracts. v2 does not use them.
 - The contract baseline is the chart's. T35 matches the deployed Noto implementation to its source on every `devnet:smoke`; the
   provenance record of every deployed artifact is checked there too (AC-N06.1). Results: `docs/validation/platform-checks.md`.
+- The S3 deployment tests deploy their own `AssetRegistry` per run, so runs leave contracts on the devnet chain and never meet each other.

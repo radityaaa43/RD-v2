@@ -10,19 +10,24 @@ const require = createRequire(import.meta.url);
 export const sdk = require('@lfdecentralizedtrust/paladin-sdk') as typeof paladinSdk;
 export type PaladinClient = InstanceType<typeof sdk.default>;
 
-// "bi=<Paladin RPC>,<Besu RPC> bri=..." for every Organization, set by devnet.sh smoke.
+// "bi=<Paladin RPC>,<Besu RPC>,<IPFS RPC> bri=..." for every Organization, set by devnet.sh smoke.
 if (!process.env.DEVNET_NODES) throw new Error('Run the S3 tests with pnpm devnet:smoke, which sets DEVNET_NODES');
 export const nodes = process.env.DEVNET_NODES.split(' ').map((entry) => {
   const [org = '', urls = ''] = entry.split('=');
-  const [paladinUrl = '', besuUrl = ''] = urls.split(',');
-  return { org, paladinUrl, besuUrl };
+  const [paladinUrl = '', besuUrl = '', ipfsUrl = ''] = urls.split(',');
+  return { org, paladinUrl, besuUrl, ipfsUrl };
 });
+
+/** An Organization's devnet nodes. */
+export function nodeOf(org: string) {
+  const node = nodes.find((n) => n.org === org);
+  if (!node) throw new Error(`the devnet has no ${org} node`);
+  return node;
+}
 
 /** A Paladin SDK client for an Organization's node. */
 export function paladinOf(org: string): PaladinClient {
-  const node = nodes.find((n) => n.org === org);
-  if (!node) throw new Error(`the devnet has no ${org} node`);
-  return new sdk.default({ url: node.paladinUrl, onError: () => {} });
+  return new sdk.default({ url: nodeOf(org).paladinUrl, onError: () => {} });
 }
 
 /** One JSON-RPC call to a Besu node (BI's by default). */

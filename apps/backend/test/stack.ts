@@ -39,7 +39,7 @@ export interface Session {
 }
 
 /** One Organization's backend on its own fresh, migrated database, with a seeded User per Business Role. */
-export async function startStack(role: keyof typeof organizations, options: Partial<AppOptions> = {}) {
+export async function startStack(role: keyof typeof organizations, options: Partial<AppOptions> = {}, configured: Partial<Config> = {}) {
   const database = `test_${randomUUID().replaceAll('-', '')}`;
   const admin = new pg.Client({ connectionString: serverUrl });
   await admin.connect();
@@ -57,6 +57,7 @@ export async function startStack(role: keyof typeof organizations, options: Part
     databaseUrl: url.toString(),
     port: 0,
     logLevel: options.logStream ? 'info' : 'silent',
+    ...configured,
   };
   const app = await buildApp({ config, pool, ...options });
 
