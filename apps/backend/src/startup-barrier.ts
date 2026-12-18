@@ -9,7 +9,7 @@
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import type { HookGroup, PaladinAdapter } from './paladin.ts';
-import { errorResponses as errors } from './problem.ts';
+import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 
 export const barrierStates = ['RECONCILIATION_PENDING', 'EVENT_CATCH_UP', 'STATE_RECONCILIATION', 'READY'] as const;
 export type BarrierState = (typeof barrierStates)[number];
@@ -151,10 +151,11 @@ export function startupBarrier({ pool, paladin, leaseGuard, pollMs, renewMs = de
 
 export type StartupBarrier = ReturnType<typeof startupBarrier>;
 
-const viewers = ['bi.operator', 'bi.approver', 'bi.supervisor', 'bi.policy-admin'] as const;
+/** BI's operations and supervision; neither policy administration nor approvals need it. */
+const viewers = ['bi.operator', 'bi.supervisor'] as const;
 
-/** The startup barrier and the lease, for BI's operators. BI only. */
-export async function startupBarrierRoutes(app: FastifyInstance, { pool, barrier }: { pool: pg.Pool; barrier: StartupBarrier }) {
+/** The startup barrier and the lease, for BI's operators. BI only; 503 while no lease guard is configured. */
+export async function startupBarrierRoutes(app: FastifyInstance, { pool, barrier }: { pool: pg.Pool; barrier?: StartupBarrier }) {
   app.get(
     '/v1/startup-barrier',
     {
@@ -187,10 +188,12 @@ export async function startupBarrierRoutes(app: FastifyInstance, { pool, barrier
             },
           },
           ...errors,
+          503: problemResponse,
         },
       },
     },
     async () => {
+      if (!barrier) throw new Problem(503, 'lease-guard-unconfigured', 'This backend runs without a lease guard (LEASE_GUARD=off)');
       const { rows } = await pool.query<{ state: BarrierState; created_at: Date; detail: Record<string, unknown> }>(
         'SELECT * FROM (SELECT state, detail, created_at, id FROM startup_barrier_transition ORDER BY id DESC LIMIT 50) t ORDER BY id',
       );

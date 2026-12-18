@@ -17,6 +17,9 @@ services:
       IPFS_URL: "http://rd-v2-devnet-control-plane:31551"
       NOTO_IMPLEMENTATION: ${NOTO_IMPLEMENTATION:-}
       NOTO_IMPLEMENTATION_CODEHASH: ${NOTO_IMPLEMENTATION_CODEHASH:-}
+      # BI's backend refuses to start without it; LEASE_GUARD=off runs it without the lease guard on purpose.
+      LEASE_GUARD_ADDRESS: ${LEASE_GUARD_ADDRESS:-}
+      LEASE_GUARD: ${LEASE_GUARD:-}
   bri-backend:
     networks: [bri, kind]
     environment: { PALADIN_URL: "http://rd-v2-devnet-control-plane:31648", IPFS_URL: "http://rd-v2-devnet-control-plane:31651", BESU_URL: "http://rd-v2-devnet-control-plane:31645" }

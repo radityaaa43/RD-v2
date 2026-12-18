@@ -50,6 +50,13 @@ Organization namespace: `NOTO_IMPLEMENTATION` (address) and `NOTO_IMPLEMENTATION
 passed to every backend. T35 (`pnpm devnet:smoke`) proves it matches upstream v1.0.0. A later `s4:up` that finds another
 implementation refuses to run. The pin is per devnet: Noto is UUPS, so its runtime bytecode holds its own address.
 
+## Lease guard
+
+`s4:up` deploys BI's `LeaseGuard` once through BI's node (keeper `bi.lease.keeper`, spec §9.6) and pins its address in ConfigMap
+`lease-guard` in BI's namespace, passed to BI's backend as `LEASE_GUARD_ADDRESS`. BI's backend refuses to start with a Paladin
+node and no lease guard unless `LEASE_GUARD=off`; it walks the startup barrier and renews the lease. A devnet reset needs the
+ConfigMap deleted before the next `s4:up`.
+
 ## Known gaps
 
 - Besu account permissioning is not configured: the T24 account permissioning sub-test is `NOT_TESTED`, deferred to #124

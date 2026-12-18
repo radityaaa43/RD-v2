@@ -102,6 +102,14 @@ describe('Business Message configuration', () => {
     expect(() => loadConfig(env({ CHAIN_ID: '0x539' }))).toThrow('CHAIN_ID must be a positive integer');
   });
 
+  it("refuses to start BI's backend with a Paladin node but no lease guard, unless the lease guard is configured off (§9.6)", () => {
+    const biEnv = (overrides: Record<string, string>) => env({ ORGANIZATION_CONFIG: file('bi.json', JSON.stringify(bi)), PEER_PORT: '', ...overrides });
+    expect(() => loadConfig(biEnv({ PALADIN_URL: 'http://paladin' }))).toThrow('LEASE_GUARD_ADDRESS');
+    expect(loadConfig(biEnv({ PALADIN_URL: 'http://paladin', LEASE_GUARD_ADDRESS: '0x00000000000000000000000000000000000ea5e0' })).leaseGuardAddress).toBe('0x00000000000000000000000000000000000ea5e0');
+    expect(loadConfig(biEnv({ PALADIN_URL: 'http://paladin', LEASE_GUARD: 'off' })).leaseGuardAddress).toBeUndefined();
+    expect(loadConfig(env({ PALADIN_URL: 'http://paladin', PEER_PORT: '' })).leaseGuardAddress).toBeUndefined(); // a bank renews no lease
+  });
+
   it('runs without a peer listener when PEER_PORT is unset', () => {
     expect(loadConfig({ ...env(), PEER_PORT: '' }).messaging).toBeUndefined();
   });

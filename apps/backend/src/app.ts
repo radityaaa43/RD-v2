@@ -162,8 +162,8 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
           log: app.log,
         })
       : undefined;
+  if (config.organization.role === 'bi') app.register(startupBarrierRoutes, { pool, barrier });
   if (barrier) {
-    app.register(startupBarrierRoutes, { pool, barrier });
     app.addHook('onReady', async () => barrier.start());
     app.addHook('onClose', async () => barrier.stop());
   }
