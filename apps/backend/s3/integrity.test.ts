@@ -60,7 +60,7 @@ describe('implementation integrity monitoring on the devnet', () => {
   const evidence: Record<string, unknown> = { tests: ['T12-A', 'T12-B', 'B-COMP'], runId: run };
 
   beforeAll(async () => {
-    registry = await deployAssetRegistry('bi', `${run}/asset-registry`, rdSigningIdentities.registrar);
+    registry = await deployAssetRegistry('bi', `${run}/integrity/asset-registry`, rdSigningIdentities.registrar);
     const configured = { assetRegistryAddress: registry, registryPollMs: 2000, integrityPollMs: 2000, notoBaseline: await approvedNotoBaseline() };
     // The banks BI notifies are its peers; none runs here, so each notice stays in the outbox.
     const peers = createPeerDirectory(['bri', 'mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1')));
