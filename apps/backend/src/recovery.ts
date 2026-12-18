@@ -7,6 +7,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { Atom, LedgerReceipt, PaladinAdapter } from './paladin.ts';
 import { pollLoop } from './poll.ts';
+import { tryLocked } from './db.ts';
 
 export const attemptStatuses = ['PENDING', 'UNKNOWN', 'SETTLED', 'FAILED', 'CANCELLED'] as const;
 export type AttemptStatus = (typeof attemptStatuses)[number];
@@ -488,17 +489,7 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
 
   /** Runs `work` holding the attempt's advisory lock; skips it when another run holds it. */
   async function exclusively(id: string, work: () => Promise<RecoveryOutcome>) {
-    const client = await pool.connect();
-    try {
-      if (!(await client.query<{ ok: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AS ok', [`attempt:${id}`])).rows[0]!.ok) return undefined;
-      try {
-        return await work();
-      } finally {
-        await client.query('SELECT pg_advisory_unlock(hashtext($1))', [`attempt:${id}`]);
-      }
-    } finally {
-      client.release();
-    }
+    return tryLocked(pool, `attempt:${id}`, work, () => undefined);
   }
 
   /** Every handler's forward steps, then automatic recovery of each open attempt with locks or an atom past its grace period. */

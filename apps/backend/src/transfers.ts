@@ -19,6 +19,7 @@ import { pageQuerySchema, pageSchema, keysetPage } from './pagination.ts';
 import type { NotoTransfer, PaladinAdapter } from './paladin.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 import { attemptStatuses, type AttemptStatus, type RecoveryEngine } from './recovery.ts';
+import { transaction, tryLocked } from './db.ts';
 
 export const operationType = 'rd.transfer';
 const statuses = ['PENDING', 'UNKNOWN', 'SETTLED', 'FAILED'] as const;
@@ -163,18 +164,10 @@ export function transfers({ pool, engine, paladin, organization, pollMs, log }: 
     ]);
     if (!rows[0]) return update(pool, t.id, 'PENDING', null); // final only once a confirmed block shows it
     const finality = { transactionHash: sent.receipt.transactionHash, blockNumber: Number(rows[0].block_number) };
-    const db = await pool.connect();
-    try {
-      await db.query('BEGIN');
+    await transaction(pool, async (db) => {
       await update(db, t.id, 'SETTLED', null, finality);
       await engine.mark(attempt, 'SETTLED', finality, db);
-      await db.query('COMMIT');
-    } catch (err) {
-      await db.query('ROLLBACK');
-      throw err;
-    } finally {
-      db.release();
-    }
+    });
   }
 
   /**
@@ -218,17 +211,7 @@ export function transfers({ pool, engine, paladin, organization, pollMs, log }: 
 
   /** One run per transfer at a time, across every replica. */
   async function exclusively(id: string, work: () => Promise<unknown>) {
-    const client = await pool.connect();
-    try {
-      if (!(await client.query<{ ok: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AS ok', [`rd-transfer:${id}`])).rows[0]!.ok) return;
-      try {
-        await work();
-      } finally {
-        await client.query('SELECT pg_advisory_unlock(hashtext($1))', [`rd-transfer:${id}`]);
-      }
-    } finally {
-      client.release();
-    }
+    await tryLocked(pool, `rd-transfer:${id}`, work, () => undefined);
   }
 
   return {

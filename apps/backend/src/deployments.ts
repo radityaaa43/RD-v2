@@ -15,6 +15,7 @@ import { Problem } from './problem.ts';
 import { contractModules, type ProductConfiguration } from './products.ts';
 import { defaultRdPolicy, recordInitialPolicy } from './rd-policy.ts';
 import { checkpointInstant } from './record-snapshot.ts';
+import { tryLocked } from './db.ts';
 
 /**
  * BI's Signing Identities for RD deployment (spec §2.3). Names in BI's key manager; the keys never leave the node. The
@@ -197,23 +198,16 @@ export type Deployments = ReturnType<typeof deployments>;
 
 export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline, guard, leaseGuard, custodian, calendars, log }: DeploymentsOptions) {
   /** Runs the saga on one instance until it is ACTIVE; resumes from the first step without a record. */
+  const running = (): never => {
+    throw new Problem(409, 'deployment-running', 'A deployment of this Asset Instance is already running');
+  };
+
   async function run(id: string): Promise<void> {
     if (!paladin || !besu || !ipfs || !registry || !notoBaseline || !leaseGuard) {
       throw new Problem(409, 'deployment-unconfigured', 'Deployment needs Paladin, Besu, IPFS, an AssetRegistry, the lease guard and the approved Noto baseline');
     }
-    const client = await pool.connect();
-    try {
-      // One run per instance at a time, across every backend replica.
-      const { rows: lock } = await client.query<{ ok: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AS ok', [`deployment:${id}`]);
-      if (!lock[0]!.ok) throw new Problem(409, 'deployment-running', 'A deployment of this Asset Instance is already running');
-      try {
-        await runLocked(client, id, { paladin, besu, ipfs, registry, notoBaseline });
-      } finally {
-        await client.query('SELECT pg_advisory_unlock(hashtext($1))', [`deployment:${id}`]);
-      }
-    } finally {
-      client.release();
-    }
+    // One run per instance at a time, across every backend replica.
+    await tryLocked(pool, `deployment:${id}`, (client) => runLocked(client, id, { paladin, besu, ipfs, registry, notoBaseline }), running);
   }
 
   async function runLocked(db: pg.PoolClient, id: string, { paladin, besu, ipfs, registry, notoBaseline }: Required<Pick<DeploymentsOptions, 'paladin' | 'besu' | 'ipfs' | 'registry' | 'notoBaseline'>>) {
@@ -534,11 +528,10 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
      * the node still holds under its idempotency key, not failed, may land after the abandonment.
      */
     async abandon(id: string) {
-      const client = await pool.connect();
-      try {
-        const { rows: lock } = await client.query<{ ok: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AS ok', [`deployment:${id}`]);
-        if (!lock[0]!.ok) throw new Problem(409, 'deployment-running', 'A deployment of this Asset Instance is already running');
-        try {
+      await tryLocked(
+        pool,
+        `deployment:${id}`,
+        async (client) => {
           const { rows } = await client.query<InstanceRow>('SELECT * FROM asset_instance WHERE id = $1', [id]);
           const instance = rows[0];
           if (!instance) throw new Problem(404, 'asset-instance-not-found', 'Asset Instance not found');
@@ -552,12 +545,9 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
             throw new Problem(409, 'not-abandonable', 'Only a deployment not yet registered can be abandoned');
           }
           await client.query(`UPDATE asset_instance SET status = 'ABANDONED', updated_at = now() WHERE id = $1`, [id]);
-        } finally {
-          await client.query('SELECT pg_advisory_unlock(hashtext($1))', [`deployment:${id}`]);
-        }
-      } finally {
-        client.release();
-      }
+        },
+        running,
+      );
     },
   };
 }

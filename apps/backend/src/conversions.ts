@@ -24,13 +24,14 @@ import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { ledgerListener, notoTransfersListener } from './ledger-events.ts';
 import { enqueueMessage, markSettlementFinalized, type Messaging } from './messaging.ts';
 import { MockRtgsRefusal, type Confirmation, type MockRtgsAdapter } from './mock-rtgs.ts';
-import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import type { LedgerReceipt, NotoTransfer, PaladinAdapter } from './paladin.ts';
 import { currentRdPolicy, issuanceRefusal } from './rd-policy.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 import { conversionsLock, currentPause } from './reconciliation.ts';
 import { attemptStatuses, type Attempt, type AttemptStatus, type RecoveryEngine } from './recovery.ts';
 import { redemptionActions, redemptionStatuses, type RedemptionStatus } from './redemptions.ts';
+import { transaction } from './db.ts';
 
 const statuses = [
   'ISSUANCE_REQUESTED',
@@ -524,21 +525,6 @@ export async function withConversionLock(pool: pg.Pool, id: string, work: () => 
   }
 }
 
-export async function transaction<T>(pool: pg.Pool, work: (db: pg.PoolClient) => Promise<T>): Promise<T> {
-  const db = await pool.connect();
-  try {
-    await db.query('BEGIN');
-    const result = await work(db);
-    await db.query('COMMIT');
-    return result;
-  } catch (err) {
-    await db.query('ROLLBACK');
-    throw err;
-  } finally {
-    db.release();
-  }
-}
-
 const conversionSchema = {
   type: 'object',
   required: [
@@ -701,21 +687,19 @@ export async function conversionRoutes(app: FastifyInstance, { pool, paladin, or
       schema: { summary: 'RD conversions, oldest first', querystring: pageQuerySchema, response: { 200: pageSchema(conversionSchema), ...errors } },
     },
     async (request) => {
-      const { limit, cursor } = request.query;
-      const after = cursor ? decodeCursor(cursor, 2) : null;
-      const { rows } = await pool
-        .query<ConversionRow & { attempt: AttemptJson | null }>(
-          `SELECT c.*, c.amount::text AS amount, c.created_at::text AS created_at_key, to_jsonb(a) AS attempt
-             FROM conversion c
-             LEFT JOIN settlement_attempt a
-               ON a.operation_type = CASE c.conversion_type WHEN 'ISSUANCE' THEN '${operationType}' ELSE 'rd.redemption' END
-              AND a.business_reference = c.reference AND a.attempt_number = 1
-            WHERE $1::timestamptz IS NULL OR (c.created_at, c.id) > ($1::timestamptz, $2::uuid)
-            ORDER BY c.created_at, c.id LIMIT $3`,
-          [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
-        )
-        .catch(rethrowInvalidCursor(after));
-      return toPage(rows, limit, (r) => toConversion(r, organization.role), (r) => [r.created_at_key, r.id]);
+      return keysetPage<ConversionRow & { attempt: AttemptJson | null; created_at_key: string }>(
+        pool,
+        request.query,
+        `SELECT c.*, c.amount::text AS amount, c.created_at::text AS created_at_key, to_jsonb(a) AS attempt
+           FROM conversion c
+           LEFT JOIN settlement_attempt a
+             ON a.operation_type = CASE c.conversion_type WHEN 'ISSUANCE' THEN '${operationType}' ELSE 'rd.redemption' END
+            AND a.business_reference = c.reference AND a.attempt_number = 1
+          WHERE $1::timestamptz IS NULL OR (c.created_at, c.id) > ($1::timestamptz, $2::uuid)
+          ORDER BY c.created_at, c.id LIMIT $3`,
+        (r) => toConversion(r, organization.role),
+        (r) => [r.created_at_key, r.id],
+      );
     },
   );
 

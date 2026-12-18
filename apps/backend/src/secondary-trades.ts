@@ -22,7 +22,7 @@ import { isBusinessDay, versionInEffect } from './business-calendar.ts';
 import { checkCalendarVersion, heldVersions } from './calendar.ts';
 import { notoDataCommitment, tradeCommitment } from './commitments.ts';
 import { biOrganizationId, type OrganizationConfig } from './config.ts';
-import { transaction } from './conversions.ts';
+import { transaction } from './db.ts';
 import { assertOperable } from './integrity.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
 import type { PaladinAdapter } from './paladin.ts';

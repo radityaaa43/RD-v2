@@ -14,6 +14,7 @@ import type { PeerDirectory } from './peers.ts';
 import { Problem } from './problem.ts';
 import { changeRdPolicy } from './rd-policy.ts';
 import { pollLoop } from './poll.ts';
+import { transaction } from './db.ts';
 
 export type CompromiseReason = 'upgraded' | 'implementation-changed' | 'bytecode-changed';
 
@@ -152,9 +153,7 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi, baseline }: Inte
  * same transaction. Nothing is deleted or reset: supply, history and the last clean check stay as they are (§5.11).
  */
 async function markCompromised(pool: pg.Pool, row: Pick<Row, 'instance_id' | 'series_code'>, compromise: Compromise, banks?: string[]): Promise<boolean> {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
+  return transaction(pool, async (client) => {
     const { rowCount } = await client.query(
       `UPDATE registry_instance SET integrity_status = 'COMPROMISED', compromise = $2, compromised_at = now()
         WHERE instance_id = $1 AND integrity_status <> 'COMPROMISED'`,
@@ -173,14 +172,8 @@ async function markCompromised(pool: pg.Pool, row: Pick<Row, 'instance_id' | 'se
         });
       }
     }
-    await client.query('COMMIT');
     return rowCount === 1;
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
-  }
+  });
 }
 
 /** instance.compromised on a bank: BI's notice stops new business here at once, whatever this backend's own check says. */

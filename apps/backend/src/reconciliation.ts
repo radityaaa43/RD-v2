@@ -14,6 +14,7 @@ import type { PaladinAdapter } from './paladin.ts';
 import { lockEventsOf } from './redemptions.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 import { pollLoop } from './poll.ts';
+import { transaction } from './db.ts';
 
 type FindingClass = 'EXPECTED' | 'OVERDUE' | 'UNKNOWN' | 'MISMATCH';
 type Scope = 'RD_SUPPLY' | 'RD_MIRROR' | 'DFABI_DISTRIBUTION';
@@ -513,20 +514,12 @@ export async function reconciliationRoutes(app: FastifyInstance, { pool }: { poo
       },
     },
     async (request) => {
-      const db = await pool.connect();
-      try {
-        await db.query('BEGIN');
+      await transaction(pool, async (db) => {
         await db.query('LOCK TABLE conversion_pause IN EXCLUSIVE MODE');
         if ((await currentPause(db))?.paused) throw new Problem(409, 'already-paused', 'RD conversions are already paused');
         await db.query('INSERT INTO conversion_pause (paused, reason, actor_id) VALUES (true, $1, $2)', [request.body.reason, request.user!.id]);
         await audit(db, request, 'set-conversion-pause', 'allowed', 'rd.conversion-pause');
-        await db.query('COMMIT');
-      } catch (err) {
-        await db.query('ROLLBACK');
-        throw err;
-      } finally {
-        db.release();
-      }
+      });
       return toPause(await currentPause(pool));
     },
   );

@@ -29,7 +29,7 @@ import { versionInEffect, wibDate } from './business-calendar.ts';
 import { checkCalendarVersion, heldVersions } from './calendar.ts';
 import { awardCommitment } from './commitments.ts';
 import { biOrganizationId, type OrganizationConfig } from './config.ts';
-import { transaction } from './conversions.ts';
+import { transaction } from './db.ts';
 import { dfabiSigningIdentities, rdInstance } from './deployments.ts';
 import { enqueueMessage, markSettlementFinalized, type Messaging } from './messaging.ts';
 import { priceFromYield, settlementAmount } from '@rd-v2/convention';

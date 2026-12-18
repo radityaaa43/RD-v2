@@ -25,11 +25,11 @@ import {
   resultOf,
   settlementWallet,
   statusOf,
-  transaction,
   walletOnLedger,
   withConversionLock,
   type ConversionRow,
 } from './conversions.ts';
+import { transaction } from './db.ts';
 import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { ledgerListener } from './ledger-events.ts';
 import { enqueueMessage, markSettlementFinalized } from './messaging.ts';

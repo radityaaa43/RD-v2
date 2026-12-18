@@ -7,7 +7,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { audit } from './audit.ts';
 import { dfabiSigningIdentities } from './deployments.ts';
-import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
@@ -188,17 +188,16 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
       schema: { summary: "A Series' Tranches", params: idParams, querystring: pageQuerySchema, response: { 200: pageSchema(trancheSchema), ...errors } },
     },
     async (request) => {
-      const { limit, cursor } = request.query;
-      const after = cursor ? decodeCursor(cursor, 2) : null;
-      const { rows } = await pool
-        .query<TrancheRow>(
-          `SELECT t.*, t.created_at::text AS created_at_key FROM tranche t JOIN asset_instance a ON a.id = t.asset_instance_id
-            WHERE a.series_id = $1 AND ($2::timestamptz IS NULL OR (t.created_at, t.id) > ($2::timestamptz, $3::uuid))
-            ORDER BY t.created_at, t.id LIMIT $4`,
-          [request.params.id, after?.[0] ?? null, after?.[1] ?? null, limit + 1],
-        )
-        .catch(rethrowInvalidCursor(after));
-      return toPage(rows, limit, toTranche, (r) => [r.created_at_key, r.id]);
+      return keysetPage<TrancheRow>(
+        pool,
+        request.query,
+        `SELECT t.*, t.created_at::text AS created_at_key FROM tranche t JOIN asset_instance a ON a.id = t.asset_instance_id
+          WHERE a.series_id = $4 AND ($1::timestamptz IS NULL OR (t.created_at, t.id) > ($1::timestamptz, $2::uuid))
+          ORDER BY t.created_at, t.id LIMIT $3`,
+        toTranche,
+        (r) => [r.created_at_key, r.id],
+        [request.params.id],
+      );
     },
   );
 

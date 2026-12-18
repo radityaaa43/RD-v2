@@ -13,6 +13,7 @@ import { MockDetpRefusal, type AwardInput, type Convention, type MockDetpAdapter
 import type { PeerDirectory } from './peers.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 import type { ProductConfiguration } from './products.ts';
+import { transaction } from './db.ts';
 
 const module = 'mock-detp';
 const uuid = { type: 'string', format: 'uuid' } as const;
@@ -230,21 +231,13 @@ export async function auctionRoutes(
       });
       // The convention too: each bank checks its Award's price and settlement amount against it (spec §5.6).
       const announcement = { ...Object.fromEntries(announced.map((k) => [k === 'id' ? 'auctionId' : k, auction[k as keyof typeof auction]])), convention: auction.convention };
-      const client = await pool.connect();
-      try {
-        // ponytail: created in Mock D-ETP before this commits; a crash in between leaves an Auction no bank was told of.
-        await client.query('BEGIN');
+      // ponytail: created in Mock D-ETP before this commits; a crash in between leaves an Auction no bank was told of.
+      await transaction(pool, async (client) => {
         for (const bank of participants) {
           await enqueueMessage(client, { messageType: 'auction.announcement', recipientOrganizationId: bank, correlationId: auction.id, schemaVersion: 1, payload: announcement });
         }
         await audit(client, request, 'create-auction', 'allowed', `auction ${auction.id}`);
-        await client.query('COMMIT');
-      } catch (err) {
-        await client.query('ROLLBACK');
-        throw err;
-      } finally {
-        client.release();
-      }
+      });
       return reply.code(201).send(auction);
     },
   );
