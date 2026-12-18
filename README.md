@@ -20,6 +20,7 @@ One TypeScript monorepo (pnpm workspaces), one backend image and one frontend im
 | `apps/frontend` | React + Vite console; calls only its own backend's relative `/v1` URLs, by polling |
 | `infra/local` | Docker Compose file for the local BI, Bank BRI, Bank Mandiri and Bank BCA stacks |
 | `infra/devnet` | isolated kind devnet with Besu and a Paladin node per Organization, for S3 tests ([README](infra/devnet/README.md)) |
+| `infra/s4` | local four-Organization deployment in that cluster, one namespace per Organization, for S4 tests ([README](infra/s4/README.md)) |
 | `contracts` | Solidity, built and tested with Foundry outside the pnpm workspace: the RD core hook and `AssetRegistry`; S2 tests (spec §11.2) |
 | `services/mock-rtgs` | Mock RTGS: its own Fastify service, PostgreSQL and API contract (OpenAPI at `/v1/openapi.json`); Giro Accounts, BI's RD technical account, the Government and BI Monetary Operations accounts, seeded; debit, credit and reversal keyed by Conversion Reference |
 | `services/mock-detp` | Mock D-ETP: its own Fastify service, PostgreSQL and API contract (OpenAPI at `/v1/openapi.json`); Auctions, bids and Awards (spec §5.5): bid window, eligible banks, Denomination multiples, Award limits and pricing method, maker-checker on Awards |
@@ -72,6 +73,7 @@ the SDK directly, for example to deploy contracts:
 
 ```sh
 pnpm devnet:up && pnpm devnet:smoke   # see infra/devnet/README.md; pnpm devnet:down removes it
+pnpm s4:up && pnpm s4:smoke           # S4 on the running devnet; see infra/s4/README.md
 ```
 
 Business Messages between Organizations (spec §7.2, ADR-0019) arrive on a second listener, `PEER_PORT`, over mTLS. Each

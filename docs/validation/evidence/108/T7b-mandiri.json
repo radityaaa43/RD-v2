@@ -1,0 +1,46 @@
+{
+  "test": "T7 (b)",
+  "target": "http://paladin-mandiri.rd-v2-devnet.svc.cluster.local:8548",
+  "ownBackend": {
+    "ok": true,
+    "status": 200,
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"mandiri\"}\n"
+  },
+  "refused": [
+    {
+      "from": "rd-v2-bi/backend",
+      "answer": {
+        "ok": false,
+        "error": "TimeoutError "
+      }
+    },
+    {
+      "from": "rd-v2-bri/backend",
+      "answer": {
+        "ok": false,
+        "error": "TimeoutError "
+      }
+    },
+    {
+      "from": "rd-v2-bca/backend",
+      "answer": {
+        "ok": false,
+        "error": "TimeoutError "
+      }
+    },
+    {
+      "from": "rd-v2-mandiri/frontend",
+      "answer": {
+        "ok": false,
+        "error": "wget: download timed out\ncommand terminated with exit code 1"
+      }
+    },
+    {
+      "from": "rd-v2-devnet/ipfs-bi-0",
+      "answer": {
+        "ok": false,
+        "error": "wget: download timed out\ncommand terminated with exit code 1"
+      }
+    }
+  ]
+}

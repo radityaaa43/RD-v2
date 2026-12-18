@@ -6,7 +6,8 @@
     "start": "node src/server.ts",
     "typecheck": "tsc",
     "test": "vitest run --dir test",
-    "test:s3": "vitest run --dir s3"
+    "test:s3": "vitest run --dir s3",
+    "test:s4": "vitest run --dir s4 --no-file-parallelism --test-timeout 60000"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.6",
