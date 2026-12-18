@@ -1,7 +1,7 @@
 # BI, Bank BRI, Bank Mandiri and Bank BCA stacks from the same two images (spec §3.1). Each stack has its own network and
 # PostgreSQL; nothing is shared between them but code. Start: `pnpm stack:up`.
 # BI http://localhost:8080, Bank BRI :8081, Bank Mandiri :8082, Bank BCA :8083.
-# Mock RTGS runs in BI's environment with its own PostgreSQL, on a network only BI's backend joins (spec §3.5).
+# Mock RTGS and Mock D-ETP run in BI's environment, each with its own PostgreSQL, on a network only BI's backend joins (spec §3.5).
 name: rd-v2-local
 
 x-backend: &backend
@@ -28,14 +28,16 @@ services:
     volumes: [bi-db:/var/lib/postgresql/data]
   bi-backend:
     <<: *backend
-    networks: [bi, rtgs]
-    depends_on: { bi-db: { condition: service_healthy }, mock-rtgs: { condition: service_started } }
+    networks: [bi, rtgs, detp]
+    depends_on: { bi-db: { condition: service_healthy }, mock-rtgs: { condition: service_started }, mock-detp: { condition: service_started } }
     environment:
       ORGANIZATION_CONFIG: /etc/rd-v2/organization.json
       DATABASE_URL: postgres://postgres:local-only@bi-db:5432/postgres
       SEED_USER_PASSWORD: local-only-password # seeds one User per Business Role; local development only
       MOCK_RTGS_URL: http://mock-rtgs:3000
       MOCK_RTGS_TOKEN: local-only-rtgs-token # shared with mock-rtgs; local development only
+      MOCK_DETP_URL: http://mock-detp:3000
+      MOCK_DETP_TOKEN: local-only-detp-token # shared with mock-detp; local development only
     volumes: ["./organizations/bi.json:/etc/rd-v2/organization.json:ro"]
   bi-frontend:
     <<: *frontend
@@ -56,6 +58,19 @@ services:
     environment:
       DATABASE_URL: postgres://postgres:local-only@mock-rtgs-db:5432/postgres
       MOCK_RTGS_TOKEN: local-only-rtgs-token # local development only
+
+  mock-detp-db:
+    <<: *db
+    networks: [detp]
+    volumes: [mock-detp-db:/var/lib/postgresql/data]
+  mock-detp:
+    build: { context: ../.., dockerfile: services/mock-detp/Dockerfile }
+    image: rd-v2-mock-detp:local
+    networks: [detp]
+    depends_on: { mock-detp-db: { condition: service_healthy } }
+    environment:
+      DATABASE_URL: postgres://postgres:local-only@mock-detp-db:5432/postgres
+      MOCK_DETP_TOKEN: local-only-detp-token # local development only
 
   bri-db:
     <<: *db
@@ -120,6 +135,7 @@ services:
 networks:
   bi:
   rtgs:
+  detp:
   bri:
   mandiri:
   bca:
@@ -127,6 +143,7 @@ networks:
 volumes:
   bi-db:
   mock-rtgs-db:
+  mock-detp-db:
   bri-db:
   mandiri-db:
   bca-db:
