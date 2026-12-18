@@ -10,12 +10,14 @@ import {
   type RegistryInstance,
   type RtgsAccount,
   type RtgsEntry,
+  type RdTerms,
   type Session,
   type TermsManifest,
 } from './api.ts';
+import { instanceActions, type InstanceAction } from './asset-instance-actions.ts';
 import { formatRupiah } from './format.ts';
 
-type View = 'dashboard' | 'asset-instances' | 'products' | 'rtgs';
+type View = 'dashboard' | 'supply' | 'products';
 
 const businessDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' });
 const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Jakarta' });
@@ -39,7 +41,8 @@ export function App() {
   }
   // The menu follows what the backend reports; the backend still refuses disabled modules on its own.
   const productsEnabled = organization.modules.includes('product-series');
-  const rtgsEnabled = organization.modules.includes('mock-rtgs');
+  // Supply is BI's: its RD Asset Instance and Mock RTGS (DESIGN.md sidebar); a bank sees discovered instances on its Dashboard.
+  const supplyEnabled = productsEnabled && organization.modules.includes('mock-rtgs');
 
   return (
     <>
@@ -49,9 +52,12 @@ export function App() {
       <div className="shell">
         <nav className="sidebar" aria-label="Main">
           <NavRow label="Dashboard" active={view === 'dashboard'} onClick={() => setView('dashboard')} />
-          <p className="eyebrow">Rupiah Digital</p>
-          <NavRow label="Asset Instance" active={view === 'asset-instances'} onClick={() => setView('asset-instances')} />
-          {rtgsEnabled && <NavRow label="Mock RTGS" active={view === 'rtgs'} onClick={() => setView('rtgs')} />}
+          {supplyEnabled && (
+            <>
+              <p className="eyebrow">Rupiah Digital</p>
+              <NavRow label="Supply" active={view === 'supply'} onClick={() => setView('supply')} />
+            </>
+          )}
           {productsEnabled && (
             <>
               <p className="eyebrow">DFABI</p>
@@ -62,10 +68,8 @@ export function App() {
         <main className="content">
           {view === 'products' && productsEnabled ? (
             <ProductsPage />
-          ) : view === 'asset-instances' ? (
-            <AssetInstancesPage deploymentEnabled={productsEnabled} />
-          ) : view === 'rtgs' && rtgsEnabled ? (
-            <RtgsPage />
+          ) : view === 'supply' && supplyEnabled ? (
+            <SupplyPage session={session.data} />
           ) : (
             <DashboardPage organization={organization} />
           )}
@@ -177,11 +181,14 @@ function NavRow({ label, active, onClick }: { label: string; active: boolean; on
   );
 }
 
-function PageHeader({ crumb, title }: { crumb: string; title: string }) {
+function PageHeader({ crumb, title, children }: { crumb: string; title: string; children?: ReactNode }) {
   return (
     <div className="page-header">
-      <p className="crumb">{crumb}</p>
-      <h1>{title}</h1>
+      <div>
+        <p className="crumb">{crumb}</p>
+        <h1>{title}</h1>
+      </div>
+      {children}
     </div>
   );
 }
@@ -201,8 +208,37 @@ function DashboardPage({ organization }: { organization: Organization }) {
           <dd>{organization.role === 'bi' ? 'BI' : 'Bank'}</dd>
         </dl>
       </section>
+      <DiscoveredInstances accountsEnabled={organization.modules.includes('mock-rtgs')} />
     </>
   );
+}
+
+/** Asset Instances this Organization's backend discovered from AssetRegistry, so a bank needs no address entered by hand. */
+function DiscoveredInstances({ accountsEnabled }: { accountsEnabled: boolean }) {
+  const [selected, setSelected] = useState<InstanceRow>();
+  const nameOf = useAccountNames(accountsEnabled);
+  const { data, problem } = usePoll<Page<RegistryInstance>>('/v1/asset-registry?limit=50');
+  const rows = data?.items.map((i) => ({ key: i.instanceId, seriesCode: i.seriesCode, instanceId: i.instanceId, status: i.status, termsManifestCid: i.termsManifestCid, stoppedAt: null }));
+  return (
+    <>
+      <InstanceTable
+        title="Asset Instances"
+        rows={rows}
+        problem={problem}
+        empty="No Asset Instance discovered yet"
+        helper="Asset Instances appear here once BI registers them in AssetRegistry."
+        selected={selected}
+        onSelect={setSelected}
+      />
+      {selected?.termsManifestCid && <TermsManifestCard cid={selected.termsManifestCid} nameOf={nameOf} />}
+    </>
+  );
+}
+
+/** Mock RTGS account names by id, BI only; elsewhere an id stands for itself. */
+function useAccountNames(enabled: boolean) {
+  const { data } = usePoll<RtgsAccount[]>(enabled ? '/v1/rtgs/accounts' : null);
+  return (id: string) => data?.find((a) => a.id === id)?.name ?? id;
 }
 
 function ProductsPage() {
@@ -280,19 +316,54 @@ const accountKinds: Record<RtgsAccount['kind'], string> = {
 
 const entryTypes: Record<RtgsEntry['type'], string> = { debit: 'Debit', credit: 'Credit', reversal: 'Reversal' };
 
-/** Mock RTGS account balances and entries, BI only (spec §3.5); BI's backend reads them through its Mock RTGS adapter. */
-function RtgsPage() {
+/**
+ * BI's RD supply: the RD Asset Instance under maker-checker and its deployment (spec §5.1), and the Mock RTGS accounts
+ * and entries behind Conversions (spec §3.5), which BI's backend reads through its Mock RTGS adapter.
+ */
+function SupplyPage({ session }: { session: Session }) {
   const accounts = usePoll<RtgsAccount[]>('/v1/rtgs/accounts');
   const [cursors, setCursors] = useState<string[]>([]);
   const cursor = cursors.at(-1);
   const entries = usePoll<Page<RtgsEntry>>(`/v1/rtgs/entries?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
   const nameOf = (id: string) => accounts.data?.find((a) => a.id === id)?.name ?? id;
+  const [creating, setCreating] = useState(false);
+  const instances = usePoll<Page<AssetInstance>>('/v1/asset-instances?limit=50');
+  const [selected, setSelected] = useState<InstanceRow>();
+  const canCreate = session.user.roles.includes('bi.operator');
 
   return (
     <>
-      <PageHeader crumb="Rupiah Digital" title="Mock RTGS" />
+      <PageHeader crumb="Rupiah Digital" title="Supply">
+        {canCreate && !creating && (
+          <button type="button" className="primary" onClick={() => setCreating(true)}>
+            Create Asset Instance
+          </button>
+        )}
+      </PageHeader>
+      {creating && (
+        <CreateInstanceForm
+          session={session}
+          accounts={accounts.data ?? []}
+          onDone={(created) => {
+            setCreating(false);
+            instances.reload();
+            if (created) setSelected({ key: created.id, seriesCode: created.seriesCode, instanceId: created.instanceId, status: created.status, termsManifestCid: null, stoppedAt: null });
+          }}
+        />
+      )}
+      <InstanceTable
+        title="RD Asset Instance"
+        rows={instances.data?.items.map((i) => ({ key: i.id, seriesCode: i.seriesCode, instanceId: i.instanceId, status: i.status, termsManifestCid: i.termsManifestCid, stoppedAt: i.stoppedAt }))}
+        problem={instances.problem}
+        empty="No Asset Instance yet"
+        helper="A BI Operator creates the RD Asset Instance; a BI Approver approves its deployment."
+        selected={selected}
+        onSelect={setSelected}
+      />
+      {selected && <InstanceDetail id={selected.key} session={session} nameOf={nameOf} onChanged={instances.reload} />}
+      {selected?.termsManifestCid && <TermsManifestCard cid={selected.termsManifestCid} nameOf={nameOf} />}
       <section className="card" aria-live="polite">
-        <h2>Accounts</h2>
+        <h2>Mock RTGS accounts</h2>
         {accounts.problem ? (
           <ProblemNotice problem={accounts.problem} />
         ) : !accounts.data ? (
@@ -319,7 +390,7 @@ function RtgsPage() {
         )}
       </section>
       <section className="card" aria-live="polite">
-        <h2>Entries</h2>
+        <h2>Mock RTGS entries</h2>
         {entries.problem ? (
           <ProblemNotice problem={entries.problem} />
         ) : !entries.data ? (
@@ -382,49 +453,36 @@ function RtgsPage() {
   );
 }
 
-/** One row of the Asset Instance table, from BI's deployment saga or from this backend's registry listener. */
+/** One row of an Asset Instance table, from BI's deployment saga or from this backend's registry listener. */
 interface InstanceRow {
   key: string;
   seriesCode: string;
   instanceId: string;
   status: string;
   termsManifestCid: string | null;
-  failure: string | null;
+  stoppedAt: string | null;
 }
 
-/**
- * Asset Instances with their status and Terms Manifest. BI sees its deployments (spec §5.1); every Organization sees
- * what its backend discovered from AssetRegistry, so a bank needs no address entered by hand.
- */
-function AssetInstancesPage({ deploymentEnabled }: { deploymentEnabled: boolean }) {
-  const [selected, setSelected] = useState<InstanceRow>();
-  return (
-    <>
-      <PageHeader crumb="Rupiah Digital" title="Asset Instance" />
-      {deploymentEnabled ? <DeploymentsTable selected={selected} onSelect={setSelected} /> : <RegistryTable selected={selected} onSelect={setSelected} />}
-      {selected && deploymentEnabled && <DeploymentSteps id={selected.key} />}
-      {selected?.termsManifestCid && <TermsManifestCard cid={selected.termsManifestCid} />}
-    </>
-  );
-}
-
-type Selection = { selected?: InstanceRow; onSelect: (row: InstanceRow) => void };
-
-function DeploymentsTable(selection: Selection) {
-  const { data, problem } = usePoll<Page<AssetInstance>>('/v1/asset-instances?limit=50');
-  const rows = data?.items.map((i) => ({ key: i.id, seriesCode: i.seriesCode, instanceId: i.instanceId, status: i.status, termsManifestCid: i.termsManifestCid, failure: i.failure }));
-  return <InstanceTable rows={rows} problem={problem} empty="No Asset Instance yet" helper="A BI Operator creates the RD Asset Instance; a BI Approver approves its deployment." {...selection} />;
-}
-
-function RegistryTable(selection: Selection) {
-  const { data, problem } = usePoll<Page<RegistryInstance>>('/v1/asset-registry?limit=50');
-  const rows = data?.items.map((i) => ({ key: i.instanceId, seriesCode: i.seriesCode, instanceId: i.instanceId, status: i.status, termsManifestCid: i.termsManifestCid, failure: null }));
-  return <InstanceTable rows={rows} problem={problem} empty="No Asset Instance discovered yet" helper="Asset Instances appear here once BI registers them in AssetRegistry." {...selection} />;
-}
-
-function InstanceTable({ rows, problem, empty, helper, selected, onSelect }: Selection & { rows?: InstanceRow[]; problem?: Problem; empty: string; helper: string }) {
+function InstanceTable({
+  title,
+  rows,
+  problem,
+  empty,
+  helper,
+  selected,
+  onSelect,
+}: {
+  title: string;
+  rows?: InstanceRow[];
+  problem?: Problem;
+  empty: string;
+  helper: string;
+  selected?: InstanceRow;
+  onSelect: (row: InstanceRow) => void;
+}) {
   return (
     <section className="card" aria-live="polite">
+      <h2>{title}</h2>
       {problem ? (
         <ProblemNotice problem={problem} />
       ) : !rows ? (
@@ -463,7 +521,7 @@ function InstanceTable({ rows, problem, empty, helper, selected, onSelect }: Sel
                 </td>
                 <td>
                   <StatusPill status={row.status} />
-                  {row.failure && <span className="helper"> Stopped at {row.failure.split(':')[0]}</span>}
+                  {row.stoppedAt && <span className="helper"> Stopped at {row.stoppedAt}</span>}
                 </td>
               </tr>
             ))}
@@ -487,64 +545,171 @@ function StatusPill({ status }: { status: string }) {
   return <span className={`status status-${statusTone[status] ?? 'pending'}`}>{status.replaceAll('_', ' ')}</span>;
 }
 
-function DeploymentSteps({ id }: { id: string }) {
-  const { data, problem } = usePoll<AssetInstance>(`/v1/asset-instances/${id}`);
+const actionLabels: Record<InstanceAction, string> = {
+  submit: 'Submit for approval',
+  approve: 'Approve and deploy',
+  reject: 'Reject',
+  resume: 'Resume deployment',
+  abandon: 'Abandon',
+};
+
+const actionPaths: Record<InstanceAction, string> = { submit: 'submit', approve: 'approve', reject: 'reject', resume: 'deploy', abandon: 'abandon' };
+
+/** One RD Asset Instance: its terms, the actions this User may take, and its deployment steps. */
+function InstanceDetail({ id, session, nameOf, onChanged }: { id: string; session: Session; nameOf: (id: string) => string; onChanged: () => void }) {
+  const { data, problem, reload } = usePoll<AssetInstance>(`/v1/asset-instances/${id}`);
+  const [actionProblem, setActionProblem] = useState<Problem>();
+  const [busy, setBusy] = useState(false);
+
+  const act = async (action: InstanceAction) => {
+    setBusy(true);
+    const result = await send<AssetInstance>('POST', `/v1/asset-instances/${id}/${actionPaths[action]}`, undefined, session.csrfToken);
+    setBusy(false);
+    setActionProblem(result.problem);
+    reload();
+    onChanged();
+  };
+
   return (
     <section className="card">
-      <h2>Deployment</h2>
+      <h2>Asset Instance</h2>
       {problem ? (
         <ProblemNotice problem={problem} />
       ) : !data ? (
         <div className="skeleton" />
       ) : (
-        <table>
-          <thead>
-            <tr>
-              <th scope="col" className="num">Step</th>
-              <th scope="col">Action</th>
-              <th scope="col">Transaction</th>
-              <th scope="col">Contract</th>
-              <th scope="col" className="num">Completed</th>
-            </tr>
-          </thead>
-          <tbody>
-            {data.steps?.map((s) => (
-              <tr key={s.step}>
-                <td className="num">{s.position}</td>
-                <td>{stepNames[s.step] ?? s.step}</td>
-                <td className="mono" title={s.transactionId ?? undefined}>
-                  {s.transactionId ? middleTruncate(s.transactionId) : '—'}
-                </td>
-                <td className="mono" title={s.contractAddress ?? undefined}>
-                  {s.contractAddress ? middleTruncate(s.contractAddress) : '—'}
-                </td>
-                <td className="num">{businessTime.format(new Date(s.completedAt))}</td>
-              </tr>
+        <>
+          <dl className="facts">
+            <dt>Status</dt>
+            <dd>
+              <StatusPill status={data.status} />
+              {data.stoppedAt && <span className="helper"> Stopped at {data.stoppedAt}</span>}
+            </dd>
+            <dt>Token name</dt>
+            <dd>{data.terms.tokenName}</dd>
+            <dt>Symbol</dt>
+            <dd>{data.terms.symbol}</dd>
+            <dt>Currency</dt>
+            <dd>{data.terms.currency}</dd>
+            <dt>Ledger scale</dt>
+            <dd>{data.terms.ledgerScale}</dd>
+            <dt>Mock RTGS conversion account</dt>
+            <dd>{nameOf(data.terms.mockRtgsConversionAccount)}</dd>
+            <dt>Business Calendar</dt>
+            <dd>{data.terms.businessCalendar}</dd>
+          </dl>
+          <div className="actions">
+            {instanceActions(data, session.user).map((action) => (
+              <button key={action} type="button" className="quiet" disabled={busy} onClick={() => act(action)}>
+                {actionLabels[action]}
+              </button>
             ))}
-          </tbody>
-        </table>
+          </div>
+          {actionProblem && <ProblemNotice problem={actionProblem} />}
+          {data.steps && data.steps.length > 0 && (
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col" className="num">Step</th>
+                  <th scope="col">Action</th>
+                  <th scope="col">Transaction</th>
+                  <th scope="col">Contract</th>
+                  <th scope="col" className="num">Completed</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.steps.map((s) => (
+                  <tr key={s.step}>
+                    <td className="num">{s.position}</td>
+                    <td>{s.name}</td>
+                    <td className="mono" title={s.transactionId ?? undefined}>
+                      {s.transactionId ? middleTruncate(s.transactionId) : '—'}
+                    </td>
+                    <td className="mono" title={s.contractAddress ?? undefined}>
+                      {s.contractAddress ? middleTruncate(s.contractAddress) : '—'}
+                    </td>
+                    <td className="num">{businessTime.format(new Date(s.completedAt))}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </>
       )}
     </section>
   );
 }
 
-const stepNames: Record<string, string> = {
-  'pin-terms-manifest': 'Pin the Terms Manifest',
-  'resolve-signing-identities': 'Resolve Signing Identities',
-  'create-hook-group': 'Create the hook group',
-  'deploy-core-hook': 'Deploy the RD core hook',
-  'deploy-noto': 'Deploy Noto',
-  'verify-noto': 'Verify Noto',
-  'bind-noto': 'Bind Noto to the hook',
-  'initialize-policy': 'Initialize policy',
-  'register-instance': 'Register in AssetRegistry',
-  activate: 'Activate',
-};
+/** A BI Operator enters the RD attribute schema (spec §2.5); the instance starts as a draft its maker then submits. */
+function CreateInstanceForm({ session, accounts, onDone }: { session: Session; accounts: RtgsAccount[]; onDone: (created?: AssetInstance) => void }) {
+  const [problem, setProblem] = useState<Problem>();
+  const [busy, setBusy] = useState(false);
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const terms: RdTerms = {
+      tokenName: String(form.get('tokenName')),
+      symbol: String(form.get('symbol')),
+      currency: 'IDR',
+      ledgerScale: Number(form.get('ledgerScale')),
+      mockRtgsConversionAccount: String(form.get('mockRtgsConversionAccount')),
+      businessCalendar: String(form.get('businessCalendar')),
+    };
+    setBusy(true);
+    const result = await send<AssetInstance>('POST', '/v1/asset-instances', { terms }, session.csrfToken);
+    setBusy(false);
+    if (result.problem) setProblem(result.problem);
+    else onDone(result.data);
+  };
+
+  return (
+    <form className="card form" onSubmit={submit}>
+      <h2>New RD Asset Instance</h2>
+      <label>
+        Token name
+        <input name="tokenName" required maxLength={100} defaultValue="Rupiah Digital" />
+      </label>
+      <label>
+        Symbol
+        <input name="symbol" required pattern="[A-Z0-9]{1,11}" defaultValue="RD" />
+      </label>
+      <label>
+        Ledger scale
+        <input name="ledgerScale" type="number" required min={0} max={18} step={1} defaultValue={4} />
+      </label>
+      <label>
+        Mock RTGS conversion account
+        <select name="mockRtgsConversionAccount" required>
+          {accounts.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Business Calendar
+        <input name="businessCalendar" required maxLength={100} />
+      </label>
+      <p className="helper">Currency: IDR</p>
+      {problem && <ProblemNotice problem={problem} />}
+      <div className="actions">
+        <button type="submit" className="primary" disabled={busy}>
+          Create draft
+        </button>
+        <button type="button" className="quiet" onClick={() => onDone()}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  );
+}
 
 const businessTime = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' });
 
 /** The Terms Manifest by CID, as this Organization's backend fetched it from its own IPFS node and verified it. */
-function TermsManifestCard({ cid }: { cid: string }) {
+function TermsManifestCard({ cid, nameOf }: { cid: string; nameOf: (id: string) => string }) {
   const { data, problem } = usePoll<TermsManifest>(`/v1/terms-manifests/${cid}`);
   return (
     <section className="card">
@@ -564,9 +729,9 @@ function TermsManifestCard({ cid }: { cid: string }) {
           <dt>Ledger scale</dt>
           <dd>{data.rdAttributes.ledgerScale}</dd>
           <dt>Mock RTGS conversion account</dt>
-          <dd className="mono">{data.rdAttributes.mockRtgsConversionAccount}</dd>
+          <dd>{nameOf(data.rdAttributes.mockRtgsConversionAccount)}</dd>
           <dt>Business Calendar</dt>
-          <dd className="mono">{data.businessCalendar}</dd>
+          <dd>{data.businessCalendar}</dd>
           <dt>Terms version</dt>
           <dd>{data.termsVersion}</dd>
           <dt>CID</dt>

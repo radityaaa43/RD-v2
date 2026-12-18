@@ -151,6 +151,9 @@ th {
 }
 
 .page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
   padding-bottom: 16px;
   margin-bottom: 32px;
   border-bottom: 1px solid var(--fog);
@@ -393,7 +396,8 @@ label {
   color: var(--ink-muted);
 }
 
-input {
+input,
+select {
   height: 40px;
   padding: 0 12px;
   border: 1px solid var(--fog);
@@ -404,7 +408,8 @@ input {
   font-size: 15px;
 }
 
-input:focus-visible {
+input:focus-visible,
+select:focus-visible {
   border-color: var(--indigo);
   outline: 2px solid var(--indigo);
   outline-offset: 0;
@@ -464,6 +469,23 @@ tr[aria-selected='true'] {
   background: var(--lavender);
 }
 
-.card + .card {
-  margin-top: 24px;
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 16px 0;
+}
+
+.actions .quiet {
+  margin-left: 0;
+}
+
+.form {
+  display: grid;
+  gap: 16px;
+  max-width: 480px;
+}
+
+.form h2 {
+  margin-bottom: 0;
 }
