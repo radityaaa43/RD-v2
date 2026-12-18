@@ -252,6 +252,23 @@ describe('SBN Series and the Issuer Representative (AC-02.2)', () => {
     expect((await env.post(`/v1/series/${id}/reject`, env.sessions.issuer)).json()).toMatchObject({ status: 'REJECTED' });
   });
 
+  it('takes an allowed change of terms into force only with the Issuer Representative, who never prepares one', async () => {
+    const id = await prepared();
+    await env.post(`/v1/series/${id}/approve`, env.sessions.approver);
+    await env.post(`/v1/series/${id}/issuer-approve`, env.sessions.issuer);
+    const amended = { ...sbnTerms, name: 'SBN Simulasi 001 (amended)' };
+
+    expect((await env.post(`/v1/series/${id}/terms`, env.sessions.issuer, { terms: amended })).statusCode).toBe(403);
+    await env.post(`/v1/series/${id}/terms`, env.sessions.operator, { terms: amended });
+    await env.post(`/v1/series/${id}/submit`, env.sessions.operator);
+    const checked = await env.post(`/v1/series/${id}/approve`, env.sessions.approver);
+    expect(checked.json()).toMatchObject({ status: 'PENDING_ISSUER_APPROVAL', termsVersion: 2, inForce: { termsVersion: 1 } });
+
+    const approved = await env.post(`/v1/series/${id}/issuer-approve`, env.sessions.issuer);
+
+    expect(approved.json()).toMatchObject({ status: 'APPROVED', inForce: { termsVersion: 2 } });
+  });
+
   it('refuses SBN terms without a coupon', async () => {
     const noCoupon = { ...sbnTerms, couponRate: undefined };
     expect((await env.post('/v1/series', env.sessions.operator, { productId: sbn.id, terms: noCoupon })).statusCode).toBe(422);

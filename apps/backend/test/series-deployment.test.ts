@@ -65,6 +65,19 @@ async function biStack(ledger = new ScriptedLedger(), swarm = new Map<string, Ui
   return { stack, script, paladin, registry, ledger, swarm, operator, approver, post, product, approvedSeries, deploy, until };
 }
 
+// A final coupon on Monday 15 January 2029 has its Record Date two business days before, on Thursday 11 January.
+const sbnTerms = { name: 'SBN Simulasi 001', tokenSymbol: 'SBNSIM1', issueDate: '2027-01-15', maturityDate: '2029-01-15', couponRate: '6.5', firstCouponDate: '2027-07-15' };
+
+/** An SBN Product on a BI stack, and a Series approved by a BI Approver and then by the Issuer Representative. */
+async function sbnStack() {
+  const env = await biStack();
+  const issuer = await env.stack.signIn('bi.issuer-rep');
+  const product = (await env.post('/v1/products', env.operator, { name: 'SBN Simulasi', preset: 'SBN', contractModule: 'fixed-coupon-module/1.0.0' })).json();
+  const { id } = (await env.post('/v1/series', env.operator, { productId: product.id, terms: sbnTerms })).json();
+  await env.post(`/v1/series/${id}/submit`, env.operator);
+  return { ...env, issuer, seriesId: id as string };
+}
+
 describe('an approved SRBI Series deploys as its own Asset Instance', () => {
   let env: Awaited<ReturnType<typeof biStack>>;
   beforeAll(async () => {
@@ -331,5 +344,91 @@ describe('a bank backend discovers a deployed Series (AC-02.6)', () => {
     });
     expect(terms).toMatchObject({ seriesCode: 'SRBI-001', termsVersion: '1', bdtCid: series.inForce.bdtCid, verified: true, problems: [] });
     expect(terms.manifest).toMatchObject({ extensionTerms: { tokenSymbol: 'SRBIT1', ledgerScale: 4 } });
+  });
+});
+
+describe('an SBN Series deploys with the Fixed Coupon Module after the BI Approver and the Issuer Representative (AC-02.2)', () => {
+  let env: Awaited<ReturnType<typeof sbnStack>>;
+  let bank: Awaited<ReturnType<typeof startStack>>;
+  let instanceId: string;
+  beforeAll(async () => {
+    env = await sbnStack();
+    bank = await startStack(
+      'bank',
+      { paladin: scriptedPaladin({ node: 'bri', blockHeight: 1 }, env.ledger), ipfs: scriptedIpfs(env.swarm) },
+      { assetRegistryAddress: env.registry, registryPollMs: 20 },
+    );
+  });
+  afterAll(async () => {
+    await bank.stop();
+    await env.stack.stop();
+  });
+
+  it('has no Asset Instance while only the BI Approver has approved', async () => {
+    expect((await env.post(`/v1/series/${env.seriesId}/approve`, env.approver)).json()).toMatchObject({ status: 'PENDING_ISSUER_APPROVAL' });
+
+    const res = await env.post('/v1/asset-instances', env.operator, { seriesId: env.seriesId });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ type: 'urn:rd-v2:problem:series-not-approved' });
+  });
+
+  it('deploys through the saga once the Issuer Representative approves, the Fixed Coupon Module bound to its hook', async () => {
+    const series = (await env.post(`/v1/series/${env.seriesId}/issuer-approve`, env.issuer)).json();
+    expect(series).toMatchObject({ status: 'APPROVED', seriesCode: 'SBN-SIM-001' });
+
+    const active = await env.until(await env.deploy(env.seriesId), (i) => i.status === 'ACTIVE' || i.failure !== null);
+
+    expect(active).toMatchObject({ status: 'ACTIVE', failure: null, seriesCode: 'SBN-SIM-001' });
+    instanceId = active.instanceId;
+    const hook = env.ledger.hooks.get(active.hook)!;
+    expect(hook).toMatchObject({ kind: 'dfabi', notary: await env.paladin.resolveSigningIdentity('sbn-sim-001.notary'), active: true });
+    // Denomination Rp1.000.000 at ledger scale 4.
+    expect(hook.denomination).toBe('10000000000');
+    expect(env.ledger.modules.get(hook.module!)).toMatchObject({ version: 'fixed-coupon-module/1.0.0', hook: active.hook });
+    expect(active.steps.find((s: { step: string }) => s.step === 'deploy-core-hook').verification).toMatchObject({
+      moduleVersion: 'fixed-coupon-module/1.0.0',
+      moduleCodehashVerified: true,
+    });
+    expect(await env.paladin.registryEntry(env.registry, active.instanceId)).toMatchObject({
+      status: 'ACTIVE',
+      registration: { seriesCode: 'SBN-SIM-001', moduleVersion: 'fixed-coupon-module/1.0.0', termsManifestCid: series.inForce.termsManifestCid },
+      // Trading stops at the end of the final coupon's Record Date (11 January WIB); Maturity at the start of 15 January WIB.
+      metadata: { tradingCutoff: Date.parse('2029-01-11T17:00:00Z') / 1000, maturityDate: Date.parse('2029-01-14T17:00:00Z') / 1000, freezeWindowStart: 0, freezeWindowEnd: 0 },
+    });
+  });
+
+  it("gives a bank the SBN presets from the Terms Manifest and BDT document: Denomination Rp1.000.000, ACT/ACT ICMA, semi-annual", async () => {
+    const viewer = await bank.signIn('bank.viewer');
+    let terms;
+    for (let i = 0; i < 300 && terms?.statusCode !== 200; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+      terms = await bank.app.inject({ method: 'GET', url: `/v1/asset-registry/${instanceId}/terms`, cookies: viewer.cookies });
+    }
+    const { bdt, manifest, verified, problems } = terms!.json();
+
+    expect({ verified, problems }).toEqual({ verified: true, problems: [] });
+    expect(bdt).toContain('<SpecifiedDenomination><Value>1000000</Value>');
+    expect(bdt).toContain('<DayCountFraction>ICMA_ACT/ACT</DayCountFraction>');
+    expect(bdt).toContain('<InterestPaymentFrequency>SEMIANNUALLY</InterestPaymentFrequency>');
+    expect(bdt).toContain('<InterestType>FIXED</InterestType>');
+    expect(manifest).toMatchObject({
+      seriesCode: 'SBN-SIM-001',
+      extensionTerms: { couponRounding: 'whole-rupiah-per-beneficiary-half-down', recordDateOffsetBusinessDays: 2, ledgerScale: 4, tokenSymbol: 'SBNSIM1' },
+      configuration: { contractModule: 'fixed-coupon-module/1.0.0', preset: 'SBN' },
+    });
+  });
+
+  it('takes its first Tranche through the existing Tranche flow onto the Fixed Coupon Module', async () => {
+    const created = await env.post(`/v1/series/${env.seriesId}/tranches`, env.operator, { cap: '5000000000' });
+    expect(created.json()).toMatchObject({ trancheReference: 'SBN-SIM-001-T1', status: 'PENDING_APPROVAL' });
+
+    expect((await env.post(`/v1/tranches/${created.json().id}/approve`, env.approver)).json()).toMatchObject({ status: 'APPROVED' });
+
+    const { hook } = (await env.stack.app.inject({ method: 'GET', url: '/v1/asset-instances', cookies: env.operator.cookies })).json().items.find(
+      (i: { seriesCode: string }) => i.seriesCode === 'SBN-SIM-001',
+    );
+    // Rp5.000.000.000 at ledger scale 4.
+    expect([...env.ledger.modules.get(env.ledger.hooks.get(hook)!.module!)!.tranches]).toEqual([[keccakText('SBN-SIM-001-T1'), 50000000000000n]]);
   });
 });
