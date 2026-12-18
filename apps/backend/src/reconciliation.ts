@@ -1,0 +1,401 @@
+// RD supply reconciliation and the conversion pause in BI's backend (spec §5.4, §9.5, ADR-0007, ADR-0013). Each run
+// evaluates T = S + I_p + R_p at one Besu checkpoint and reconciles the RD core hook's mirror against canonical Noto, the
+// detection control for a mint that bypasses the hook (T7 c). Findings are EXPECTED, OVERDUE, UNKNOWN or MISMATCH; only an
+// unexplained mismatch raises an incident, and a new incident sets the dedicated conversion pause, which blocks new RD
+// Issuance and RD Redemption and nothing else. A BI Policy Administrator may set the pause too; lifting it needs an
+// approved Instruction. The pause is applied to the hook from `bi.policy.admin` and retried until it lands.
+import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
+import type pg from 'pg';
+import { audit } from './audit.ts';
+import { rdInstance } from './conversions.ts';
+import { rdSigningIdentities } from './deployments.ts';
+import type { MockRtgsAdapter } from './mock-rtgs.ts';
+import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import type { PaladinAdapter } from './paladin.ts';
+import { errorResponses as errors, Problem } from './problem.ts';
+
+type FindingClass = 'EXPECTED' | 'OVERDUE' | 'UNKNOWN' | 'MISMATCH';
+type Scope = 'RD_SUPPLY' | 'RD_MIRROR';
+
+interface Finding {
+  organizationId: string;
+  scope: Scope;
+  subject: string | null;
+  class: FindingClass;
+  detail: Record<string, unknown>;
+}
+
+interface Evaluation {
+  checkpointBlock: number | null;
+  t: bigint;
+  s: bigint;
+  iP: bigint;
+  rP: bigint;
+  findings: Finding[];
+}
+
+interface PauseRow {
+  id: string;
+  paused: boolean;
+  reason: string;
+  incident_id: string | null;
+  ledger: { transactionHash: string; blockNumber: number } | null;
+  failure: string | null;
+  created_at: Date;
+}
+
+/** Taken exclusively by a run while it reads, and shared by every RD conversion step: no step moves money mid-read. */
+export const conversionsLock = 'rd-conversions';
+
+/** The conversion pause in force: the latest change. */
+export async function currentPause(db: pg.Pool | pg.PoolClient): Promise<PauseRow | undefined> {
+  const { rows } = await db.query<PauseRow>('SELECT * FROM conversion_pause ORDER BY created_at DESC LIMIT 1');
+  return rows[0];
+}
+
+/** Lifts the pause on approval of an `rd.conversion-pause.lift` Instruction, in its transaction. */
+export async function liftConversionPause(db: pg.PoolClient, instruction: { id: string; payload: { reason: string } }) {
+  if (!(await currentPause(db))?.paused) throw new Problem(409, 'not-paused', 'The conversion pause is not in force');
+  await db.query('INSERT INTO conversion_pause (paused, reason, instruction_id) VALUES (false, $1, $2)', [instruction.payload.reason, instruction.id]);
+}
+
+/** Whether some of `amounts` add up to exactly `target`. */
+function someSumTo(amounts: bigint[], target: bigint) {
+  // ponytail: every subset sum, 2^n for n conversions awaiting their mint at once; bound n if that ever grows large.
+  let sums = new Set([0n]);
+  for (const a of amounts) sums = new Set([...sums, ...[...sums].map((s) => s + a)]);
+  return sums.has(target);
+}
+
+export interface ReconciliationOptions {
+  pool: pg.Pool;
+  paladin?: PaladinAdapter;
+  mockRtgs?: MockRtgsAdapter;
+  organizationId: string;
+  /** How often a run starts (spec §6.2, default 5 minutes); one run also starts with the backend. */
+  intervalMs: number;
+  /** The conversion settlement time limit (spec §6.2, default 15 minutes): an escalation limit, not proof of failure. */
+  settlementLimitMs: number;
+  /** How often a pause change not yet on the hook is applied again. */
+  pollMs: number;
+  now: () => Date;
+  log: FastifyBaseLogger;
+}
+
+export function reconciliation({ pool, paladin, mockRtgs, organizationId, intervalMs, settlementLimitMs, pollMs, now, log }: ReconciliationOptions) {
+  /** Reads Mock RTGS, canonical Noto, the hook mirror and the conversion records, and classifies what differs. */
+  async function evaluate(paladin: PaladinAdapter, mockRtgs: MockRtgsAdapter): Promise<Evaluation> {
+    const health = await paladin.health();
+    const technical = (await mockRtgs.accounts()).find((a) => a.id === 'bi.rd.technical');
+    if (!technical) throw new Error('Mock RTGS has no RD technical account');
+    const t = BigInt(technical.balance);
+    const rd = await rdInstance(pool);
+    const supply = rd ? await paladin.notoSupply(rd.noto) : { total: '0', balances: {} };
+    const s = BigInt(supply.total);
+
+    // Final Giro debits whose mint is not final. Compensation (#80) will end a debit too; RD Redemption (#84) adds R_p.
+    const { rows } = await pool.query<{ reference: string; organization_id: string; amount: string; status: string; created_at: Date; mint_final: boolean }>(
+      `SELECT c.reference, c.organization_id, c.amount::text AS amount, c.status, c.created_at,
+              EXISTS (SELECT 1 FROM ledger_event e WHERE e.transaction_hash = c.mint_receipt->>'transactionHash') AS mint_final
+         FROM conversion c
+        WHERE c.conversion_type = 'ISSUANCE' AND c.status IN ('FUNDING_PENDING', 'FUNDED', 'MINT_PENDING')
+        ORDER BY c.created_at`,
+    );
+    const pending = [];
+    for (const c of rows) {
+      if (c.mint_final) continue;
+      // A debit whose reply was lost is still a final debit: Mock RTGS is asked, never the saga's record.
+      if (c.status === 'FUNDING_PENDING' && !(await mockRtgs.find('debit', c.reference))) continue;
+      pending.push({ ...c, amount: BigInt(c.amount) });
+    }
+    const iP = pending.reduce((sum, c) => sum + c.amount, 0n);
+    const rP = 0n;
+    const difference = t - s - iP - rP;
+    // A mint submitted but not yet seen final may already be in S: until its event is indexed, the evidence is not in.
+    const unconfirmed = pending.filter((c) => c.status === 'MINT_PENDING').map((c) => c.amount);
+    const totals = { t: String(t), s: String(s), iP: String(iP), rP: String(rP), difference: String(difference) };
+
+    const findings: Finding[] = [];
+    if (difference === 0n) {
+      for (const c of pending) {
+        const overdue = now().getTime() - c.created_at.getTime() > settlementLimitMs;
+        findings.push({ organizationId: c.organization_id, scope: 'RD_SUPPLY', subject: c.reference, class: overdue ? 'OVERDUE' : 'EXPECTED', detail: { amount: String(c.amount), status: c.status } });
+      }
+    } else {
+      const explainable = difference < 0n && someSumTo(unconfirmed, -difference);
+      findings.push({ organizationId, scope: 'RD_SUPPLY', subject: null, class: explainable ? 'UNKNOWN' : 'MISMATCH', detail: { ...totals, references: pending.map((c) => c.reference) } });
+    }
+
+    if (rd) {
+      const owners = Object.keys(supply.balances).sort();
+      const mirror = await paladin.hookMirror(rd.group, rd.hook, owners);
+      const differing = owners.filter((o) => mirror.balances[o] !== supply.balances[o]).map((o) => ({ owner: o, canonical: supply.balances[o], mirror: mirror.balances[o] }));
+      if (mirror.totalSupply !== supply.total || differing.length > 0) {
+        findings.push({
+          organizationId,
+          scope: 'RD_MIRROR',
+          subject: null,
+          class: unconfirmed.length > 0 ? 'UNKNOWN' : 'MISMATCH',
+          detail: { canonical: supply.total, mirror: mirror.totalSupply, owners: differing },
+        });
+      }
+    }
+    return { checkpointBlock: health.ok ? health.blockHeight : null, t, s, iP, rP, findings };
+  }
+
+  /** Records a run and its findings; an unexplained mismatch raises an incident, and a new incident sets the pause. */
+  async function record(trigger: 'RESTART' | 'INTERVAL', evaluation: Evaluation | { failure: string }) {
+    const db = await pool.connect();
+    try {
+      await db.query('BEGIN');
+      const values = 'failure' in evaluation ? null : evaluation;
+      const { rows } = await db.query<{ id: string }>(
+        'INSERT INTO reconciliation_run (organization_id, trigger, checkpoint_block, t, s, i_p, r_p, failure) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id',
+        [organizationId, trigger, values?.checkpointBlock ?? null, values?.t ?? null, values?.s ?? null, values?.iP ?? null, values?.rP ?? null, 'failure' in evaluation ? evaluation.failure : null],
+      );
+      const runId = rows[0]!.id;
+      const findings = values?.findings ?? [{ organizationId, scope: 'RD_SUPPLY' as const, subject: null, class: 'UNKNOWN' as const, detail: {} }];
+
+      const mismatches = findings.filter((f) => f.class === 'MISMATCH');
+      let incidentId: string | null = null;
+      if (mismatches.length > 0) {
+        const key = mismatches.map((f) => `${f.scope}:${f.scope === 'RD_SUPPLY' ? f.detail.difference : BigInt(f.detail.canonical as string) - BigInt(f.detail.mirror as string)}`).join('|');
+        const raised = await db.query<{ id: string }>(
+          `INSERT INTO incident (kind, key, detail) VALUES ('rd-supply-mismatch', $1, $2) ON CONFLICT (kind, key) DO NOTHING RETURNING id`,
+          [key, { findings: mismatches }],
+        );
+        if (raised.rows[0]) {
+          incidentId = raised.rows[0].id;
+          await db.query('INSERT INTO conversion_pause (paused, reason, incident_id) VALUES (true, $1, $2)', ['Unexplained RD supply difference', incidentId]);
+          log.error({ alert: 'rd-supply-mismatch', incidentId }, 'Unexplained RD supply difference: incident raised, RD conversions paused');
+        } else {
+          incidentId = (await db.query<{ id: string }>(`SELECT id FROM incident WHERE kind = 'rd-supply-mismatch' AND key = $1`, [key])).rows[0]!.id;
+        }
+      }
+      if (findings.some((f) => f.class === 'OVERDUE')) log.warn({ alert: 'rd-conversion-overdue' }, 'An RD conversion is past the conversion settlement time limit');
+      for (const f of findings) {
+        await db.query(
+          'INSERT INTO reconciliation_finding (run_id, organization_id, scope, subject, class, detail, incident_id) VALUES ($1, $2, $3, $4, $5, $6, $7)',
+          [runId, f.organizationId, f.scope, f.subject, f.class, f.detail, f.class === 'MISMATCH' ? incidentId : null],
+        );
+      }
+      await db.query('COMMIT');
+    } catch (err) {
+      await db.query('ROLLBACK');
+      throw err;
+    } finally {
+      db.release();
+    }
+  }
+
+  async function run(trigger: 'RESTART' | 'INTERVAL', paladin: PaladinAdapter, mockRtgs: MockRtgsAdapter) {
+    let evaluation: Evaluation | { failure: string };
+    const client = await pool.connect();
+    try {
+      await client.query('SELECT pg_advisory_lock(hashtext($1))', [conversionsLock]);
+      try {
+        evaluation = await evaluate(paladin, mockRtgs);
+      } catch (err) {
+        evaluation = { failure: (err instanceof Error ? err.message : String(err)).slice(0, 500) };
+      } finally {
+        await client.query('SELECT pg_advisory_unlock(hashtext($1))', [conversionsLock]);
+      }
+    } finally {
+      client.release();
+    }
+    await record(trigger, evaluation);
+  }
+
+  /** Applies the pause in force to the hook from `bi.policy.admin`, once per change; retried until it lands. */
+  async function applyPause(paladin: PaladinAdapter) {
+    const pause = await currentPause(pool);
+    if (!pause || pause.ledger) return;
+    const rd = await rdInstance(pool);
+    if (!rd) return;
+    try {
+      const receipt = await paladin.sendToHook(`conversion-pause/${pause.id}`, rd.group, rd.hook, rdSigningIdentities.policyAdmin, 'setConversionPaused', [pause.paused]);
+      await pool.query('UPDATE conversion_pause SET ledger = $2, failure = NULL WHERE id = $1', [pause.id, { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber }]);
+    } catch (err) {
+      await pool.query('UPDATE conversion_pause SET failure = $2 WHERE id = $1', [pause.id, (err instanceof Error ? err.message : String(err)).slice(0, 500)]);
+      log.warn({ errorCategory: 'conversion-pause-not-applied' }, 'The conversion pause did not reach the hook; it is retried');
+    }
+  }
+
+  let running: Promise<void> | undefined;
+  let applying: Promise<void> | undefined;
+  const timers: NodeJS.Timeout[] = [];
+  const guarded = (trigger: 'RESTART' | 'INTERVAL') => {
+    if (running || !paladin || !mockRtgs) return;
+    running = run(trigger, paladin, mockRtgs)
+      .catch((err) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'Reconciliation run failed'))
+      .finally(() => (running = undefined));
+  };
+  return {
+    start() {
+      guarded('RESTART');
+      timers.push(setInterval(() => guarded('INTERVAL'), intervalMs));
+      timers.push(
+        setInterval(() => {
+          if (applying || !paladin) return;
+          applying = applyPause(paladin)
+            .catch((err) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'Conversion pause run failed'))
+            .finally(() => (applying = undefined));
+        }, pollMs),
+      );
+    },
+    async stop() {
+      timers.forEach(clearInterval);
+      await Promise.all([running, applying]);
+    },
+  };
+}
+
+interface RunRow {
+  id: string;
+  organization_id: string;
+  trigger: 'RESTART' | 'INTERVAL';
+  checkpoint_block: string | null;
+  t: string | null;
+  s: string | null;
+  i_p: string | null;
+  r_p: string | null;
+  failure: string | null;
+  started_at: Date;
+  started_at_key: string;
+  findings: { organizationId: string; scope: Scope; subject: string | null; class: FindingClass; detail: object; incidentId: string | null }[];
+}
+
+const amount = { type: ['string', 'null'], description: 'Raw ledger units (scale 4), decimal string' };
+const findingSchema = {
+  type: 'object',
+  required: ['organizationId', 'scope', 'subject', 'class', 'detail', 'incidentId'],
+  properties: {
+    organizationId: { type: 'string', description: 'The Organization the finding concerns' },
+    scope: { type: 'string', enum: ['RD_SUPPLY', 'RD_MIRROR'] },
+    subject: { type: ['string', 'null'], description: 'The Conversion Reference that explains the finding' },
+    class: { type: 'string', enum: ['EXPECTED', 'OVERDUE', 'UNKNOWN', 'MISMATCH'] },
+    detail: { type: 'object', additionalProperties: true },
+    incidentId: { type: ['string', 'null'] },
+  },
+} as const;
+const runSchema = {
+  type: 'object',
+  required: ['id', 'organizationId', 'trigger', 'checkpointBlock', 't', 's', 'iP', 'rP', 'failure', 'startedAt', 'findings'],
+  properties: {
+    id: { type: 'string', format: 'uuid' },
+    organizationId: { type: 'string' },
+    trigger: { type: 'string', enum: ['RESTART', 'INTERVAL'] },
+    checkpointBlock: { type: ['integer', 'null'], description: 'The Besu block the run read the ledger at' },
+    t: { ...amount, description: 'Mock RTGS RD technical account balance' },
+    s: { ...amount, description: 'Canonical Noto RD total supply, including locked' },
+    iP: { ...amount, description: 'Final Giro debits whose mint is not final and not compensated' },
+    rP: { ...amount, description: 'Final burns whose Giro credit is not complete' },
+    failure: { type: ['string', 'null'], description: 'Why canonical evidence could not be read' },
+    startedAt: { type: 'string', format: 'date-time' },
+    findings: { type: 'array', items: findingSchema },
+  },
+} as const;
+const pauseSchema = {
+  type: 'object',
+  required: ['paused', 'reason', 'incidentId', 'changedAt', 'appliedOnLedger', 'failure'],
+  properties: {
+    paused: { type: 'boolean' },
+    reason: { type: ['string', 'null'] },
+    incidentId: { type: ['string', 'null'], description: 'Set automatically on this incident' },
+    changedAt: { type: ['string', 'null'], format: 'date-time' },
+    appliedOnLedger: { type: 'boolean', description: 'Whether the RD core hook holds this state' },
+    failure: { type: ['string', 'null'], description: 'Why applying it to the hook failed last; it is retried' },
+  },
+} as const;
+
+const toPause = (p: PauseRow | undefined) => ({
+  paused: p?.paused ?? false,
+  reason: p?.reason ?? null,
+  incidentId: p?.incident_id ?? null,
+  changedAt: p?.created_at.toISOString() ?? null,
+  appliedOnLedger: p ? p.ledger !== null : true,
+  failure: p?.failure ?? null,
+});
+
+const viewers = ['bi.operator', 'bi.approver', 'bi.supervisor', 'bi.policy-admin'] as const;
+
+/** Reconciliation runs with their findings, newest first, and the conversion pause. BI only. */
+export async function reconciliationRoutes(app: FastifyInstance, { pool }: { pool: pg.Pool }) {
+  app.get<{ Querystring: { limit: number; cursor?: string } }>(
+    '/v1/reconciliation/runs',
+    {
+      config: { access: viewers },
+      schema: { summary: 'RD reconciliation runs and their findings, newest first', querystring: pageQuerySchema, response: { 200: pageSchema(runSchema), ...errors } },
+    },
+    async (request) => {
+      const { limit, cursor } = request.query;
+      const after = cursor ? decodeCursor(cursor, 2) : null;
+      const { rows } = await pool
+        .query<RunRow>(
+          `SELECT r.*, r.t::text AS t, r.s::text AS s, r.i_p::text AS i_p, r.r_p::text AS r_p, r.started_at::text AS started_at_key,
+                  COALESCE((SELECT jsonb_agg(jsonb_build_object('organizationId', f.organization_id, 'scope', f.scope, 'subject', f.subject,
+                                                                'class', f.class, 'detail', f.detail, 'incidentId', f.incident_id)
+                                             ORDER BY f.scope DESC, f.subject)
+                              FROM reconciliation_finding f WHERE f.run_id = r.id), '[]') AS findings
+             FROM reconciliation_run r
+            WHERE $1::timestamptz IS NULL OR (r.started_at, r.id) < ($1::timestamptz, $2::uuid)
+            ORDER BY r.started_at DESC, r.id DESC LIMIT $3`,
+          [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
+        )
+        .catch(rethrowInvalidCursor(after));
+      return toPage(
+        rows,
+        limit,
+        (r) => ({
+          id: r.id,
+          organizationId: r.organization_id,
+          trigger: r.trigger,
+          checkpointBlock: r.checkpoint_block === null ? null : Number(r.checkpoint_block),
+          t: r.t,
+          s: r.s,
+          iP: r.i_p,
+          rP: r.r_p,
+          failure: r.failure,
+          startedAt: r.started_at.toISOString(),
+          findings: r.findings,
+        }),
+        (r) => [r.started_at_key, r.id],
+      );
+    },
+  );
+
+  app.get(
+    '/v1/rd/conversion-pause',
+    { config: { access: viewers }, schema: { summary: 'The RD conversion pause in force', response: { 200: pauseSchema, ...errors } } },
+    async () => toPause(await currentPause(pool)),
+  );
+
+  app.post<{ Body: { reason: string } }>(
+    '/v1/rd/conversion-pause',
+    {
+      config: { access: ['bi.policy-admin'] },
+      schema: {
+        summary: 'Set the RD conversion pause (BI Policy Administrator); lifting it needs an approved Instruction',
+        body: { type: 'object', required: ['reason'], additionalProperties: false, properties: { reason: { type: 'string', minLength: 1, maxLength: 500 } } },
+        response: { 200: pauseSchema, ...errors },
+      },
+    },
+    async (request) => {
+      const db = await pool.connect();
+      try {
+        await db.query('BEGIN');
+        await db.query('LOCK TABLE conversion_pause IN EXCLUSIVE MODE');
+        if ((await currentPause(db))?.paused) throw new Problem(409, 'already-paused', 'RD conversions are already paused');
+        await db.query('INSERT INTO conversion_pause (paused, reason, actor_id) VALUES (true, $1, $2)', [request.body.reason, request.user!.id]);
+        await audit(db, request, 'set-conversion-pause', 'allowed', 'rd.conversion-pause');
+        await db.query('COMMIT');
+      } catch (err) {
+        await db.query('ROLLBACK');
+        throw err;
+      } finally {
+        db.release();
+      }
+      return toPause(await currentPause(pool));
+    },
+  );
+}

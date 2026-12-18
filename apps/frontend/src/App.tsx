@@ -4,6 +4,7 @@ import {
   usePoll,
   type AssetInstance,
   type Conversion,
+  type ConversionPause,
   type Instruction,
   type Organization,
   type Page,
@@ -12,6 +13,7 @@ import {
   type RdLimits,
   type RdPolicy,
   type RdPolicyVersion,
+  type ReconciliationRun,
   type RegistryInstance,
   type RtgsAccount,
   type RtgsEntry,
@@ -21,7 +23,7 @@ import {
 } from './api.ts';
 import { formatRupiah, limitToRaw, rupiahToRaw } from './format.ts';
 
-type View = 'dashboard' | 'conversions' | 'asset-instances' | 'products' | 'rtgs' | 'policy';
+type View = 'dashboard' | 'conversions' | 'asset-instances' | 'products' | 'rtgs' | 'reconciliation' | 'policy';
 
 const businessDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' });
 const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Jakarta' });
@@ -66,6 +68,12 @@ export function App() {
               <NavRow label="Products & series" active={view === 'products'} onClick={() => setView('products')} />
             </>
           )}
+          {organization.role === 'bi' && (
+            <>
+              <p className="eyebrow">Operations</p>
+              <NavRow label="Reconciliation" active={view === 'reconciliation'} onClick={() => setView('reconciliation')} />
+            </>
+          )}
           {policyEnabled && (
             <>
               <p className="eyebrow">Governance</p>
@@ -82,6 +90,8 @@ export function App() {
             <AssetInstancesPage deploymentEnabled={productsEnabled} />
           ) : view === 'rtgs' && rtgsEnabled ? (
             <RtgsPage />
+          ) : view === 'reconciliation' && organization.role === 'bi' ? (
+            <ReconciliationPage session={session.data} />
           ) : view === 'policy' && policyEnabled ? (
             <PolicyPage session={session.data} />
           ) : (
@@ -533,6 +543,234 @@ function PendingIssuancesCard({ session }: { session: Session }) {
                     </>
                   ) : (
                     <span className="helper">Awaiting a Bank Approver</span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {problem && <ProblemNotice problem={problem} />}
+    </section>
+  );
+}
+
+const scopeNames: Record<ReconciliationRun['findings'][number]['scope'], string> = {
+  RD_SUPPLY: 'RD supply against Mock RTGS',
+  RD_MIRROR: 'Hook mirror against Noto',
+};
+const triggerNames: Record<ReconciliationRun['trigger'], string> = { RESTART: 'Backend start', INTERVAL: 'Interval' };
+const organizationNames: Record<string, string> = { bi: 'Bank Indonesia', ...bankNames };
+
+/** RD supply reconciliation (spec §5.4, §9.5) and the conversion pause, BI only. */
+function ReconciliationPage({ session }: { session: Session }) {
+  const runs = usePoll<Page<ReconciliationRun>>('/v1/reconciliation/runs?limit=20');
+  const findings = runs.data?.items.flatMap((r) => r.findings.map((f, i) => ({ ...f, key: `${r.id}/${i}`, at: r.startedAt }))) ?? [];
+
+  return (
+    <>
+      <PageHeader crumb="Operations" title="Reconciliation" />
+      <ConversionPauseCard session={session} />
+      <section className="card" aria-live="polite">
+        <h2>Findings</h2>
+        {runs.problem ? (
+          <ProblemNotice problem={runs.problem} />
+        ) : !runs.data ? (
+          <div className="skeleton" />
+        ) : findings.length === 0 ? (
+          <div className="empty">
+            <p>No findings in the latest runs</p>
+            <p className="helper">Differences between Mock RTGS, Noto and the hook mirror appear here with their class.</p>
+          </div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" className="num">Time</th>
+                <th scope="col">Scope</th>
+                <th scope="col">Organization</th>
+                <th scope="col">Conversion Reference</th>
+                <th scope="col">Class</th>
+                <th scope="col">Incident</th>
+              </tr>
+            </thead>
+            <tbody>
+              {findings.map((f) => (
+                <tr key={f.key}>
+                  <td className="num">{businessTime.format(new Date(f.at))}</td>
+                  <td>{scopeNames[f.scope]}</td>
+                  <td>{organizationNames[f.organizationId] ?? f.organizationId}</td>
+                  <td className="mono" title={f.subject ?? undefined}>
+                    {f.subject ? middleTruncate(f.subject) : '—'}
+                  </td>
+                  <td>
+                    <StatusPill status={f.class} />
+                  </td>
+                  <td className="mono" title={f.incidentId ?? undefined}>
+                    {f.incidentId ? middleTruncate(f.incidentId) : '—'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+      <section className="card" aria-live="polite">
+        <h2>Runs</h2>
+        {runs.problem ? (
+          <ProblemNotice problem={runs.problem} />
+        ) : !runs.data ? (
+          <div className="skeleton" />
+        ) : runs.data.items.length === 0 ? (
+          <div className="empty">
+            <p>No runs yet</p>
+            <p className="helper">Reconciliation runs when the backend starts and then on its interval.</p>
+          </div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" className="num">Time</th>
+                <th scope="col">Trigger</th>
+                <th scope="col" className="num">Checkpoint</th>
+                <th scope="col" className="num">Mock RTGS (T)</th>
+                <th scope="col" className="num">Noto supply (S)</th>
+                <th scope="col" className="num">Awaiting mint (I_p)</th>
+                <th scope="col" className="num">Awaiting credit (R_p)</th>
+                <th scope="col" className="num">Findings</th>
+              </tr>
+            </thead>
+            <tbody>
+              {runs.data.items.map((r) => (
+                <tr key={r.id} title={r.failure ?? undefined}>
+                  <td className="num">{businessTime.format(new Date(r.startedAt))}</td>
+                  <td>{triggerNames[r.trigger]}</td>
+                  <td className="num">{r.checkpointBlock ?? '—'}</td>
+                  <td className="num">{r.t ? formatRupiah(r.t) : '—'}</td>
+                  <td className="num">{r.s ? formatRupiah(r.s) : '—'}</td>
+                  <td className="num">{r.iP ? formatRupiah(r.iP) : '—'}</td>
+                  <td className="num">{r.rP ? formatRupiah(r.rP) : '—'}</td>
+                  <td className="num">{r.failure ? <StatusPill status="UNKNOWN" /> : r.findings.length}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+    </>
+  );
+}
+
+/**
+ * The conversion pause: a BI Policy Administrator sets it or asks to lift it; a lift waits for a BI Approver, who is
+ * never offered Approve on their own request.
+ */
+function ConversionPauseCard({ session }: { session: Session }) {
+  const pause = usePoll<ConversionPause>('/v1/rd/conversion-pause');
+  const instructions = usePoll<Page<Instruction>>('/v1/instructions?limit=100');
+  const [problem, setProblem] = useState<Problem>();
+  const [busy, setBusy] = useState(false);
+  const roles = session.user.roles;
+  const lifts = instructions.data?.items.filter((i) => i.operation === 'rd.conversion-pause.lift' && i.status === 'pending') ?? [];
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const reason = String(new FormData(form).get('reason')).trim();
+    setBusy(true);
+    const result = pause.data?.paused
+      ? await send('POST', '/v1/instructions', { operation: 'rd.conversion-pause.lift', payload: { reason } }, session.csrfToken)
+      : await send('POST', '/v1/rd/conversion-pause', { reason }, session.csrfToken);
+    setBusy(false);
+    setProblem(result.problem);
+    if (!result.problem) form.reset();
+    pause.reload();
+    instructions.reload();
+  };
+  const decide = async (id: string, decision: 'approve' | 'reject') => {
+    const result = await send('POST', `/v1/instructions/${id}/${decision}`, undefined, session.csrfToken);
+    setProblem(result.problem);
+    pause.reload();
+    instructions.reload();
+  };
+
+  return (
+    <section className="card" aria-live="polite">
+      <h2>Conversion pause</h2>
+      {pause.problem ? (
+        <ProblemNotice problem={pause.problem} />
+      ) : !pause.data ? (
+        <div className="skeleton" />
+      ) : (
+        <dl className="facts">
+          <dt>RD Issuance and RD Redemption</dt>
+          <dd>{pause.data.paused ? 'Paused; transfers continue' : 'Open'}</dd>
+          {pause.data.reason && (
+            <>
+              <dt>{pause.data.paused ? 'Reason' : 'Lifted because'}</dt>
+              <dd>{pause.data.reason}</dd>
+            </>
+          )}
+          {pause.data.changedAt && (
+            <>
+              <dt>Since</dt>
+              <dd>{businessTime.format(new Date(pause.data.changedAt))}</dd>
+            </>
+          )}
+          {pause.data.incidentId && (
+            <>
+              <dt>Incident</dt>
+              <dd className="mono">{pause.data.incidentId}</dd>
+            </>
+          )}
+          {!pause.data.appliedOnLedger && (
+            <>
+              <dt>Ledger</dt>
+              <dd>Not yet on the RD core hook{pause.data.failure ? `: ${pause.data.failure}` : ''}</dd>
+            </>
+          )}
+        </dl>
+      )}
+      {pause.data && roles.includes('bi.policy-admin') && (pause.data.paused ? lifts.length === 0 : true) && (
+        <form className="request-form" onSubmit={submit}>
+          <label>
+            Reason
+            <input name="reason" autoComplete="off" maxLength={500} required />
+          </label>
+          <button type="submit" className="primary" disabled={busy}>
+            {pause.data.paused ? 'Request lift' : 'Pause RD conversions'}
+          </button>
+          {pause.data.paused && <p className="helper">A BI Approver must approve the lift.</p>}
+        </form>
+      )}
+      {lifts.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th scope="col" className="num">Requested</th>
+              <th scope="col">Lift reason</th>
+              <th scope="col">
+                <span className="visually-hidden">Decision</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {lifts.map((i) => (
+              <tr key={i.id}>
+                <td className="num">{businessTime.format(new Date(i.createdAt))}</td>
+                <td>{i.payload.reason}</td>
+                <td className="num">
+                  {roles.includes('bi.approver') && i.makerId !== session.user.id ? (
+                    <>
+                      <button type="button" className="quiet" onClick={() => decide(i.id, 'reject')}>
+                        Reject
+                      </button>
+                      <button type="button" className="quiet" onClick={() => decide(i.id, 'approve')}>
+                        Approve
+                      </button>
+                    </>
+                  ) : (
+                    <span className="helper">Awaiting a BI Approver</span>
                   )}
                 </td>
               </tr>
@@ -1012,6 +1250,10 @@ const statusTone: Record<string, string> = {
   ABANDONED: 'neutral',
   RETIRED: 'neutral',
   COMPROMISED: 'danger',
+  EXPECTED: 'success',
+  OVERDUE: 'pending',
+  UNKNOWN: 'neutral',
+  MISMATCH: 'danger',
 };
 
 /** The backend's own status value, as dot and word (DESIGN.md §4, Status pills). */

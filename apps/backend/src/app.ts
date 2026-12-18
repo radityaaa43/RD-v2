@@ -18,6 +18,7 @@ import { instructionRoutes } from './instructions.ts';
 import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { productRoutes } from './products.ts';
 import { rdPolicyRoutes } from './rd-policy.ts';
+import { reconciliation, reconciliationRoutes } from './reconciliation.ts';
 import { registryListener, registryRoutes } from './registry.ts';
 import { seriesRoutes } from './series.ts';
 import { userRoutes } from './users.ts';
@@ -120,6 +121,21 @@ export async function buildApp({ config, pool, paladin, ipfs, besu, mockRtgs, lo
     const issuing = issuances({ pool, paladin, mockRtgs, pollMs: config.ledgerPollMs ?? 2000, log: app.log });
     app.addHook('onReady', async () => issuing.start());
     app.addHook('onClose', async () => issuing.stop());
+    app.register(reconciliationRoutes, { pool });
+    const reconciling = reconciliation({
+      pool,
+      paladin,
+      mockRtgs,
+      organizationId: config.organization.id,
+      intervalMs: config.reconciliationIntervalMs ?? 5 * 60_000,
+      settlementLimitMs: config.conversionSettlementLimitMs ?? 15 * 60_000,
+      pollMs: config.ledgerPollMs ?? 2000,
+      now,
+      log: app.log,
+    });
+    // Also on every start: a restart is reconciled before the first interval (spec §9.5).
+    app.addHook('onReady', async () => reconciling.start());
+    app.addHook('onClose', async () => reconciling.stop());
   }
   app.register(conversionRoutes, { pool, paladin, organization: config.organization });
   app.register(rtgsRoutes, { mockRtgs });
