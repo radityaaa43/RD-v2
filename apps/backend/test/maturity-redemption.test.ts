@@ -277,6 +277,35 @@ describe('the Redemption of an SBN Series at Maturity', () => {
     expect(mints() - mintsBefore).toBe(1);
     expect(await reconciled()).toMatchObject({ t: String(held), s: String(held), iP: '0', findings: [] });
   }, 30_000);
+
+  it('reconciles payment authorizations and Settlement Attempts against the ledger: a difference past the settlement time limit is a mismatch with its own incident, no pause (AC-14.1, #105)', async () => {
+    const [settled] = (await redemptionsAt('bi')).filter((r) => r.status === 'SETTLED');
+    const authorization = s.ledger.hooks.get(s.hook)!.authorizations.get(settled!.entitlementId)!;
+    const { rows } = await s.bi.stack.pool.query<{ lock_id: string }>(
+      `SELECT l->>'lockId' AS lock_id FROM settlement_attempt, jsonb_array_elements(locks) l WHERE status = 'SETTLED' ORDER BY updated_at DESC LIMIT 1`,
+    );
+    const lock = s.ledger.locks.get(rows[0]!.lock_id)!;
+    authorization.status = 'RESERVED'; // the hook disagrees with BI's settled Redemption
+    lock.active = true; // a settled attempt whose lock the ledger still holds
+    try {
+      const log = { warn: () => {}, info: () => {}, error: () => {} } as never;
+      const later = () => new Date(clock.now().getTime() + 16 * minute);
+      const run = reconciliation({ pool: s.bi.stack.pool, paladin: scriptedPaladin(s.biScript, s.ledger), mockRtgs: s.mockRtgs, organizationId: 'bi', intervalMs: 3_600_000, settlementLimitMs: 900_000, pollMs: 3_600_000, now: later, log });
+      expect((await run.reconcile('INTERVAL')).clean).toBe(false);
+      const { findings } = (await biGet('/v1/reconciliation/runs?limit=1')).json().items[0] as { findings: { scope: string; subject: string; class: string; incidentId: string | null }[] };
+      expect(findings).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ scope: 'PAYMENT_AUTHORIZATION', subject: settled!.entitlementId, class: 'MISMATCH', incidentId: expect.any(String) }),
+          expect.objectContaining({ scope: 'SETTLEMENT_ATTEMPT', class: 'MISMATCH', incidentId: expect.any(String) }),
+        ]),
+      );
+      expect(s.ledger.hooks.get(s.hook)!.conversionPaused).toBe(false);
+    } finally {
+      authorization.status = 'CONSUMED';
+      lock.active = false;
+    }
+    expect((await reconciled()).findings).toEqual([]);
+  });
 });
 
 describe('the Redemption Event of an SRBI Series', () => {

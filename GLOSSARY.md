@@ -201,6 +201,10 @@ The part of each **Organization**'s application that brings every **Settlement A
 **Recovery Console**:
 Where an **Organization**'s **Users** monitor **Settlement Attempts** and approve recovery actions within their own authority.
 
+**Mirror correction**:
+A **Recovery Console** action under maker-checker that brings an **Asset Instance**'s policy balances back to canonical ownership after a failed callback. It never changes ownership or supply. BI's recovery **Signing Identity** (`bi.recovery`) applies it, and only it.
+_Avoid_: rebalance, mirror reset
+
 **Secondary Market**:
 Where banks trade **DFABI** with each other after the **Primary Award**: **Trade Proposals**, **Trade Acceptances** and their **Secondary Settlements**. A console section; in page text prefer the specific term.
 _Avoid_: OTC desk, exchange
