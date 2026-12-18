@@ -112,6 +112,7 @@ export const instructionCheckers: Record<string, string> = {
   'trade.acceptance': 'bank.approver',
   'trade.rejection': 'bank.approver',
   'rd.conversion-pause.lift': 'bi.approver',
+  'rd.policy.change': 'bi.approver',
   'rd.issuance.void': 'bi.approver',
   'rd.issuance.reversal': 'bi.approver',
 };
@@ -126,6 +127,7 @@ export const operationNames: Record<string, string> = {
   'trade.acceptance': 'Trade Acceptance',
   'trade.rejection': 'Trade rejection',
   'rd.conversion-pause.lift': 'Lift of the conversion pause',
+  'rd.policy.change': 'RD policy change',
   'rd.issuance.void': 'Void of an RD Issuance',
   'rd.issuance.reversal': 'Reversal of an RD Issuance',
 };

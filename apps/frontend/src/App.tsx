@@ -1366,12 +1366,15 @@ function PolicyPage({ session }: { session: Session }) {
   const [problem, setProblem] = useState<Problem>();
   const [busy, setBusy] = useState(false);
   const [historyReloads, setHistoryReloads] = useState(0);
+  const [submitted, setSubmitted] = useState(false);
 
+  // A change is an rd.policy.change Instruction: it reaches the hook once a BI Approver approves it.
   const change = async (body: object) => {
     setBusy(true);
-    const result = await send('POST', '/v1/rd/policy/changes', body, session.csrfToken);
+    const result = await send('POST', '/v1/instructions', { operation: 'rd.policy.change', payload: body }, session.csrfToken);
     setBusy(false);
     setProblem(result.problem);
+    setSubmitted(!result.problem);
     policy.reload();
     setHistoryReloads((n) => n + 1);
     return !result.problem;
@@ -1395,6 +1398,7 @@ function PolicyPage({ session }: { session: Session }) {
             <p className="helper">
               Policy version {policy.data.policyVersion}
               {policy.data.pending ? ' · a change awaits ledger confirmation' : ''}
+              {submitted ? ' · your change awaits a BI Approver' : ''}
             </p>
             <dl className="facts">
               {limitNames.map(([key, name]) => (

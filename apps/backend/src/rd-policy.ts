@@ -1,9 +1,9 @@
 // RD policy administration (spec §6.2 to §6.4, FR-13): the six Garuda limits, the pause, market status and Wallet
 // freeze flags, and the Wallets eligible to send and receive an RD transfer (spec §6.1 rule 3) live in the RD hook's private state and change only through `bi.policy.admin`, without redeploy. Every
-// change is the hook's next `policyVersion`, recorded here as the private audit trail (AC-13.1).
+// change is the hook's next `policyVersion`, recorded here as the private audit trail (AC-13.1). A business change is an
+// `rd.policy.change` Instruction: a BI Policy Administrator makes it, a BI Approver checks it, then it reaches the hook.
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
-import { audit } from './audit.ts';
 import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import type { HookGroup, HookMethod, PaladinAdapter } from './paladin.ts';
@@ -75,7 +75,7 @@ const policySchema = {
 } as const;
 const flag = (change: string, field: string) =>
   ({ type: 'object', required: ['change', field], additionalProperties: false, properties: { change: { const: change }, [field]: { type: 'boolean' } } }) as const;
-const changeSchema = {
+export const changeSchema = {
   oneOf: [
     { type: 'object', required: ['change', 'limits'], additionalProperties: false, properties: { change: { const: 'limits' }, limits: limitsSchema } },
     flag('pause', 'paused'),
@@ -96,13 +96,14 @@ const changeSchema = {
 } as const;
 const versionSchema = {
   type: 'object',
-  required: ['version', 'change', 'policy', 'changedBy', 'changedByName', 'transactionHash', 'createdAt'],
+  required: ['version', 'change', 'policy', 'changedBy', 'changedByName', 'checkerId', 'transactionHash', 'createdAt'],
   properties: {
     version: { type: 'integer' },
     change: { type: 'object', additionalProperties: true, properties: { change: { type: 'string' } } },
     policy: policySchema,
-    changedBy: { type: ['string', 'null'], description: 'The BI Policy Administrator; null for the deployment' },
+    changedBy: { type: ['string', 'null'], description: 'The BI Policy Administrator who made it; null for the deployment or the compromise response' },
     changedByName: { type: ['string', 'null'] },
+    checkerId: { type: ['string', 'null'], description: 'The BI Approver who approved it; null for the deployment or the compromise response' },
     transactionHash: { type: ['string', 'null'] },
     createdAt: { type: 'string', format: 'date-time' },
   },
@@ -116,6 +117,7 @@ interface VersionRow {
   policy: RdPolicy;
   changed_by: string | null;
   changed_by_name?: string | null;
+  checker_id: string | null;
   transaction_hash: string | null;
   created_at: Date;
 }
@@ -126,6 +128,7 @@ const toVersion = (r: VersionRow) => ({
   policy: r.policy,
   changedBy: r.changed_by,
   changedByName: r.changed_by_name ?? null,
+  checkerId: r.checker_id,
   transactionHash: r.transaction_hash,
   createdAt: r.created_at.toISOString(),
 });
@@ -235,47 +238,14 @@ export interface RdHook {
   hook: string;
 }
 
-/**
- * Changes RD policy through `bi.policy.admin`, one change at a time, on the active RD instance unless `target` names one. A change is PENDING from before its ledger write;
- * a PENDING change left by a lost reply is sent again under its own idempotency key before any new change, so it is
- * found, not sent twice. A change the hook refused is dropped; any other failure keeps it PENDING.
- */
-export async function changeRdPolicy(pool: pg.Pool, paladin: PaladinAdapter, change: RdPolicyChange, actorId: string | null, target?: RdHook) {
-  const rd = target ?? (await rdInstance(pool));
-  if (!rd) throw new Problem(409, 'rd-not-active', 'RD has no active Asset Instance');
+/** Runs `work` holding the RD instance's policy lock (session level: it spans the ledger write). */
+async function policyLocked<T>(pool: pg.Pool, rd: RdHook, work: (client: pg.PoolClient) => Promise<T>) {
   const client = await pool.connect();
   const lock = `rd-policy:${rd.instanceId}`;
   try {
     await client.query('SELECT pg_advisory_lock(hashtext($1))', [lock]);
     try {
-      const send = async (row: VersionRow) => {
-        const [method, args] = await hookCall(paladin, row.version, row.change as RdPolicyChange);
-        try {
-          const receipt = await paladin.sendToHook(`rd-policy/${rd.instanceId}/${row.version}`, rd.group, rd.hook, rdSigningIdentities.policyAdmin, method, args);
-          const { rows } = await client.query<VersionRow>(
-            `UPDATE rd_policy_version v SET status = 'APPLIED', transaction_hash = $3 WHERE instance_id = $1 AND version = $2
-             RETURNING v.*, (SELECT display_name FROM app_user WHERE id = v.changed_by) AS changed_by_name`,
-            [rd.instanceId, row.version, receipt.transactionHash],
-          );
-          return rows[0]!;
-        } catch (err) {
-          if (err instanceof Error && err.message.includes('reverted')) {
-            await client.query('DELETE FROM rd_policy_version WHERE instance_id = $1 AND version = $2', [rd.instanceId, row.version]);
-          }
-          throw ledgerFailure();
-        }
-      };
-
-      const { rows: pending } = await client.query<VersionRow>(`SELECT * FROM rd_policy_version WHERE instance_id = $1 AND status = 'PENDING'`, [rd.instanceId]);
-      if (pending[0]) await send(pending[0]).catch(() => undefined);
-
-      const current = await currentRdPolicy(client, rd.instanceId);
-      if (!current || current.pending) throw ledgerFailure();
-      const { rows } = await client.query<VersionRow>(
-        `INSERT INTO rd_policy_version (instance_id, version, status, change, policy, changed_by) VALUES ($1, $2, 'PENDING', $3, $4, $5) RETURNING *`,
-        [rd.instanceId, current.policyVersion + 1, change, applyChange(current.policy, change), actorId],
-      );
-      return toVersion(await send(rows[0]!));
+      return await work(client);
     } finally {
       await client.query('SELECT pg_advisory_unlock(hashtext($1))', [lock]);
     }
@@ -284,13 +254,95 @@ export async function changeRdPolicy(pool: pg.Pool, paladin: PaladinAdapter, cha
   }
 }
 
+/**
+ * Sends a PENDING version to the hook under its own idempotency key, so a lost reply is found, not sent twice: APPLIED once
+ * it lands. A change the hook refused is dropped; any other failure keeps it PENDING.
+ */
+async function send(client: pg.PoolClient, paladin: PaladinAdapter, rd: RdHook, row: VersionRow) {
+  const [method, args] = await hookCall(paladin, row.version, row.change as RdPolicyChange);
+  try {
+    const receipt = await paladin.sendToHook(`rd-policy/${rd.instanceId}/${row.version}`, rd.group, rd.hook, rdSigningIdentities.policyAdmin, method, args);
+    const { rows } = await client.query<VersionRow>(
+      `UPDATE rd_policy_version v SET status = 'APPLIED', transaction_hash = $3 WHERE instance_id = $1 AND version = $2
+       RETURNING v.*, (SELECT display_name FROM app_user WHERE id = v.changed_by) AS changed_by_name`,
+      [rd.instanceId, row.version, receipt.transactionHash],
+    );
+    return rows[0]!;
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('reverted')) {
+      await client.query('DELETE FROM rd_policy_version WHERE instance_id = $1 AND version = $2', [rd.instanceId, row.version]);
+    }
+    throw ledgerFailure();
+  }
+}
+
+const pendingOf = async (client: pg.PoolClient, rd: RdHook) =>
+  (await client.query<VersionRow>(`SELECT * FROM rd_policy_version WHERE instance_id = $1 AND status = 'PENDING'`, [rd.instanceId])).rows[0];
+
+/** Sends the PENDING version of the active RD instance, if any: an approved change, or one whose reply was lost. */
+export async function applyRdPolicy(pool: pg.Pool, paladin: PaladinAdapter) {
+  const rd = await rdInstance(pool);
+  if (!rd) return;
+  await policyLocked(pool, rd, async (client) => {
+    const pending = await pendingOf(client, rd);
+    if (pending) await send(client, paladin, rd, pending);
+  });
+}
+
+/**
+ * Changes RD policy at once through `bi.policy.admin`, with no Instruction: only the compromise response (spec §5.11), which
+ * pauses an instance on its own hook. A PENDING change is sent again first, so it is found, not sent twice.
+ */
+export async function changeRdPolicy(pool: pg.Pool, paladin: PaladinAdapter, change: RdPolicyChange, actorId: string | null, target?: RdHook) {
+  const rd = target ?? (await rdInstance(pool));
+  if (!rd) throw new Problem(409, 'rd-not-active', 'RD has no active Asset Instance');
+  return policyLocked(pool, rd, async (client) => {
+    const pending = await pendingOf(client, rd);
+    if (pending) await send(client, paladin, rd, pending).catch(() => undefined);
+    const current = await currentRdPolicy(client, rd.instanceId);
+    if (!current || current.pending) throw ledgerFailure();
+    const { rows } = await client.query<VersionRow>(
+      `INSERT INTO rd_policy_version (instance_id, version, status, change, policy, changed_by) VALUES ($1, $2, 'PENDING', $3, $4, $5) RETURNING *`,
+      [rd.instanceId, current.policyVersion + 1, change, applyChange(current.policy, change), actorId],
+    );
+    return toVersion(await send(client, paladin, rd, rows[0]!));
+  });
+}
+
+/** Refuses an `rd.policy.change` that cannot be made: RD not active, an Organization outside the approved configuration, or what the hook would refuse. */
+export async function checkRdPolicyChange(db: pg.Pool | pg.PoolClient, change: RdPolicyChange, organizationId: string, peers?: PeerDirectory) {
+  const c = change as { organizationId?: string };
+  if (c.organizationId && c.organizationId !== organizationId && !peers?.organizationIds().includes(c.organizationId)) {
+    throw new Problem(422, 'unknown-organization', 'Not an Organization of the approved configuration');
+  }
+  const current = await currentRdPolicy(db);
+  if (!current) throw new Problem(409, 'rd-not-active', 'RD has no active Asset Instance');
+  applyChange(current.policy, change);
+}
+
+/**
+ * On approval of an `rd.policy.change`, in its transaction: the change becomes the next PENDING version, with its maker and
+ * checker, which `applyRdPolicy` sends. One change at a time: an earlier one still awaiting the hook refuses it.
+ */
+export async function approveRdPolicyChange(db: pg.PoolClient, instruction: { id: string; payload: object; maker_id: string; checker_id: string }) {
+  const change = instruction.payload as RdPolicyChange;
+  const rd = await rdInstance(db);
+  if (!rd) throw new Problem(409, 'rd-not-active', 'RD has no active Asset Instance');
+  await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`rd-policy:${rd.instanceId}`]);
+  const current = await currentRdPolicy(db, rd.instanceId);
+  if (!current) throw new Problem(409, 'rd-not-active', 'RD has no active Asset Instance');
+  if (current.pending) throw new Problem(409, 'rd-policy-pending', 'An earlier RD policy change still awaits the hook');
+  await db.query(
+    `INSERT INTO rd_policy_version (instance_id, version, status, change, policy, changed_by, checker_id, instruction_id)
+     VALUES ($1, $2, 'PENDING', $3, $4, $5, $6, $7)`,
+    [rd.instanceId, current.policyVersion + 1, change, applyChange(current.policy, change), instruction.maker_id, instruction.checker_id, instruction.id],
+  );
+}
+
 const readers = ['bi.policy-admin', 'bi.supervisor'] as const;
 
-/** BI-only: the BI Policy Administrator views and changes RD policy; BI Supervisor views it. */
-export async function rdPolicyRoutes(
-  app: FastifyInstance,
-  { pool, paladin, organizationId, peers }: { pool: pg.Pool; paladin?: PaladinAdapter; organizationId: string; peers?: PeerDirectory },
-) {
+/** BI-only: the BI Policy Administrator and BI Supervisor view RD policy; it changes by `rd.policy.change` Instruction. */
+export async function rdPolicyRoutes(app: FastifyInstance, { pool }: { pool: pg.Pool }) {
   const config = { access: readers, module: 'rd-policy' };
 
   app.get(
@@ -341,28 +393,6 @@ export async function rdPolicyRoutes(
         )
         .catch(rethrowInvalidCursor(after));
       return toPage(rows, limit, toVersion, (r) => [String(r.version)]);
-    },
-  );
-
-  app.post<{ Body: RdPolicyChange }>(
-    '/v1/rd/policy/changes',
-    {
-      config: { access: ['bi.policy-admin'], module: 'rd-policy' },
-      schema: {
-        summary: 'Change RD policy as its next version (BI Policy Administrator)',
-        body: changeSchema,
-        response: { 201: versionSchema, ...errorResponses, 502: problemResponse },
-      },
-    },
-    async (request, reply) => {
-      if (!paladin) throw new Problem(409, 'rd-not-active', 'RD has no active Asset Instance');
-      const c = request.body as { organizationId?: string };
-      if (c.organizationId && c.organizationId !== organizationId && !peers?.organizationIds().includes(c.organizationId)) {
-        throw new Problem(422, 'unknown-organization', 'Not an Organization of the approved configuration');
-      }
-      const version = await changeRdPolicy(pool, paladin, request.body, request.user!.id);
-      await audit(pool, request, 'change-rd-policy', 'allowed', String(version.version));
-      return reply.code(201).send(version);
     },
   );
 }

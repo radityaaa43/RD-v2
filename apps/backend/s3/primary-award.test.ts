@@ -21,6 +21,7 @@ import { apiToken as rtgsToken, startMockRtgs } from '../../../services/mock-rtg
 import { clock, credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
 import type { Session } from '../test/stack.ts';
 import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, fixture, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedRdPolicyChange } from '../test/rd-policy-change.ts';
 
 const bi = nodeOf('bi');
 const bri = nodeOf('bri');
@@ -150,8 +151,7 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
     );
     // BI's RD policy lets Bank BRI's RD Settlement Wallet pay BI's Treasury Wallet (#82: the DvP RD leg).
     for (const [organizationId, wallet] of [['bri', 'bri.rd.settlement'], ['bi', 'bi.rd.treasury']]) {
-      const res = await post('/v1/rd/policy/changes', policyAdmin, { change: 'eligibility', organizationId, wallet, eligible: true });
-      expect(res.statusCode).toBe(201);
+      expect(await approvedRdPolicyChange(biStack.stack.app, policyAdmin, approver, { change: 'eligibility', organizationId, wallet, eligible: true }, minutes(2))).not.toBeNull();
     }
   }, minutes(25));
   afterAll(async () => {

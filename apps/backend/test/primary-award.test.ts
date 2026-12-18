@@ -10,6 +10,7 @@ import { apiToken, detpClock, startMockDetp } from '../../../services/mock-detp/
 import { startIssuanceStacks, until } from './issuance-stacks.ts';
 import { call, clock, signed } from './peer-stack.ts';
 import type { Session } from './stack.ts';
+import { approvedRdPolicyChange } from './rd-policy-change.ts';
 
 const hour = 3_600_000;
 const factory = '0x00000000000000000000000000000000000000f1';
@@ -50,8 +51,7 @@ beforeAll(async () => {
   // Bank BRI holds RD, and BI's RD policy lets its RD Settlement Wallet pay BI's Treasury Wallet.
   s.ledger.fund(s.noto, s.ledger.addressOf('bri', 'bri.rd.settlement'), 50_000_000_000n * unitsPerRupiah);
   for (const [organizationId, wallet] of [['bri', 'bri.rd.settlement'], ['bi', 'bi.rd.treasury']]) {
-    const res = await s.bi.stack.app.inject({ method: 'POST', url: '/v1/rd/policy/changes', ...policyAdmin, payload: { change: 'eligibility', organizationId, wallet, eligible: true } });
-    expect(res.statusCode).toBe(201);
+    expect(await approvedRdPolicyChange(s.bi.stack.app, policyAdmin, s.biApprover, { change: 'eligibility', organizationId, wallet, eligible: true })).not.toBeNull();
   }
 }, 60_000);
 

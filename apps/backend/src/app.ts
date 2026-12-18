@@ -23,7 +23,8 @@ import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { primaryAwardRoutes, primaryAwards } from './primary-awards.ts';
 import { couponEventRoutes } from './coupon-events.ts';
 import { productRoutes } from './products.ts';
-import { rdPolicyRoutes } from './rd-policy.ts';
+import { pollLoop } from './poll.ts';
+import { applyRdPolicy, rdPolicyRoutes } from './rd-policy.ts';
 import { reconciliation, reconciliationRoutes } from './reconciliation.ts';
 import { redemptionRoutes, redemptions } from './redemptions.ts';
 import { recoveryEngine } from './recovery.ts';
@@ -131,7 +132,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   app.register(productRoutes, { pool });
   app.register(seriesRoutes, { pool, ipfs, dltPlatformIdentifier: config.dltPlatformIdentifier ?? 'besu-qbft:1337' });
   app.register(userRoutes, { pool, role: config.organization.role });
-  app.register(instructionRoutes, { pool, organization: config.organization, chainId: config.chainId, now });
+  app.register(instructionRoutes, { pool, organization: config.organization, chainId: config.chainId, peers, now });
   app.register(auditRoutes, { pool });
   app.register(outboxRoutes, { pool });
   app.register(registryRoutes, { pool, ipfs });
@@ -187,7 +188,15 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       log: app.log,
     });
     app.register(assetInstanceRoutes, { pool, deployments });
-    app.register(rdPolicyRoutes, { pool, paladin, organizationId: config.organization.id, peers });
+    app.register(rdPolicyRoutes, { pool });
+    if (paladin) {
+      // An approved rd.policy.change, or one whose reply was lost, reaches the hook; retried until it lands or is refused.
+      let stopPolicy: (() => void) | undefined;
+      app.addHook('onReady', async () => {
+        stopPolicy = pollLoop(() => applyRdPolicy(pool, paladin), config.ledgerPollMs ?? 2000, () => app.log.warn({ errorCategory: 'rd-policy-not-applied' }, 'An RD policy change did not reach the hook; it is retried'));
+      });
+      app.addHook('onClose', async () => stopPolicy?.());
+    }
     app.register(trancheRoutes, { pool, paladin, mockDetp });
     app.register(inventoryBurnRoutes, { pool, paladin, custodian: config.organization.wallets.find((w) => w.function === 'custodian')!.signingIdentity });
     // A restart interrupts deployments; they resume from their last recorded step.

@@ -20,6 +20,7 @@ import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.
 import { credentials, peerEntry } from '../test/peer-stack.ts';
 import { startStack, type Session } from '../test/stack.ts';
 import { approvedNotoBaseline, besu, deployAssetRegistry, deployLeaseGuard, fixture, nodeOf, paladinOf, runId as run, saveEvidence, sdk, startNode, stopNode } from './devnet.ts';
+import { approvedRdPolicyChange } from '../test/rd-policy-change.ts';
 
 const minutes = (n: number) => n * 60_000;
 const RP_100K = 1_000_000_000n; // Rp100,000 at ledger scale 4
@@ -157,8 +158,7 @@ describe('fail-closed around a BI outage on the devnet: lease guard and startup 
     wallet.bri = (await nodes.bi.resolveSigningIdentity(`${briSettlement}@bri`)).toLowerCase();
     wallet.mandiri = (await nodes.bi.resolveSigningIdentity(toMandiri)).toLowerCase();
     for (const org of ['bri', 'mandiri']) {
-      const res = await bi.app.inject({ method: 'POST', url: '/v1/rd/policy/changes', ...admin, payload: { change: 'eligibility', organizationId: org, wallet: `${org}.rd.settlement`, eligible: true } });
-      expect(res.statusCode).toBe(201);
+      expect(await approvedRdPolicyChange(bi.app, admin, approver, { change: 'eligibility', organizationId: org, wallet: `${org}.rd.settlement`, eligible: true }, minutes(2))).not.toBeNull();
     }
     // RD for Bank BRI, funded on Mock RTGS like an issuance, so BI's reconciliation stays clean: T = S.
     const key = keccakText(`${run}/bi-outage/issuance`);

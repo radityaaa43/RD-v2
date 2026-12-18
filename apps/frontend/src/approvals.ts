@@ -42,10 +42,39 @@ interface Page<T> {
 interface PendingInstruction {
   id: string;
   operation: string;
-  payload: { amount?: string; reason?: string; nominal?: string; price?: string; yield?: string; seriesCode?: string; version?: number };
+  payload: {
+    amount?: string;
+    reason?: string;
+    nominal?: string;
+    price?: string;
+    yield?: string;
+    seriesCode?: string;
+    version?: number;
+    change?: string;
+    paused?: boolean;
+    open?: boolean;
+    wallet?: string;
+    frozen?: boolean;
+    eligible?: boolean;
+  };
   status: string;
   makerId: string;
   createdAt: string;
+}
+
+function policyChange(p: PendingInstruction['payload']) {
+  switch (p.change) {
+    case 'limits':
+      return 'New Garuda limits';
+    case 'pause':
+      return p.paused ? 'Pause RD' : 'Lift the RD pause';
+    case 'market':
+      return p.open ? 'Open the market' : 'Close the market';
+    case 'freeze':
+      return `${p.frozen ? 'Freeze' : 'Unfreeze'} Wallet ${p.wallet}`;
+    default:
+      return `${p.eligible ? 'Make' : 'Stop'} Wallet ${p.wallet} ${p.eligible ? 'eligible' : 'being eligible'} for RD transfers`;
+  }
 }
 
 const instructionKinds: Record<string, { view?: View; subject: (p: PendingInstruction['payload']) => string }> = {
@@ -60,6 +89,8 @@ const instructionKinds: Record<string, { view?: View; subject: (p: PendingInstru
   'trade.acceptance': { view: 'secondary', subject: (p) => `Version ${p.version}` },
   'trade.rejection': { view: 'secondary', subject: (p) => `Version ${p.version}` },
   'rd.conversion-pause.lift': { view: 'reconciliation', subject: (p) => p.reason ?? '' },
+  // The BI Approver cannot open Policies & limits: the subject names the whole change.
+  'rd.policy.change': { view: 'approvals', subject: policyChange },
   'rd.issuance.void': { view: 'conversions', subject: () => 'Compensation step' },
   'rd.issuance.reversal': { view: 'conversions', subject: () => 'Compensation step' },
 };

@@ -6,6 +6,7 @@ import type { MockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { call, clock, signed } from './peer-stack.ts';
 import { startIssuanceStacks, until, type Conversion } from './issuance-stacks.ts';
 import type { Session } from './stack.ts';
+import { approvedRdPolicyChange } from './rd-policy-change.ts';
 
 interface Run {
   t: string | null;
@@ -103,8 +104,7 @@ describe('RD Redemption between Bank BRI and BI', { timeout: 60_000 }, () => {
     ...overrides,
   });
   const setLimits = async (overrides: object) => {
-    const res = await env.bi.stack.app.inject({ method: 'POST', url: '/v1/rd/policy/changes', ...policyAdmin, payload: { change: 'limits', limits: limits(overrides) } });
-    expect(res.statusCode).toBeLessThan(300);
+    expect(await approvedRdPolicyChange(env.bi.stack.app, policyAdmin, env.biApprover, { change: 'limits', limits: limits(overrides) })).not.toBeNull();
   };
 
   it('burns first and credits the Giro Account second, exactly once, on canonical burn evidence; the mirror drops balance and supply (T13-A)', async () => {

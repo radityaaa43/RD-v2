@@ -20,6 +20,7 @@ const biData: Record<string, unknown> = {
   ),
   '/v1/instructions?limit=100&cursor=next': page([
     { id: 'i3', operation: 'rd.conversion-pause.lift', payload: { reason: 'Incident closed' }, status: 'pending', makerId: 'policy-admin', createdAt: '2026-12-18T05:00:00Z' },
+    { id: 'i4', operation: 'rd.policy.change', payload: { change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: true }, status: 'pending', makerId: 'policy-admin', createdAt: '2026-12-18T10:00:00Z' },
   ]),
   '/v1/series?limit=100': page([
     { id: 's1', seriesCode: 'SRBI-001', status: 'PENDING_APPROVAL', termsVersion: 1, terms: { name: 'SRBI 001' } },
@@ -79,8 +80,10 @@ test('a BI Approver sees every pending decision across modules, oldest first, ea
       ['Mint authorization', 'auctions', undefined],
       ['Inventory burn', 'auctions', undefined],
       ['Coupon Entitlements', 'asset-servicing', 'c2'],
+      ['RD policy change', 'approvals', undefined],
     ],
   );
+  assert.equal(queue.find((a) => a.what === 'RD policy change')?.subject, 'Freeze Wallet bri.rd.settlement');
   assert.equal(queue.find((a) => a.what === 'Inventory burn')?.subject, 'SRBI-001-T1 · unsold Nominal Rp 2.000.000.000');
   assert.equal(queue.find((a) => a.what === 'Coupon Entitlements')?.subject, 'SBN-SIM-001 coupon of 15 Jul 2027 · Rp 162.500');
   assert.equal(queue.find((a) => a.what === 'Mint authorization')?.subject, 'SRBI-002-T1 · Nominal Rp 3.000.000.000');
