@@ -334,6 +334,19 @@ export function deployments({ pool, paladin, ipfs, registry, log }: DeploymentsO
   };
 }
 
+/** BI's active RD Asset Instance, as its deployment saga recorded it. */
+export async function rdInstance(db: pg.Pool | pg.PoolClient) {
+  const { rows } = await db.query<{ instance_id: string; group_id: string; group_address: string; hook_address: string; noto_address: string; noto_block: string }>(
+    `SELECT a.instance_id, g.verification->>'groupId' AS group_id, a.group_address, a.hook_address, a.noto_address, n.receipt->>'blockNumber' AS noto_block
+       FROM asset_instance a
+       JOIN deployment_step g ON g.asset_instance_id = a.id AND g.step = 'create-hook-group'
+       JOIN deployment_step n ON n.asset_instance_id = a.id AND n.step = 'deploy-noto'
+      WHERE a.series_code = 'RD' AND a.status = 'ACTIVE'`,
+  );
+  const r = rows[0];
+  return r && { instanceId: r.instance_id, group: { id: r.group_id, address: r.group_address } satisfies HookGroup, hook: r.hook_address, noto: r.noto_address, notoBlock: Number(r.noto_block) };
+}
+
 /**
  * The deployment gate (T11-B): nothing is deployed into a hook group once its Asset Instance is registered or its hook
  * is active. The saga's deploy step is the backend's only path into a group, and it passes through here.

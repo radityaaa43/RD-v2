@@ -9,12 +9,12 @@ import type pg from 'pg';
 import type { Envelope } from './business-message.ts';
 import { conversionReferenceCommitment, conversionTypes } from './commitments.ts';
 import type { OrganizationConfig } from './config.ts';
-import { rdSigningIdentities } from './deployments.ts';
+import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { ledgerListener } from './ledger-events.ts';
 import { enqueueMessage, markSettlementFinalized } from './messaging.ts';
 import type { Confirmation, MockRtgsAdapter } from './mock-rtgs.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
-import type { HookGroup, NotoTransfer, PaladinAdapter } from './paladin.ts';
+import type { NotoTransfer, PaladinAdapter } from './paladin.ts';
 import { currentRdPolicy, issuanceRefusal } from './rd-policy.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 import { conversionsLock, currentPause } from './reconciliation.ts';
@@ -133,19 +133,6 @@ export async function receiveConversionResult(db: pg.PoolClient, e: Envelope) {
       WHERE conversion_type = 'ISSUANCE' AND request_id = $1 AND wallet = $2 AND amount = $3 AND status NOT IN ('ISSUED', 'REJECTED')`,
     [result.requestId, result.wallet, result.amount, result.status, result.conversionReference ?? null, result.ledger ?? null, result.reason ?? null],
   );
-}
-
-/** BI's active RD Asset Instance, as its deployment saga recorded it. */
-export async function rdInstance(db: pg.Pool | pg.PoolClient) {
-  const { rows } = await db.query<{ instance_id: string; group_id: string; group_address: string; hook_address: string; noto_address: string; noto_block: string }>(
-    `SELECT a.instance_id, g.verification->>'groupId' AS group_id, a.group_address, a.hook_address, a.noto_address, n.receipt->>'blockNumber' AS noto_block
-       FROM asset_instance a
-       JOIN deployment_step g ON g.asset_instance_id = a.id AND g.step = 'create-hook-group'
-       JOIN deployment_step n ON n.asset_instance_id = a.id AND n.step = 'deploy-noto'
-      WHERE a.series_code = 'RD' AND a.status = 'ACTIVE'`,
-  );
-  const r = rows[0];
-  return r && { instanceId: r.instance_id, group: { id: r.group_id, address: r.group_address } satisfies HookGroup, hook: r.hook_address, noto: r.noto_address, notoBlock: Number(r.noto_block) };
 }
 
 const transfersOf = (noto: string) => `noto-transfer:${noto.toLowerCase()}`;
