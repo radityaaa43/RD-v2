@@ -227,6 +227,10 @@ The amount of a **Coupon Payment** or **Redemption** a holder is owed, from its 
 BI's approval of one specific **RD** payment from the **Treasury Wallet**: a **Coupon Payment**, a **Redemption** or the return of **Primary Award** proceeds to the **Issuer**. Usable once.
 _Avoid_: payment instruction
 
+**Proceeds Sweep**:
+The return of a **Tranche**'s **Primary Award** proceeds from the **Treasury Wallet** to the **Issuer** once its distribution is over: the **RD** is burned under a **Payment Authorization**, then the Issuer's account is credited.
+_Avoid_: proceeds transfer
+
 **Maturity**:
 The contractual date on which the principal of a **Series** becomes due and **Redemption** becomes eligible for execution. Trading terminates separately at the applicable Trading Cutoff.
 
