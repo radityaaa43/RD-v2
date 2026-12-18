@@ -6,6 +6,7 @@ import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { wibDate } from '../src/business-calendar.ts';
 import { mockDetpAdapter } from '../src/mock-detp.ts';
+import type { MockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { apiToken, detpClock, startMockDetp } from '../../../services/mock-detp/test/stack.ts';
 import { startIssuanceStacks, until } from './issuance-stacks.ts';
 import { call, clock, signed } from './peer-stack.ts';
@@ -35,18 +36,24 @@ let s: Stacks;
 let policyAdmin: Session;
 let briViewer: Session;
 let seriesNoto: string;
+let creditsFail = false;
 
 beforeAll(async () => {
   detp = await startMockDetp();
   await detp.app.listen({ host: '127.0.0.1', port: 0 });
   const mockDetp = mockDetpAdapter(`http://127.0.0.1:${(detp.app.server.address() as AddressInfo).port}`, apiToken);
-  s = await startIssuanceStacks((a) => a, { atomDeadlineMs: hour }, { atomDeadlineMs: hour, reconciliationIntervalMs: 300 }, { mockDetp });
+  // While `creditsFail` is set, Mock RTGS cannot be reached for a credit: nothing is booked.
+  const rtgs = (a: MockRtgsAdapter): MockRtgsAdapter => ({ ...a, move: (r) => (creditsFail && r.type === 'credit' ? Promise.reject(new Error('Mock RTGS unreachable (scripted)')) : a.move(r)) });
+  s = await startIssuanceStacks(rtgs, { atomDeadlineMs: hour }, { atomDeadlineMs: hour, reconciliationIntervalMs: 300 }, { mockDetp });
   await s.bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   policyAdmin = await s.bi.stack.signIn('bi.policy-admin');
   briViewer = await s.bri.stack.signIn('bank.viewer');
 
   // Bank BRI holds RD, and BI's RD policy lets its RD Settlement Wallet pay BI's Treasury Wallet.
-  s.ledger.fund(s.noto, s.ledger.addressOf('bri', 'bri.rd.settlement'), 50_000_000_000n * unitsPerRupiah);
+  const requestId = await s.requestIssuance('500000000000000'); // Rp50 bn, funded in Mock RTGS: T = S
+  await exchange();
+  await s.biUntil(requestId, (c) => c.status === 'ISSUED');
+  await exchange();
   for (const [organizationId, wallet] of [['bri', 'bri.rd.settlement'], ['bi', 'bi.rd.treasury']]) {
     const res = await s.bi.stack.app.inject({ method: 'POST', url: '/v1/rd/policy/changes', ...policyAdmin, payload: { change: 'eligibility', organizationId, wallet, eligible: true } });
     expect(res.statusCode).toBe(201);
@@ -569,4 +576,177 @@ describe('Unsold inventory: BI burns it once distribution is terminal (spec §5.
       s.ledger.fund(series.noto, custodian(), -raw('1000000000'));
     }
   }, 90_000);
+});
+
+describe('Primary Award proceeds sweep: the RD a Tranche received goes to the issuer (spec §5.11, AC-12.2)', () => {
+  interface Sweep {
+    id: string;
+    trancheId: string;
+    trancheReference: string;
+    conversionReference: string;
+    amount: string;
+    issuerAccount: string;
+    status: string;
+    makerId: string;
+    checkerId: string | null;
+    authorization: { transactionHash: string } | null;
+    burned: { transactionHash: string; blockNumber: number } | null;
+    credit: { confirmationId: string } | null;
+    failure: string | null;
+  }
+  interface Run {
+    t: string;
+    s: string;
+    iP: string;
+    rP: string;
+    findings: { scope: string; subject: string | null; class: string }[];
+  }
+  const ended = ['SETTLED', 'CANCELLED', 'FAILED'];
+  const treasury = () => s.ledger.addressOf('bi', 'bi.rd.treasury');
+  const treasuryHeld = () => s.ledger.balances.get(s.noto)?.get(treasury()) ?? 0n;
+  const at = async (ref: string) => (await awardsAt('bi')).find((w) => w.awardReference === ref);
+  const propose = (tranche: { id: string }) => biPost(`/v1/tranches/${tranche.id}/proceeds-sweeps`, s.biOperator);
+  const sweeps = async () => (await biGet('/v1/proceeds-sweeps')).json() as Sweep[];
+  const sweep = async (id: string, done: (w: Sweep) => boolean) => until(async () => (await sweeps()).find((w) => w.id === id)!, done);
+  const conversionsLock = 'rd-conversions'; // reconciliation.ts: shared by every RD conversion step, exclusive for a run
+  /** Mock RTGS's credit under the Conversion Reference: at most one per reference (spec §7.3). */
+  const credit = (reference: string) => s.mockRtgs.find('credit', reference);
+  let supervisor: Session;
+  /** A reconciliation run that started after `after`. */
+  const runAfter = async (after: number) =>
+    (await until(
+      async () => ((await biGet('/v1/reconciliation/runs?limit=1', supervisor)).json().items as (Run & { startedAt: string })[])[0],
+      (r) => !!r && Date.parse(r.startedAt) > after,
+    ))!;
+
+  /** A Coupon Event's allocation in the Treasury Wallet, funded from the Government account (spec §5.9 step 6): T = S holds. */
+  async function allocateToCouponEvent(amount: bigint) {
+    const db = await s.bi.stack.pool.connect();
+    try {
+      await db.query('SELECT pg_advisory_lock_shared(hashtext($1))', [conversionsLock]);
+      await s.mockRtgs.move({ reference: `coupon-funding-${amount}`, type: 'debit', account: 'government.rkun', amount: amount.toString() });
+      s.ledger.fund(s.noto, treasury(), amount);
+      const rd = [...s.ledger.hooks.values()].find((h) => h.kind === 'rd')!;
+      rd.mirror.set(treasury(), (rd.mirror.get(treasury()) ?? 0n) + amount);
+    } finally {
+      await db.query('SELECT pg_advisory_unlock_shared(hashtext($1))', [conversionsLock]);
+      db.release();
+    }
+  }
+
+  /** Two Awards of one Auction for Bank BRI, Rp1 bn at 98.25 and Rp2 bn at 98.00; the second is refused by the bank. */
+  async function oneSettledOneRefused(n: number) {
+    const series = await deployedSeries(n);
+    const auction = (
+      await biPost('/v1/auctions', s.biOperator, {
+        trancheId: series.tranche.id,
+        settlementDate: wibDate(windowEnd()),
+        targetNominal: '30000000000',
+        windowStart: new Date(Date.now() - 60_000).toISOString(),
+        windowEnd: windowEnd().toISOString(),
+        method: 'MULTIPLE_PRICE',
+        quote: 'PRICE',
+        participants: ['bri'],
+      })
+    ).json();
+    await exchange();
+    for (const [nominal, price] of [['1000000000', '98.25'], ['2000000000', '98.00']]) {
+      const made = await s.bri.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...s.briOperator, payload: { operation: 'auction.bid', payload: { auctionId: auction.id, nominal, price } } });
+      await s.bri.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...s.briApprover });
+    }
+    await exchange();
+    detpClock.offsetMs = 2 * hour;
+    const bids = (await biGet(`/v1/auctions/${auction.id}/bids`)).json() as { id: string; nominal: string; price: string }[];
+    await s.bi.stack.app.inject({ method: 'PUT', url: `/v1/auctions/${auction.id}/awards`, ...s.biOperator, payload: { awards: bids.map((b) => ({ bidId: b.id, nominal: b.nominal, price: b.price })) } });
+    const awards = (await biPost(`/v1/auctions/${auction.id}/awards/approve`, s.biApprover)).json().awards as { awardReference: string; nominal: string; settlementAmount: string }[];
+    detpClock.offsetMs = 0;
+    const [sold, refused] = [awards.find((w) => w.nominal === '1000000000')!, awards.find((w) => w.nominal === '2000000000')!];
+    expect((await propose(series.tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:not-minted' });
+    await authorizeMint(series.tranche);
+    const notified = await until(async () => Promise.all([at(sold.awardReference), at(refused.awardReference)]), (ws) => ws.every((w) => w?.status === 'NOTIFIED'));
+    expect((await propose(series.tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:distribution-not-terminal' });
+    s.ledger.states.get(s.ledger.locks.get(notified[1]!.dfabiLockId!)!.outputs![0]!)!.amount = 1n;
+    for (const ref of [sold.awardReference, refused.awardReference]) await settle(ref, (status) => ended.includes(status));
+    expect((await at(refused.awardReference))!.status).toBe('CANCELLED');
+    return { ...series, sold, refused };
+  }
+
+  beforeAll(async () => {
+    supervisor = await s.bi.stack.signIn('bi.supervisor');
+  });
+
+  afterEach(() => {
+    creditsFail = false;
+  });
+
+  it('AC-12.2: once distribution is terminal and the inventory burned, the RD the settled Award paid is burned from bi.rd.treasury under ISSUANCE_PROCEEDS_SWEEP and credited to BI Monetary Operations; the Coupon allocation stays; T = S + I_p + R_p', async () => {
+    const { tranche, sold } = await oneSettledOneRefused(20);
+    // Unsold inventory still in bi.custodian: not reconciled yet.
+    expect((await propose(tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:inventory-not-reconciled' });
+    const burn = (await biPost(`/v1/tranches/${tranche.id}/inventory-burns`, s.biOperator)).json();
+    await biPost(`/v1/inventory-burns/${burn.id}/approve`, s.biApprover);
+    await until(async () => ((await biGet('/v1/inventory-burns')).json() as { id: string; burned: unknown }[]).find((b) => b.id === burn.id)!, (b) => !!b.burned);
+
+    const allocated = 5_000_000n * unitsPerRupiah;
+    await allocateToCouponEvent(allocated);
+    const before = treasuryHeld();
+    const monetaryOperations = async () => BigInt((await s.mockRtgs.accounts()).find((a) => a.id === 'bi.monetary-operations')!.balance);
+    const issuerBefore = await monetaryOperations();
+
+    // The amount is the RD the settled Award paid, not the Awards' total (the refused one paid nothing).
+    const proposed = await propose(tranche);
+    expect(proposed.statusCode).toBe(201);
+    const made = proposed.json() as Sweep;
+    expect(made).toMatchObject({ trancheId: tranche.id, amount: sold.settlementAmount, issuerAccount: 'bi.monetary-operations', status: 'PENDING_APPROVAL', burned: null, credit: null });
+    expect(made.conversionReference).toMatch(/^CR-/);
+    expect((await propose(tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:proceeds-sweep-exists' });
+    expect((await biPost(`/v1/proceeds-sweeps/${made.id}/approve`, s.biOperator)).statusCode).toBe(403);
+    expect((await biPost(`/v1/proceeds-sweeps/${made.id}/approve`, s.biApprover)).statusCode).toBe(200);
+
+    const swept = await sweep(made.id, (w) => w.status === 'SWEPT');
+    expect(swept).toMatchObject({ authorization: { transactionHash: expect.stringMatching(/^0x/) }, burned: { transactionHash: expect.stringMatching(/^0x/) }, credit: { confirmationId: expect.any(String) } });
+    // The burn from the Treasury Wallet carried the authorization's key; nothing else left it.
+    expect(treasuryHeld()).toBe(before - BigInt(sold.settlementAmount));
+    expect(treasuryHeld()).toBeGreaterThanOrEqual(allocated);
+    expect(s.ledger.transfers.find((t) => t.transactionHash === swept.burned!.transactionHash)).toMatchObject({ noto: s.noto, outputs: [] });
+    expect(await credit(made.conversionReference)).toMatchObject({ account: 'bi.monetary-operations', amount: sold.settlementAmount });
+    expect(await monetaryOperations()).toBe(issuerBefore + BigInt(sold.settlementAmount));
+    // Once per Tranche: the authorization and the burn went out under one key each; a second proposal is refused.
+    expect(s.ledger.receipts.has(`proceeds-sweep/${made.conversionReference}/burn`)).toBe(true);
+    expect((await propose(tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:proceeds-sweep-exists' });
+
+    // AC-03.4: a run after the sweep finds T = S + I_p + R_p.
+    const run = await runAfter(Date.now());
+    expect(BigInt(run.t)).toBe(BigInt(run.s) + BigInt(run.iP) + BigInt(run.rP));
+    expect(run.findings.filter((f) => f.scope === 'RD_SUPPLY' && f.class === 'MISMATCH')).toEqual([]);
+  }, 120_000);
+
+  it('a burn final but a credit failed is CREDIT_PENDING, counted in R_p, and recovered by credit retry, never by re-mint', async () => {
+    const series = await deployedSeries(21);
+    const award = await awarded(series.tranche, '1000000000');
+    await authorizeMint(series.tranche);
+    await settle(award.awardReference, (status) => status === 'SETTLED');
+
+    creditsFail = true;
+    const made = (await propose(series.tranche)).json() as Sweep;
+    expect(made.amount).toBe(award.settlementAmount);
+    await biPost(`/v1/proceeds-sweeps/${made.id}/approve`, s.biApprover);
+    const pending = await sweep(made.id, (w) => w.status === 'CREDIT_PENDING' && !!w.failure);
+    expect(pending).toMatchObject({ burned: { transactionHash: expect.stringMatching(/^0x/) }, credit: null });
+    expect(await credit(made.conversionReference)).toBeNull();
+    const minted = [...s.ledger.minters.values()].flat().length;
+
+    // Burned, not yet credited: R_p explains the difference, T = S + R_p.
+    const run = await runAfter(Date.now());
+    expect(run.rP).toBe(award.settlementAmount);
+    expect(BigInt(run.t)).toBe(BigInt(run.s) + BigInt(run.iP) + BigInt(run.rP));
+    // EXPECTED, or OVERDUE: the test clock runs an hour ahead (authorizeMint), past the conversion settlement time limit.
+    expect(run.findings).toContainEqual(expect.objectContaining({ scope: 'RD_SUPPLY', subject: made.conversionReference, class: expect.stringMatching(/^(EXPECTED|OVERDUE)$/) }));
+
+    creditsFail = false;
+    const swept = await sweep(made.id, (w) => w.status === 'SWEPT');
+    expect(swept.failure).toBeNull();
+    expect(await credit(made.conversionReference)).toMatchObject({ confirmationId: swept.credit!.confirmationId, amount: award.settlementAmount });
+    expect([...s.ledger.minters.values()].flat()).toHaveLength(minted); // never a re-mint
+  }, 120_000);
 });

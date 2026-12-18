@@ -1,6 +1,6 @@
 // The Approvals queue (DESIGN.md sidebar): every pending maker-checker decision the signed-in User may take, across
 // modules, read from each module's own list. The rules are the ones the record pages offer; the backend still decides.
-import { decidesAwards, decidesInstruction, decidesInventoryBurn, decidesMint, decidesTranche, redemptionEventActions, seriesActions, type User } from './dfabi-actions.ts';
+import { decidesAwards, decidesInstruction, decidesInventoryBurn, decidesMint, decidesSweep, decidesTranche, redemptionEventActions, seriesActions, type User } from './dfabi-actions.ts';
 import { instanceActions } from './asset-instance-actions.ts';
 import { formatDate, formatNominal, formatRupiah } from './format.ts';
 
@@ -233,6 +233,22 @@ export async function pendingApprovals(get: Get, organization: { role: 'bi' | 'b
             requestedAt: e.decidedAt ?? e.createdAt,
             view: 'asset-servicing' as const,
             focus: e.id,
+          })),
+      ),
+    );
+  }
+
+  if (products && has('bi.approver')) {
+    sources.push(
+      get<{ id: string; trancheReference: string; amount: string; status: string; makerId: string; createdAt: string }[]>('/v1/proceeds-sweeps').then((sweeps) =>
+        sweeps
+          .filter((w) => decidesSweep(w, user))
+          .map((w) => ({
+            key: `proceeds-sweep/${w.id}`,
+            what: 'Proceeds sweep',
+            subject: `${w.trancheReference} · ${formatRupiah(w.amount)}`,
+            requestedAt: w.createdAt,
+            view: 'asset-servicing' as const,
           })),
       ),
     );

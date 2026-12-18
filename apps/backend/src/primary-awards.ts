@@ -323,6 +323,8 @@ export async function trancheDistribution(pool: pg.Pool, paladin: PaladinAdapter
     open: rows.filter((w) => !finalStatuses.includes(w.status)).length,
     locked,
     settled: rows.filter((w) => w.status === 'SETTLED').reduce((sum, w) => sum + BigInt(w.nominal), 0n),
+    /** The RD the settled Awards paid into bi.rd.treasury, raw units: the Tranche's proceeds (spec §5.11). */
+    received: rows.filter((w) => w.status === 'SETTLED').reduce((sum, w) => sum + BigInt(w.settlement_amount), 0n),
   };
 }
 

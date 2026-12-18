@@ -86,6 +86,29 @@ export function decidesInventoryBurn(burn: { status: string; makerId: string }, 
   return user.roles.includes('bi.approver') && burn.status === 'PENDING_APPROVAL' && burn.makerId !== user.id;
 }
 
+/**
+ * The proceeds sweep (spec §5.11) is proposed by a BI Operator once the mint is final, every Award of the Tranche is terminal
+ * with at least one settled, and the unsold inventory (minted − settled Nominal) is burned on the ledger.
+ */
+export function canProposeSweep(
+  mint: { status: string; amount: string; minted: object | null },
+  awards: { status: string; nominal: string }[],
+  burns: { status: string; amount: string; burned: object | null }[],
+  sweeps: { status: string }[],
+  user: User,
+): boolean {
+  const terminal = awards.length > 0 && awards.every((w) => w.status === 'SETTLED' || w.status === 'CANCELLED' || w.status === 'FAILED');
+  const settled = awards.filter((w) => w.status === 'SETTLED').reduce((sum, w) => sum + BigInt(w.nominal), 0n);
+  const unsold = BigInt(mint.amount) - settled;
+  const burned = burns.filter((b) => b.burned).reduce((sum, b) => sum + BigInt(b.amount), 0n);
+  return user.roles.includes('bi.operator') && mint.status === 'APPROVED' && !!mint.minted && terminal && settled > 0n && burned === unsold && sweeps.every((w) => w.status === 'REJECTED');
+}
+
+/** A BI Approver decides a pending proceeds sweep, never its maker. */
+export function decidesSweep(sweep: { status: string; makerId: string }, user: User): boolean {
+  return user.roles.includes('bi.approver') && sweep.status === 'PENDING_APPROVAL' && sweep.makerId !== user.id;
+}
+
 /** A Bank Operator cancels its Primary Award while its atom is not final and it is not already stopping (T16-B). */
 export function cancelsAward(award: { status: string }, user: User): boolean {
   return user.roles.includes('bank.operator') && ['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'RECOVERY_PENDING'].includes(award.status);
