@@ -7,17 +7,29 @@ import { promisify } from 'node:util';
 
 export const orgs = ['bi', 'bri', 'mandiri', 'bca'] as const;
 export type Org = (typeof orgs)[number];
-/** Where the devnet's Besu, Paladin and IPFS nodes run, one of each per Organization (infra/devnet). */
-export const devnetNamespace = 'rd-v2-devnet';
+/** An Organization's namespace: its stack (infra/s4) and its Besu, Paladin and IPFS node (infra/devnet). */
 export const namespaceOf = (org: Org) => `rd-v2-${org}`;
 export const others = (org: Org) => orgs.filter((o) => o !== org);
 
 /** An Organization's devnet nodes, by in-cluster URL. */
 export const nodeUrls = (org: Org) => ({
-  paladin: `http://paladin-${org}.${devnetNamespace}.svc.cluster.local:8548`,
-  besu: `http://besu-${org}.${devnetNamespace}.svc.cluster.local:8545`,
-  ipfs: `http://ipfs-${org}.${devnetNamespace}.svc.cluster.local:5001`,
+  paladin: `http://paladin-${org}.${namespaceOf(org)}.svc.cluster.local:8548`,
+  besu: `http://besu-${org}.${namespaceOf(org)}.svc.cluster.local:8545`,
+  ipfs: `http://ipfs-${org}.${namespaceOf(org)}.svc.cluster.local:5001`,
 });
+
+/** An Organization's backend's Business Message listener (spec §7.2). */
+export const peerUrl = (org: Org) => `https://backend.${namespaceOf(org)}.svc.cluster.local:8443`;
+
+/** Every workload of an Organization's namespace: its stack, then its nodes and its Paladin operator. */
+export const workloadsOf = (org: Org) =>
+  [
+    ...(org === 'bi' ? ['backend', 'frontend', 'mock-detp', 'mock-detp-db', 'mock-rtgs', 'mock-rtgs-db', 'postgres'] : ['backend', 'frontend', 'postgres']),
+    `besu-${org}`,
+    `ipfs-${org}`,
+    `paladin-${org}`,
+    'paladin-operator',
+  ].sort();
 
 const run = promisify(execFile);
 
@@ -46,7 +58,35 @@ export async function fromBackend(namespace: string, url: string, body?: unknown
   return JSON.parse(await kubectl(namespace, 'exec', 'deploy/backend', '--', 'node', '-e', script)) as Answer;
 }
 
-/** POSTs a JSON body to `url` from a pod that has only busybox wget (the frontend's nginx, the devnet's IPFS nodes). */
+/**
+ * GETs `url` over mTLS from inside a backend pod, presenting that backend's own Business Message certificate. The listener's
+ * own certificate is not checked here: only whether it admits this backend.
+ */
+export async function fromBackendPeer(namespace: string, url: string): Promise<Answer> {
+  const script = `const { readFileSync } = require('node:fs');
+    const file = (name) => readFileSync('/etc/rd-v2/peer-identity/' + name);
+    require('node:https').get(${JSON.stringify(url)}, { key: file('tls.key'), cert: file('tls.crt'), rejectUnauthorized: false, timeout: 4000 }, (r) => {
+      let body = ''; r.on('data', (c) => (body += c)).on('end', () => console.log(JSON.stringify({ ok: true, status: r.statusCode, body })));
+    }).on('timeout', function () { this.destroy(Object.assign(new Error('timeout'), { name: 'TimeoutError' })); })
+      .on('error', (e) => console.log(JSON.stringify({ ok: false, error: e.name + ' ' + (e.code ?? '') })))`;
+  return JSON.parse(await kubectl(namespace, 'exec', 'deploy/backend', '--', 'node', '-e', script)) as Answer;
+}
+
+/**
+ * Calls `url` with curl from an Organization's Paladin node (container paladin): POST with `body` when given. `exit` is
+ * curl's exit code; 28 is a connection that timed out, which is what NetworkPolicy's refusal looks like.
+ */
+export async function fromPaladin(org: Org, url: string, body?: unknown): Promise<Answer & { exit: number }> {
+  const post = body ? ['-H', 'content-type: application/json', '-d', JSON.stringify(body)] : [];
+  try {
+    const out = await kubectl(namespaceOf(org), 'exec', `paladin-${org}-0`, '-c', 'paladin', '--', 'curl', '-sk', '--connect-timeout', '4', '-m', '6', ...post, url);
+    return { ok: true, body: out, exit: 0 };
+  } catch (err) {
+    return { ok: false, exit: (err as { code?: number }).code ?? -1, error: (err as { stderr?: string }).stderr?.trim() };
+  }
+}
+
+/** POSTs a JSON body to `url` from a pod that has only busybox wget (the frontend's nginx, the IPFS nodes). */
 export async function fromWget(namespace: string, pod: string, url: string, body: unknown): Promise<Answer> {
   try {
     const out = await kubectl(namespace, 'exec', pod, '--', 'wget', '-q', '-T', '4', '-O', '-', '--header', 'content-type: application/json', '--post-data', JSON.stringify(body), url);
