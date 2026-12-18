@@ -208,10 +208,12 @@ export interface CouponEventOptions {
   registry?: string;
   /** BI's Custodian Wallet Signing Identity: its holding at the Checkpoint is unsold inventory. */
   custodian?: string;
+  /** The Checkpoint instant of a Record Date (AppOptions.recordDateCheckpoint). */
+  checkpointOf?: (recordDate: string) => number;
 }
 
 /** Coupon Events on both stacks: BI takes, approves and notifies them; a bank reads the ones it was notified of. */
-export async function couponEventRoutes(app: FastifyInstance, { pool, paladin, besu, peers, chainId, registry, custodian }: CouponEventOptions) {
+export async function couponEventRoutes(app: FastifyInstance, { pool, paladin, besu, peers, chainId, registry, custodian, checkpointOf = checkpointInstant }: CouponEventOptions) {
   const find = async (id: string) => {
     const { rows } = await pool.query<CouponEventRow>(`SELECT ${columns} WHERE e.id = $1`, [id]);
     if (!rows[0]) throw new Problem(404, 'not-found', 'No such Coupon Event');
@@ -291,18 +293,23 @@ export async function couponEventRoutes(app: FastifyInstance, { pool, paladin, b
 
       // Every Wallet that may hold the Series: each bank's DFABI Holding Wallet, and BI's Custodian Wallet, which earns nothing.
       const banks = (peers?.organizationIds() ?? []).filter((o) => o !== biOrganizationId);
-      const holders = new Map<string, string | null>([[(await paladin.resolveSigningIdentity(custodian)).toLowerCase(), null]]);
+      const holders = new Map<string, string | null>();
       const beneficiaries = new Map<string, string>();
-      for (const bank of banks) {
-        holders.set((await paladin.resolveSigningIdentity(`${bank}.dfabi.holding@${bank}`)).toLowerCase(), bank);
-        beneficiaries.set(bank, (await paladin.resolveSigningIdentity(`${bank}.rd.settlement@${bank}`)).toLowerCase());
+      try {
+        holders.set((await paladin.resolveSigningIdentity(custodian)).toLowerCase(), null);
+        for (const bank of banks) {
+          holders.set((await paladin.resolveSigningIdentity(`${bank}.dfabi.holding@${bank}`)).toLowerCase(), bank);
+          beneficiaries.set(bank, (await paladin.resolveSigningIdentity(`${bank}.rd.settlement@${bank}`)).toLowerCase());
+        }
+      } catch {
+        throw new Problem(502, 'wallet-unresolved', "A bank's Wallet could not be resolved through its node; try again");
       }
       const base = [eventId, s.instance_id, s.series_code, couponDate, recordDate, calendar.version, request.user!.id];
       let snapshot;
       try {
         snapshot = await recordSnapshot(
           { paladin, besu },
-          { noto: s.noto_address, group: { id: s.group_id, address: s.group_address }, hook: s.hook_address, instant: checkpointInstant(recordDate), holders },
+          { noto: s.noto_address, group: { id: s.group_id, address: s.group_address }, hook: s.hook_address, instant: checkpointOf(recordDate), holders },
         );
       } catch (err) {
         if (!(err instanceof SnapshotRefusal)) throw err;

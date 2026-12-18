@@ -53,6 +53,11 @@ export interface AppOptions {
   peers?: PeerDirectory;
   /** The clock business dates are taken from; the system clock when absent. */
   now?: () => Date;
+  /**
+   * The Record Date Checkpoint instant, Besu seconds: 00:00:00 WIB on the day after the Record Date when absent. Only S3
+   * sets it, to a recent instant, because the devnet's Besu clock is today's and a Record Date is not.
+   */
+  recordDateCheckpoint?: (recordDate: string) => number;
 }
 
 /** Logger options of every listener of this backend. */
@@ -66,7 +71,7 @@ export const loggerOptions = (level: string, stream?: AppOptions['logStream']) =
   },
 });
 
-export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mockDetp, peers, logStream, now = () => new Date() }: AppOptions) {
+export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mockDetp, peers, logStream, now = () => new Date(), recordDateCheckpoint }: AppOptions) {
   const app = Fastify({
     logger: loggerOptions(config.logLevel, logStream),
     genReqId: () => randomUUID(),
@@ -248,6 +253,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     chainId: config.chainId,
     registry: config.assetRegistryAddress,
     custodian: config.organization.wallets.find((w) => w.function === 'custodian')?.signingIdentity,
+    checkpointOf: recordDateCheckpoint,
   });
   app.register(calendarChangeRoutes, { pool, now, peers });
   app.register(calendarVersionRoutes, {
