@@ -541,10 +541,11 @@ describe('Unsold inventory: BI burns it once distribution is terminal (spec §5.
     expect((await propose(series.tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:inventory-burn-exists' });
 
     // Reconciliation: M = N_s + N_b holds for the Tranche; a mint around the hook into bi.custodian breaks it.
-    await until(findings, (f) => !f.some((x) => x.subject === burned.trancheReference && x.class === 'MISMATCH'));
+    // A run before the burn was seen final finds it UNKNOWN; a run after it finds nothing to report.
+    await until(findings, (f) => !f.some((x) => x.subject === burned.trancheReference));
     s.ledger.fund(series.noto, custodian(), raw('1000000000'));
     try {
-      const broken = await until(findings, (f) => f.some((x) => x.subject === burned.trancheReference));
+      const broken = await until(findings, (f) => f.some((x) => x.subject === burned.trancheReference && x.class === 'MISMATCH'));
       expect(broken.find((x) => x.subject === burned.trancheReference)).toMatchObject({
         class: 'MISMATCH',
         detail: { minted: '3000000000', settled: '1000000000', burned: '2000000000', inventory: '1000000000' },
