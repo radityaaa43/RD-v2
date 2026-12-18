@@ -153,6 +153,16 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       if (await mockRtgs.find('credit', c.reference)) continue;
       burned.push({ ...c, amount: BigInt(c.amount) });
     }
+    // Proceeds sweeps (spec §5.11): the Treasury Wallet's burn, final once recorded, then the issuer's credit. An approved
+    // sweep not yet recorded burned may already be out of S.
+    const { rows: sweeps } = await pool.query<{ reference: string; amount: string; status: string; created_at: Date; burned: boolean }>(
+      `SELECT reference, amount::text AS amount, status, decided_at AS created_at, burned IS NOT NULL AS burned
+         FROM proceeds_sweep WHERE status IN ('APPROVED', 'CREDIT_PENDING') ORDER BY decided_at`,
+    );
+    for (const w of sweeps) {
+      if (!w.burned) unconfirmedBurns.push(BigInt(w.amount));
+      else if (!(await mockRtgs.find('credit', w.reference))) burned.push({ ...w, organization_id: organizationId, amount: BigInt(w.amount) });
+    }
     const rP = burned.reduce((sum, c) => sum + c.amount, 0n);
     const difference = t - s - iP - rP;
     // A mint submitted but not yet seen final may already be in S: until its event is indexed, the evidence is not in.
@@ -184,11 +194,15 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
         // A final burn's mirror callback runs after the burn: within the conversion settlement time limit it may lag.
         const recentBurns = redemptions.filter((c) => c.burn_final && now().getTime() - c.created_at.getTime() <= settlementLimitMs).map((c) => BigInt(c.amount));
         const lag = BigInt(mirror.totalSupply) - BigInt(supply.total);
+        // Noto and the mirror move together, but are read one after the other: if Noto moved since its read (a DvP leg
+        // settling mid-run), the mirror read may show the newer state. The next run reads both again.
+        const again = await paladin.notoSupply(rd.noto);
+        const moved = again.total !== supply.total || owners.some((o) => again.balances[o] !== supply.balances[o]) || Object.keys(again.balances).length !== owners.length;
         findings.push({
           organizationId,
           scope: 'RD_MIRROR',
           subject: null,
-          class: unconfirmed.length > 0 || (lag > 0n && someSumTo(recentBurns, lag)) ? 'UNKNOWN' : 'MISMATCH',
+          class: moved || unconfirmed.length > 0 || (lag > 0n && someSumTo(recentBurns, lag)) ? 'UNKNOWN' : 'MISMATCH',
           detail: { canonical: supply.total, mirror: mirror.totalSupply, owners: differing },
         });
       }

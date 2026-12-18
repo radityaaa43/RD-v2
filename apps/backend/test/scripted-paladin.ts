@@ -80,6 +80,8 @@ interface Hook {
   paymentKeys: Map<string, string>;
   /** RD (#100): Wallets that received coupon funding: they pay only under a Payment Authorization. */
   treasuries: Set<string>;
+  /** RD (#95): proceeds sweep Payment Authorizations by key, consumed by the Treasury Wallet's burn. */
+  sweeps: Map<string, { treasury: string; amount: bigint; status: 'AUTHORIZED' | 'CONSUMED' }>;
   conversionPaused: boolean;
   /** The hook's mirror, moved only by its own callbacks; Noto balances on the ledger stay canonical. */
   mirror: Map<string, bigint>;
@@ -364,6 +366,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           authorizations: new Map(),
           paymentKeys: new Map(),
           treasuries: new Set(),
+          sweeps: new Map(),
           conversionPaused: false,
           mirror: new Map(),
           delegated: [],
@@ -421,6 +424,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           authorizations: new Map(),
           paymentKeys: new Map(),
           treasuries: new Set(),
+          sweeps: new Map(),
           conversionPaused: false,
           mirror: new Map(),
           delegated: [],
@@ -587,6 +591,14 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (conversionType !== 0 || BigInt(amount) <= 0n || /^0x0*$/.test(rtgsConfirmation)) refuse('InvalidReference');
           if (hook.references.has(key)) refuse('AlreadyRegistered');
           hook.references.set(key, { wallet, amount, rtgsConfirmation, status: 'REGISTERED' });
+        } else if (method === 'authorizeProceedsSweep' && hook.kind === 'rd') {
+          if (!hook.active) refuse('NotActive');
+          if (resolve(from) !== hook.conversionRegistrar) refuse('Unauthorized');
+          const [key, wallet, amount] = args as [string, string, string];
+          if (wallet.toLowerCase() !== hook.treasury?.toLowerCase() || BigInt(amount) <= 0n) refuse('InvalidAuthorization');
+          if (BigInt(amount) % 100n !== 0n) refuse('NotWholeSen');
+          if (hook.sweeps.has(key)) refuse('AlreadyAuthorized');
+          hook.sweeps.set(key, { treasury: wallet.toLowerCase(), amount: BigInt(amount), status: 'AUTHORIZED' });
         } else if (method === 'setConversionPaused') {
           if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
           hook.conversionPaused = args[0] as boolean;
@@ -828,13 +840,28 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       }),
 
     // The DFABI core hook's onBurn (#94): only bi.custodian burns, its own spendable inventory, in Denomination multiples.
+    // The RD core hook's (#95): a Wallet burns its own RD only under a matching proceeds sweep authorization keyed by
+    // `data`, consumed with the burn, and never RD reserved for a Coupon Event.
     burnNoto: (key, noto, from, amount, data) =>
       write('burnNoto', key, (receipt) => {
         const hook = [...ledger.hooks.values()].find((h) => h.noto === noto) ?? refuse('no hook for this Noto');
         const [sender, value] = [resolve(from), BigInt(amount)];
-        if (hook.kind !== 'dfabi' || sender !== hook.custodian) refuse('Unsupported');
-        if (!hook.active) refuse('StatusForbids');
-        if (value === 0n || value % BigInt(hook.denomination!) !== 0n) refuse('NotDenominationMultiple');
+        if (hook.kind === 'rd') {
+          const auth = hook.sweeps.get(data);
+          if (auth?.status !== 'AUTHORIZED' || auth.treasury !== sender || auth.amount !== value) refuse('InvalidAuthorization');
+          if (hook.conversionPaused) refuse('ConversionPaused');
+          if (hook.paused) refuse('TokenPaused');
+          if (!hook.marketOpen) refuse('MarketClosed');
+          if (hook.frozen.has(sender)) refuse('WalletFrozen');
+          const held = ledger.balances.get(noto)?.get(sender) ?? 0n;
+          const reserved = [...hook.couponFundings.values()].filter((f) => f.treasury === sender).reduce((sum, f) => sum + f.reserved, 0n);
+          if (held < value + reserved) refuse(held < value ? 'insufficient RD' : 'ReservedFunds');
+          auth!.status = 'CONSUMED';
+        } else {
+          if (sender !== hook.custodian) refuse('Unsupported');
+          if (!hook.active) refuse('StatusForbids');
+          if (value === 0n || value % BigInt(hook.denomination!) !== 0n) refuse('NotDenominationMultiple');
+        }
         const balances = ledger.balances.get(noto) ?? new Map<string, bigint>();
         if ((balances.get(sender) ?? 0n) < value) refuse('InsufficientBalance');
         balances.set(sender, balances.get(sender)! - value);

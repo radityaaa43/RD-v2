@@ -37,6 +37,7 @@ import { secondaryTradeRoutes, secondaryTrades } from './secondary-trades.ts';
 import { seriesRoutes } from './series.ts';
 import { trancheRoutes } from './tranches.ts';
 import { inventoryBurnRoutes } from './inventory-burns.ts';
+import { proceedsSweepRoutes, proceedsSweeps } from './proceeds-sweeps.ts';
 import { transferRoutes, transfers } from './transfers.ts';
 import { userRoutes } from './users.ts';
 
@@ -200,6 +201,9 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     app.register(rdPolicyRoutes, { pool, paladin, organizationId: config.organization.id, peers });
     app.register(trancheRoutes, { pool, paladin, mockDetp });
     app.register(inventoryBurnRoutes, { pool, paladin, custodian: config.organization.wallets.find((w) => w.function === 'custodian')!.signingIdentity });
+    // Primary Award proceeds sweep (spec §5.11): per Tranche, from the Treasury Wallet to the issuer.
+    app.register(proceedsSweepRoutes, { pool, paladin, custodian, treasury, chainId: config.chainId });
+    engine.register(proceedsSweeps({ pool, paladin, mockRtgs, treasury, barrier, log: app.log }));
     // A restart interrupts deployments; they resume from their last recorded step.
     app.addHook('onReady', () => deployments.resumeAll());
     const issuing = issuances({ pool, engine, paladin, mockRtgs, pollMs: config.ledgerPollMs ?? 2000, timeLimitMs: config.conversionSettlementLimitMs, now, log: app.log });
