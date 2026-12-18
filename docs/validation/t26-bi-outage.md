@@ -59,7 +59,9 @@ Recovery Engine holds new operations until READY and does not send them. The RD 
 6. The backend barrier saw the node at block 5048, then walked to READY in about 0.6 s. Only after READY did it renew the
    lease (valid until 1797584990).
 7. The queued transfer ran at block 5049, after the callback, so it ran on the corrected mirror. Had it run first, the guard
-   would have reverted it with `UnprocessedUnlock`. The ordering is enforced on the ledger, not by timing.
+   would have reverted it with `UnprocessedUnlock`. The ordering is enforced on the ledger, not by timing. In another run
+   the two shared one block (block 5731): the callback was at index 0 and the transfer at index 1. The test checks the
+   order by block and transaction index.
 8. End state:
    - Bank BRI held Rp600,000 and Bank Mandiri Rp400,000.
    - Supply was Rp1,000,000.

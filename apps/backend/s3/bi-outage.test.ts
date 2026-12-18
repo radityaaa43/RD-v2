@@ -14,8 +14,10 @@ import { rdSigningIdentities } from '../src/deployments.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { mockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { paladinAdapter, type HookGroup } from '../src/paladin.ts';
+import { createPeerDirectory } from '../src/peers.ts';
 import { leaseKeeper } from '../src/startup-barrier.ts';
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
+import { credentials, peerEntry } from '../test/peer-stack.ts';
 import { startStack, type Session } from '../test/stack.ts';
 import { approvedNotoBaseline, besu, deployAssetRegistry, deployLeaseGuard, fixture, nodeOf, paladinOf, runId as run, saveEvidence, sdk, startNode, stopNode } from './devnet.ts';
 
@@ -41,9 +43,14 @@ async function until<T>(read: () => Promise<T>, done: (value: T) => boolean, tim
 }
 
 const besuBlock = async () => Number(await besu<string>('eth_blockNumber', []));
-/** Blocks in which the privacy group emitted events: its transitions. */
-const groupTransitionBlocksOf = async (address: string, from: number, to: number) =>
-  to < from ? [] : [...new Set((await besu<{ blockNumber: string }[]>('eth_getLogs', [{ address, fromBlock: `0x${from.toString(16)}`, toBlock: `0x${to.toString(16)}` }])).map((l) => Number(l.blockNumber)))];
+/** The privacy group's transitions in a block range, in ledger order: the transactions in which it emitted events. */
+async function groupTransitionsOf(address: string, from: number, to: number) {
+  const logs = await besu<{ blockNumber: string; transactionIndex: string; transactionHash: string }[]>('eth_getLogs', [
+    { address, fromBlock: `0x${from.toString(16)}`, toBlock: `0x${to.toString(16)}` },
+  ]);
+  const seen = new Map(logs.map((l) => [l.transactionHash, { block: Number(l.blockNumber), index: Number(l.transactionIndex), transactionHash: l.transactionHash }]));
+  return [...seen.values()].sort((a, b) => a.block - b.block || a.index - b.index);
+}
 
 /** Besu's latest block time, in seconds. */
 const besuNow = async () => Number((await besu<{ timestamp: string }>('eth_getBlockByNumber', ['latest', false])).timestamp);
@@ -100,7 +107,6 @@ describe('fail-closed around a BI outage on the devnet: lease guard and startup 
   const wallet = { bri: '', mandiri: '' };
   /** Canonical Noto on BI's notary node: the owner's confirmed RD, locked states included. */
   const canonical = async (owner: string) => (await nodes.bi.notoSupply(noto)).balances[owner] ?? '0';
-  const groupTransitionBlocks = (from: number, to: number) => groupTransitionBlocksOf(group.address, from, to);
   const delegated = async () => (await nodes.bi.delegatedLocks(group, hook)).map((l) => l.toLowerCase());
 
   beforeAll(async () => {
@@ -113,7 +119,14 @@ describe('fail-closed around a BI outage on the devnet: lease guard and startup 
     const mockRtgs = mockRtgsAdapter(`http://127.0.0.1:${(rtgs.app.server.address() as AddressInfo).port}`, apiToken);
     bi = await startStack(
       'bi',
-      { paladin: nodes.bi, besu: besuAdapter(nodeOf('bi').besuUrl), ipfs: ipfsAdapter(nodeOf('bi').ipfsUrl), mockRtgs },
+      {
+        paladin: nodes.bi,
+        besu: besuAdapter(nodeOf('bi').besuUrl),
+        ipfs: ipfsAdapter(nodeOf('bi').ipfsUrl),
+        mockRtgs,
+        // BI's peer directory: the banks of the approved Organization configuration.
+        peers: createPeerDirectory(['bri', 'mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1'))),
+      },
       {
         assetRegistryAddress: registry,
         registryPollMs: 2000,
@@ -262,10 +275,13 @@ describe('fail-closed around a BI outage on the devnet: lease guard and startup 
     // What became of the queued transfer: whatever it is, it never ran on the stale mirror.
     const queued = await until(() => nodes.bri.transaction(queuedKey), (t) => t?.status !== 'pending', minutes(8)).catch((err: Error) => ({ status: 'pending', note: err.message }));
     const queuedMoved = queued?.status === 'success' ? queuedAmount : 0n;
-    // Transitions of the hook group between the atom and the queued transfer: the handleDelegateUnlock callback. BI's node
-    // applies it while it starts, before its RPC answers, so the queued transfer runs on the corrected mirror.
-    const queuedBlock = queued?.status === 'success' && 'receipt' in queued ? queued.receipt.blockNumber : Number.MAX_SAFE_INTEGER;
-    const callbackBlocks = await groupTransitionBlocks(executed.blockNumber + 1, Math.min(queuedBlock - 1, await besuBlock()));
+    // The hook group's transitions after the atom, in ledger order: the handleDelegateUnlock callback comes before the
+    // queued transfer, so the transfer runs on the corrected mirror. BI's node applies the callback while it starts.
+    const queuedHash = queued?.status === 'success' && 'receipt' in queued ? queued.receipt.transactionHash : null;
+    const afterAtom = await groupTransitionsOf(group.address, executed.blockNumber + 1, await besuBlock());
+    const queuedAt = queuedHash ? afterAtom.findIndex((t) => t.transactionHash === queuedHash) : afterAtom.length;
+    expect(queuedAt).not.toBe(-1);
+    const callbackBlocks = afterAtom.slice(0, queuedAt);
     expect(callbackBlocks.length).toBeGreaterThan(0);
     toMandiriTotal += atomAmount + queuedMoved;
 
