@@ -19,7 +19,7 @@ describe('T35: Noto implementation and proxy against upstream source', () => {
     if (!instance) throw new Error('no Noto instance');
     const slot = await besu<string>('eth_getStorageAt', [instance.address, IMPLEMENTATION_SLOT, 'latest']);
     const implementation = `0x${slot.slice(-40)}`;
-    const deployment = JSON.parse(kubectl('get', 'smartcontractdeployment', 'noto', '-o', 'json')) as {
+    const deployment = JSON.parse(kubectl('bi', 'get', 'smartcontractdeployment', 'noto', '-o', 'json')) as {
       spec: { bytecode: string };
       status: { contractAddress: string };
     };

@@ -45,9 +45,9 @@ export async function besu<T = unknown>(method: string, params: unknown[] = [], 
   return body.result;
 }
 
-/** kubectl on the devnet's own context and namespace, never the current context (CODING_STANDARDS.md). */
-export function kubectl(...args: string[]): string {
-  return execFileSync('kubectl', ['--context', 'kind-rd-v2-devnet', '-n', 'rd-v2-devnet', ...args], { encoding: 'utf8' });
+/** kubectl on the devnet's own context, in an Organization's namespace (its nodes), never the current context (CODING_STANDARDS.md). */
+export function kubectl(org: string, ...args: string[]): string {
+  return execFileSync('kubectl', ['--context', 'kind-rd-v2-devnet', '-n', `rd-v2-${org}`, ...args], { encoding: 'utf8' });
 }
 
 /** ABI and creation bytecode of an S3 fixture contract, built by `forge build` in contracts/. */
@@ -129,7 +129,7 @@ export async function deployAssetRegistry(org: string, key: string, registrar: s
  * upstream source on every smoke run, and the keccak256 of its runtime bytecode.
  */
 export async function approvedNotoBaseline() {
-  const deployment = JSON.parse(kubectl('get', 'smartcontractdeployment', 'noto', '-o', 'json')) as { status: { contractAddress: string } };
+  const deployment = JSON.parse(kubectl('bi', 'get', 'smartcontractdeployment', 'noto', '-o', 'json')) as { status: { contractAddress: string } };
   const implementation = deployment.status.contractAddress.toLowerCase();
   return { implementation, codeHash: keccak256(await besu<string>('eth_getCode', [implementation, 'latest'])) };
 }
@@ -160,9 +160,9 @@ export async function deployLeaseGuard(key: string, validForSeconds = 0): Promis
  * call `startNode` afterwards.
  */
 export function stopNode(org: string) {
-  kubectl('scale', 'statefulset', `paladin-${org}`, '--replicas=0');
+  kubectl(org, 'scale', 'statefulset', `paladin-${org}`, '--replicas=0');
   try {
-    kubectl('wait', '--for=delete', 'pod', `paladin-${org}-0`, '--timeout=300s');
+    kubectl(org, 'wait', '--for=delete', 'pod', `paladin-${org}-0`, '--timeout=300s');
   } catch (err) {
     if (!String(err).includes('NotFound')) throw err;
   }
@@ -170,8 +170,8 @@ export function stopNode(org: string) {
 
 /** Starts a node `stopNode` stopped and waits until its RPC answers again. */
 export async function startNode(org: string) {
-  kubectl('scale', 'statefulset', `paladin-${org}`, '--replicas=1');
-  kubectl('rollout', 'status', `statefulset/paladin-${org}`, '--timeout=600s');
+  kubectl(org, 'scale', 'statefulset', `paladin-${org}`, '--replicas=1');
+  kubectl(org, 'rollout', 'status', `statefulset/paladin-${org}`, '--timeout=600s');
   const deadline = Date.now() + 600_000;
   for (;;) {
     try {

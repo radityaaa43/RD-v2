@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { ethers } from 'ethers';
 import { paladinAdapter } from '../src/paladin.ts';
-import { besu, kubectl, nodeOf, paladinOf } from './devnet.ts';
+import { besu, kubectl, nodeOf, nodes, paladinOf } from './devnet.ts';
 import { COMPILER_SETTINGS, UPSTREAM_SOURCE, compileUpstreamNoto, sha256 } from './upstream-noto.ts';
 
 export const IMPLEMENTATION_SLOT = '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc'; // ERC-1967
@@ -53,10 +53,15 @@ export async function provenanceRecord() {
   ]);
   const chain = { chainId: Number(chainId), genesisHash: genesis.hash };
 
-  const pods = (JSON.parse(kubectl('get', 'pods', '-o', 'json')) as { items: Pod[] }).items;
+  // The devnet's pods in every Organization's namespace: its nodes and its Paladin operator, not its S4 stack.
+  const pods = nodes.flatMap(({ org }) =>
+    [`app in (paladin,besu,ipfs-${org})`, 'control-plane=controller-manager'].flatMap(
+      (selector) => (JSON.parse(kubectl(org, 'get', 'pods', '-l', selector, '-o', 'json')) as { items: Pod[] }).items,
+    ),
+  );
   const images = pods.flatMap((p) => p.status.containerStatuses.map((c) => ({ pod: p.metadata.name, container: c.name, image: c.imageID })));
 
-  const scds = (JSON.parse(kubectl('get', 'smartcontractdeployments', '-o', 'json')) as { items: Scd[] }).items;
+  const scds = (JSON.parse(kubectl('bi', 'get', 'smartcontractdeployments', '-o', 'json')) as { items: Scd[] }).items;
   const contracts = await Promise.all(
     scds.map(async ({ metadata, spec, status }) => {
       const [code, receipt] = await Promise.all([
