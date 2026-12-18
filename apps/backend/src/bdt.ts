@@ -80,7 +80,7 @@ function businessProblems(t: BdtTerms): string[] {
 }
 
 /** `date` moved by whole months, the day kept or clamped to the month's last day. */
-function addMonths(date: string, months: number): string {
+export function addMonths(date: string, months: number): string {
   const [y, m, d] = date.split('-').map(Number) as [number, number, number];
   const first = new Date(Date.UTC(y, m - 1 + months, 1));
   const lastDay = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0)).getUTCDate();
@@ -89,7 +89,7 @@ function addMonths(date: string, months: number): string {
 }
 
 /** Semi-annual payment dates from the first coupon date up to and including the first one on or after Maturity. */
-function couponDates(first: string, maturity: string): string[] {
+export function couponDates(first: string, maturity: string): string[] {
   const dates = [first];
   while (dates.at(-1)! < maturity) dates.push(addMonths(first, 6 * dates.length));
   return dates;

@@ -10,7 +10,7 @@ test('a BI Approver gets the BI stack, Approvals included', () => {
   assert.deepEqual(labels(sidebar(bi, ['bi.approver'])), [
     ['Workspace', ['Dashboard', 'Approvals']],
     ['Rupiah Digital', ['Conversions', 'Supply & backing']],
-    ['DFABI', ['Products & series', 'Auctions']],
+    ['DFABI', ['Products & series', 'Auctions', 'Asset servicing']],
     ['Operations', ['Settlements', 'Reconciliation']],
   ]);
 });
@@ -33,11 +33,11 @@ test('a BI Policy Administrator reaches Reconciliation for the conversion pause'
   ]);
 });
 
-test('a bank gets the bank stack: RD wallet, Conversions, Transfers, Auctions, Secondary market and Settlements, no BI-only module', () => {
+test('a bank gets the bank stack: RD wallet, Conversions, Transfers, Auctions, Secondary market, Asset servicing and Settlements, no BI-only module', () => {
   assert.deepEqual(labels(sidebar(bank, ['bank.approver'])), [
     ['Workspace', ['Dashboard', 'Approvals']],
     ['Rupiah Digital', ['RD wallet', 'Conversions', 'Transfers']],
-    ['DFABI', ['Auctions', 'Secondary market']],
+    ['DFABI', ['Auctions', 'Secondary market', 'Asset servicing']],
     ['Operations', ['Settlements']],
   ]);
   assert.deepEqual(labels(sidebar(bank, ['bank.user-admin'])), [['Workspace', ['Dashboard']]]);
@@ -61,13 +61,13 @@ test('a BI module the backend reports disabled is not offered', () => {
   assert.deepEqual(labels(sidebar({ role: 'bi', modules: ['product-series'] }, ['bi.operator'])), [
     ['Workspace', ['Dashboard']],
     ['Rupiah Digital', ['Conversions']],
-    ['DFABI', ['Products & series']],
+    ['DFABI', ['Products & series', 'Asset servicing']],
     ['Operations', ['Settlements', 'Reconciliation']],
   ]);
 });
 
 test("BI's Secondary market is the BI Supervisor's: Secondary Settlements as BI's notary node sees them", () => {
-  assert.deepEqual(labels(sidebar(bi, ['bi.supervisor'])).find(([g]) => g === 'DFABI'), ['DFABI', ['Products & series', 'Auctions', 'Secondary market']]);
+  assert.deepEqual(labels(sidebar(bi, ['bi.supervisor'])).find(([g]) => g === 'DFABI'), ['DFABI', ['Products & series', 'Auctions', 'Secondary market', 'Asset servicing']]);
   assert.ok(!sidebar(bi, ['bi.operator']).some((g) => g.items.some((i) => i.view === 'secondary')));
 });
 

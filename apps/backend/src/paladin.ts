@@ -144,6 +144,28 @@ export interface NotoTransfer {
   outputs: string[];
 }
 
+/**
+ * A Noto event that moves coin states, in a confirmed block this node indexed: `Transfer` (mint, transfer, burn),
+ * `NotoLockCreated` (its locked contents in `lockedOutputs`), `NotoLockSpent` and `NotoLockCancelled` (the lock they end in
+ * `endsLock`). Replayed in (block, transaction index, log index) order, they give the state set at any past block.
+ */
+export interface NotoCoinEvent {
+  transactionHash: string;
+  blockNumber: number;
+  transactionIndex: number;
+  logIndex: number;
+  inputs: string[];
+  outputs: string[];
+  lockedOutputs: string[];
+  endsLock?: string;
+}
+
+/** A Noto's coin history up to a block, with the owner (lowercase address) and raw amount of each state this node holds. */
+export interface NotoHistory {
+  events: NotoCoinEvent[];
+  states: Record<string, { owner: string; amount: string }>;
+}
+
 export const registryStatuses = ['NONE', 'DEPLOYED', 'ACTIVE', 'TRADING_CLOSED', 'MATURED', 'RETIRED', 'COMPROMISED'] as const;
 export type RegistryStatus = (typeof registryStatuses)[number];
 
@@ -291,6 +313,11 @@ export interface PaladinAdapter {
   notoBalance(noto: string, owner: string): Promise<string>;
   /** The Noto's `Transfer` events in confirmed blocks from `fromBlock` on, oldest first. */
   notoTransfers(noto: string, fromBlock: number): Promise<NotoTransfer[]>;
+  /**
+   * Every coin-moving event of the Noto in confirmed blocks up to `toBlock`, oldest first, with the states they name that
+   * this node holds, spent or not, locked or not. On BI's node, which holds the notary, that is every state of the token.
+   */
+  notoHistory(noto: string, toBlock: number): Promise<NotoHistory>;
   /** The Noto's `LockSpent` and `LockCancelled` events in confirmed blocks from `fromBlock` on, oldest first. */
   notoLockEvents(noto: string, fromBlock: number): Promise<NotoLockEvent[]>;
   /** The outcome of the write submitted under `key`, or undefined if this node holds none. Never submits. */
@@ -406,6 +433,10 @@ const lockEndEvent = (name: 'LockSpent' | 'LockCancelled') => ({
   ],
 });
 const lockEndEvents = [lockEndEvent('LockSpent'), lockEndEvent('LockCancelled')];
+/** Every Noto event that consumes or creates coin states (v1.0.0): what a replay of the state set needs. */
+const coinEventAbi = [notoTransferEvent, ...['NotoLockCreated', 'NotoLockSpent', 'NotoLockCancelled'].map((name) => JSON.parse(notoPublic.getEvent(name)!.format('json')) as JsonFragment)];
+const coinEventTopics = [notoTransferTopic, ...['NotoLockCreated', 'NotoLockSpent', 'NotoLockCancelled'].map((name) => notoPublic.getEvent(name)!.topicHash)];
+const historyPage = 1000;
 /** The RD core hook's recorded spend of a burn-lock: the hash of no recipients (RdCoreHook.onCreateBurnLock). */
 const burnSpend = keccak256(AbiCoder.defaultAbiCoder().encode(['tuple(address to,uint256 amount)[]'], [[]]));
 
@@ -866,6 +897,70 @@ export function paladinAdapter(url: string): PaladinAdapter {
         }
       }
       return found;
+    },
+
+    async notoHistory(noto, toBlock) {
+      // Every transaction with one of the coin-moving events, any Noto: the index filters by signature, not by address.
+      const hashes = new Set<string>();
+      for (const signature of coinEventTopics) {
+        for (let from = 0; ; ) {
+          const page = (await client.bidx.queryIndexedEvents({
+            eq: [{ field: 'signature', value: signature }],
+            gte: [{ field: 'blockNumber', value: from }],
+            lte: [{ field: 'blockNumber', value: toBlock }],
+            sort: ['blockNumber', 'transactionIndex', 'logIndex'],
+            limit: historyPage,
+          })) as { transactionHash: string; blockNumber: number }[];
+          for (const e of page) hashes.add(e.transactionHash);
+          if (page.length < historyPage) break;
+          // The last block is read again (the set keeps each transaction once): a page may cut it off.
+          const last = Number(page.at(-1)!.blockNumber);
+          if (last === from) throw new Error(`more than ${historyPage} Noto events in block ${from}: history not read`);
+          from = last;
+        }
+      }
+      const events: NotoCoinEvent[] = [];
+      for (const hash of hashes) {
+        const decoded = (await client.bidx.decodeTransactionEvents(hash, coinEventAbi as SdkAbi, '')) as {
+          address: string;
+          blockNumber: number;
+          transactionIndex: number;
+          logIndex: number;
+          transactionHash: string;
+          soliditySignature?: string;
+          data?: { inputs?: string[]; outputs?: string[]; contents?: string[]; lockId?: string };
+        }[];
+        for (const e of decoded) {
+          if (e.address.toLowerCase() !== noto.toLowerCase() || !e.data) continue;
+          const name = ['NotoLockCreated', 'NotoLockSpent', 'NotoLockCancelled'].find((n) => e.soliditySignature?.includes(`${n}(`)) ?? 'Transfer';
+          events.push({
+            transactionHash: lower(e.transactionHash ?? hash),
+            blockNumber: Number(e.blockNumber),
+            transactionIndex: Number(e.transactionIndex),
+            logIndex: Number(e.logIndex),
+            inputs: (e.data.inputs ?? []).map(lower),
+            outputs: (e.data.outputs ?? []).map(lower),
+            lockedOutputs: (name === 'NotoLockCreated' ? (e.data.contents ?? []) : []).map(lower),
+            ...(name === 'NotoLockSpent' || name === 'NotoLockCancelled' ? { endsLock: lower(e.data.lockId) } : {}),
+          });
+        }
+      }
+      events.sort((a, b) => a.blockNumber - b.blockNumber || a.transactionIndex - b.transactionIndex || a.logIndex - b.logIndex);
+      // The data of every state the events name, coin or locked coin, spent or not.
+      const ids = [...new Set(events.flatMap((e) => [...e.outputs, ...e.lockedOutputs]))];
+      const schemas = ((await client.pstate.listSchemas('noto')) as { id: string; signature: string }[]).filter((s) => coinSchema.test(s.signature));
+      const states: NotoHistory['states'] = {};
+      for (let i = 0; i < ids.length; i += historyPage) {
+        const batch = ids.slice(i, i + historyPage);
+        for (const schema of schemas) {
+          const found = (await client.pstate.queryContractStates('noto', noto, schema.id, { limit: batch.length, in: [{ field: '.id', values: batch }] }, 'all')) as {
+            id: string;
+            data: { owner: string; amount: string | number };
+          }[];
+          for (const st of found) states[lower(st.id)] = { owner: lower(st.data.owner), amount: BigInt(st.data.amount).toString() };
+        }
+      }
+      return { events, states };
     },
 
     async notoLockEvents(noto, fromBlock) {

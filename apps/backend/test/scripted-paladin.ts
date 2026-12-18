@@ -2,12 +2,14 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { hexlify, Interface, keccak256, toUtf8Bytes, toUtf8String } from 'ethers';
 import { atomCommitment } from '../src/atoms.ts';
+import { entitlementBatchCommitment, type Entitlement } from '../src/commitments.ts';
 import type {
   Atom,
   AtomSettlement,
   HookGroup,
   LedgerReceipt,
   NodeHealth,
+  NotoHistory,
   NotoLockEvent,
   NotoTransfer,
   PaladinAdapter,
@@ -85,6 +87,8 @@ interface Module {
   authorized: Map<string, bigint>;
   /** Tranche References already minted: never twice. */
   minted: Set<string>;
+  /** Fixed Coupon Module (#98): each Coupon Event registered, with its Entitlement list. */
+  couponEvents: Map<string, { checkpoint: number; termsReference: string; batchVersion: number; commitment: string; entitlements: Entitlement[] }>;
 }
 
 /** The `VERSION` of each exported module artifact the double can deploy. */
@@ -125,6 +129,10 @@ export class ScriptedLedger {
   /** Noto coin states of transfers by id (owner an address), with the nodes that hold them: the owner's and the notary's. */
   readonly states = new Map<string, { noto: string; owner: string; amount: bigint; spent: boolean; holders: string[]; confirmed?: boolean }>();
   indexing = true;
+  /** Each Noto's coin history (spec §5.9 replay): tests script it, with the states it names. */
+  readonly coinHistory = new Map<string, NotoHistory>();
+  /** Each block's Besu timestamp, seconds; tests move it to place a Checkpoint. */
+  timestampOf = (block: number) => 1_800_000_000 + block * 2;
   /** The ledger address of a Signing Identity held on a node. */
   addressOf = (node: string, name: string) => address(`${node}/${name}`);
   /** Each Noto's ERC-1967 proxy: the implementation slot and its `Upgraded` events. Tests change them to tamper. */
@@ -331,6 +339,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           tranches: new Map(),
           authorized: new Map(),
           minted: new Set(),
+          couponEvents: new Map(),
         });
         return { ...receipt, contractAddress: module };
       }),
@@ -456,6 +465,18 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (bound.authorized.has(reference)) refuse('AlreadyAuthorized');
           if (amount === 0n || amount > bound.tranches.get(reference)! || amount % BigInt(hook.denomination!) !== 0n) refuse('CapExceeded');
           bound.authorized.set(reference, amount);
+        } else if (method === 'registerCouponEvent') {
+          // The Fixed Coupon Module's rules (#98), batch version 1 only: the module recomputes the commitment.
+          if (hook.kind !== 'dfabi') refuse('no such method');
+          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
+          if (!hook.active) refuse('NotActive');
+          const bound = ledger.modules.get(hook.module!)!;
+          if (bound.version !== 'fixed-coupon-module/1.0.0') refuse('no such method');
+          const [ev, list] = args as [{ eventId: string; checkpoint: number; termsReference: string; batchVersion: number; commitment: string; salt: string }, Entitlement[]];
+          if (!list.length || list.some((e, i) => i > 0 && BigInt(e.entitlementId) <= BigInt(list[i - 1]!.entitlementId))) refuse('InvalidEntitlements');
+          if (entitlementBatchCommitment(1337, { eventId: ev.eventId, entitlements: list, salt: ev.salt }) !== ev.commitment) refuse('InvalidCommitment');
+          if (ev.batchVersion !== 1 || bound.couponEvents.has(ev.eventId)) refuse('InvalidBatchVersion');
+          bound.couponEvents.set(ev.eventId, { checkpoint: ev.checkpoint, termsReference: ev.termsReference, batchVersion: ev.batchVersion, commitment: ev.commitment, entitlements: list });
         } else if (method === 'registerConversionReference') {
           if (!hook.active) refuse('NotActive');
           if (resolve(from) !== hook.conversionRegistrar) refuse('Unauthorized');
@@ -730,6 +751,12 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     async notoTransfers(noto, fromBlock) {
       up();
       return ledger.indexing ? ledger.transfers.filter((t) => t.noto === noto && t.blockNumber >= fromBlock) : [];
+    },
+
+    async notoHistory(noto, toBlock) {
+      up();
+      const history = ledger.coinHistory.get(noto) ?? { events: [], states: {} };
+      return { events: history.events.filter((e) => e.blockNumber <= toBlock), states: history.states };
     },
 
     async notoLockEvents(noto, fromBlock) {
