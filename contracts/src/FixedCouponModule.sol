@@ -16,14 +16,15 @@ contract FixedCouponModule is TrancheModule, ICouponModule {
 
     /// @dev The one canonical commitment domain (spec §2.8): `RD-v2`, version 1, the configured `CHAIN_ID` (never the
     ///      private EVM's, so never `block.chainid`), `verifyingContract` fixed per commitment kind. Same as
-    ///      apps/backend/src/commitments.ts.
-    bytes32 internal immutable DOMAIN_SEPARATOR;
+    ///      apps/backend/src/commitments.ts. Set once at construction; storage, not `immutable`, so the deployed code
+    ///      stays the artifact's and the deployment saga's code hash check holds.
+    bytes32 internal domainSeparator;
 
     /// @param chainId_ the configured `CHAIN_ID`, the same in every Organization.
     constructor(uint256 chainId_) {
         if (chainId_ == 0) revert InvalidChainId();
         deployer = msg.sender;
-        DOMAIN_SEPARATOR = keccak256(
+        domainSeparator = keccak256(
             abi.encode(
                 keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
                 keccak256("RD-v2"),
@@ -72,7 +73,7 @@ contract FixedCouponModule is TrancheModule, ICouponModule {
         bytes32 structHash = keccak256(
             abi.encode(BATCH_TYPEHASH, BATCH_SCHEMA_VERSION, eventId, keccak256(abi.encodePacked(hashes)), salt)
         );
-        return keccak256(abi.encodePacked("\x19\x01", DOMAIN_SEPARATOR, structHash));
+        return keccak256(abi.encodePacked("\x19\x01", domainSeparator, structHash));
     }
 
     /// @notice Registers batch version 1 of a Coupon Event with its binding, or a correction as the next version of the
