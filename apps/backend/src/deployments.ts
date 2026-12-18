@@ -1,13 +1,16 @@
-// The Asset Instance deployment saga (spec §5.1, ADR-0006) for RD: idempotent and resumable. Each step's result is a
+// The Asset Instance deployment saga (spec §5.1, ADR-0006) for RD and for every DFABI Series: idempotent and resumable. Each step's result is a
 // deployment_step row, so a resumed run skips what is done, and each ledger write carries a Paladin idempotency key
 // derived from the instance and the step, so a write whose reply was lost is found again instead of sent twice.
 import { keccak256, toUtf8Bytes } from 'ethers';
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import { readFileSync } from 'node:fs';
-import { pinVerified, type IpfsAdapter } from './ipfs.ts';
-import type { HookGroup, LedgerReceipt, PaladinAdapter } from './paladin.ts';
+import { validateBdt } from './bdt.ts';
+import { addBusinessDays, versionInEffect, type CalendarVersion } from './business-calendar.ts';
+import { fetchVerified, pinVerified, type IpfsAdapter } from './ipfs.ts';
+import type { HookGroup, HookKind, LedgerReceipt, PaladinAdapter, RegistryMetadata } from './paladin.ts';
 import { Problem } from './problem.ts';
+import { contractModules, type ProductConfiguration } from './products.ts';
 
 /** BI's Signing Identities for RD deployment (spec §2.3). Names in BI's key manager; the keys never leave the node. */
 export const rdSigningIdentities = {
@@ -19,12 +22,52 @@ export const rdSigningIdentities = {
   registrar: 'bi.asset.registrar',
 } as const;
 
-const coreHookArtifact = JSON.parse(readFileSync(new URL('../contracts/RdCoreHook.json', import.meta.url), 'utf8')) as { bytecode: string };
+/** BI's Signing Identities for a DFABI Series (spec §2.3); the notary is the Series' own, the custodian a configured Wallet. */
+export const dfabiSigningIdentities = {
+  deployment: 'bi.deployment',
+  minter: 'bi.dfabi.minter',
+  policyAdmin: 'bi.policy.admin',
+  registrar: 'bi.asset.registrar',
+} as const;
+
+/** The dedicated notary Signing Identity of a Series' Asset Instance, such as `srbi-001.notary` (spec §2.3). */
+export const seriesNotary = (seriesCode: string) => `${seriesCode.toLowerCase()}.notary`;
+
+const contractArtifact = (name: string) =>
+  JSON.parse(readFileSync(new URL(`../contracts/${name}.json`, import.meta.url), 'utf8')) as { bytecode: string; deployedBytecode: string };
+const coreHookArtifact = contractArtifact('RdCoreHook');
 /** Module version on the registry: the contract and its artifact hash, so the binding is traceable (spec §4.2). */
 export const coreHookModuleVersion = `RdCoreHook@${keccak256(coreHookArtifact.bytecode)}`;
 
-/** First RD policy version; #83 extends initializePolicy with the RD policy parameters. */
-const rdPolicyVersion = 1;
+/** First policy version; #83 extends initializePolicy with the RD policy parameters. */
+const firstPolicyVersion = 1;
+
+/** Ledger scale of every Asset Instance (ADR-0003): 1 raw unit = Rp0.0001. */
+const ledgerUnitsPerRupiah = 10_000n;
+
+const wibMidnight = (date: string) => Date.parse(`${date}T00:00:00+07:00`) / 1000;
+
+/**
+ * A bond Series' registry metadata at deployment (spec §2.5, §2.6), in Besu seconds: Maturity at the start of its WIB day
+ * and the trading cutoff by the Product's rule, on the Business Calendar version in effect on the Maturity date. No
+ * Record Date freeze window: it is a Product convention, off by default, and set per Record Date by the coupon flow.
+ */
+export function bondRegistryMetadata(configuration: ProductConfiguration, maturityDate: string, calendars: readonly CalendarVersion[]) {
+  const calendar = versionInEffect(calendars, maturityDate);
+  if (!calendar) throw new Error(`no Business Calendar version is in effect on ${maturityDate}`);
+  if (configuration.tradingCutoff !== 'end-of-day-wib-business-day-before-maturity') {
+    throw new Error(`the trading cutoff rule ${configuration.tradingCutoff} is not supported yet`);
+  }
+  const lastTradingDay = addBusinessDays(calendar, maturityDate, -1);
+  const metadata: RegistryMetadata = {
+    tradingCutoff: wibMidnight(lastTradingDay) + 86_400,
+    maturityDate: wibMidnight(maturityDate),
+    freezeWindowStart: 0,
+    freezeWindowEnd: 0,
+    paused: false,
+  };
+  return { metadata, calendarVersion: calendar.version };
+}
 
 export interface RdTerms {
   tokenName: string;
@@ -56,6 +99,17 @@ interface InstanceRow {
   series_code: string;
   terms: RdTerms;
   status: string;
+  series_id: string | null;
+  terms_version: number | null;
+}
+
+/** The approved terms version a Series' instance is bound to, with its pinned documents and its Product. */
+interface BondTerms {
+  terms: { name: string; tokenSymbol: string; denomination: string; maturityDate: string };
+  bdt_cid: string;
+  terms_manifest_cid: string;
+  contract_module: keyof typeof contractModules;
+  configuration: ProductConfiguration;
 }
 
 interface StepRow {
@@ -72,7 +126,7 @@ interface StepResult {
   reference: string;
   receipt?: LedgerReceipt;
   verification: Record<string, unknown>;
-  columns?: Partial<Record<'terms_manifest_cid' | 'group_address' | 'hook_address' | 'noto_address' | 'status', string>>;
+  columns?: Partial<Record<'terms_manifest_cid' | 'group_address' | 'module_address' | 'hook_address' | 'noto_address' | 'status', string>>;
 }
 
 export interface DeploymentsOptions {
@@ -80,14 +134,18 @@ export interface DeploymentsOptions {
   paladin?: PaladinAdapter;
   ipfs?: IpfsAdapter;
   registry?: string;
+  /** The public settlement guard every DFABI hook calls; a Series does not deploy without it. */
+  guard?: string;
+  /** BI's custodian Wallet's Signing Identity: the only Wallet a DFABI mint reaches. */
+  custodian: string;
+  /** The Business Calendar versions BI holds (calendar.ts `heldVersions`), passed in so this module stays off the messaging import graph. */
+  calendars: () => Promise<CalendarVersion[]>;
   log: FastifyBaseLogger;
 }
 
 export type Deployments = ReturnType<typeof deployments>;
 
-export function deployments({ pool, paladin, ipfs, registry, log }: DeploymentsOptions) {
-  const ids = rdSigningIdentities;
-
+export function deployments({ pool, paladin, ipfs, registry, guard, custodian, calendars, log }: DeploymentsOptions) {
   /** Runs the saga on one instance until it is ACTIVE; resumes from the first step without a record. */
   async function run(id: string): Promise<void> {
     if (!paladin || !ipfs || !registry) throw new Problem(409, 'deployment-unconfigured', 'Deployment needs Paladin, IPFS and an AssetRegistry');
@@ -121,7 +179,104 @@ export function deployments({ pool, paladin, ipfs, registry, log }: DeploymentsO
     const group = (): HookGroup => ({ id: done.get('create-hook-group')!.verification.groupId as string, address: contract('create-hook-group') });
     const contract = (step: string) => done.get(step)!.contract_address!;
 
-    const steps: [string, () => Promise<StepResult>][] = [
+    const bond = instance.series_id ? await bondTerms(db, instance.series_id, instance.terms_version!) : undefined;
+    const kind: HookKind = bond ? 'dfabi' : 'rd';
+    const notary = bond ? seriesNotary(instance.series_code) : rdSigningIdentities.notary;
+    const { deployment, policyAdmin, registrar } = rdSigningIdentities;
+    const token = bond ? { name: bond.terms.name, symbol: bond.terms.tokenSymbol } : { name: instance.terms.tokenName, symbol: instance.terms.symbol };
+    const signingIdentities = bond ? { notary, ...dfabiSigningIdentities, custodian } : rdSigningIdentities;
+    type Step = [string, () => Promise<StepResult>];
+
+    const resolveSigningIdentities: Step = [
+      'resolve-signing-identities',
+      async () => {
+        const names = Object.values(signingIdentities);
+        const resolved = Object.fromEntries(await Promise.all(names.map(async (name) => [name, await paladin.resolveSigningIdentity(name)])));
+        if (new Set(Object.values(resolved)).size !== names.length) throw new Error('two Signing Identities share an address');
+        return { reference: notary, verification: { addresses: resolved } };
+      },
+    ];
+    const createHookGroup: Step = [
+      'create-hook-group',
+      async () => {
+        const created = await paladin.createHookGroup(key('create-hook-group'), notary);
+        return {
+          reference: key('create-hook-group'),
+          receipt: created.receipt,
+          verification: { groupId: created.id, members: [notary], externalCallsEnabled: true },
+          columns: { group_address: created.address },
+        };
+      },
+    ];
+    const deployNoto: Step = [
+      'deploy-noto',
+      async () => {
+        const receipt = await paladin.deployNoto(key('deploy-noto'), { deployer: deployment, notary, ...token, group: group(), hook: contract('deploy-core-hook') });
+        return { reference: key('deploy-noto'), receipt, verification: { notaryMode: 'hooks' }, columns: { noto_address: receipt.contractAddress! } };
+      },
+    ];
+    const verifyNoto: Step = [
+      'verify-noto',
+      async () => {
+        const noto = await paladin.inspectNoto(contract('deploy-noto'), done.get('deploy-noto')!.receipt!.transactionHash);
+        const expected = { ...token, notary: group().address.toLowerCase() };
+        const actual = { name: noto.name, symbol: noto.symbol, notary: noto.notary.toLowerCase() };
+        if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('Noto configuration differs from the deployment');
+        if (noto.implementation.toLowerCase() !== noto.baselineImplementation.toLowerCase()) {
+          throw new Error('Noto implementation is not the baseline implementation');
+        }
+        // The bytecode hash check needs Besu RPC, which the backend does not use: T12-B's integrity monitor adds it.
+        return { reference: contract('deploy-noto'), verification: { ...actual, implementation: noto.implementation } };
+      },
+    ];
+    const bindNoto: Step = [
+      'bind-noto',
+      async () => ({
+        reference: key('bind-noto'),
+        receipt: await paladin.sendToHook(key('bind-noto'), group(), contract('deploy-core-hook'), deployment, 'bindNoto', [contract('deploy-noto')]),
+        verification: { noto: contract('deploy-noto') },
+      }),
+    ];
+    const initializePolicy: Step = [
+      'initialize-policy',
+      async () => ({
+        reference: key('initialize-policy'),
+        receipt: await paladin.sendToHook(key('initialize-policy'), group(), contract('deploy-core-hook'), policyAdmin, 'initializePolicy', [firstPolicyVersion]),
+        verification: { policyVersion: firstPolicyVersion },
+      }),
+    ];
+    const registerInstance: Step = [
+      'register-instance',
+      async () => {
+        const registration = {
+          seriesCode: instance.series_code,
+          termsVersion: bond ? String(instance.terms_version) : '1',
+          termsManifestCid: done.get(bond ? 'verify-terms-documents' : 'pin-terms-manifest')!.deployment_reference,
+          moduleVersion: bond ? bond.contract_module : coreHookModuleVersion,
+          noto: contract('deploy-noto'),
+          group: group().address,
+          hook: contract('deploy-core-hook'),
+        };
+        const receipt = await paladin.registerInstance(key('register-instance'), registry, registrar, instance.instance_id, registration);
+        const entry = await paladin.registryEntry(registry, instance.instance_id);
+        if (entry.status !== 'DEPLOYED') throw new Error(`registry shows ${entry.status} after registration`);
+        return { reference: key('register-instance'), receipt, verification: { registryStatus: entry.status }, columns: { status: 'DEPLOYED' } };
+      },
+    ];
+    const activate: Step = [
+      'activate',
+      async () => {
+        const receipt = await paladin.sendToHook(key('activate'), group(), contract('deploy-core-hook'), deployment, 'activate', []);
+        const [entry, active] = await Promise.all([
+          paladin.registryEntry(registry, instance.instance_id),
+          paladin.hookActive(group(), contract('deploy-core-hook'), kind),
+        ]);
+        if (entry.status !== 'ACTIVE' || !active) throw new Error('hook and registry disagree after activation');
+        return { reference: key('activate'), receipt, verification: { registryStatus: entry.status, hookActive: active }, columns: { status: 'ACTIVE' } };
+      },
+    ];
+
+    const rdSteps = (): Step[] => [
       [
         'pin-terms-manifest',
         async () => {
@@ -130,38 +285,18 @@ export function deployments({ pool, paladin, ipfs, registry, log }: DeploymentsO
           return { reference: cid, verification: { cid, verifiedAgainstDocument: true }, columns: { terms_manifest_cid: cid } };
         },
       ],
-      [
-        'resolve-signing-identities',
-        async () => {
-          const resolved = Object.fromEntries(
-            await Promise.all(Object.values(ids).map(async (name) => [name, await paladin.resolveSigningIdentity(name)])),
-          );
-          if (new Set(Object.values(resolved)).size !== Object.keys(resolved).length) throw new Error('two Signing Identities share an address');
-          return { reference: ids.notary, verification: { addresses: resolved } };
-        },
-      ],
-      [
-        'create-hook-group',
-        async () => {
-          const created = await paladin.createHookGroup(key('create-hook-group'), ids.notary);
-          return {
-            reference: key('create-hook-group'),
-            receipt: created.receipt,
-            verification: { groupId: created.id, members: [ids.notary], externalCallsEnabled: true },
-            columns: { group_address: created.address },
-          };
-        },
-      ],
+      resolveSigningIdentities,
+      createHookGroup,
       [
         'deploy-core-hook',
         async () => {
           await assertGroupOpenForDeployment(pool, paladin, group());
           const receipt = await paladin.deployCoreHook(key('deploy-core-hook'), group(), {
-            deployer: ids.deployment,
-            notary: ids.notary,
-            minter: ids.minter,
-            conversionRegistrar: ids.conversionRegistrar,
-            policyAdmin: ids.policyAdmin,
+            deployer: deployment,
+            notary,
+            minter: rdSigningIdentities.minter,
+            conversionRegistrar: rdSigningIdentities.conversionRegistrar,
+            policyAdmin,
             registry,
             instanceId: instance.instance_id,
           });
@@ -173,81 +308,109 @@ export function deployments({ pool, paladin, ipfs, registry, log }: DeploymentsO
           };
         },
       ],
-      [
-        'deploy-noto',
-        async () => {
-          const receipt = await paladin.deployNoto(key('deploy-noto'), {
-            deployer: ids.deployment,
-            notary: ids.notary,
-            name: instance.terms.tokenName,
-            symbol: instance.terms.symbol,
-            group: group(),
-            hook: contract('deploy-core-hook'),
-          });
-          return { reference: key('deploy-noto'), receipt, verification: { notaryMode: 'hooks' }, columns: { noto_address: receipt.contractAddress! } };
-        },
-      ],
-      [
-        'verify-noto',
-        async () => {
-          const noto = await paladin.inspectNoto(contract('deploy-noto'), done.get('deploy-noto')!.receipt!.transactionHash);
-          const expected = { name: instance.terms.tokenName, symbol: instance.terms.symbol, notary: group().address.toLowerCase() };
-          const actual = { name: noto.name, symbol: noto.symbol, notary: noto.notary.toLowerCase() };
-          if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('Noto configuration differs from the deployment');
-          if (noto.implementation.toLowerCase() !== noto.baselineImplementation.toLowerCase()) {
-            throw new Error('Noto implementation is not the baseline implementation');
-          }
-          // The bytecode hash check needs Besu RPC, which the backend does not use: T12-B's integrity monitor adds it.
-          return { reference: contract('deploy-noto'), verification: { ...actual, implementation: noto.implementation } };
-        },
-      ],
-      [
-        'bind-noto',
-        async () => ({
-          reference: key('bind-noto'),
-          receipt: await paladin.sendToHook(key('bind-noto'), group(), contract('deploy-core-hook'), ids.deployment, 'bindNoto', [contract('deploy-noto')]),
-          verification: { noto: contract('deploy-noto') },
-        }),
-      ],
-      [
-        'initialize-policy',
-        async () => ({
-          reference: key('initialize-policy'),
-          receipt: await paladin.sendToHook(key('initialize-policy'), group(), contract('deploy-core-hook'), ids.policyAdmin, 'initializePolicy', [rdPolicyVersion]),
-          verification: { policyVersion: rdPolicyVersion },
-        }),
-      ],
-      [
-        'register-instance',
-        async () => {
-          const registration = {
-            seriesCode: instance.series_code,
-            termsVersion: '1',
-            termsManifestCid: done.get('pin-terms-manifest')!.deployment_reference,
-            moduleVersion: coreHookModuleVersion,
-            noto: contract('deploy-noto'),
-            group: group().address,
-            hook: contract('deploy-core-hook'),
-          };
-          const receipt = await paladin.registerInstance(key('register-instance'), registry, ids.registrar, instance.instance_id, registration);
-          const entry = await paladin.registryEntry(registry, instance.instance_id);
-          if (entry.status !== 'DEPLOYED') throw new Error(`registry shows ${entry.status} after registration`);
-          return { reference: key('register-instance'), receipt, verification: { registryStatus: entry.status }, columns: { status: 'DEPLOYED' } };
-        },
-      ],
-      [
-        'activate',
-        async () => {
-          const receipt = await paladin.sendToHook(key('activate'), group(), contract('deploy-core-hook'), ids.deployment, 'activate', []);
-          const [entry, active] = await Promise.all([
-            paladin.registryEntry(registry, instance.instance_id),
-            paladin.hookActive(group(), contract('deploy-core-hook')),
-          ]);
-          if (entry.status !== 'ACTIVE' || !active) throw new Error('hook and registry disagree after activation');
-          return { reference: key('activate'), receipt, verification: { registryStatus: entry.status, hookActive: active }, columns: { status: 'ACTIVE' } };
-        },
-      ],
+      deployNoto,
+      verifyNoto,
+      bindNoto,
+      initializePolicy,
+      registerInstance,
+      activate,
     ];
+
+    const bondSteps = (b: BondTerms): Step[] => {
+      const module = contractModules[b.contract_module];
+      return [
+        [
+          'verify-terms-documents',
+          async () => {
+            // Before any contract (spec §5.1 step 3): the documents pinned at approval are fetched and checked against
+            // their CIDs, the manifest against the BDT CID and terms version, the BDT against the XSDs; and the registry
+            // metadata is fixed from the terms, so a Series the saga cannot describe stops here.
+            if (!guard) throw new Error('no settlement guard is configured');
+            const manifest = JSON.parse(new TextDecoder().decode(await fetchVerified(ipfs, b.terms_manifest_cid))) as Record<string, unknown>;
+            const expected = { seriesCode: instance.series_code, termsVersion: String(instance.terms_version), bdtCid: b.bdt_cid };
+            for (const [field, value] of Object.entries(expected)) {
+              if (manifest[field] !== value) throw new Error(`the Terms Manifest holds another ${field}`);
+            }
+            const problems = await validateBdt(new TextDecoder().decode(await fetchVerified(ipfs, b.bdt_cid)));
+            if (problems.length) throw new Error(`the BDT document fails validation: ${problems.join('; ')}`);
+            const { metadata, calendarVersion } = bondRegistryMetadata(b.configuration, b.terms.maturityDate, await calendars());
+            return {
+              reference: b.terms_manifest_cid,
+              verification: { termsManifestCid: b.terms_manifest_cid, bdtCid: b.bdt_cid, verifiedAgainstDocuments: true, metadata, calendarVersion },
+              columns: { terms_manifest_cid: b.terms_manifest_cid },
+            };
+          },
+        ],
+        resolveSigningIdentities,
+        createHookGroup,
+        [
+          'deploy-module',
+          async () => {
+            await assertGroupOpenForDeployment(pool, paladin, group());
+            const receipt = await paladin.deployModule(key('deploy-module'), group(), deployment, module.artifact);
+            return { reference: key('deploy-module'), receipt, verification: { moduleVersion: b.contract_module }, columns: { module_address: receipt.contractAddress! } };
+          },
+        ],
+        [
+          'deploy-core-hook',
+          async () => {
+            await assertGroupOpenForDeployment(pool, paladin, group());
+            const receipt = await paladin.deployDfabiHook(key('deploy-core-hook'), group(), {
+              deployer: deployment,
+              notary,
+              minter: dfabiSigningIdentities.minter,
+              custodian,
+              policyAdmin,
+              registry,
+              guard: guard!,
+              instanceId: instance.instance_id,
+              module: contract('deploy-module'),
+              denomination: (BigInt(b.terms.denomination) * ledgerUnitsPerRupiah).toString(),
+            });
+            // The module is traceable by version and artifact hash (spec §4.2): the hook reads both from the module it holds.
+            const bound = await paladin.hookModule(group(), receipt.contractAddress!);
+            const codehash = keccak256(contractArtifact(module.artifact).deployedBytecode);
+            if (bound.version !== b.contract_module || bound.codehash.toLowerCase() !== codehash) {
+              throw new Error('the hook holds another Contract Module than the approved version');
+            }
+            return {
+              reference: key('deploy-core-hook'),
+              receipt,
+              verification: { moduleVersion: bound.version, moduleCodehash: codehash, moduleCodehashVerified: true, active: false },
+              columns: { hook_address: receipt.contractAddress! },
+            };
+          },
+        ],
+        [
+          'bind-module',
+          async () => ({
+            reference: key('bind-module'),
+            receipt: await paladin.sendToHook(key('bind-module'), group(), contract('deploy-module'), deployment, 'bindHook', [contract('deploy-core-hook')]),
+            verification: { hook: contract('deploy-core-hook') },
+          }),
+        ],
+        deployNoto,
+        verifyNoto,
+        bindNoto,
+        initializePolicy,
+        registerInstance,
+        [
+          'set-registry-metadata',
+          async () => {
+            const { metadata } = done.get('verify-terms-documents')!.verification as { metadata: RegistryMetadata };
+            const receipt = await paladin.updateRegistryMetadata(key('set-registry-metadata'), registry, registrar, instance.instance_id, metadata);
+            const entry = await paladin.registryEntry(registry, instance.instance_id);
+            // Field by field: the recorded metadata comes back from jsonb, which does not keep key order.
+            const fields = Object.keys(metadata) as (keyof RegistryMetadata)[];
+            if (fields.some((field) => entry.metadata[field] !== metadata[field])) throw new Error('the registry holds other metadata than the terms give');
+            return { reference: key('set-registry-metadata'), receipt, verification: { metadata: entry.metadata } };
+          },
+        ],
+        activate,
+      ];
+    };
+
+    const steps = bond ? bondSteps(bond) : rdSteps();
 
     for (const [position, [step, perform]] of steps.entries()) {
       if (done.has(step)) continue;
@@ -330,17 +493,29 @@ export function deployments({ pool, paladin, ipfs, registry, log }: DeploymentsO
   };
 }
 
+/** The approved terms version a Series' Asset Instance is bound to, with its pinned documents and its Product. */
+async function bondTerms(db: pg.PoolClient, seriesId: string, version: number): Promise<BondTerms> {
+  const { rows } = await db.query<BondTerms>(
+    `SELECT t.terms, t.bdt_cid, t.terms_manifest_cid, p.contract_module, p.configuration
+       FROM series_terms t JOIN series s ON s.id = t.series_id JOIN product p ON p.id = s.product_id
+      WHERE t.series_id = $1 AND t.version = $2 AND t.status = 'APPROVED'`,
+    [seriesId, version],
+  );
+  if (!rows[0]) throw new Error(`terms version ${version} of the Series is not approved`);
+  return rows[0];
+}
+
 /**
  * The deployment gate (T11-B): nothing is deployed into a hook group once its Asset Instance is registered or its hook
  * is active. The saga's deploy step is the backend's only path into a group, and it passes through here.
  */
 export async function assertGroupOpenForDeployment(pool: pg.Pool, paladin: PaladinAdapter, group: HookGroup) {
-  const { rows } = await pool.query<{ status: string; hook_address: string | null }>(
-    'SELECT status, hook_address FROM asset_instance WHERE lower(group_address) = lower($1)',
+  const { rows } = await pool.query<{ status: string; hook_address: string | null; series_id: string | null }>(
+    'SELECT status, hook_address, series_id FROM asset_instance WHERE lower(group_address) = lower($1)',
     [group.address],
   );
-  for (const { status, hook_address } of rows) {
-    if (status === 'DEPLOYED' || status === 'ACTIVE' || (hook_address && (await paladin.hookActive(group, hook_address)))) {
+  for (const { status, hook_address, series_id } of rows) {
+    if (status === 'DEPLOYED' || status === 'ACTIVE' || (hook_address && (await paladin.hookActive(group, hook_address, series_id ? 'dfabi' : 'rd')))) {
       throw new Problem(409, 'group-activated', 'Nothing is deployed into an activated hook group');
     }
   }

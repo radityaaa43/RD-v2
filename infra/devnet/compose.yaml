@@ -1,5 +1,6 @@
 # Points the local BI, Bank BRI, Bank Mandiri and Bank BCA backends at their own devnet Paladin node, Besu node and IPFS node, each at its own and no other (spec §3.3).
 # ASSET_REGISTRY_ADDRESS (spec §4.4) is set per deployment once BI has deployed the AssetRegistry; without it no listener or deployment runs.
+# SETTLEMENT_GUARD_ADDRESS (spec §4.6) is set on bi-backend the same way; without it no Series deploys.
 # With the devnet up: docker compose -f infra/local/compose.yaml -f infra/devnet/compose.yaml up --build --detach
 # The backends join kind's Docker network and reach the node's RPC NodePort on the kind node.
 services:

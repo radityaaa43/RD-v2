@@ -35,6 +35,8 @@ export interface Config {
   integrityPollMs?: number;
   /** The `AssetRegistry` on Besu, a public contract every backend listens to (spec §4.4); Asset Instances are discovered from it. */
   assetRegistryAddress?: string;
+  /** The public settlement guard on Besu (spec §4.6), bound into every DFABI core hook at deployment. */
+  settlementGuardAddress?: string;
   /** How often the registry listener polls for events; every tenth poll also reconciles from the first block. */
   registryPollMs?: number;
   /** The DLT platform identifier written into BDT documents (spec §2.5); the devnet's QBFT chain when absent. */
@@ -121,6 +123,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     ipfsUrl: env.IPFS_URL || undefined,
     besuUrl: env.BESU_URL || undefined,
     assetRegistryAddress: env.ASSET_REGISTRY_ADDRESS || undefined,
+    settlementGuardAddress: env.SETTLEMENT_GUARD_ADDRESS || undefined,
     dltPlatformIdentifier: env.DLT_PLATFORM_IDENTIFIER || undefined,
     reconciliationIntervalMs: env.RECONCILIATION_INTERVAL_MS ? Number(env.RECONCILIATION_INTERVAL_MS) : undefined,
     conversionSettlementLimitMs: env.CONVERSION_SETTLEMENT_LIMIT_MS ? Number(env.CONVERSION_SETTLEMENT_LIMIT_MS) : undefined,

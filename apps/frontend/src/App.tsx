@@ -15,6 +15,7 @@ import {
   type RtgsAccount,
   type RtgsEntry,
   type Series,
+  type SeriesTerms,
   type Session,
   type TermsManifest,
 } from './api.ts';
@@ -995,6 +996,8 @@ interface InstanceRow {
   status: string;
   termsManifestCid: string | null;
   failure: string | null;
+  tradingCutoff?: string | null;
+  maturityDate?: string | null;
 }
 
 /**
@@ -1008,7 +1011,8 @@ function AssetInstancesPage({ deploymentEnabled }: { deploymentEnabled: boolean 
       <PageHeader crumb="Rupiah Digital" title="Asset Instance" />
       {deploymentEnabled ? <DeploymentsTable selected={selected} onSelect={setSelected} /> : <RegistryTable selected={selected} onSelect={setSelected} />}
       {selected && deploymentEnabled && <DeploymentSteps id={selected.key} />}
-      {selected?.termsManifestCid && <TermsManifestCard cid={selected.termsManifestCid} />}
+      {selected?.termsManifestCid && selected.seriesCode === 'RD' && <TermsManifestCard cid={selected.termsManifestCid} />}
+      {selected?.termsManifestCid && selected.seriesCode !== 'RD' && <SeriesTermsCard row={selected} />}
     </>
   );
 }
@@ -1018,12 +1022,21 @@ type Selection = { selected?: InstanceRow; onSelect: (row: InstanceRow) => void 
 function DeploymentsTable(selection: Selection) {
   const { data, problem } = usePoll<Page<AssetInstance>>('/v1/asset-instances?limit=50');
   const rows = data?.items.map((i) => ({ key: i.id, seriesCode: i.seriesCode, instanceId: i.instanceId, status: i.status, termsManifestCid: i.termsManifestCid, failure: i.failure }));
-  return <InstanceTable rows={rows} problem={problem} empty="No Asset Instance yet" helper="A BI Operator creates the RD Asset Instance; a BI Approver approves its deployment." {...selection} />;
+  return <InstanceTable rows={rows} problem={problem} empty="No Asset Instance yet" helper="A BI Operator creates the Asset Instance of RD or of an approved Series; a BI Approver approves its deployment." {...selection} />;
 }
 
 function RegistryTable(selection: Selection) {
   const { data, problem } = usePoll<Page<RegistryInstance>>('/v1/asset-registry?limit=50');
-  const rows = data?.items.map((i) => ({ key: i.instanceId, seriesCode: i.seriesCode, instanceId: i.instanceId, status: i.status, termsManifestCid: i.termsManifestCid, failure: null }));
+  const rows = data?.items.map((i) => ({
+    key: i.instanceId,
+    seriesCode: i.seriesCode,
+    instanceId: i.instanceId,
+    status: i.status,
+    termsManifestCid: i.termsManifestCid,
+    failure: null,
+    tradingCutoff: i.tradingCutoff,
+    maturityDate: i.maturityDate,
+  }));
   return <InstanceTable rows={rows} problem={problem} empty="No Asset Instance discovered yet" helper="Asset Instances appear here once BI registers them in AssetRegistry." {...selection} />;
 }
 
@@ -1095,6 +1108,8 @@ const statusTone: Record<string, string> = {
   ABANDONED: 'neutral',
   RETIRED: 'neutral',
   COMPROMISED: 'danger',
+  VERIFIED: 'success',
+  UNVERIFIED: 'danger',
   EXPECTED: 'success',
   MISMATCH: 'danger',
 };
@@ -1149,12 +1164,16 @@ const stepNames: Record<string, string> = {
   'pin-terms-manifest': 'Pin the Terms Manifest',
   'resolve-signing-identities': 'Resolve Signing Identities',
   'create-hook-group': 'Create the hook group',
-  'deploy-core-hook': 'Deploy the RD core hook',
+  'verify-terms-documents': 'Verify the BDT document and Terms Manifest',
+  'deploy-module': 'Deploy the Contract Module',
+  'deploy-core-hook': 'Deploy the core hook',
+  'bind-module': 'Bind the Contract Module to the hook',
   'deploy-noto': 'Deploy Noto',
   'verify-noto': 'Verify Noto',
   'bind-noto': 'Bind Noto to the hook',
   'initialize-policy': 'Initialize policy',
   'register-instance': 'Register in AssetRegistry',
+  'set-registry-metadata': 'Set the registry metadata',
   activate: 'Activate',
 };
 
@@ -1188,6 +1207,54 @@ function TermsManifestCard({ cid }: { cid: string }) {
           <dd>{data.termsVersion}</dd>
           <dt>CID</dt>
           <dd className="mono">{cid}</dd>
+        </dl>
+      )}
+    </section>
+  );
+}
+
+/**
+ * A Series' terms in force, fetched by this Organization's backend from its own IPFS node by the registry CID and checked
+ * against the CIDs, the BDT XSDs and the registry; trading cutoff and Maturity from the registry, where discovered.
+ */
+function SeriesTermsCard({ row }: { row: InstanceRow }) {
+  const { data, problem } = usePoll<SeriesTerms>(`/v1/asset-registry/${row.instanceId}/terms`);
+  return (
+    <section className="card">
+      <h2>Series terms</h2>
+      {problem ? (
+        <ProblemNotice problem={problem} />
+      ) : !data ? (
+        <div className="skeleton" />
+      ) : (
+        <dl className="facts">
+          <dt>Series</dt>
+          <dd>{data.seriesCode}</dd>
+          <dt>Token symbol</dt>
+          <dd>{data.manifest.extensionTerms?.tokenSymbol ?? '—'}</dd>
+          <dt>Terms version</dt>
+          <dd>{data.termsVersion}</dd>
+          {row.tradingCutoff && (
+            <>
+              <dt>Trading cutoff</dt>
+              <dd>{businessTime.format(new Date(row.tradingCutoff))}</dd>
+            </>
+          )}
+          {row.maturityDate && (
+            <>
+              <dt>Maturity</dt>
+              <dd>{businessDate.format(new Date(row.maturityDate))}</dd>
+            </>
+          )}
+          <dt>Documents</dt>
+          <dd>
+            <StatusPill status={data.verified ? 'VERIFIED' : 'UNVERIFIED'} />
+            {data.problems.length > 0 && <span className="helper"> {data.problems.join('; ')}</span>}
+          </dd>
+          <dt>BDT document CID</dt>
+          <dd className="mono">{data.bdtCid ?? '—'}</dd>
+          <dt>Terms Manifest CID</dt>
+          <dd className="mono">{data.termsManifestCid}</dd>
         </dl>
       )}
     </section>

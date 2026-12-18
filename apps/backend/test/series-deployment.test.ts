@@ -1,0 +1,334 @@
+// S1: an approved SRBI Series deploys through the deployment saga as its own Asset Instance (#91, spec §2.2, §4.2, §5.1),
+// against a scripted Paladin node and IPFS swarm.
+import { id as keccakText } from 'ethers';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { scriptedIpfs } from './scripted-ipfs.ts';
+import { scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
+import { startStack, type Session } from './stack.ts';
+
+
+const guard = '0x00000000000000000000000000000000000000a1';
+// 8 July 2027 is a holiday, so the business day before the 9 July Maturity is 7 July.
+const calendar = {
+  identifier: 'IDJA',
+  version: 1,
+  effectiveDate: '2026-01-01',
+  timezone: 'Asia/Jakarta',
+  businessDays: [1, 2, 3, 4, 5],
+  holidays: [{ date: '2027-07-08', name: 'Test holiday' }],
+};
+const srbiTerms = (n: number) => ({ name: `SRBI test ${n}`, tokenSymbol: `SRBIT${n}`, issueDate: '2027-01-08', maturityDate: '2027-07-09' });
+
+/** A BI stack on a scripted ledger with the registry deployed, a Business Calendar version held and one SRBI Product. */
+async function biStack(ledger = new ScriptedLedger(), swarm = new Map<string, Uint8Array>()) {
+  const script: PaladinScript = { node: 'bi', blockHeight: 1, submitted: [] };
+  const paladin = scriptedPaladin(script, ledger);
+  const registry = (await paladin.deployAssetRegistry('bootstrap-registry', 'bi.asset.registrar')).contractAddress!;
+  script.submitted = [];
+  const stack = await startStack(
+    'bi',
+    { paladin, ipfs: scriptedIpfs(swarm) },
+    { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 20 },
+  );
+  await stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
+  const operator = await stack.signIn('bi.operator');
+  const approver = await stack.signIn('bi.approver');
+  const post = async (url: string, session: Session, payload?: object) => stack.app.inject({ method: 'POST', url, ...session, payload });
+  const product = (await post('/v1/products', operator, { name: 'SRBI', preset: 'SRBI', contractModule: 'discount-module/1.0.0' })).json();
+
+  /** Prepares and approves a Series, so its BDT document and Terms Manifest are pinned and verified. */
+  const approvedSeries = async (n: number) => {
+    const { id } = (await post('/v1/series', operator, { productId: product.id, terms: srbiTerms(n) })).json();
+    await post(`/v1/series/${id}/submit`, operator);
+    const approved = (await post(`/v1/series/${id}/approve`, approver)).json();
+    expect(approved).toMatchObject({ status: 'APPROVED' });
+    return approved as { id: string; seriesCode: string; inForce: { termsVersion: number; bdtCid: string; termsManifestCid: string } };
+  };
+  /** Creates the Series' Asset Instance as a draft, submits it and approves it; approval starts the saga. */
+  const deploy = async (seriesId: string) => {
+    const created = await post('/v1/asset-instances', operator, { seriesId });
+    expect(created.statusCode).toBe(201);
+    const { id } = created.json();
+    await post(`/v1/asset-instances/${id}/submit`, operator);
+    expect((await post(`/v1/asset-instances/${id}/approve`, approver)).json()).toMatchObject({ status: 'APPROVED' });
+    return id as string;
+  };
+  const until = async (id: string, done: (i: { status: string; failure: string | null }) => boolean) => {
+    for (let i = 0; i < 300; i++) {
+      const instance = (await stack.app.inject({ method: 'GET', url: `/v1/asset-instances/${id}`, cookies: operator.cookies })).json();
+      if (done(instance)) return instance;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    throw new Error(`instance ${id} never reached the expected state`);
+  };
+  return { stack, script, paladin, registry, ledger, swarm, operator, approver, post, product, approvedSeries, deploy, until };
+}
+
+describe('an approved SRBI Series deploys as its own Asset Instance', () => {
+  let env: Awaited<ReturnType<typeof biStack>>;
+  beforeAll(async () => {
+    env = await biStack();
+  });
+  afterAll(() => env.stack.stop());
+
+  it('runs the bond steps: own notary, BI-only group, Discount Module bound to the DFABI core hook, Noto in hooks mode', async () => {
+    const series = await env.approvedSeries(1);
+
+    const active = await env.until(await env.deploy(series.id), (i) => i.status === 'ACTIVE' || i.failure !== null);
+
+    expect(active).toMatchObject({ status: 'ACTIVE', failure: null, seriesCode: 'SRBI-001', seriesId: series.id, termsVersion: 1 });
+    expect(active.steps.map((s: { step: string }) => s.step)).toEqual([
+      'verify-terms-documents',
+      'resolve-signing-identities',
+      'create-hook-group',
+      'deploy-module',
+      'deploy-core-hook',
+      'bind-module',
+      'deploy-noto',
+      'verify-noto',
+      'bind-noto',
+      'initialize-policy',
+      'register-instance',
+      'set-registry-metadata',
+      'activate',
+    ]);
+    const hook = env.ledger.hooks.get(active.hook)!;
+    expect(hook).toMatchObject({ kind: 'dfabi', notary: await env.paladin.resolveSigningIdentity('srbi-001.notary'), active: true, noto: active.noto });
+    // Denomination Rp1.000.000.000 at ledger scale 4.
+    expect(hook.denomination).toBe('10000000000000');
+    expect(hook.custodian).toBe(await env.paladin.resolveSigningIdentity('bi.custodian'));
+    expect(hook.minter).toBe(await env.paladin.resolveSigningIdentity('bi.dfabi.minter'));
+    expect(hook.guard).toBe(guard);
+    expect(env.ledger.modules.get(hook.module!)).toMatchObject({ version: 'discount-module/1.0.0', hook: active.hook });
+    expect(env.ledger.notos.get(active.noto)).toMatchObject({ name: 'SRBI test 1', symbol: 'SRBIT1', notary: active.group, hook: active.hook });
+    expect(active.steps.find((s: { step: string }) => s.step === 'deploy-core-hook').verification).toMatchObject({
+      moduleVersion: 'discount-module/1.0.0',
+      moduleCodehashVerified: true,
+    });
+  });
+
+  it('registers Series code, terms version, Terms Manifest CID, module version, trading cutoff, Maturity and no freeze window', async () => {
+    const { items } = (await env.stack.app.inject({ method: 'GET', url: '/v1/asset-instances', cookies: env.operator.cookies })).json();
+    const active = items.find((i: { seriesCode: string }) => i.seriesCode === 'SRBI-001');
+    const series = (await env.stack.app.inject({ method: 'GET', url: `/v1/series/${active.seriesId}`, cookies: env.operator.cookies })).json();
+
+    const entry = await env.paladin.registryEntry(env.registry, active.instanceId);
+
+    expect(entry).toEqual({
+      status: 'ACTIVE',
+      registration: {
+        seriesCode: 'SRBI-001',
+        termsVersion: '1',
+        termsManifestCid: series.inForce.termsManifestCid,
+        moduleVersion: 'discount-module/1.0.0',
+        noto: active.noto,
+        group: active.group,
+        hook: active.hook,
+      },
+      metadata: {
+        // End of day WIB on 7 July, the business day before Maturity; Maturity at the start of 9 July WIB.
+        tradingCutoff: Date.parse('2027-07-07T17:00:00Z') / 1000,
+        maturityDate: Date.parse('2027-07-08T17:00:00Z') / 1000,
+        freezeWindowStart: 0,
+        freezeWindowEnd: 0,
+        paused: false,
+      },
+    });
+    expect(active.termsManifestCid).toBe(series.inForce.termsManifestCid);
+  });
+});
+
+describe('a Series deploys only from pinned and verified terms', () => {
+  let env: Awaited<ReturnType<typeof biStack>>;
+  beforeAll(async () => {
+    env = await biStack();
+  });
+  afterAll(() => env.stack.stop());
+
+  it('refuses an Asset Instance for a Series whose terms are not approved', async () => {
+    const { id } = (await env.post('/v1/series', env.operator, { productId: env.product.id, terms: srbiTerms(9) })).json();
+
+    const res = await env.post('/v1/asset-instances', env.operator, { seriesId: id });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ type: 'urn:rd-v2:problem:series-not-approved' });
+  });
+
+  it('deploys nothing when the pinned BDT document no longer matches its CID', async () => {
+    const series = await env.approvedSeries(2);
+    const genuine = env.swarm.get(series.inForce.bdtCid)!;
+    env.swarm.set(series.inForce.bdtCid, new TextEncoder().encode('<not-the-approved-document/>'));
+    try {
+      const stopped = await env.until(await env.deploy(series.id), (i) => i.failure !== null);
+
+      expect(stopped).toMatchObject({ status: 'DEPLOYING', steps: [] });
+      expect(stopped.failure).toMatch(/^verify-terms-documents/);
+      expect(env.script.submitted).toEqual([]);
+    } finally {
+      env.swarm.set(series.inForce.bdtCid, genuine);
+    }
+  });
+});
+
+describe("a Series' interrupted or abandoned deployment (AC-02.4)", () => {
+  let env: Awaited<ReturnType<typeof biStack>>;
+  beforeAll(async () => {
+    env = await biStack();
+  });
+  afterAll(() => env.stack.stop());
+
+  it('resumes after a lost module deployment reply without a second module, and a second instance of the Series is refused', async () => {
+    const series = await env.approvedSeries(1);
+    env.script.interrupt = { method: 'deployModule', after: true };
+    const id = await env.deploy(series.id);
+    expect((await env.until(id, (i) => i.failure !== null)).failure).toMatch(/^deploy-module/);
+
+    await env.post(`/v1/asset-instances/${id}/deploy`, env.operator);
+    await env.until(id, (i) => i.status === 'ACTIVE');
+    const second = (await env.post('/v1/asset-instances', env.operator, { seriesId: series.id })).json();
+    await env.post(`/v1/asset-instances/${second.id}/submit`, env.operator);
+    const approval = await env.post(`/v1/asset-instances/${second.id}/approve`, env.approver);
+
+    expect(env.script.submitted!.filter((m) => m === 'deployModule')).toEqual(['deployModule']);
+    expect(env.ledger.modules.size).toBe(1);
+    expect(approval.json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:series-has-live-instance' });
+  });
+
+  it('stays inactive and unregistered once abandoned, and the Series then deploys afresh', async () => {
+    const series = await env.approvedSeries(2);
+    env.script.interrupt = { method: 'deployDfabiHook' };
+    const abandoned = await env.deploy(series.id);
+    const { instanceId } = await env.until(abandoned, (i) => i.failure !== null);
+
+    expect((await env.post(`/v1/asset-instances/${abandoned}/abandon`, env.operator)).json()).toMatchObject({ status: 'ABANDONED', hook: null });
+    const replacement = await env.until(await env.deploy(series.id), (i) => i.status === 'ACTIVE');
+
+    expect((await env.paladin.registryEntry(env.registry, instanceId)).status).toBe('NONE');
+    expect((await env.paladin.registryEntry(env.registry, replacement.instanceId)).registration.seriesCode).toBe(series.seriesCode);
+  });
+});
+
+describe('a second SRBI Series from the same Product (AC-N01.1)', () => {
+  let env: Awaited<ReturnType<typeof biStack>>;
+  beforeAll(async () => {
+    env = await biStack();
+  });
+  afterAll(() => env.stack.stop());
+
+  it('deploys as its own Asset Instance with its own notary, group, module, hook and Noto, sharing nothing', async () => {
+    const [first, second] = [await env.approvedSeries(1), await env.approvedSeries(2)];
+    const [a, b] = await Promise.all([env.deploy(first.id), env.deploy(second.id)]);
+    const [one, two] = await Promise.all([env.until(a, (i) => i.status === 'ACTIVE'), env.until(b, (i) => i.status === 'ACTIVE')]);
+
+    expect([one.seriesCode, two.seriesCode]).toEqual(['SRBI-001', 'SRBI-002']);
+    for (const field of ['instanceId', 'group', 'noto', 'termsManifestCid']) expect(one[field]).not.toBe(two[field]);
+    expect(env.ledger.hooks.get(one.hook)!.group.id).not.toBe(env.ledger.hooks.get(two.hook)!.group.id);
+    expect(env.ledger.hooks.get(two.hook)!.notary).toBe(await env.paladin.resolveSigningIdentity('srbi-002.notary'));
+    expect(env.ledger.hooks.get(one.hook)!.notary).not.toBe(env.ledger.hooks.get(two.hook)!.notary);
+    expect(env.ledger.modules.get(two.module)!.hook).toBe(two.hook);
+  });
+});
+
+describe('the first Tranche of a deployed Series under maker-checker', () => {
+  let env: Awaited<ReturnType<typeof biStack>>;
+  let series: Awaited<ReturnType<Awaited<ReturnType<typeof biStack>>['approvedSeries']>>;
+  let hook: string;
+  beforeAll(async () => {
+    env = await biStack();
+    series = await env.approvedSeries(1);
+    ({ hook } = await env.until(await env.deploy(series.id), (i) => i.status === 'ACTIVE'));
+  });
+  afterAll(() => env.stack.stop());
+
+  const capOnLedger = () => env.ledger.modules.get(env.ledger.hooks.get(hook)!.module!)!.tranches;
+
+  it('is refused for a Series with no active Asset Instance', async () => {
+    const undeployed = await env.approvedSeries(2);
+
+    const res = await env.post(`/v1/series/${undeployed.id}/tranches`, env.operator, { cap: '50000000000' });
+
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ type: 'urn:rd-v2:problem:series-not-active' });
+  });
+
+  it('refuses a cap that is not a multiple of the Denomination', async () => {
+    const res = await env.post(`/v1/series/${series.id}/tranches`, env.operator, { cap: '1500000000' });
+
+    expect(res.statusCode).toBe(422);
+    expect(res.json()).toMatchObject({ type: 'urn:rd-v2:problem:not-denomination-multiple' });
+  });
+
+  it('is created by a BI Operator with its Tranche Reference and cap, and approved on the hook by another BI Approver', async () => {
+    const created = await env.post(`/v1/series/${series.id}/tranches`, env.operator, { cap: '50000000000' });
+    expect(created.statusCode).toBe(201);
+    const tranche = created.json();
+    expect(tranche).toMatchObject({ trancheReference: 'SRBI-001-T1', cap: '50000000000', status: 'PENDING_APPROVAL', makerId: env.operator.user.id });
+    expect(capOnLedger().size).toBe(0);
+
+    expect((await env.post(`/v1/tranches/${tranche.id}/approve`, env.operator)).statusCode).toBe(403);
+    const approved = await env.post(`/v1/tranches/${tranche.id}/approve`, env.approver);
+
+    expect(approved.json()).toMatchObject({ status: 'APPROVED', checkerId: env.approver.user.id });
+    // Rp50.000.000.000 at ledger scale 4, under the keccak256 of the Tranche Reference.
+    expect([...capOnLedger()]).toEqual([[keccakText('SRBI-001-T1'), 500000000000000n]]);
+    expect(env.ledger.modules.get(env.ledger.hooks.get(hook)!.module!)!.cumulativeCap).toBe(500000000000000n);
+  });
+
+  it('keeps the approved cap fixed: no second approval, and no further Tranche (reopening is Extended)', async () => {
+    const [tranche] = (await env.stack.app.inject({ method: 'GET', url: `/v1/series/${series.id}/tranches`, cookies: env.operator.cookies })).json().items;
+
+    const again = await env.post(`/v1/tranches/${tranche.id}/approve`, env.approver);
+    const reopening = await env.post(`/v1/series/${series.id}/tranches`, env.operator, { cap: '90000000000' });
+
+    expect(again.statusCode).toBe(409);
+    expect(reopening.statusCode).toBe(409);
+    expect(reopening.json()).toMatchObject({ type: 'urn:rd-v2:problem:tranche-exists' });
+    expect([...capOnLedger().values()]).toEqual([500000000000000n]);
+  });
+});
+
+describe('a bank backend discovers a deployed Series (AC-02.6)', () => {
+  let env: Awaited<ReturnType<typeof biStack>>;
+  let bank: Awaited<ReturnType<typeof startStack>>;
+  let viewer: Session;
+  beforeAll(async () => {
+    env = await biStack();
+    // One ledger and one private swarm: what BI registers and pins, the bank's nodes see.
+    bank = await startStack(
+      'bank',
+      { paladin: scriptedPaladin({ node: 'bri', blockHeight: 1 }, env.ledger), ipfs: scriptedIpfs(env.swarm) },
+      { assetRegistryAddress: env.registry, registryPollMs: 20 },
+    );
+    viewer = await bank.signIn('bank.viewer');
+  });
+  afterAll(async () => {
+    await bank.stop();
+    await env.stack.stop();
+  });
+
+  it('lists it from the registry with its terms version, module version, trading cutoff and Maturity, and shows its verified terms', async () => {
+    const series = await env.approvedSeries(1);
+    const active = await env.until(await env.deploy(series.id), (i) => i.status === 'ACTIVE');
+
+    let found;
+    for (let i = 0; i < 300 && found?.status !== 'ACTIVE'; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+      found = (await bank.app.inject({ method: 'GET', url: '/v1/asset-registry', cookies: viewer.cookies })).json().items?.[0];
+    }
+    const terms = (await bank.app.inject({ method: 'GET', url: `/v1/asset-registry/${active.instanceId}/terms`, cookies: viewer.cookies })).json();
+
+    expect(found).toMatchObject({
+      instanceId: active.instanceId,
+      seriesCode: 'SRBI-001',
+      status: 'ACTIVE',
+      termsVersion: '1',
+      termsManifestCid: series.inForce.termsManifestCid,
+      moduleVersion: 'discount-module/1.0.0',
+      tradingCutoff: '2027-07-07T17:00:00.000Z',
+      maturityDate: '2027-07-08T17:00:00.000Z',
+      freezeWindow: null,
+    });
+    expect(terms).toMatchObject({ seriesCode: 'SRBI-001', termsVersion: '1', bdtCid: series.inForce.bdtCid, verified: true, problems: [] });
+    expect(terms.manifest).toMatchObject({ extensionTerms: { tokenSymbol: 'SRBIT1', ledgerScale: 4 } });
+  });
+});
