@@ -1,0 +1,50 @@
+{
+  "test": "T35",
+  "runId": "s3-mxsgh0uh",
+  "solc": "0.8.30+commit.73712a01.Emscripten.clang",
+  "sourceHashes": {
+    "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol": "0xdb4d24ee2c087c391d587cd17adfe5b3f9d93b3110b1388c2ab6c7c0ad1dcd05",
+    "@openzeppelin/contracts-upgradeable/proxy/utils/UUPSUpgradeable.sol": "0x574a7451e42724f7de29e2855c392a8a5020acd695169466a18459467d719d63",
+    "@openzeppelin/contracts-upgradeable/utils/cryptography/EIP712Upgradeable.sol": "0x89374b2a634f0a9c08f5891b6ecce0179bc2e0577819c787ed3268ca428c2459",
+    "@openzeppelin/contracts/interfaces/IERC1967.sol": "0xbf2aefe54b76d7f7bcd4f6da1080b7b1662611937d870b880db584d09cea56b5",
+    "@openzeppelin/contracts/interfaces/IERC5267.sol": "0xfb223a85dd0b2175cfbbaa325a744e2cd74ecd17c3df2b77b0722f991d2725ee",
+    "@openzeppelin/contracts/interfaces/draft-IERC1822.sol": "0x82f757819bf2429a0d4db141b99a4bbe5039e4ef86dfb94e2e6d40577ed5b28b",
+    "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol": "0xa1ad192cd45317c788618bef5cb1fb3ca4ce8b230f6433ac68cc1d850fb81618",
+    "@openzeppelin/contracts/proxy/beacon/IBeacon.sol": "0x20462ddb2665e9521372c76b001d0ce196e59dbbd989de9af5576cad0bd5628b",
+    "@openzeppelin/contracts/utils/Address.sol": "0x6d0ae6e206645341fd122d278c2cb643dea260c190531f2f3f6a0426e77b00c0",
+    "@openzeppelin/contracts/utils/Errors.sol": "0x6afa713bfd42cf0f7656efa91201007ac465e42049d7de1d50753a373648c123",
+    "@openzeppelin/contracts/utils/Panic.sol": "0xf7fe324703a64fc51702311dc51562d5cb1497734f074e4f483bfb6717572d7a",
+    "@openzeppelin/contracts/utils/StorageSlot.sol": "0xcf74f855663ce2ae00ed8352666b7935f6cddea2932fdf2c3ecd30a9b1cd0e97",
+    "@openzeppelin/contracts/utils/Strings.sol": "0xad148d59f05165f9217d0a9e1ac8f772abb02ea6aaad8a756315c532bf79f9f4",
+    "@openzeppelin/contracts/utils/cryptography/MessageHashUtils.sol": "0x26670fef37d4adf55570ba78815eec5f31cb017e708f61886add4fc4da665631",
+    "@openzeppelin/contracts/utils/math/Math.sol": "0x1225214420c83ebcca88f2ae2b50f053aaa7df7bd684c3e878d334627f2edfc6",
+    "@openzeppelin/contracts/utils/math/SafeCast.sol": "0x195533c86d0ef72bcc06456a4f66a9b941f38eb403739b00f21fd7c1abd1ae54",
+    "@openzeppelin/contracts/utils/math/SignedMath.sol": "0xb1970fac7b64e6c09611e6691791e848d5e3fe410fa5899e7df2e0afd77a99e3",
+    "contracts/domains/interfaces/IConfidentialToken.sol": "0x64113d9acd0d6d9f63b172a6bf6021539988d1519d8cab45309f9474dfe89ced",
+    "contracts/domains/interfaces/ILockableCapability.sol": "0x678050593efc11bd1395b9dbe3bc45c63c73c73e1ebe1cd4756fe0614ff9f265",
+    "contracts/domains/interfaces/INoto.sol": "0x6d823c08372a105020e7b5624cf0fc5532af786507ce360875c75370bc448761",
+    "contracts/domains/interfaces/INotoErrors.sol": "0x7ee0803f3d47dbf5249e37ee8138b78e9ed2b0ca170f8a3acba9ed29beb59ca6",
+    "contracts/domains/noto/Noto.sol": "0x18ee0798ae99d2a1201da82e4bd6f09da3e0ecfc33ad61817845a10c477e99e2"
+  },
+  "implementation": {
+    "address": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+    "operatorDeployment": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+    "immutables": [
+      "0x0000000000000000000000008f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+      "0x0000000000000000000000008f1f7d408a34331d6bb144bc6a62b369a88eb26e"
+    ]
+  },
+  "proxy": {
+    "address": "0xa5593e45a549b0832ce5b7fdfaa42906e8ed11d3",
+    "sourceHashes": {
+      "@openzeppelin/contracts/interfaces/IERC1967.sol": "0xbf2aefe54b76d7f7bcd4f6da1080b7b1662611937d870b880db584d09cea56b5",
+      "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol": "0xa3066ff86b94128a9d3956a63a0511fa1aae41bd455772ab587b32ff322acb2e",
+      "@openzeppelin/contracts/proxy/ERC1967/ERC1967Utils.sol": "0xa1ad192cd45317c788618bef5cb1fb3ca4ce8b230f6433ac68cc1d850fb81618",
+      "@openzeppelin/contracts/proxy/Proxy.sol": "0xc3f2ec76a3de8ed7a7007c46166f5550c72c7709e3fc7e8bb3111a7191cdedbd",
+      "@openzeppelin/contracts/proxy/beacon/IBeacon.sol": "0x20462ddb2665e9521372c76b001d0ce196e59dbbd989de9af5576cad0bd5628b",
+      "@openzeppelin/contracts/utils/Address.sol": "0x6d0ae6e206645341fd122d278c2cb643dea260c190531f2f3f6a0426e77b00c0",
+      "@openzeppelin/contracts/utils/Errors.sol": "0x6afa713bfd42cf0f7656efa91201007ac465e42049d7de1d50753a373648c123",
+      "@openzeppelin/contracts/utils/StorageSlot.sol": "0xcf74f855663ce2ae00ed8352666b7935f6cddea2932fdf2c3ecd30a9b1cd0e97"
+    }
+  }
+}

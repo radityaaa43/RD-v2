@@ -4,7 +4,8 @@ An isolated kind cluster for S3 Paladin integration tests (spec §11.2): a Besu 
 
 ```sh
 pnpm devnet:up       # BI, Bank BRI, Bank Mandiri, Bank BCA: wait for the nodes and the baseline contracts (first run about 10 minutes)
-pnpm devnet:smoke    # S3 smoke test: §10.1 configuration on every node, then the Paladin adapter against each node
+pnpm devnet:smoke    # S3 tests: §10.1 configuration on every node, the Paladin adapter against each node, the upstream defect
+                     # checks T33 and T34-A, Noto against its source (T35) and the provenance record (AC-N06.1); needs forge
 pnpm devnet:down     # delete the cluster and everything in it
 BANKS=bri pnpm devnet:up   # smaller devnet: BI and Bank BRI only; BANKS lists the bank nodes, "bri mandiri bca" by default
 ```
@@ -12,7 +13,7 @@ BANKS=bri pnpm devnet:up   # smaller devnet: BI and Bank BRI only; BANKS lists t
 Host ports and genesis validators are fixed when the cluster is created. To add a bank, run `pnpm devnet:down` first; `up` refuses
 a running devnet that lacks one of the requested nodes.
 
-Requires kind, kubectl, helm, Node and Docker. You also need a `docker login ghcr.io` that can pull the private Paladin fork image. Only that login goes into the cluster, as the pull secret `ghcr-pull`.
+Requires kind, kubectl, helm, Node, Docker and Foundry (`forge` builds the S3 contract fixtures). You also need a `docker login ghcr.io` that can pull the private Paladin fork image. Only that login goes into the cluster, as the pull secret `ghcr-pull`.
 
 ## What runs
 
@@ -62,4 +63,5 @@ the devnet means the `sequencerManager` block; the sizing follows actual use (sp
 ## Known gaps
 
 - The operator chart also deploys the Zeto contracts. v2 does not use them.
-- The contract baseline is the chart's. Matching the deployed Noto implementation to its source is T35, still open.
+- The contract baseline is the chart's. T35 matches the deployed Noto implementation to its source on every `devnet:smoke`; the
+  provenance record of every deployed artifact is checked there too (AC-N06.1). Results: `docs/validation/platform-checks.md`.
