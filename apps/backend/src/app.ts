@@ -276,6 +276,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     mockRtgs,
     factory: config.atomFactoryAddress,
     guard: config.settlementGuardAddress,
+    registry: config.assetRegistryAddress,
     atomDeadlineMs: config.atomDeadlineMs,
     now,
     barrier,

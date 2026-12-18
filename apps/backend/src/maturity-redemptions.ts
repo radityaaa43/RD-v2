@@ -51,6 +51,8 @@ const operationType = 'dfabi.redemption';
 const fundingOperation = 'dfabi.redemption-funding';
 /** The default D_redemption of one attempt (spec §6.2), as for D_trade. */
 const defaultAtomDeadlineMs = 30 * 60_000;
+/** How long after Maturity BI executes: Besu's block time and clock skew (ponytail: fixed; read Besu's head if it must be exact). */
+const executionMarginSeconds = 15;
 /** DFABI.Status in the hook (spec §5.11). */
 const dfabiStatus = { TRADING_CLOSED: 3, MATURED: 4 } as const;
 
@@ -205,6 +207,8 @@ export interface MaturityRedemptionsOptions {
   factory?: string;
   /** The settlement guard every atom must call first; a bank checks it when configured. */
   guard?: string;
+  /** AssetRegistry: BI reads a Series' Maturity there before it executes. */
+  registry?: string;
   atomDeadlineMs?: number;
   now?: () => Date;
   /** BI's startup barrier (spec §9.6): the mint and the locks are new operations, held until READY. */
@@ -213,7 +217,7 @@ export interface MaturityRedemptionsOptions {
 }
 
 /** The `dfabi.redemption` handler of this Organization's Recovery Engine: BI's side or a bank's, by its role. */
-export function maturityRedemptions({ pool, engine, organization, chainId, paladin, mockRtgs, factory, guard, atomDeadlineMs = defaultAtomDeadlineMs, now = () => new Date(), barrier, log }: MaturityRedemptionsOptions) {
+export function maturityRedemptions({ pool, engine, organization, chainId, paladin, mockRtgs, factory, guard, registry, atomDeadlineMs = defaultAtomDeadlineMs, now = () => new Date(), barrier, log }: MaturityRedemptionsOptions) {
   const bi = organization.role === 'bi';
   const wallet = (fn: string) => organization.wallets.find((w) => w.function === fn)?.signingIdentity;
   const treasury = wallet('rd.treasury');
@@ -472,8 +476,10 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
 
     if (r.status === 'DELEGATED') {
       if (!engine.executable(attempt)) return wait(r, 'past D_redemption; recovery cancels the atom');
-      // The guard refuses before Maturity on Besu time (T23); BI does not send what must revert.
-      if (seconds(now()) < Number(r.maturity_date)) return wait(r, 'waits for the maturity date');
+      // The guard refuses before Maturity on Besu time (T23): BI sends nothing that must revert, reading Maturity from
+      // AssetRegistry as the guard does, a few seconds late so Besu's next block (and its gas estimate) is past it.
+      const maturity = registry ? (await paladin.registryEntry(registry, r.instance_id)).metadata.maturityDate : Number(r.maturity_date);
+      if (!maturity || seconds(now()) < maturity + executionMarginSeconds) return wait(r, 'waits for the maturity date');
       await advance(pool, r.entitlement_id, 'EXECUTING');
       return true;
     }
