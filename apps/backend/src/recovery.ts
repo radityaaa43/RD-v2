@@ -168,7 +168,7 @@ export interface RecoveryHandler {
   ended?(attempt: Attempt): Promise<void>;
 }
 
-interface Row {
+export interface AttemptRow {
   id: string;
   operation_type: string;
   business_reference: string;
@@ -186,7 +186,7 @@ interface Row {
   escalated_at: Date | null;
 }
 
-const toAttempt = (r: Row): Attempt => ({
+export const toAttempt = (r: AttemptRow): Attempt => ({
   id: r.id,
   operationType: r.operation_type,
   businessReference: r.business_reference,
@@ -228,12 +228,12 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
   };
 
   async function get(id: string, db: Db = pool) {
-    return toAttempt((await db.query<Row>('SELECT * FROM settlement_attempt WHERE id = $1', [id])).rows[0]!);
+    return toAttempt((await db.query<AttemptRow>('SELECT * FROM settlement_attempt WHERE id = $1', [id])).rows[0]!);
   }
 
   /** The obligation's latest attempt. */
   async function find(operationType: string, businessReference: string, db: Db = pool) {
-    const { rows } = await db.query<Row>(
+    const { rows } = await db.query<AttemptRow>(
       'SELECT * FROM settlement_attempt WHERE operation_type = $1 AND business_reference = $2 ORDER BY attempt_number DESC LIMIT 1',
       [operationType, businessReference],
     );
@@ -349,7 +349,7 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
   async function escalate(a: Attempt, reason: string, db: Db = pool) {
     const { rowCount } = await db.query('UPDATE settlement_attempt SET escalated_at = $2, updated_at = now() WHERE id = $1 AND escalated_at IS NULL', [a.id, now()]);
     if (!rowCount) return false;
-    await db.query(`INSERT INTO incident (kind, key, detail) VALUES ('settlement-attempt-escalated', $1, $2) ON CONFLICT (kind, key) DO NOTHING`, [
+    await db.query(`INSERT INTO incident (kind, key, detail) VALUES ('settlement-attempt-escalated', $1, $2) ON CONFLICT (kind, key) WHERE status <> 'RESOLVED' DO NOTHING`, [
       a.id,
       { operationType: a.operationType, businessReference: a.businessReference, attemptNumber: a.attemptNumber, reason },
     ]);
@@ -371,8 +371,8 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
   }
 
   /** Before the deadline; then the grace period; then recovery, which the grace period only delays (spec §9.3). */
-  function phase(a: Attempt): 'execution' | 'grace' | 'recovery' {
-    const t = now().getTime();
+  function phase(a: Attempt, at = now()): 'execution' | 'grace' | 'recovery' {
+    const t = at.getTime();
     const deadline = a.deadline.getTime();
     return t < deadline ? 'execution' : t < deadline + a.policy.recoveryGracePeriodMs ? 'grace' : 'recovery';
   }
@@ -496,18 +496,38 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
     return tryLocked(pool, `attempt:${id}`, work, () => undefined);
   }
 
+  /**
+   * One recovery pass now, holding the attempt's lock, and the flow's handler told when it ends. Undefined when another
+   * pass holds the attempt.
+   */
+  async function recoverNow(id: string) {
+    const outcome = await exclusively(id, () => recover(id));
+    if (outcome === 'settled' || outcome === 'cancelled') {
+      const a = await get(id);
+      await handlers.find((h) => h.operationType === a.operationType)?.ended?.(a);
+    }
+    return outcome;
+  }
+
+  /** What canonical state shows of an open attempt now, and the action of spec §9.3 it allows. */
+  async function canonical(id: string) {
+    const { state } = await inspect(await get(id));
+    return { ...state, action: decide(state) };
+  }
+
   /** Every handler's forward steps, then automatic recovery of each open attempt with locks or an atom past its grace period. */
   async function tick() {
+    // Recovery takes only what the handlers already saw in recovery, so each flow records its RECOVERY_PENDING first.
+    const started = now();
     for (const handler of handlers) {
       await handler.run().catch((err) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown', operationType: handler.operationType }, 'Settlement run failed'));
     }
     if (!paladin) return;
-    const { rows } = await pool.query<Row>(`SELECT * FROM settlement_attempt WHERE status IN ('PENDING', 'UNKNOWN') AND (atom IS NOT NULL OR locks <> '[]') ORDER BY created_at`);
+    const { rows } = await pool.query<AttemptRow>(`SELECT * FROM settlement_attempt WHERE status IN ('PENDING', 'UNKNOWN') AND (atom IS NOT NULL OR locks <> '[]') ORDER BY created_at`);
     for (const a of rows.map(toAttempt)) {
-      if (phase(a) !== 'recovery') continue;
+      if (phase(a, started) !== 'recovery') continue;
       try {
-        const outcome = await exclusively(a.id, () => recover(a.id));
-        if (outcome === 'settled' || outcome === 'cancelled') await handlers.find((h) => h.operationType === a.operationType)?.ended?.(await get(a.id));
+        await recoverNow(a.id);
       } catch (err) {
         log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown', attemptId: a.id }, 'Settlement Attempt recovery failed; it is retried');
       }
@@ -527,6 +547,8 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
     phase,
     executable,
     recover: (id: string) => exclusively(id, () => recover(id)),
+    recoverNow,
+    canonical,
     register(handler: RecoveryHandler) {
       handlers.push(handler);
     },

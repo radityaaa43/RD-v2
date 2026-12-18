@@ -75,7 +75,8 @@ async function world(briBaseline?: { implementation: string; codeHash: string })
 }
 
 describe('the deployment baseline (§8.7)', () => {
-  it('compares each Noto proxy with the configured deployment baseline, never trusting what it sees first', async () => {
+  // Builds two backends, their databases and an Asset Instance in its body, as the other tests do in beforeEach (10 s).
+  it('compares each Noto proxy with the configured deployment baseline, never trusting what it sees first', { timeout: 20_000 }, async () => {
     const ledger = new ScriptedLedger(); // the same seeds: its implementation and code hash are the world's
     const w = await world({ implementation: ledger.baseline.implementation, codeHash: '0x' + 'ee'.repeat(32) });
     try {

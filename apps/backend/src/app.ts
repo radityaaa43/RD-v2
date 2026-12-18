@@ -33,6 +33,7 @@ import { mirrorCorrectionRoutes, mirrorCorrections } from './mirror-corrections.
 import { reconciliation, reconciliationRoutes, type Trigger } from './reconciliation.ts';
 import { redemptionRoutes, redemptions } from './redemptions.ts';
 import { recoveryEngine } from './recovery.ts';
+import { manualRecoveries, recoveryConsoleRoutes } from './recovery-console.ts';
 import { startupBarrier, startupBarrierRoutes } from './startup-barrier.ts';
 import { supervisionRoutes } from './supervision.ts';
 import { registryListener, registryRoutes } from './registry.ts';
@@ -186,6 +187,9 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   const engine = recoveryEngine({ pool, paladin, barrier, pollMs: config.ledgerPollMs ?? 2000, recoveryGracePeriodMs: config.recoveryGracePeriodMs, now, log: app.log });
   app.addHook('onReady', async () => engine.start());
   app.addHook('onClose', async () => engine.stop());
+  // The Recovery Console (spec §9.8): its approved recoveries run on this Organization's engine.
+  app.register(recoveryConsoleRoutes, { pool, engine, organization: config.organization, canInspect: !!paladin });
+  if (paladin) engine.register(manualRecoveries({ pool, engine, log: app.log }));
   if (config.organization.role === 'bi') {
     const custodian = config.organization.wallets.find((w) => w.function === 'custodian')!.signingIdentity;
     const treasury = config.organization.wallets.find((w) => w.function === 'rd.treasury')!.signingIdentity;

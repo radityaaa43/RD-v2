@@ -41,6 +41,7 @@ import { SecondaryMarketPage } from './secondary-page.tsx';
 import { SettlementsPage } from './settlements-page.tsx';
 import { AssetServicingPage } from './asset-servicing-page.tsx';
 import { SupervisionPage } from './supervision-page.tsx';
+import { RecoveryConsolePage } from './recovery-console-page.tsx';
 import { MirrorCorrectionCard, SeriesPauseCard } from './mirror-correction-section.tsx';
 import {
   bankMarkLetters,
@@ -132,6 +133,8 @@ export function App() {
             <AssetServicingPage key={focus} session={session.data} isBank={organization.role === 'bank'} focus={focus} />
           ) : view === 'reconciliation' && can('reconciliation') ? (
             <ReconciliationPage session={session.data} />
+          ) : view === 'recovery' && can('recovery') ? (
+            <RecoveryConsolePage isBank={organization.role === 'bank'} session={session.data} go={go} />
           ) : view === 'policy' && can('policy') ? (
             <PolicyPage session={session.data} />
           ) : view === 'supervision' && can('supervision') ? (

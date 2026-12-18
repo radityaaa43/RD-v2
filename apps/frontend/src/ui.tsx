@@ -86,9 +86,9 @@ const statusTone: Record<string, string> = {
   RELEASED: 'neutral',
 };
 
-/** The backend's own status value, as dot and word (DESIGN.md §4, Status pills). */
-export function StatusPill({ status }: { status: string }) {
-  return <span className={`status status-${statusTone[status] ?? 'pending'}`}>{status.replaceAll('_', ' ')}</span>;
+/** The backend's own status value, as dot and word (DESIGN.md §4, Status pills); `tone` where a value means something else there. */
+export function StatusPill({ status, tone }: { status: string; tone?: 'success' | 'pending' | 'neutral' | 'danger' }) {
+  return <span className={`status status-${tone ?? statusTone[status] ?? 'pending'}`}>{status.replaceAll('_', ' ')}</span>;
 }
 
 /** A reference shown as its start and end, the full value in the tooltip (DESIGN.md §4, Tables). */

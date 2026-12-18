@@ -521,6 +521,10 @@ export interface Instruction {
     version?: number;
     buyer?: string;
     seriesCode?: string;
+    attemptId?: string;
+    incidentId?: string;
+    status?: string;
+    note?: string;
   };
   status: 'pending' | 'approved' | 'rejected';
   makerId: string;
