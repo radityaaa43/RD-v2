@@ -39,6 +39,9 @@ const uuid = { type: 'string', format: 'uuid' } as const;
 const idParams = { type: 'object', required: ['id'], properties: { id: uuid } } as const;
 const actorBody = { type: 'object', required: ['actor'], additionalProperties: false, properties: { actor: { ...uuid, description: 'The BI User acting' } } } as const;
 
+/** Ten-thousandths of a percent back to a percent string. */
+const formatScaled = (units: bigint) => `${units / 10_000n}.${(units % 10_000n).toString().padStart(4, '0')}`;
+
 /** A percent as an integer of ten-thousandths, compared and multiplied exactly. */
 const scaled = (value: string) => {
   const [whole, fraction = ''] = value.split('.');
@@ -464,7 +467,9 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
         throw new Problem(422, 'wrong-quote', `Bids in this Auction name a ${a.quote === 'PRICE' ? 'price' : 'yield'} only`);
       }
       if (scaled(rate) === 0n) throw new Problem(422, 'invalid-rate', 'A price or yield must be above zero');
-      if (price !== null && settlementAmount(a.convention, a.settlement_date, nominal, price) === null) {
+      // A yield bid is checked at the price its yield gives under the convention, as its Award would be.
+      const priced = price ?? formatScaled(priceFromYield(a.convention, a.settlement_date, yld!));
+      if (settlementAmount(a.convention, a.settlement_date, nominal, priced) === null) {
         throw new Problem(422, 'settlement-not-whole-sen', 'The settlement amount must be whole sen');
       }
       const { rows } = await pool.query<BidRow>(
