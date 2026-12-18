@@ -274,10 +274,12 @@ export function issuances({ pool, paladin, mockRtgs, pollMs, timeLimitMs = defau
   const setAttempt = (a: AttemptRow, status: AttemptStatus, transactions: AttemptRow['transactions'] = {}) =>
     pool.query('UPDATE settlement_attempt SET status = $2, transactions = transactions || $3, updated_at = now() WHERE id = $1', [a.id, status, transactions]);
 
-  /** Records what the attempt waits on; the conversion keeps its status and the next poll looks again. */
+  /** Records what the attempt waits on, with its reason in the same write; the conversion keeps its status and the next poll looks again. */
   async function wait(c: ConversionRow, a: AttemptRow, status: AttemptStatus, why: string) {
-    await setAttempt(a, status);
-    await pool.query('UPDATE conversion SET failure = $2, updated_at = now() WHERE id = $1', [c.id, `${c.status}: ${why}`.slice(0, 500)]);
+    await transaction(pool, async (db) => {
+      await db.query('UPDATE settlement_attempt SET status = $2, updated_at = now() WHERE id = $1', [a.id, status]);
+      await db.query('UPDATE conversion SET failure = $2, updated_at = now() WHERE id = $1', [c.id, `${c.status}: ${why}`.slice(0, 500)]);
+    });
     return false;
   }
 
