@@ -109,7 +109,7 @@ export function modulesFor(role: Role): readonly string[] {
 }
 
 /** Wallet functions every Organization of a role holds exactly once (spec §2.3); further functions are free. */
-const requiredWallets: Record<Role, string[]> = {
+export const requiredWallets: Record<Role, string[]> = {
   bi: ['rd.treasury', 'custodian'],
   bank: ['rd.settlement', 'dfabi.holding'],
 };

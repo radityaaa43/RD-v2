@@ -1,6 +1,7 @@
 // S3 (spec §11.2): RD transfer between banks on the devnet (#82, spec §5.3, FR-04, AC-04.1, T5). BI's saga deploys RD on
 // BI's node; Bank BRI pays Bank Mandiri from its own backend and node; Bank Mandiri records the incoming RD from canonical
-// state on its own node; Bank BCA, not a party, holds none of it. The RD hook runs on BI's notary.
+// state on its own node; Bank BCA, not a party, holds none of it. The RD hook runs on BI's notary. BI's Supervisor sees the
+// transfer as notary (#107).
 import { id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import type { OrganizationConfig } from '../src/config.ts';
@@ -159,4 +160,30 @@ describe('RD transfer on the devnet: Bank BRI pays Bank Mandiri, Bank BCA is not
     evidence.settled = settled;
     evidence.incoming = incoming;
   }, minutes(10));
+
+  test("BI's Supervisor sees the transfer's parties and amount as notary and is audited; a BI Operator and Bank BCA see none of it (#107, AC-15.1)", async () => {
+    const settled = (await transfersOf(bri, 'bri')).find((t) => t.status === 'SETTLED')!;
+    const [supervisor, operator] = await Promise.all([bi.signIn('bi.supervisor'), bi.signIn('bi.operator')]);
+    const read = (stack: Stack, cookies: Session['cookies']) => stack.app.inject({ method: 'GET', url: '/v1/supervision/ledger', cookies });
+
+    const view = await until(
+      async () => (await read(bi, supervisor.cookies)).json(),
+      (v) => v.movements?.some((m: { transactionHash: string }) => m.transactionHash === settled.ledger!.transactionHash),
+    );
+    const party = (org: string, more = {}) => expect.objectContaining({ organizationId: org, wallet: `${org}.rd.settlement`, ...more });
+    expect(view.movements).toContainEqual(
+      expect.objectContaining({ seriesCode: 'RD', transactionHash: settled.ledger!.transactionHash, kind: 'transfer', from: party('bri'), to: party('mandiri'), amount: String(3n * RP_100K) }),
+    );
+    expect(view.instances.find((i: { seriesCode: string }) => i.seriesCode === 'RD').holdings).toEqual(
+      expect.arrayContaining([party('bri', { amount: String(7n * RP_100K) }), party('mandiri', { amount: String(3n * RP_100K) })]),
+    );
+    const audited = await bi.pool.query("SELECT 1 FROM audit_event WHERE action = 'supervisor-read' AND actor_id = $1 AND target = 'GET /v1/supervision/ledger'", [supervisor.user.id]);
+    expect(audited.rowCount).toBeGreaterThan(0);
+
+    // A BI Operator sees only BI's own business; Bank BCA's backend serves no such view and its node holds none of the states.
+    expect((await read(bi, operator.cookies)).statusCode).toBe(403);
+    expect((await read(bca, sessions.bca!.cookies)).statusCode).toBe(404);
+    expect(await nodes.bca.notoSupply(noto)).toEqual({ total: '0', balances: {} });
+    evidence.supervision = view;
+  }, minutes(5));
 });
