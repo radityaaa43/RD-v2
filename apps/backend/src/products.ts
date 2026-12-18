@@ -63,7 +63,8 @@ export const productPresets = {
   },
 } as const;
 
-export type ProductConfiguration = (typeof productPresets)[keyof typeof productPresets];
+/** A preset's values, copied, with the Product's own choices: the Record Date freeze window (spec §5.9), off by default. */
+export type ProductConfiguration = (typeof productPresets)[keyof typeof productPresets] & { recordDateFreezeWindow?: boolean };
 
 const productSchema = {
   type: 'object',
@@ -110,7 +111,7 @@ const columns = '*, created_at::text AS created_at_key';
 
 /** Product and Series management, a BI-only module (spec §3.1). */
 export async function productRoutes(app: FastifyInstance, { pool }: { pool: pg.Pool }) {
-  app.post<{ Body: { name: string; preset: keyof typeof productPresets; contractModule: string } }>(
+  app.post<{ Body: { name: string; preset: keyof typeof productPresets; contractModule: string; recordDateFreezeWindow?: boolean } }>(
     '/v1/products',
     {
       config: { access: ['bi.operator'], module: 'product-series' },
@@ -124,14 +125,15 @@ export async function productRoutes(app: FastifyInstance, { pool }: { pool: pg.P
             name: { type: 'string', minLength: 1, maxLength: 100, description: 'Display name, such as SBN Simulasi' },
             preset: { type: 'string', enum: Object.keys(productPresets) },
             contractModule: { type: 'string', minLength: 1, maxLength: 100 },
+            recordDateFreezeWindow: { type: 'boolean', description: 'Refuse trades from each Record Date Checkpoint to its coupon payment date (default off)' },
           },
         },
         response: { 201: productSchema, ...errorResponses, 422: problemResponse },
       },
     },
     async (request, reply) => {
-      const { name, preset, contractModule } = request.body;
-      const configuration = productPresets[preset];
+      const { name, preset, contractModule, recordDateFreezeWindow = false } = request.body;
+      const configuration: ProductConfiguration = { ...productPresets[preset], recordDateFreezeWindow };
       const module = contractModules[contractModule as keyof typeof contractModules] as (typeof contractModules)[keyof typeof contractModules] | undefined;
       const refusal = !module
         ? new Problem(422, 'module-not-approved', 'Not an approved Contract Module version')

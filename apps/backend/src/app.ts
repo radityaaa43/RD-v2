@@ -21,6 +21,7 @@ import { outboxRoutes } from './messaging.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
 import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { primaryAwardRoutes, primaryAwards } from './primary-awards.ts';
+import { couponEventRoutes } from './coupon-events.ts';
 import { productRoutes } from './products.ts';
 import { rdPolicyRoutes } from './rd-policy.ts';
 import { reconciliation, reconciliationRoutes } from './reconciliation.ts';
@@ -238,6 +239,16 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   });
   app.addHook('onReady', async () => awarding.start());
   app.register(primaryAwardRoutes, { pool, paladin, organization: config.organization });
+  // Coupon Events (spec §5.9): BI takes the Record Date snapshot and approves Entitlements; each bank reads its own.
+  app.register(couponEventRoutes, {
+    pool,
+    paladin,
+    besu,
+    peers,
+    chainId: config.chainId,
+    registry: config.assetRegistryAddress,
+    custodian: config.organization.wallets.find((w) => w.function === 'custodian')?.signingIdentity,
+  });
   app.register(calendarChangeRoutes, { pool, now, peers });
   app.register(calendarVersionRoutes, {
     pool,
