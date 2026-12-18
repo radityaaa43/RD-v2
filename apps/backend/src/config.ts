@@ -37,6 +37,8 @@ export interface Config {
   dltPlatformIdentifier?: string;
   /** How often BI's RD Issuance saga and its ledger listener run. */
   ledgerPollMs?: number;
+  /** The conversion settlement time limit (spec §6.2): past it a conversion escalates; 15 minutes when absent. */
+  conversionTimeLimitMs?: number;
   /** Mock RTGS, reached only by BI's backend through its adapter (spec §3.5). */
   mockRtgs?: { url: string; token: string };
   /** The listener and keys for Business Messages with other Organizations (spec §7.2); absent when PEER_PORT is unset. */
@@ -113,6 +115,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     ipfsUrl: env.IPFS_URL || undefined,
     assetRegistryAddress: env.ASSET_REGISTRY_ADDRESS || undefined,
     dltPlatformIdentifier: env.DLT_PLATFORM_IDENTIFIER || undefined,
+    conversionTimeLimitMs: env.CONVERSION_TIME_LIMIT_MINUTES ? Number(env.CONVERSION_TIME_LIMIT_MINUTES) * 60_000 : undefined,
     mockRtgs: env.MOCK_RTGS_URL ? { url: env.MOCK_RTGS_URL, token: required('MOCK_RTGS_TOKEN') } : undefined,
     messaging: env.PEER_PORT ? loadMessagingConfig(env, organization, required) : undefined,
   };

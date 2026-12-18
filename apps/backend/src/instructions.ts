@@ -98,6 +98,8 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
       if (!holdsOne(request, operations[operation].makers)) {
         await refuse(request, 'submit-instruction', operation, new Problem(403, 'forbidden', 'Not allowed for your Business Roles'));
       }
+      const op: Operation = operations[operation];
+      await op.check?.(pool, payload).catch((err: unknown) => (err instanceof Problem ? refuse(request, 'submit-instruction', operation, err) : Promise.reject(err)));
       const { rows } = await pool.query<InstructionRow>(
         `INSERT INTO instruction (operation, payload, maker_id) VALUES ($1, $2, $3) RETURNING ${columns}`,
         [operation, payload, request.user!.id],

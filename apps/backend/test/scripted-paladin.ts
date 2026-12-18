@@ -8,6 +8,7 @@ import type {
   Registration,
   RegistryEntry,
   RegistryStatus,
+  TransactionState,
 } from '../src/paladin.ts';
 
 /** What a scripted node answers. Tests change it between calls: set `down` to take the node away. */
@@ -19,6 +20,8 @@ export interface PaladinScript {
   interrupt?: { method: keyof PaladinAdapter; after?: boolean; skip?: number };
   /** Every adapter write that reached the ledger, in order; a repeated key does not reach it again. */
   submitted?: string[];
+  /** Writes of this method wait in the node's queue, unconfirmed, until `ledger.flush()`; their callers time out. */
+  queue?: keyof PaladinAdapter;
 }
 
 interface Hook {
@@ -34,7 +37,7 @@ interface Hook {
   policyVersion?: number;
   active: boolean;
   /** Conversion References by the commitment a mint carries as its data. */
-  references: Map<string, { wallet: string; amount: string; rtgsConfirmation: string; status: 'REGISTERED' | 'USED' }>;
+  references: Map<string, { wallet: string; amount: string; rtgsConfirmation: string; status: 'REGISTERED' | 'USED' | 'VOIDED' }>;
 }
 
 interface Registry {
@@ -55,6 +58,10 @@ export class ScriptedLedger {
   readonly notos = new Map<string, { name: string; symbol: string; notary: string; hook: string }>();
   readonly registries = new Map<string, Registry>();
   readonly receipts = new Map<string, unknown>();
+  /** Why the transaction under a key reverted. */
+  readonly failures = new Map<string, string>();
+  /** Writes waiting in a node's queue by key, in order: not on the base ledger yet. */
+  readonly queued = new Map<string, () => void>();
   readonly implementation = address('noto-implementation');
   /** Noto balances by Noto, then owner address. */
   readonly balances = new Map<string, Map<string, bigint>>();
@@ -65,6 +72,18 @@ export class ScriptedLedger {
   indexing = true;
   /** The ledger address of a Signing Identity held on a node. */
   addressOf = (node: string, name: string) => address(`${node}/${name}`);
+  /** The queued writes reach the base ledger, in order; each lands or reverts. */
+  flush() {
+    const writes = [...this.queued.values()];
+    this.queued.clear();
+    for (const write of writes) {
+      try {
+        write();
+      } catch {
+        // reverted: recorded in `failures`, like a failed receipt
+      }
+    }
+  }
 }
 
 const address = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex').slice(0, 40)}`;
@@ -94,9 +113,25 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     }
     if (interrupt) script.interrupt = undefined;
     if (interrupt && !interrupt.after) throw new Error(`${method} interrupted (scripted)`);
-    if (!ledger.receipts.has(key)) {
+    const land = () => {
       const receipt: LedgerReceipt = { transactionId: hash(`tx/${key}`).slice(0, 34), transactionHash: hash(key), blockNumber: ++ledger.block };
-      ledger.receipts.set(key, apply(receipt));
+      try {
+        ledger.receipts.set(key, apply(receipt));
+        ledger.failures.delete(key);
+      } catch (err) {
+        ledger.failures.set(key, (err as Error).message);
+        throw err;
+      }
+    };
+    if (ledger.queued.has(key) || (script.queue === method && !ledger.receipts.has(key))) {
+      if (!ledger.queued.has(key)) {
+        ledger.queued.set(key, () => land());
+        script.submitted?.push(method);
+      }
+      throw new Error(`${key}: no receipt within 120s (scripted)`);
+    }
+    if (!ledger.receipts.has(key)) {
+      land();
       script.submitted?.push(method);
     }
     if (interrupt) throw new Error(`${method} reply lost (scripted)`);
@@ -182,6 +217,12 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (conversionType !== 0 || BigInt(amount) <= 0n || /^0x0*$/.test(rtgsConfirmation)) refuse('InvalidReference');
           if (hook.references.has(key)) refuse('AlreadyRegistered');
           hook.references.set(key, { wallet, amount, rtgsConfirmation, status: 'REGISTERED' });
+        } else if (method === 'voidConversionReference') {
+          if (!hook.active) refuse('NotActive');
+          if (resolve(from) !== hook.conversionRegistrar) refuse('Unauthorized');
+          const reference = hook.references.get(args[0] as string);
+          if (reference?.status !== 'REGISTERED') refuse('InvalidReference');
+          reference!.status = 'VOIDED';
         } else {
           if (resolve(from) !== hook.deployer) refuse('Unauthorized');
           if (!hook.noto) refuse('NotoNotBound');
@@ -200,6 +241,21 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     async hookActive(_group, hook) {
       up();
       return hookAt(hook).active;
+    },
+
+    async conversionReferenceStatus(_group, hook, key) {
+      up();
+      return hookAt(hook).references.get(key)?.status ?? 'NONE';
+    },
+
+    async transaction(key): Promise<TransactionState | null> {
+      up();
+      if (ledger.receipts.has(key)) {
+        const { transactionId, transactionHash, blockNumber } = ledger.receipts.get(key) as LedgerReceipt;
+        return { status: 'success', receipt: { transactionId, transactionHash, blockNumber } };
+      }
+      if (ledger.failures.has(key)) return { status: 'failed', failure: ledger.failures.get(key)! };
+      return ledger.queued.has(key) ? { status: 'pending' } : null;
     },
 
     deployAssetRegistry: (key, registrar) =>
