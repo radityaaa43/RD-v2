@@ -22,8 +22,6 @@ contract RdCoreHookCouponTest is RdCoreHookBase {
     uint256 constant TOTAL = 5_000_000_000; // Rp500,000: 3_750_000_000 + 1_250_000_000
     bytes32 constant FUNDING = keccak256("funding reference");
 
-    address treasury = makeAddr("bi.rd.treasury");
-
     function setUp() public override {
         super.setUp();
         _deployActive();

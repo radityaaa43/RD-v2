@@ -1,67 +1,46 @@
-// Asset servicing (DESIGN.md sidebar, DFABI; spec §5.9): Coupon Events. BI sees each coupon of its fixed coupon Series with
-// its Record Date and Checkpoint; a BI Operator takes the Record Date snapshot once the Checkpoint has passed, and a BI
-// Approver, never the maker, approves the Entitlements. BI then funds the event and, on the payment date, pays each
-// Entitlement from the Treasury Wallet (#100); a BI Operator retries a reverted payment. A bank sees the Coupon Events BI
-// notified it of, with only its own Entitlements, their calculation and their payment. Ledger evidence (Checkpoint block,
-// commitment, registration, funding, Coupon Payments) appears on the Coupon Event's detail.
+// Asset servicing (DESIGN.md sidebar, DFABI; spec §5.9, §5.10): Coupon Events and Redemption. BI sees each coupon of its
+// fixed coupon Series with its Record Date and Checkpoint; a BI Operator takes the Record Date snapshot once the Checkpoint
+// has passed, and a BI Approver, never the maker, approves the Entitlements. BI then funds the event and, on the payment
+// date, pays each Entitlement from the Treasury Wallet (#100); a BI Operator retries a reverted payment. A bank sees the
+// Coupon Events BI notified it of, with only its own Entitlements, their calculation and their payment. Ledger evidence
+// (Checkpoint block, commitment, registration, funding, Coupon Payments) appears on the Coupon Event's detail.
+// Redemption: a BI Operator takes a Series' snapshot at its trading cutoff; a BI Approver, then for SBN the Issuer
+// Representative, approve; BI funds it once. Each holder bank's Operator redeems its own holding; BI pays from Maturity.
 // BI also sees each Tranche's Primary Award proceeds sweep (spec §5.11): a BI Operator proposes it once every Award is
 // terminal and the unsold inventory is burned, a BI Approver, never the maker, approves it, and Mock RTGS credits the
 // issuer's account only once the Treasury Wallet's burn is final.
-import { useState } from "react";
-import {
-  send,
-  usePoll,
-  type CouponEvent,
-  type CouponScheduleEntry,
-  type Instruction,
-  type InventoryBurn,
-  type MintAuthorization,
-  type Page,
-  type PrimaryAward,
-  type ProceedsSweep,
-  type Problem,
-  type Session,
-} from "./api.ts";
-import {
-  canProposeSweep,
-  canRequestCouponOverride,
-  decidesInstruction,
-  decidesSweep,
-} from "./dfabi-actions.ts";
-import { formatNominal, formatRupiah } from "./format.ts";
-import {
-  Bank,
-  businessTime,
-  Empty,
-  formatDate,
-  middleTruncate,
-  PageHeader,
-  ProblemNotice,
-  StatusPill,
-  useOrganizationNames,
-} from "./ui.tsx";
+import { useState, type FormEvent } from 'react';
+import { send, usePoll, type AssetInstance, type CouponEvent, type CouponScheduleEntry, type Instruction, type InventoryBurn, type MintAuthorization, type Page, type PrimaryAward, type Problem, type ProceedsSweep, type Redemption, type RedemptionEvent, type Session } from './api.ts';
+import { canProposeSweep, canRequestCouponOverride, decidesInstruction, decidesSweep, redeems, redemptionEventActions } from './dfabi-actions.ts';
+import { formatNominal, formatRupiah } from './format.ts';
+import { Bank, businessTime, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, useOrganizationNames } from './ui.tsx';
 
 /** Raw DFABI units as Nominal in rupiah. */
-const nominal = (raw: string) =>
-  formatNominal((BigInt(raw) / 10_000n).toString());
+const nominal = (raw: string) => formatNominal((BigInt(raw) / 10_000n).toString());
 
-export function AssetServicingPage({
-  session,
-  isBank,
-  focus,
-}: {
-  session: Session;
-  isBank: boolean;
-  focus?: string;
-}) {
-  const events = usePoll<CouponEvent[]>("/v1/coupon-events");
+const biReaders = ['bi.operator', 'bi.approver', 'bi.supervisor'];
+
+export function AssetServicingPage({ session, isBank, focus }: { session: Session; isBank: boolean; focus?: string }) {
+  // The Issuer Representative decides Redemption Events only; Coupon Events and Redemptions are BI's business roles'.
+  const reader = isBank || session.user.roles.some((r) => biReaders.includes(r));
+  return (
+    <>
+      <PageHeader crumb="DFABI" title="Asset servicing" />
+      {reader && <CouponEvents session={session} isBank={isBank} focus={focus} />}
+      {!isBank && <RedemptionEvents session={session} focus={focus} />}
+      {reader && <Redemptions session={session} isBank={isBank} />}
+    </>
+  );
+}
+
+function CouponEvents({ session, isBank, focus }: { session: Session; isBank: boolean; focus?: string }) {
+  const events = usePoll<CouponEvent[]>('/v1/coupon-events');
   const names = useOrganizationNames();
   const [selected, setSelected] = useState<string | undefined>(focus);
   const chosen = events.data?.find((e) => e.id === selected);
 
   return (
     <>
-      <PageHeader crumb="DFABI" title="Asset servicing" />
       {!isBank && <TreasuryWallet />}
       {!isBank && <ProceedsSweeps session={session} />}
       {!isBank && <CouponSchedule />}
@@ -74,26 +53,16 @@ export function AssetServicingPage({
         ) : events.data.length === 0 ? (
           <Empty
             line="No Coupon Events yet"
-            helper={
-              isBank
-                ? "A Coupon Event appears here once BI approves the Entitlements of a coupon your bank holds."
-                : "Take the Record Date snapshot of a coupon once its Checkpoint has passed."
-            }
+            helper={isBank ? 'A Coupon Event appears here once BI approves the Entitlements of a coupon your bank holds.' : 'Take the Record Date snapshot of a coupon once its Checkpoint has passed.'}
           />
         ) : (
           <table>
             <thead>
               <tr>
                 <th scope="col">Series</th>
-                <th scope="col" className="num">
-                  Coupon date
-                </th>
-                <th scope="col" className="num">
-                  Record Date
-                </th>
-                <th scope="col" className="num">
-                  {isBank ? "Your Entitlement" : "Total"}
-                </th>
+                <th scope="col" className="num">Coupon date</th>
+                <th scope="col" className="num">Record Date</th>
+                <th scope="col" className="num">{isBank ? 'Your Entitlement' : 'Total'}</th>
                 <th scope="col">Status</th>
               </tr>
             </thead>
@@ -105,17 +74,12 @@ export function AssetServicingPage({
                   aria-selected={selected === e.id}
                   tabIndex={0}
                   onClick={() => setSelected(e.id)}
-                  onKeyDown={(event) =>
-                    (event.key === "Enter" || event.key === " ") &&
-                    setSelected(e.id)
-                  }
+                  onKeyDown={(event) => (event.key === 'Enter' || event.key === ' ') && setSelected(e.id)}
                 >
                   <td>{e.seriesCode}</td>
                   <td className="num">{formatDate(e.couponDate)}</td>
                   <td className="num">{formatDate(e.recordDate)}</td>
-                  <td className="num">
-                    {e.total ? formatRupiah(e.total) : "—"}
-                  </td>
+                  <td className="num">{e.total ? formatRupiah(e.total) : '—'}</td>
                   <td>
                     <StatusPill status={e.paymentStatus ?? e.status} />
                   </td>
@@ -125,45 +89,26 @@ export function AssetServicingPage({
           </table>
         )}
       </section>
-      {chosen && (
-        <CouponEventDetail
-          event={chosen}
-          session={session}
-          isBank={isBank}
-          names={names}
-          onDecided={events.reload}
-        />
-      )}
+      {chosen && <CouponEventDetail event={chosen} session={session} isBank={isBank} names={names} onDecided={events.reload} />}
     </>
   );
 }
 
 /** BI's Treasury Wallet (navigation decision): it receives Coupon Event funding and pays the Coupon Payments. */
 function TreasuryWallet() {
-  const treasury = usePoll<{ wallet: string; balance: string }>(
-    "/v1/rd/balance",
-  );
+  const treasury = usePoll<{ wallet: string; balance: string }>('/v1/rd/balance');
   return (
     <section className="kpi" aria-live="polite">
       <p className="kpi-label">Treasury Wallet</p>
-      {treasury.problem ? (
-        <ProblemNotice problem={treasury.problem} />
-      ) : !treasury.data ? (
-        <div className="skeleton" />
-      ) : (
-        <p className="kpi-value">{formatRupiah(treasury.data.balance)}</p>
-      )}
-      <p className="helper">
-        Coupon Event funding not yet paid out and Primary Award proceeds, read
-        from the ledger
-      </p>
+      {treasury.problem ? <ProblemNotice problem={treasury.problem} /> : !treasury.data ? <div className="skeleton" /> : <p className="kpi-value">{formatRupiah(treasury.data.balance)}</p>}
+      <p className="helper">Coupon Event funding not yet paid out and Primary Award proceeds, read from the ledger</p>
     </section>
   );
 }
 
 /** Every coupon of BI's active fixed coupon Series. The scheduler takes each snapshot once its Checkpoint has passed. */
 function CouponSchedule() {
-  const schedule = usePoll<CouponScheduleEntry[]>("/v1/coupon-events/schedule");
+  const schedule = usePoll<CouponScheduleEntry[]>('/v1/coupon-events/schedule');
 
   return (
     <section className="card" aria-live="polite">
@@ -173,24 +118,15 @@ function CouponSchedule() {
       ) : !schedule.data ? (
         <div className="skeleton" />
       ) : schedule.data.length === 0 ? (
-        <Empty
-          line="No fixed coupon Series is active"
-          helper="The coupons of an active SBN Series appear here with their Record Dates."
-        />
+        <Empty line="No fixed coupon Series is active" helper="The coupons of an active SBN Series appear here with their Record Dates." />
       ) : (
         <table>
           <thead>
             <tr>
               <th scope="col">Series</th>
-              <th scope="col" className="num">
-                Coupon date
-              </th>
-              <th scope="col" className="num">
-                Record Date
-              </th>
-              <th scope="col" className="num">
-                Checkpoint
-              </th>
+              <th scope="col" className="num">Coupon date</th>
+              <th scope="col" className="num">Record Date</th>
+              <th scope="col" className="num">Checkpoint</th>
               <th scope="col">Coupon Event</th>
             </tr>
           </thead>
@@ -199,21 +135,9 @@ function CouponSchedule() {
               <tr key={`${entry.assetInstanceId}/${entry.couponDate}`}>
                 <td>{entry.seriesCode}</td>
                 <td className="num">{formatDate(entry.couponDate)}</td>
-                <td className="num">
-                  {entry.recordDate ? formatDate(entry.recordDate) : "—"}
-                </td>
-                <td className="num">
-                  {entry.checkpointAt
-                    ? businessTime.format(new Date(entry.checkpointAt))
-                    : "—"}
-                </td>
-                <td>
-                  {entry.couponEvent ? (
-                    <StatusPill status={entry.couponEvent.status} />
-                  ) : (
-                    "—"
-                  )}
-                </td>
+                <td className="num">{entry.recordDate ? formatDate(entry.recordDate) : '—'}</td>
+                <td className="num">{entry.checkpointAt ? businessTime.format(new Date(entry.checkpointAt)) : '—'}</td>
+                <td>{entry.couponEvent ? <StatusPill status={entry.couponEvent.status} /> : '—'}</td>
               </tr>
             ))}
           </tbody>
@@ -223,33 +147,14 @@ function CouponSchedule() {
   );
 }
 
-function CouponEventDetail({
-  event: e,
-  session,
-  isBank,
-  names,
-  onDecided,
-}: {
-  event: CouponEvent;
-  session: Session;
-  isBank: boolean;
-  names: Record<string, string>;
-  onDecided: () => void;
-}) {
+function CouponEventDetail({ event: e, session, isBank, names, onDecided }: { event: CouponEvent; session: Session; isBank: boolean; names: Record<string, string>; onDecided: () => void }) {
   const [problem, setProblem] = useState<Problem>();
   const [busy, setBusy] = useState(false);
-  const instructions = usePoll<Page<Instruction>>(
-    isBank ? null : "/v1/instructions?limit=100",
-  );
-  const pending = instructions.data?.items.find(
-    (i) =>
-      i.operation === "coupon-event.retry" &&
-      i.status === "pending" &&
-      i.payload.couponEventId === e.id,
-  );
+  const instructions = usePoll<Page<Instruction>>(isBank ? null : '/v1/instructions?limit=100');
+  const pending = instructions.data?.items.find((i) => i.operation === 'coupon-event.retry' && i.status === 'pending' && i.payload.couponEventId === e.id);
 
   // A held Coupon Event resumes only through the maker-checker override: a BI Operator asks, a BI Approver releases it.
-  const act = async (method: "POST", path: string, body?: object) => {
+  const act = async (method: 'POST', path: string, body?: object) => {
     setBusy(true);
     const result = await send(method, path, body, session.csrfToken);
     setBusy(false);
@@ -261,8 +166,7 @@ function CouponEventDetail({
   return (
     <section className="card">
       <h2>
-        Coupon Event <StatusPill status={e.status} />{" "}
-        {e.paymentStatus && <StatusPill status={e.paymentStatus} />}
+        Coupon Event <StatusPill status={e.status} /> {e.paymentStatus && <StatusPill status={e.paymentStatus} />}
       </h2>
       <dl className="facts">
         <dt>Series</dt>
@@ -271,23 +175,21 @@ function CouponEventDetail({
         <dd>{formatDate(e.couponDate)}</dd>
         <dt>Record Date</dt>
         <dd>
-          {formatDate(e.recordDate)} (Business Calendar version{" "}
-          {e.calendarVersion})
+          {formatDate(e.recordDate)} (Business Calendar version {e.calendarVersion})
         </dd>
         <dt>Checkpoint</dt>
         <dd>
           {e.checkpoint ? (
             <>
-              Block {e.checkpoint.blockNumber},{" "}
-              {businessTime.format(new Date(e.checkpoint.timestamp * 1000))}
+              Block {e.checkpoint.blockNumber}, {businessTime.format(new Date(e.checkpoint.timestamp * 1000))}
             </>
           ) : (
-            "—"
+            '—'
           )}
         </dd>
         <dt>Entitlement commitment</dt>
         <dd className="mono" title={e.commitment ?? undefined}>
-          {e.commitment ? middleTruncate(e.commitment) : "—"}
+          {e.commitment ? middleTruncate(e.commitment) : '—'}
         </dd>
         {e.registration && (
           <>
@@ -295,7 +197,7 @@ function CouponEventDetail({
             <dd>
               <span className="mono" title={e.registration.transactionHash}>
                 {middleTruncate(e.registration.transactionHash)}
-              </span>{" "}
+              </span>{' '}
               in block {e.registration.blockNumber}
             </dd>
           </>
@@ -304,9 +206,7 @@ function CouponEventDetail({
           <>
             <dt>Calculation</dt>
             <dd>
-              {e.calculation.couponRate}% a year, period{" "}
-              {formatDate(e.calculation.periodStart)} to{" "}
-              {formatDate(e.calculation.periodEnd)}
+              {e.calculation.couponRate}% a year, period {formatDate(e.calculation.periodStart)} to {formatDate(e.calculation.periodEnd)}
             </dd>
           </>
         )}
@@ -315,22 +215,18 @@ function CouponEventDetail({
             <dt>Funding Conversion Reference</dt>
             <dd className="mono">{e.funding.conversionReference}</dd>
             <dt>Government account debit</dt>
-            <dd>
-              {e.funding.rtgsConfirmation
-                ? `${formatRupiah(e.funding.rtgsConfirmation.amount)}, Mock RTGS confirmation ${middleTruncate(e.funding.rtgsConfirmation.confirmationId)}`
-                : "—"}
-            </dd>
+            <dd>{e.funding.rtgsConfirmation ? `${formatRupiah(e.funding.rtgsConfirmation.amount)}, Mock RTGS confirmation ${middleTruncate(e.funding.rtgsConfirmation.confirmationId)}` : '—'}</dd>
             <dt>Minted to the Treasury Wallet</dt>
             <dd>
               {e.funding.mint ? (
                 <>
                   <span className="mono" title={e.funding.mint.transactionHash}>
                     {middleTruncate(e.funding.mint.transactionHash)}
-                  </span>{" "}
+                  </span>{' '}
                   in block {e.funding.mint.blockNumber}
                 </>
               ) : (
-                "—"
+                '—'
               )}
             </dd>
           </>
@@ -338,10 +234,7 @@ function CouponEventDetail({
         {e.authorization && (
           <>
             <dt>Payment Authorizations</dt>
-            <dd>
-              Registered in the RD hook in block {e.authorization.blockNumber},
-              matching the Entitlement commitment
-            </dd>
+            <dd>Registered in the RD hook in block {e.authorization.blockNumber}, matching the Entitlement commitment</dd>
           </>
         )}
         {e.paymentFailure && (
@@ -362,12 +255,8 @@ function CouponEventDetail({
           <thead>
             <tr>
               {!isBank && <th scope="col">Bank</th>}
-              <th scope="col" className="num">
-                Nominal at the Checkpoint
-              </th>
-              <th scope="col" className="num">
-                Entitlement
-              </th>
+              <th scope="col" className="num">Nominal at the Checkpoint</th>
+              <th scope="col" className="num">Entitlement</th>
               <th scope="col">Status</th>
               <th scope="col">Coupon Payment</th>
             </tr>
@@ -387,7 +276,7 @@ function CouponEventDetail({
                   {n.failure && <p className="helper">{n.failure}</p>}
                 </td>
                 <td className="mono" title={n.payment?.transactionHash}>
-                  {n.payment ? middleTruncate(n.payment.transactionHash) : "—"}
+                  {n.payment ? middleTruncate(n.payment.transactionHash) : '—'}
                 </td>
               </tr>
             ))}
@@ -396,54 +285,25 @@ function CouponEventDetail({
       )}
       {!isBank && !pending && canRequestCouponOverride(e, session.user) && (
         <div className="actions">
-          <button
-            type="button"
-            className="primary"
-            disabled={busy}
-            onClick={() =>
-              act("POST", "/v1/instructions", {
-                operation: "coupon-event.retry",
-                payload: { couponEventId: e.id },
-              })
-            }
-          >
+          <button type="button" className="primary" disabled={busy} onClick={() => act('POST', '/v1/instructions', { operation: 'coupon-event.retry', payload: { couponEventId: e.id } })}>
             Request release
           </button>
-          <span className="helper">
-            Held until a BI Approver releases it. Same funding and
-            authorizations, never a second payment
-          </span>
+          <span className="helper">Held until a BI Approver releases it. Same funding and authorizations, never a second payment</span>
         </div>
       )}
       {pending && (
         <div className="actions">
           {decidesInstruction(pending, session.user) ? (
             <>
-              <button
-                type="button"
-                className="primary"
-                disabled={busy}
-                onClick={() =>
-                  act("POST", `/v1/instructions/${pending.id}/approve`)
-                }
-              >
+              <button type="button" className="primary" disabled={busy} onClick={() => act('POST', `/v1/instructions/${pending.id}/approve`)}>
                 Release
               </button>
-              <button
-                type="button"
-                className="quiet"
-                disabled={busy}
-                onClick={() =>
-                  act("POST", `/v1/instructions/${pending.id}/reject`)
-                }
-              >
+              <button type="button" className="quiet" disabled={busy} onClick={() => act('POST', `/v1/instructions/${pending.id}/reject`)}>
                 Reject
               </button>
             </>
           ) : (
-            <span className="helper">
-              Release requested; awaiting a BI Approver
-            </span>
+            <span className="helper">Release requested; awaiting a BI Approver</span>
           )}
         </div>
       )}
@@ -452,48 +312,302 @@ function CouponEventDetail({
   );
 }
 
-const issuers: Record<ProceedsSweep["issuerAccount"], string> = {
-  "bi.monetary-operations": "BI Monetary Operations",
-  "government.rkun": "Government (RKUN)",
-};
+/** BI's Redemption Events: the snapshot at the trading cutoff, the approvals and the one funding. */
+function RedemptionEvents({ session, focus }: { session: Session; focus?: string }) {
+  const events = usePoll<RedemptionEvent[]>('/v1/redemption-events');
+  const operator = session.user.roles.includes('bi.operator');
+  const instances = usePoll<Page<AssetInstance>>(operator ? '/v1/asset-instances?limit=100' : null);
+  const names = useOrganizationNames();
+  const [selected, setSelected] = useState<string | undefined>(focus);
+  const [problem, setProblem] = useState<Problem>();
+  const [busy, setBusy] = useState(false);
+  const chosen = events.data?.find((e) => e.id === selected);
+  const series = (instances.data?.items ?? []).filter((i) => i.seriesId && i.status === 'ACTIVE');
+
+  const take = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const assetInstanceId = new FormData(event.currentTarget).get('assetInstanceId');
+    setBusy(true);
+    const result = await send<RedemptionEvent>('POST', '/v1/redemption-events', { assetInstanceId }, session.csrfToken);
+    setBusy(false);
+    setProblem(result.problem);
+    events.reload();
+    if (result.data) setSelected(result.data.id);
+  };
+
+  return (
+    <>
+      <section className="card" aria-live="polite">
+        <h2>Redemption Events</h2>
+        {operator && series.length > 0 && (
+          <form className="request-form" onSubmit={take}>
+            <label>
+              Series
+              <select name="assetInstanceId">
+                {series.map((i) => (
+                  <option key={i.id} value={i.id}>
+                    {i.seriesCode}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button type="submit" className="quiet" disabled={busy}>
+              Take Redemption snapshot
+            </button>
+          </form>
+        )}
+        {problem && <ProblemNotice problem={problem} />}
+        {events.problem ? (
+          <ProblemNotice problem={events.problem} />
+        ) : !events.data ? (
+          <div className="skeleton" />
+        ) : events.data.length === 0 ? (
+          <Empty line="No Redemption Events yet" helper="Take a Series' Redemption snapshot once its trading cutoff has passed." />
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Series</th>
+                <th scope="col" className="num">Trading cutoff</th>
+                <th scope="col" className="num">Maturity</th>
+                <th scope="col" className="num">Total</th>
+                <th scope="col">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {events.data.map((e) => (
+                <tr
+                  key={e.id}
+                  className="selectable"
+                  aria-selected={selected === e.id}
+                  tabIndex={0}
+                  onClick={() => setSelected(e.id)}
+                  onKeyDown={(event) => (event.key === 'Enter' || event.key === ' ') && setSelected(e.id)}
+                >
+                  <td>{e.seriesCode}</td>
+                  <td className="num">{businessTime.format(new Date(e.tradingCutoff))}</td>
+                  <td className="num">{businessTime.format(new Date(e.maturityDate))}</td>
+                  <td className="num">{e.total ? formatRupiah(e.total) : '—'}</td>
+                  <td>
+                    <StatusPill status={e.status} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+      {chosen && <RedemptionEventDetail event={chosen} session={session} names={names} onDecided={events.reload} />}
+    </>
+  );
+}
+
+const issuerAccounts: Record<string, string> = { 'government.rkun': "the Government's RKUN", 'bi.monetary-operations': 'BI Monetary Operations' };
+const decisionLabels = { approve: 'Approve Entitlements', 'issuer-approve': "Give the Issuer's approval", reject: 'Reject' } as const;
+
+function RedemptionEventDetail({ event: e, session, names, onDecided }: { event: RedemptionEvent; session: Session; names: Record<string, string>; onDecided: () => void }) {
+  const [problem, setProblem] = useState<Problem>();
+  const [busy, setBusy] = useState(false);
+  const actions = redemptionEventActions(e, session.user);
+
+  const decide = async (decision: (typeof actions)[number]) => {
+    setBusy(true);
+    const result = await send('POST', `/v1/redemption-events/${e.id}/${decision}`, undefined, session.csrfToken);
+    setBusy(false);
+    setProblem(result.problem);
+    onDecided();
+  };
+
+  return (
+    <section className="card">
+      <h2>
+        Redemption Event <StatusPill status={e.status} />
+      </h2>
+      <dl className="facts">
+        <dt>Series</dt>
+        <dd>{e.seriesCode}</dd>
+        <dt>Checkpoint</dt>
+        <dd>
+          {e.checkpoint ? (
+            <>
+              Block {e.checkpoint.blockNumber}, the last before the trading cutoff of {businessTime.format(new Date(e.tradingCutoff))}
+            </>
+          ) : (
+            '—'
+          )}
+        </dd>
+        <dt>Maturity</dt>
+        <dd>{businessTime.format(new Date(e.maturityDate))}</dd>
+        <dt>Funded from</dt>
+        <dd>{issuerAccounts[e.issuerAccount] ?? e.issuerAccount}</dd>
+        {e.funding?.mint && (
+          <>
+            <dt>Minted to the Treasury Wallet</dt>
+            <dd>
+              <span className="mono" title={e.funding.mint.transactionHash}>
+                {middleTruncate(e.funding.mint.transactionHash)}
+              </span>{' '}
+              in block {e.funding.mint.blockNumber}
+            </dd>
+          </>
+        )}
+        {e.failure && (
+          <>
+            <dt>{e.status === 'SNAPSHOT_FAILED' ? 'Why the snapshot failed' : 'Last funding problem'}</dt>
+            <dd>{e.failure.message}</dd>
+          </>
+        )}
+      </dl>
+      {e.holdings && e.holdings.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Bank</th>
+              <th scope="col" className="num">Nominal at the Checkpoint</th>
+              <th scope="col" className="num">Principal</th>
+            </tr>
+          </thead>
+          <tbody>
+            {e.holdings.map((h) => {
+              const held = (BigInt(h.unlocked) + BigInt(h.locked)).toString();
+              return (
+                <tr key={h.organizationId}>
+                  <td>
+                    <Bank id={h.organizationId} names={names} />
+                  </td>
+                  <td className="num">{nominal(held)}</td>
+                  <td className="num">{formatRupiah(held)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      {(e.status === 'PENDING_APPROVAL' || e.status === 'PENDING_ISSUER_APPROVAL') && (
+        <div className="actions">
+          {actions.length > 0 ? (
+            actions.map((a) => (
+              <button key={a} type="button" className={a === 'reject' ? 'quiet' : 'primary'} disabled={busy} onClick={() => decide(a)}>
+                {decisionLabels[a]}
+              </button>
+            ))
+          ) : (
+            <span className="helper">{e.status === 'PENDING_APPROVAL' ? 'Awaiting a BI Approver' : 'Awaiting the Issuer Representative'}</span>
+          )}
+        </div>
+      )}
+      {problem && <ProblemNotice problem={problem} />}
+    </section>
+  );
+}
+
+/** Redemptions: BI sees every holder's with its Payment Authorization; a bank sees its own and redeems it. */
+function Redemptions({ session, isBank }: { session: Session; isBank: boolean }) {
+  const redemptions = usePoll<Redemption[]>('/v1/redemptions');
+  const names = useOrganizationNames();
+  const [problem, setProblem] = useState<Problem>();
+  const [busy, setBusy] = useState(false);
+
+  const redeem = async (r: Redemption) => {
+    setBusy(true);
+    const result = await send('POST', `/v1/redemptions/${r.entitlementId}/redeem`, undefined, session.csrfToken);
+    setBusy(false);
+    setProblem(result.problem);
+    redemptions.reload();
+  };
+
+  return (
+    <section className="card" aria-live="polite">
+      <h2>Redemptions</h2>
+      {redemptions.problem ? (
+        <ProblemNotice problem={redemptions.problem} />
+      ) : !redemptions.data ? (
+        <div className="skeleton" />
+      ) : redemptions.data.length === 0 ? (
+        <Empty
+          line="No Redemptions yet"
+          helper={isBank ? 'A Redemption appears here once BI funds the Redemption Event of a Series your bank holds.' : 'Each holder bank appears here once its Redemption Event is funded.'}
+        />
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Series</th>
+              {!isBank && <th scope="col">Bank</th>}
+              <th scope="col" className="num">Nominal</th>
+              <th scope="col" className="num">Principal</th>
+              <th scope="col" className="num">Maturity</th>
+              <th scope="col">Status</th>
+              {!isBank && <th scope="col">Payment Authorization</th>}
+              <th scope="col">
+                <span className="visually-hidden">Action</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {redemptions.data.map((r) => (
+              <tr key={r.entitlementId} title={r.failure ?? undefined}>
+                <td>{r.seriesCode}</td>
+                {!isBank && (
+                  <td>
+                    <Bank id={r.organizationId} names={names} />
+                  </td>
+                )}
+                <td className="num">{nominal(r.nominal)}</td>
+                <td className="num">{formatRupiah(r.amount)}</td>
+                <td className="num">{businessTime.format(new Date(r.maturityDate))}</td>
+                <td>
+                  <StatusPill status={r.status} />
+                  {r.failure && <p className="helper">{r.failure}</p>}
+                </td>
+                {!isBank && <td>{r.authorizationStatus ? <StatusPill status={r.authorizationStatus} /> : '—'}</td>}
+                <td className="num">
+                  {redeems(r, session.user) && (
+                    <button type="button" className="quiet" disabled={busy} onClick={() => redeem(r)}>
+                      Redeem
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {problem && <ProblemNotice problem={problem} />}
+    </section>
+  );
+}
+
+const issuers: Record<ProceedsSweep['issuerAccount'], string> = { 'bi.monetary-operations': 'BI Monetary Operations', 'government.rkun': 'Government (RKUN)' };
 
 /** Where a sweep stands: waiting, burned, credited. */
 function sweepState(w?: ProceedsSweep) {
-  if (!w) return "—";
-  if (w.status === "APPROVED")
-    return w.failure
-      ? `Waiting: ${w.failure}`
-      : "Burning from the Treasury Wallet";
-  if (w.status === "CREDIT_PENDING")
-    return `Burned in block ${w.burned!.blockNumber}; credit pending${w.failure ? `: ${w.failure}` : ""}`;
-  if (w.status === "SWEPT")
+  if (!w) return '—';
+  if (w.status === 'APPROVED') return w.failure ? `Waiting: ${w.failure}` : 'Burning from the Treasury Wallet';
+  if (w.status === 'CREDIT_PENDING') return `Burned in block ${w.burned!.blockNumber}; credit pending${w.failure ? `: ${w.failure}` : ''}`;
+  if (w.status === 'SWEPT')
     return (
       <>
-        Burned,{" "}
-        <span className="mono" title={w.burned!.transactionHash}>
-          {middleTruncate(w.burned!.transactionHash)}
-        </span>{" "}
-        in block {w.burned!.blockNumber}; credited
+        Burned, <span className="mono" title={w.burned!.transactionHash}>{middleTruncate(w.burned!.transactionHash)}</span> in block {w.burned!.blockNumber}; credited
       </>
     );
-  return "—";
+  return '—';
 }
 
 /** BI: each distributed Tranche's proceeds sweep out of the Treasury Wallet (spec §5.11, navigation decision 2026-12-18). */
 function ProceedsSweeps({ session }: { session: Session }) {
-  const mints = usePoll<MintAuthorization[]>("/v1/mint-authorizations");
-  const awards = usePoll<PrimaryAward[]>("/v1/primary-awards");
-  const burns = usePoll<InventoryBurn[]>("/v1/inventory-burns");
-  const sweeps = usePoll<ProceedsSweep[]>("/v1/proceeds-sweeps");
+  const mints = usePoll<MintAuthorization[]>('/v1/mint-authorizations');
+  const awards = usePoll<PrimaryAward[]>('/v1/primary-awards');
+  const burns = usePoll<InventoryBurn[]>('/v1/inventory-burns');
+  const sweeps = usePoll<ProceedsSweep[]>('/v1/proceeds-sweeps');
   const [problem, setProblem] = useState<Problem>();
   const [busy, setBusy] = useState(false);
-  const failed =
-    mints.problem ?? awards.problem ?? burns.problem ?? sweeps.problem;
-  const minted = mints.data?.filter((m) => m.status === "APPROVED" && m.minted);
+  const failed = mints.problem ?? awards.problem ?? burns.problem ?? sweeps.problem;
+  const minted = mints.data?.filter((m) => m.status === 'APPROVED' && m.minted);
 
   const act = async (path: string) => {
     setBusy(true);
-    const result = await send("POST", path, undefined, session.csrfToken);
+    const result = await send('POST', path, undefined, session.csrfToken);
     setBusy(false);
     setProblem(result.problem);
     sweeps.reload();
@@ -507,18 +621,13 @@ function ProceedsSweeps({ session }: { session: Session }) {
       ) : !minted || !awards.data || !burns.data || !sweeps.data ? (
         <div className="skeleton" />
       ) : minted.length === 0 ? (
-        <Empty
-          line="No distributed Tranche yet"
-          helper="Once a Tranche's Awards are terminal and its unsold inventory is burned, a BI Operator proposes sweeping its proceeds to the issuer."
-        />
+        <Empty line="No distributed Tranche yet" helper="Once a Tranche's Awards are terminal and its unsold inventory is burned, a BI Operator proposes sweeping its proceeds to the issuer." />
       ) : (
         <table>
           <thead>
             <tr>
               <th scope="col">Tranche</th>
-              <th scope="col" className="num">
-                Proceeds
-              </th>
+              <th scope="col" className="num">Proceeds</th>
               <th scope="col">Issuer account</th>
               <th scope="col">Status</th>
               <th scope="col">Ledger and Mock RTGS</th>
@@ -529,23 +638,15 @@ function ProceedsSweeps({ session }: { session: Session }) {
           </thead>
           <tbody>
             {minted.map((m) => {
-              const own = sweeps.data!.filter(
-                (w) => w.trancheId === m.trancheId,
-              );
+              const own = sweeps.data!.filter((w) => w.trancheId === m.trancheId);
               const latest = own[0]; // newest first, as the backend lists them
-              const tranchesAwards = awards.data!.filter(
-                (w) => w.trancheReference === m.trancheReference,
-              );
+              const tranchesAwards = awards.data!.filter((w) => w.trancheReference === m.trancheReference);
               return (
                 <tr key={m.id}>
                   <td>{m.trancheReference}</td>
-                  <td className="num">
-                    {latest ? formatRupiah(latest.amount) : "—"}
-                  </td>
-                  <td>{latest ? issuers[latest.issuerAccount] : "—"}</td>
-                  <td>
-                    {latest ? <StatusPill status={latest.status} /> : "—"}
-                  </td>
+                  <td className="num">{latest ? formatRupiah(latest.amount) : '—'}</td>
+                  <td>{latest ? issuers[latest.issuerAccount] : '—'}</td>
+                  <td>{latest ? <StatusPill status={latest.status} /> : '—'}</td>
                   <td>{sweepState(latest)}</td>
                   <td className="num">
                     {canProposeSweep(
@@ -555,44 +656,21 @@ function ProceedsSweeps({ session }: { session: Session }) {
                       own,
                       session.user,
                     ) && (
-                      <button
-                        type="button"
-                        className="quiet"
-                        disabled={busy}
-                        onClick={() =>
-                          act(`/v1/tranches/${m.trancheId}/proceeds-sweeps`)
-                        }
-                      >
+                      <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/tranches/${m.trancheId}/proceeds-sweeps`)}>
                         Propose proceeds sweep
                       </button>
                     )}
                     {latest && decidesSweep(latest, session.user) ? (
                       <>
-                        <button
-                          type="button"
-                          className="quiet"
-                          disabled={busy}
-                          onClick={() =>
-                            act(`/v1/proceeds-sweeps/${latest.id}/reject`)
-                          }
-                        >
+                        <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/proceeds-sweeps/${latest.id}/reject`)}>
                           Reject
                         </button>
-                        <button
-                          type="button"
-                          className="quiet"
-                          disabled={busy}
-                          onClick={() =>
-                            act(`/v1/proceeds-sweeps/${latest.id}/approve`)
-                          }
-                        >
+                        <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/proceeds-sweeps/${latest.id}/approve`)}>
                           Approve sweep
                         </button>
                       </>
                     ) : (
-                      latest?.status === "PENDING_APPROVAL" && (
-                        <span className="helper">Awaiting a BI Approver</span>
-                      )
+                      latest?.status === 'PENDING_APPROVAL' && <span className="helper">Awaiting a BI Approver</span>
                     )}
                   </td>
                 </tr>

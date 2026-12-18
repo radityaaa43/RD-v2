@@ -57,6 +57,7 @@ contract RdCoreHook is INotoHooks {
     error InvalidDelegate();
     error NotEligible();
     error NotWholeSen();
+    error InvalidAuthorization();
     error AlreadyFunded();
     error NotFunded();
     error AlreadyAuthorized();
@@ -67,35 +68,12 @@ contract RdCoreHook is INotoHooks {
     error AuthorizationMismatch();
     error AuthorizationConsumed();
     error ReservedFunds();
-    error InvalidAuthorization();
 
     /// @dev `COUPON_FUNDING`: the Government's funding of one Coupon Event, minted to the Treasury Wallet (spec §5.9 step 6).
     enum ConversionType {
         ISSUANCE,
         REDEMPTION,
         COUPON_FUNDING
-    }
-
-    /// @notice The typed Payment Authorizations of spec §4.3; only `COUPON` is built (REDEMPTION #101, sweep #95).
-    enum PaymentType {
-        COUPON,
-        REDEMPTION,
-        ISSUANCE_PROCEEDS_SWEEP
-    }
-
-    enum AuthorizationStatus {
-        NONE,
-        AUTHORIZED,
-        CONSUMED
-    }
-
-    /// @notice One single-use Payment Authorization: the Treasury Wallet pays exactly `amount` to `beneficiary`, once.
-    struct PaymentAuthorization {
-        PaymentType paymentType;
-        bytes32 eventId;
-        address beneficiary;
-        uint256 amount;
-        AuthorizationStatus status;
     }
 
     /// @notice The `ISSUANCE_PROCEEDS_SWEEP` Payment Authorization (spec §4.3, §5.11): `treasury` burns exactly `amount`
@@ -122,6 +100,33 @@ contract RdCoreHook is INotoHooks {
         VOIDED
     }
 
+    /// @notice The typed Payment Authorizations of spec §4.3: `COUPON` (#100) and `REDEMPTION` (#101); sweep #95.
+    enum PaymentType {
+        COUPON,
+        REDEMPTION,
+        ISSUANCE_PROCEEDS_SWEEP
+    }
+
+    /// @notice The payment authorization lifecycle (spec §5.10, reserve-consume-release).
+    enum AuthorizationStatus {
+        NONE,
+        AUTHORIZED,
+        RESERVED,
+        CONSUMED,
+        RELEASED
+    }
+
+    /// @notice One single-use payment from the Treasury Wallet: its beneficiary and exact amount, the event it serves,
+    ///         and while `RESERVED` the Treasury lock that holds it. A `COUPON` goes AUTHORIZED to CONSUMED only.
+    struct PaymentAuthorization {
+        PaymentType paymentType;
+        bytes32 eventId;
+        address beneficiary;
+        uint256 amount;
+        AuthorizationStatus status;
+        bytes32 lockId;
+    }
+
     /// @notice A funded Conversion Reference: the destination Wallet and amount Mock RTGS confirmed.
     struct ConversionReference {
         ConversionType conversionType;
@@ -146,6 +151,7 @@ contract RdCoreHook is INotoHooks {
     /// @notice The private audit trail (AC-13.1): every policy change with its version and the exact call that made it.
     event PolicyChanged(uint256 policyVersion, bytes change);
     event ConversionPauseSet(bool paused);
+    event PaymentAuthorizationChanged(bytes32 indexed authorizationId, AuthorizationStatus status);
 
     /// @notice The instance's notary Signing Identity (`rd.notary`): the only caller of the Noto entry points.
     address public immutable notary;
@@ -162,6 +168,8 @@ contract RdCoreHook is INotoHooks {
     /// @notice `bi.coupon.servicer` (spec §4.3): registers coupon Payment Authorizations from approved terms, and nothing
     ///         else; it never holds RD. The `COUPON` transfers themselves are the Treasury Wallet's, under its authorizations.
     address public immutable couponServicer;
+    /// @notice `bi.rd.treasury`: the Treasury Wallet. A lock of its RD pays out only under a payment authorization.
+    address public immutable treasury;
     /// @notice The deployment identity: binds Noto and activates, orchestrated by BI's deployment saga.
     address public immutable deployer;
     address public immutable registry;
@@ -213,6 +221,8 @@ contract RdCoreHook is INotoHooks {
     mapping(bytes32 lockId => UnlockRecipient[]) internal _incoming;
     /// @dev The RD Redemption burn-locks not yet settled: their prepared spend is the burn.
     mapping(bytes32 lockId => bool) internal _burnLocks;
+    /// @dev The authorization each Treasury lock reserves, until its `handleDelegateUnlock` callback.
+    mapping(bytes32 lockId => bytes32 authorizationId) internal _reservations;
 
     constructor(
         address notary_,
@@ -221,13 +231,22 @@ contract RdCoreHook is INotoHooks {
         address policyAdmin_,
         address redemptionDelegate_,
         address couponServicer_,
+        address treasury_,
         address registry_,
         address leaseGuard_,
         bytes32 instanceId_
     ) {
         if (registry_ == address(0) || leaseGuard_ == address(0)) revert InvalidConfiguration();
-        address[7] memory ids =
-            [msg.sender, notary_, minter_, conversionRegistrar_, policyAdmin_, redemptionDelegate_, couponServicer_];
+        address[8] memory ids = [
+            msg.sender,
+            notary_,
+            minter_,
+            conversionRegistrar_,
+            policyAdmin_,
+            redemptionDelegate_,
+            couponServicer_,
+            treasury_
+        ];
         for (uint256 i; i < ids.length; i++) {
             if (ids[i] == address(0)) revert InvalidConfiguration();
             for (uint256 j = i + 1; j < ids.length; j++) {
@@ -240,6 +259,7 @@ contract RdCoreHook is INotoHooks {
         policyAdmin = policyAdmin_;
         redemptionDelegate = redemptionDelegate_;
         couponServicer = couponServicer_;
+        treasury = treasury_;
         deployer = msg.sender;
         registry = registry_;
         leaseGuard = leaseGuard_;
@@ -384,13 +404,13 @@ contract RdCoreHook is INotoHooks {
     function registerCouponFundingReference(
         bytes32 key,
         bytes32 eventId,
-        address treasury,
+        address wallet,
         uint256 amount,
         bytes32 rtgsConfirmation
     ) external onlyActive onlyConversionRegistrar {
         if (eventId == bytes32(0)) revert InvalidReference();
         if (_couponFundings[eventId].amount != 0) revert AlreadyFunded();
-        _registerReference(key, ConversionType.COUPON_FUNDING, treasury, amount, rtgsConfirmation);
+        _registerReference(key, ConversionType.COUPON_FUNDING, wallet, amount, rtgsConfirmation);
         _fundingEvents[key] = eventId;
     }
 
@@ -448,7 +468,7 @@ contract RdCoreHook is INotoHooks {
             }
             if (_authorizations[e.entitlementId].status != AuthorizationStatus.NONE) revert AlreadyAuthorized();
             _authorizations[e.entitlementId] = PaymentAuthorization(
-                PaymentType.COUPON, eventId, e.beneficiary, e.amount, AuthorizationStatus.AUTHORIZED
+                PaymentType.COUPON, eventId, e.beneficiary, e.amount, AuthorizationStatus.AUTHORIZED, 0
             );
             _paymentKeys[couponPaymentKey(e.entitlementId, salt)] = e.entitlementId;
             total += e.amount;
@@ -467,20 +487,41 @@ contract RdCoreHook is INotoHooks {
         return _sweeps[key];
     }
 
-    /// @notice Authorizes one proceeds sweep: `treasury` burns exactly `amount`, in whole sen, once per key.
+    /// @notice Authorizes one proceeds sweep: the Treasury Wallet burns exactly `amount`, in whole sen, once per key.
     ///         `bi.rd.conversion.registrar` records it after BI's maker-checker approved the sweep; the Treasury Wallet
     ///         never authorizes itself.
-    function authorizeProceedsSweep(bytes32 key, address treasury, uint256 amount)
+    function authorizeProceedsSweep(bytes32 key, address wallet, uint256 amount)
         external
         onlyActive
         onlyConversionRegistrar
     {
-        if (treasury == address(0) || _isSigningIdentity(treasury) || amount == 0) {
-            revert InvalidAuthorization();
-        }
+        if (wallet != treasury || amount == 0) revert InvalidAuthorization();
         if (amount % SEN != 0) revert NotWholeSen();
         if (_sweeps[key].status != AuthorizationStatus.NONE) revert AlreadyAuthorized();
-        _sweeps[key] = ProceedsSweepAuthorization(treasury, amount, AuthorizationStatus.AUTHORIZED);
+        _sweeps[key] = ProceedsSweepAuthorization(wallet, amount, AuthorizationStatus.AUTHORIZED);
+    }
+
+    /// @notice Registers one single-use `REDEMPTION` Payment Authorization of Redemption Event `eventId` (spec §5.10), from
+    ///         `bi.policy.admin`; an id is registered only once. Coupons are authorized by `authorizeCouponPayments`.
+    ///         Not a policy change: `policyVersion` does not move.
+    function registerPaymentAuthorization(
+        bytes32 id,
+        PaymentType paymentType,
+        bytes32 eventId,
+        address beneficiary,
+        uint256 amount
+    ) external onlyActive {
+        if (msg.sender != policyAdmin) revert Unauthorized();
+        if (paymentType != PaymentType.REDEMPTION) revert InvalidAuthorization();
+        if (id == bytes32(0) || beneficiary == address(0) || _isSigningIdentity(beneficiary) || beneficiary == treasury)
+        {
+            revert InvalidAuthorization();
+        }
+        if (amount == 0 || amount % SEN != 0) revert InvalidAuthorization();
+        if (_authorizations[id].status != AuthorizationStatus.NONE) revert AlreadyRegistered();
+        _authorizations[id] =
+            PaymentAuthorization(paymentType, eventId, beneficiary, amount, AuthorizationStatus.AUTHORIZED, 0);
+        emit PaymentAuthorizationChanged(id, AuthorizationStatus.AUTHORIZED);
     }
 
     /// @notice Mints only for `bi.rd.minter`, consuming one registered issuance reference bound to `to` and `amount`.
@@ -752,11 +793,13 @@ contract RdCoreHook is INotoHooks {
     /// @notice The lock's owner prepares its spend, for exactly the locked amount, never to a Signing Identity. A spend to
     ///         others is a new settlement: open eligible parties, BI's per-transfer limit, and each recipient's maximum balance with
     ///         the spend counted as its committed incoming settlement. A spend back to the owner is a recovery: no policy.
+    ///         The Treasury Wallet's lock pays only its beneficiary, under the `REDEMPTION` authorization `data` names,
+    ///         which it reserves (spec §5.10).
     function onPrepareUnlock(
         address sender,
         bytes32 lockId,
         UnlockRecipient[] calldata recipients,
-        bytes calldata,
+        bytes calldata data,
         PreparedTransaction calldata prepared
     ) external fromNoto(prepared) {
         for (uint256 i; i < recipients.length; i++) {
@@ -768,6 +811,7 @@ contract RdCoreHook is INotoHooks {
             if (!toOwner) revert InvalidDelegate();
             delete _burnLocks[lockId];
         }
+        if (!toOwner && sender == treasury) _reserve(lockId, recipients, data);
         _releaseIncoming(lockId); // a lock prepared again replaces its earlier spend
         if (!toOwner) {
             _requireOpen(sender);
@@ -820,6 +864,39 @@ contract RdCoreHook is INotoHooks {
         }
         totalSupply -= locked - received;
         delete _burnLocks[lockId];
+        bytes32 id = _reservations[lockId];
+        if (id != bytes32(0)) {
+            // The spend paid the beneficiary: consumed. The whole lock back to the Treasury: released for a new attempt.
+            bool returned = recipients.length == 1 && recipients[0].to == treasury;
+            _settleAuthorization(id, returned ? AuthorizationStatus.RELEASED : AuthorizationStatus.CONSUMED);
+            delete _reservations[lockId];
+        }
+    }
+
+    /// @dev Reserves an `AUTHORIZED` or `RELEASED` `REDEMPTION` authorization for a Treasury lock paying exactly its
+    ///      beneficiary. A `RESERVED` one is never reserved again, nor a lock that already reserves one.
+    function _reserve(bytes32 lockId, UnlockRecipient[] calldata recipients, bytes calldata data) internal {
+        if (data.length != 32 || _reservations[lockId] != bytes32(0)) revert InvalidAuthorization();
+        // casting to bytes32 is safe because data is exactly 32 bytes
+        // forge-lint: disable-next-line(unsafe-typecast)
+        bytes32 id = bytes32(data);
+        PaymentAuthorization storage a = _authorizations[id];
+        if (a.status != AuthorizationStatus.AUTHORIZED && a.status != AuthorizationStatus.RELEASED) {
+            revert InvalidAuthorization();
+        }
+        if (a.paymentType != PaymentType.REDEMPTION) revert InvalidAuthorization();
+        if (recipients.length != 1 || recipients[0].to != a.beneficiary || recipients[0].amount != a.amount) {
+            revert InvalidAuthorization();
+        }
+        a.lockId = lockId;
+        _reservations[lockId] = id;
+        _settleAuthorization(id, AuthorizationStatus.RESERVED);
+    }
+
+    function _settleAuthorization(bytes32 id, AuthorizationStatus status) internal {
+        _authorizations[id].status = status;
+        if (status != AuthorizationStatus.RESERVED) _authorizations[id].lockId = 0;
+        emit PaymentAuthorizationChanged(id, status);
     }
 
     /// @dev Drops a lock's prepared spend from its recipients' committed incoming settlements.

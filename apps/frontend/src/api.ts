@@ -194,6 +194,55 @@ export interface CouponEvent {
   entitlements: Entitlement[];
 }
 
+/** A Redemption Event (spec §5.10): BI's snapshot at the trading cutoff, its approvals and its one funding. BI only. */
+export interface RedemptionEvent {
+  id: string;
+  eventId: string;
+  instanceId: string;
+  seriesCode: string;
+  status: 'SNAPSHOT_FAILED' | 'PENDING_APPROVAL' | 'PENDING_ISSUER_APPROVAL' | 'APPROVED' | 'FUNDED' | 'SETTLED' | 'REJECTED';
+  /** The Issuer's Mock RTGS account that funds it. */
+  issuerAccount: string;
+  tradingCutoff: string;
+  maturityDate: string;
+  checkpoint: { blockNumber: number; blockHash: string; timestamp: number } | null;
+  holdings: { organizationId: string; owner: string; unlocked: string; locked: string }[] | null;
+  /** RD, raw units. */
+  total: string | null;
+  conversionReference: string | null;
+  funding: { mint?: LedgerEvidence } | null;
+  failure: { code: string; message: string } | null;
+  makerId: string | null;
+  checkerId: string | null;
+  issuerRepresentativeId: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+}
+
+/** One holder bank's Redemption: BI sees every holder's, a bank only its own. */
+export interface Redemption {
+  entitlementId: string;
+  eventId: string;
+  reference: string;
+  seriesCode: string;
+  organizationId: string;
+  /** DFABI burned, raw units. */
+  nominal: string;
+  /** RD principal paid, raw units. */
+  amount: string;
+  maturityDate: string;
+  status: string;
+  /** BI: the Payment Authorization in the RD hook. */
+  authorizationStatus: 'AUTHORIZED' | 'RESERVED' | 'CONSUMED' | 'RELEASED' | null;
+  history: { status: string; at: string }[];
+  attemptNumber: number;
+  /** D_redemption of the current attempt. */
+  deadline: string | null;
+  atom: string | null;
+  failure: string | null;
+  finality: (LedgerEvidence & { atom: string }) | null;
+}
+
 /** One coupon date of an active fixed coupon Series, from BI's schedule. */
 export interface CouponScheduleEntry {
   assetInstanceId: string;

@@ -39,6 +39,8 @@ export interface CoreHookArguments {
   redemptionDelegate: string;
   /** `bi.coupon.servicer`: the coupon Payment Authorizations, nothing else. */
   couponServicer: string;
+  /** `bi.rd.treasury`: the Treasury Wallet, whose locks pay out only under a payment authorization (spec §5.10). */
+  treasury: string;
   registry: string;
   /** The lease guard on Besu (spec §9.6), checked before every new operation. */
   leaseGuard: string;
@@ -106,6 +108,8 @@ export type HookMethod =
   | 'setConversionPaused'
   | 'registerCouponEvent'
   | 'recordEntitlementPayment'
+  | 'registerPaymentAuthorization'
+  | 'setStatus'
   | 'registerCouponFundingReference'
   | 'authorizeCouponPayments';
 
@@ -116,6 +120,12 @@ export interface CouponFunding {
   reserved: string;
   commitment: string;
 }
+
+/** A Payment Authorization's lifecycle in the RD core hook (RdCoreHook.AuthorizationStatus, spec §5.10). */
+export const authorizationStatuses = ['NONE', 'AUTHORIZED', 'RESERVED', 'CONSUMED', 'RELEASED'] as const;
+export type AuthorizationStatus = (typeof authorizationStatuses)[number];
+/** RdCoreHook.PaymentType. */
+export const paymentTypes = { COUPON: 0, REDEMPTION: 1, ISSUANCE_PROCEEDS_SWEEP: 2 } as const;
 
 /** A Conversion Reference in the RD hook's private state (RdCoreHook.ReferenceStatus). */
 export const referenceStatuses = ['NONE', 'REGISTERED', 'USED', 'VOIDED'] as const;
@@ -306,6 +316,8 @@ export interface PaladinAdapter {
    * delegate the hook accepted. Null for a lock the hook does not hold (never made, or already settled).
    */
   hookLock(group: HookGroup, hook: string, lockId: string): Promise<{ owner: string; amount: string; burn: boolean; delegate: string } | null>;
+  /** A Payment Authorization in the RD hook, from the hook group's confirmed private state on this node. */
+  paymentAuthorization(group: HookGroup, hook: string, id: string): Promise<{ status: AuthorizationStatus; beneficiary: string; amount: string; lockId: string }>;
   /** A Conversion Reference's status in the RD hook, from the hook group's confirmed private state on this node. */
   conversionReferenceStatus(group: HookGroup, hook: string, key: string): Promise<ReferenceStatus>;
   /** A Coupon Event's funding and authorization in the RD hook, from the hook group's confirmed private state on this node. */
@@ -347,8 +359,11 @@ export interface PaladinAdapter {
    * the burn (no outputs) and its cancel back to itself.
    */
   createBurnLock(key: string, noto: string, owner: string, amount: string): Promise<Omit<PreparedLock, 'spendOutputs'>>;
-  /** The owner fixes the lock's spend to `recipients` (for exactly the locked amount) and its cancel back to itself. */
-  prepareUnlock(key: string, noto: string, owner: string, lockId: string, recipients: UnlockRecipient[]): Promise<PreparedLock>;
+  /**
+   * The owner fixes the lock's spend to `recipients` (for exactly the locked amount) and its cancel back to itself. `data`
+   * goes to the hook: the Treasury Wallet names the Payment Authorization its spend reserves (spec §5.10).
+   */
+  prepareUnlock(key: string, noto: string, owner: string, lockId: string, recipients: UnlockRecipient[], data?: string): Promise<PreparedLock>;
   /** The owner hands a prepared lock to `delegate` (an address): an atom, or the owner's own Wallet to recover it. */
   delegateLock(key: string, noto: string, owner: string, lockId: string, delegate: string): Promise<LedgerReceipt>;
   /** The lock's delegate submits its prepared `spendLock` or `cancelLock` call on Besu. */
@@ -572,8 +587,8 @@ export function paladinAdapter(url: string): PaladinAdapter {
     },
 
     async deployCoreHook(key, group, args) {
-      const [notary, minter, conversionRegistrar, policyAdmin, redemptionDelegate, couponServicer] = await Promise.all(
-        [args.notary, args.minter, args.conversionRegistrar, args.policyAdmin, args.redemptionDelegate, args.couponServicer].map(resolve),
+      const [notary, minter, conversionRegistrar, policyAdmin, redemptionDelegate, couponServicer, treasury] = await Promise.all(
+        [args.notary, args.minter, args.conversionRegistrar, args.policyAdmin, args.redemptionDelegate, args.couponServicer, args.treasury].map(resolve),
       );
       const { id, receipt } = await submit(key, () =>
         client.pgroup.sendTransaction({
@@ -590,6 +605,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
             policyAdmin_: policyAdmin,
             redemptionDelegate_: redemptionDelegate,
             couponServicer_: couponServicer,
+            treasury_: treasury,
             registry_: args.registry,
             leaseGuard_: args.leaseGuard,
             instanceId_: args.instanceId,
@@ -720,6 +736,12 @@ export function paladinAdapter(url: string): PaladinAdapter {
       };
       if (/^(0x)?0*$/.test(String(lock.owner))) return null;
       return { owner: lower(lock.owner), amount: BigInt(lock.amount).toString(), burn: lower(lock.spend) === burnSpend, delegate: lower(lock.delegate) };
+    },
+
+    async paymentAuthorization(group, hook, id) {
+      const result = await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, 'paymentAuthorization'), input: [id] });
+      const a = firstOutput(result) as { status: string | number; beneficiary: string; amount: string | number; lockId: string };
+      return { status: authorizationStatuses[Number(a.status)]!, beneficiary: lower(a.beneficiary), amount: BigInt(a.amount).toString(), lockId: lower(a.lockId) };
     },
 
     async conversionReferenceStatus(group, hook, key) {
@@ -1045,8 +1067,8 @@ export function paladinAdapter(url: string): PaladinAdapter {
       return { noto, lockId: lower(lockId), spendCall: unlockCall, cancelCall, receipt: ledgerReceipt(id, receipt) };
     },
 
-    async prepareUnlock(key, noto, owner, lockId, recipients) {
-      const { id, receipt } = await sendNoto(key, noto, owner, 'prepareUnlock', { lockId, from: owner, recipients, unlockData: '0x', data: '0x' });
+    async prepareUnlock(key, noto, owner, lockId, recipients, data = '0x') {
+      const { id, receipt } = await sendNoto(key, noto, owner, 'prepareUnlock', { lockId, from: owner, recipients, unlockData: '0x', data });
       const { unlockCall, cancelCall } = receipt.domainReceipt?.lockInfo ?? {};
       if (!unlockCall || !cancelCall) throw new Error(`${key}: the receipt names no prepared calls`);
       return { noto, lockId, spendCall: unlockCall, cancelCall, spendOutputs: spendOutputs(lockCall(unlockCall).args), receipt: ledgerReceipt(id, receipt) };

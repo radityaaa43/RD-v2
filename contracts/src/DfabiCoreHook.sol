@@ -16,10 +16,10 @@ import {TransferLocks} from "./TransferLocks.sol";
 /// @dev Security standard §4.7: every Noto entry point checks `msg.sender == notary`, activation and the bound Noto;
 ///      the only external calls are the prepared Noto call (Noto address and expected selector), the public settlement
 ///      guard, the lease guard before every new operation (§9.6) and the registry's activation. The transfer-lock
-///      path of a DvP leg (spec §5.0) is open: policy gates each new step, never the return of a lock to its owner
-///      (§6.4). The inventory burn of `bi.custodian` is open (§5.6); other burn, mint-lock, burn-lock and direct unlock
-///      paths are refused until they are delivered; those that name an owner check the owner's own Signing Identity
-///      first, so nothing ever burns or moves a holding for its owner.
+///      path of a DvP leg (spec §5.0) and the holder's Redemption burn-lock (§5.10) are open: policy gates each new
+///      step, never the return of a lock to its owner (§6.4). The inventory burn of `bi.custodian` is open (§5.6); other
+///      burn, mint-lock and direct unlock paths are refused until they are delivered; those that name an owner check
+///      the owner's own Signing Identity first, so nothing ever burns or moves a holding for its owner.
 contract DfabiCoreHook is INotoHooks {
     using TransferLocks for TransferLocks.Book;
 
@@ -129,6 +129,8 @@ contract DfabiCoreHook is INotoHooks {
     mapping(address wallet => uint256) public balanceOf;
     uint256 public totalSupply;
     TransferLocks.Book internal _locks;
+    /// @dev The Redemption burn-locks not yet settled (spec §5.10): their prepared spend is the burn of the holding.
+    mapping(bytes32 lockId => bool) internal _burnLocks;
 
     constructor(Configuration memory c) {
         if (
@@ -427,16 +429,25 @@ contract DfabiCoreHook is INotoHooks {
         revert Unsupported();
     }
 
+    /// @notice The Redemption atom's DFABI leg (spec §5.10): a holder burn-locks its own spendable DFABI, with the burn
+    ///         prepared, only once the Series is `TRADING_CLOSED` or `MATURED`. The public settlement guard keeps the
+    ///         burn from executing before Maturity; nobody but the holder's own Signing Identity ever burn-locks it.
     function onCreateBurnLock(
         address sender,
-        bytes32,
+        bytes32 lockId,
         address from,
-        uint256,
+        uint256 amount,
         bytes calldata,
         PreparedTransaction calldata prepared
-    ) external view fromNoto(prepared) {
+    ) external fromNoto(prepared) {
         if (sender != from) revert Unauthorized();
-        revert Unsupported();
+        _checkRedemption(from);
+        _checkDenomination(amount);
+        if (balanceOf[from] < amount) revert InsufficientBalance();
+        _locks.open(balanceOf, lockId, from, amount);
+        _locks.locks[lockId].spend = keccak256(abi.encode(new UnlockRecipient[](0)));
+        _burnLocks[lockId] = true;
+        _submitNew(prepared, NOTO_CREATE_LOCK);
     }
 
     function onPrepareBurnUnlock(
@@ -490,7 +501,13 @@ contract DfabiCoreHook is INotoHooks {
         bytes calldata,
         PreparedTransaction calldata prepared
     ) external fromNoto(prepared) {
-        if (!_locks.prepare(lockId, sender, recipients)) {
+        bool toOwner = _locks.prepare(lockId, sender, recipients);
+        if (_burnLocks[lockId]) {
+            // A burn-lock never becomes a transfer: only its return to the owner, which ends it as a burn-lock.
+            if (!toOwner) revert InvalidRecipient();
+            delete _burnLocks[lockId];
+        }
+        if (!toOwner) {
             _checkNewOperation(sender);
             for (uint256 i; i < recipients.length; i++) {
                 address to = recipients[i].to;
@@ -511,20 +528,29 @@ contract DfabiCoreHook is INotoHooks {
         fromNoto(prepared)
     {
         if (!_locks.delegate(lockId, sender, delegate)) {
-            _checkNewOperation(sender);
+            if (_burnLocks[lockId]) _checkRedemption(sender);
+            else _checkNewOperation(sender);
             _checkLease();
         }
         _submit(prepared, NOTO_DELEGATE_LOCK);
     }
 
     /// @notice After the delegate spent or cancelled a lock on Besu: updates the mirror, if the outcome is the prepared
-    ///         spend or the return to the owner (spec §4.7 rule 7). No policy applies: the ledger already settled.
+    ///         spend or the return to the owner (spec §4.7 rule 7). No policy applies: the ledger already settled. A
+    ///         Redemption burn reduces the supply by what nobody received.
     function handleDelegateUnlock(address sender, bytes32 lockId, UnlockRecipient[] calldata recipients, bytes calldata)
         external
     {
         if (msg.sender != notary) revert Unauthorized();
         if (status == AssetRegistry.Status.DEPLOYED) revert NotActive();
+        uint256 locked = _locks.locks[lockId].amount;
         _locks.settle(balanceOf, lockId, sender, recipients);
+        uint256 received;
+        for (uint256 i; i < recipients.length; i++) {
+            received += recipients[i].amount;
+        }
+        totalSupply -= locked - received;
+        delete _burnLocks[lockId];
     }
 
     // ---- internal ----
@@ -539,6 +565,16 @@ contract DfabiCoreHook is INotoHooks {
         if (status != AssetRegistry.Status.ACTIVE) revert StatusForbids();
         if (paused) revert SeriesPaused();
         if (!eligible[wallet]) revert NotEligible();
+        if (frozen[wallet]) revert WalletFrozen();
+    }
+
+    /// @dev A Redemption step of the holder (spec §5.11): `TRADING_CLOSED` or `MATURED`, unpaused, unfrozen. Eligibility is
+    ///      for trading; it never takes away the right to be repaid.
+    function _checkRedemption(address wallet) internal view {
+        if (status != AssetRegistry.Status.TRADING_CLOSED && status != AssetRegistry.Status.MATURED) {
+            revert StatusForbids();
+        }
+        if (paused) revert SeriesPaused();
         if (frozen[wallet]) revert WalletFrozen();
     }
 

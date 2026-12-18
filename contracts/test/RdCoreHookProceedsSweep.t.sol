@@ -17,7 +17,6 @@ contract RdCoreHookProceedsSweepTest is RdCoreHookBase {
     bytes32 constant SWEEP = keccak256("proceeds sweep conversion reference");
     uint256 constant PROCEEDS = 9_825_000_000_000; // Rp982,500,000 at ledger scale 4
     uint256 constant ALLOCATED = 500_000_000_000; // a Coupon Event's funding, reserved in the same Treasury Wallet
-    address treasury = makeAddr("bi.rd.treasury");
 
     function setUp() public override {
         super.setUp();
@@ -79,10 +78,12 @@ contract RdCoreHookProceedsSweepTest is RdCoreHookBase {
         _authorize(conversionRegistrar, SWEEP, treasury, 100);
     }
 
-    function test_anAuthorizationNamesAWalletAndAWholeSenAmount() public {
+    function test_anAuthorizationNamesTheTreasuryWalletAndAWholeSenAmount() public {
         vm.startPrank(conversionRegistrar);
         vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
         hook.authorizeProceedsSweep(SWEEP, address(0), PROCEEDS);
+        vm.expectRevert(RdCoreHook.InvalidAuthorization.selector); // only the Treasury Wallet sweeps proceeds
+        hook.authorizeProceedsSweep(SWEEP, bri, PROCEEDS);
         vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
         hook.authorizeProceedsSweep(SWEEP, treasury, 0);
         vm.expectRevert(RdCoreHook.NotWholeSen.selector);
