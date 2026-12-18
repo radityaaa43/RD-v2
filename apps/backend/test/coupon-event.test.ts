@@ -29,7 +29,7 @@ interface CouponEvent {
 
 let s: Stacks;
 let issuer: Session;
-let instance: { id: string; instanceId: string; noto: string; hook: string };
+let instance: { id: string; instanceId: string; noto: string; hook: string; status: string };
 let checkpointBlock: number;
 
 const biPost = (url: string, session: Session, payload?: object) => s.bi.stack.app.inject({ method: 'POST', url, ...session, payload });
