@@ -19,13 +19,14 @@ One TypeScript monorepo (pnpm workspaces), one backend image and one frontend im
 | `apps/backend` | Fastify backend: API under `/v1`, OpenAPI 3.1 at `/v1/openapi.json`, RFC 9457 errors, cursor pagination |
 | `apps/frontend` | React + Vite console; calls only its own backend's relative `/v1` URLs, by polling |
 | `infra/local` | Docker Compose file for the local BI and Bank A stacks |
+| `infra/devnet` | isolated kind devnet with Besu and a Paladin node per Organization, for S3 tests ([README](infra/devnet/README.md)) |
 | `packages/`, `services/`, `tests/`, `contracts/` | shared packages, Mock RTGS and Mock D-ETP, cross-seam tests and contracts; created when a ticket needs them |
 
 Each backend reads its Organization configuration from the JSON file named by `ORGANIZATION_CONFIG`
 (examples: `infra/local/organizations/`): identity, role (`bi` or `bank`) and Wallets with their Signing Identities.
 A bank needs exactly one `rd.settlement` and one `dfabi.holding` Wallet, BI one `rd.treasury` and one `custodian`;
 further Wallets are free. The `bi` role switches on the BI-only modules; a bank backend refuses them with `403`.
-Other settings: `DATABASE_URL`, `PORT`, `LOG_LEVEL`, and `SEED_USER_PASSWORD`, which seeds one User per Business
+Other settings: `DATABASE_URL`, `PORT`, `LOG_LEVEL`, `PALADIN_URL` (JSON-RPC of this Organization's own Paladin node), and `SEED_USER_PASSWORD`, which seeds one User per Business
 Role, named after the role (local development only).
 
 Every `/v1` route declares who may call it; the backend refuses everything else. Users sign in at `POST /v1/session`
@@ -51,3 +52,11 @@ pnpm lint && pnpm typecheck && pnpm test
 
 Backend tests create a throwaway database per stack on `TEST_DATABASE_URL`
 (default `postgres://postgres:postgres@localhost:55432/postgres`).
+
+The backend reaches its own Paladin node only through the Paladin adapter (`apps/backend/src/paladin.ts`), at
+`PALADIN_URL`; `pnpm lint` refuses the Paladin SDK anywhere else. S1 tests use `apps/backend/test/scripted-paladin.ts` in its
+place. S3 tests run against the local devnet:
+
+```sh
+pnpm devnet:up && pnpm devnet:smoke   # see infra/devnet/README.md; pnpm devnet:down removes it
+```
