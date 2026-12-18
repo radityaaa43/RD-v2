@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: Apache-2.0
+pragma solidity ^0.8.28;
+
+import {Test, Vm} from "forge-std/Test.sol";
+import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
+import {IPenteExternalCall} from "paladin/domains/interfaces/IPenteExternalCall.sol";
+import {AssetRegistry} from "../src/AssetRegistry.sol";
+import {DfabiCoreHook} from "../src/DfabiCoreHook.sol";
+import {DiscountModule} from "../src/DiscountModule.sol";
+import {SettlementDeadlineGuard} from "../src/SettlementDeadlineGuard.sol";
+
+/// An SRBI Series at S2: registry, public settlement guard, Discount Module and DFABI core hook.
+/// `_transition` stands in for Pente: it runs one private call and replays every `PenteExternalCall`
+/// the hook emits as a base-ledger call from the group address; a failed external call reverts the
+/// whole transition, as Pente does. The Noto token is not modelled, so calls to it are skipped.
+abstract contract DfabiCoreHookBase is Test {
+    bytes32 constant SERIES = keccak256("srbi-2027-01");
+    bytes4 constant NOTO_MINT = bytes4(keccak256("mint(bytes32,bytes32[],bytes,bytes)"));
+    bytes4 constant NOTO_TRANSFER = bytes4(keccak256("transfer(bytes32,bytes32[],bytes32[],bytes,bytes)"));
+    bytes4 constant NOTO_BURN = bytes4(keccak256("burn(bytes32,bytes32[],bytes32,bytes,bytes)"));
+
+    /// Rp1.000.000.000 at ledger scale 4 (the SRBI default Denomination).
+    uint256 constant DENOMINATION = 1_000_000_000 * 10_000;
+    uint64 constant FREEZE_START = 1_000_000;
+    uint64 constant FREEZE_END = 1_100_000;
+    uint64 constant CUTOFF = 2_000_000;
+    uint64 constant MATURITY = 3_000_000;
+
+    address deployer = makeAddr("deployment identity");
+    address notary = makeAddr("srbi-2027-01.notary");
+    address minter = makeAddr("bi.dfabi.minter");
+    address custodian = makeAddr("bi.custodian");
+    address policyAdmin = makeAddr("bi.policy.admin");
+    address registrar = makeAddr("bi.asset.registrar");
+    address group = makeAddr("srbi-2027-01 group");
+    address noto = makeAddr("srbi-2027-01 noto");
+    address bri = makeAddr("bri.dfabi.holding");
+    address mandiri = makeAddr("mandiri.dfabi.holding");
+
+    AssetRegistry registry;
+    SettlementDeadlineGuard guard;
+    DiscountModule module;
+    DfabiCoreHook hook;
+
+    function setUp() public virtual {
+        registry = new AssetRegistry(registrar);
+        guard = new SettlementDeadlineGuard(registry);
+        vm.startPrank(deployer);
+        module = new DiscountModule();
+        hook = new DfabiCoreHook(_configuration());
+        module.bindHook(address(hook));
+        vm.stopPrank();
+    }
+
+    function _configuration() internal view returns (DfabiCoreHook.Configuration memory) {
+        return DfabiCoreHook.Configuration({
+            notary: notary,
+            minter: minter,
+            custodian: custodian,
+            policyAdmin: policyAdmin,
+            registry: address(registry),
+            guard: address(guard),
+            instanceId: SERIES,
+            module: address(module),
+            denomination: DENOMINATION
+        });
+    }
+
+    function _bindAndRegister() internal {
+        vm.prank(deployer);
+        hook.bindNoto(noto);
+        vm.startPrank(registrar);
+        registry.register(
+            SERIES,
+            AssetRegistry.Registration({
+                seriesCode: "SRBI-2027-01",
+                termsVersion: "1",
+                termsManifestCid: "bafyterms",
+                moduleVersion: module.VERSION(),
+                noto: noto,
+                group: group,
+                hook: address(hook)
+            })
+        );
+        registry.updateMetadata(
+            SERIES,
+            AssetRegistry.Metadata({
+                tradingCutoff: CUTOFF,
+                maturityDate: MATURITY,
+                freezeWindowStart: FREEZE_START,
+                freezeWindowEnd: FREEZE_END,
+                paused: false
+            })
+        );
+        vm.stopPrank();
+    }
+
+    function _initializePolicy() internal {
+        vm.prank(policyAdmin);
+        hook.initializePolicy(1);
+    }
+
+    function _activate() internal {
+        _transition(deployer, abi.encodeCall(DfabiCoreHook.activate, ()));
+    }
+
+    function _deployActive() internal {
+        _bindAndRegister();
+        _initializePolicy();
+        _activate();
+    }
+
+    /// An active Series whose Tranche `ref` is approved and authorized for `amount`, the two banks eligible and the
+    /// market open.
+    function _deployTradable(bytes32 ref, uint256 amount) internal {
+        _deployActive();
+        vm.startPrank(policyAdmin);
+        hook.approveTranche(ref, amount, amount);
+        hook.authorizeMint(ref, amount);
+        hook.setEligible(custodian, true);
+        hook.setEligible(bri, true);
+        hook.setEligible(mandiri, true);
+        hook.setMarketOpen(true);
+        vm.stopPrank();
+    }
+
+    /// The whole transition as one call, so `vm.expectRevert` sees a revert from a replayed external call too.
+    function transition(address caller, bytes memory privateCall) external {
+        _transition(caller, privateCall);
+    }
+
+    function _transition(address caller, bytes memory privateCall) internal {
+        vm.recordLogs();
+        vm.prank(caller);
+        (bool ok, bytes memory ret) = address(hook).call(privateCall);
+        if (!ok) _bubble(ret);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].emitter != address(hook) || logs[i].topics[0] != IPenteExternalCall.PenteExternalCall.selector)
+            {
+                continue;
+            }
+            address target = address(uint160(uint256(logs[i].topics[1])));
+            bytes memory encodedCall = abi.decode(logs[i].data, (bytes));
+            if (target.code.length == 0) continue; // the Noto token is not modelled at S2
+            vm.prank(group);
+            (ok, ret) = target.call(encodedCall);
+            if (!ok) _bubble(ret);
+        }
+    }
+
+    function _bubble(bytes memory ret) internal pure {
+        assembly {
+            revert(add(ret, 32), mload(ret))
+        }
+    }
+
+    function _prepared(bytes4 selector) internal view returns (INotoHooks.PreparedTransaction memory) {
+        return INotoHooks.PreparedTransaction({contractAddress: noto, encodedCall: abi.encodePacked(selector, "args")});
+    }
+
+    function _mint(address sender, address to, uint256 amount, bytes32 ref) internal {
+        this.transition(
+            notary, abi.encodeCall(DfabiCoreHook.onMint, (sender, to, amount, abi.encode(ref), _prepared(NOTO_MINT)))
+        );
+    }
+
+    function _transfer(address sender, address from, address to, uint256 amount) internal {
+        this.transition(
+            notary, abi.encodeCall(DfabiCoreHook.onTransfer, (sender, from, to, amount, "", _prepared(NOTO_TRANSFER)))
+        );
+    }
+}
