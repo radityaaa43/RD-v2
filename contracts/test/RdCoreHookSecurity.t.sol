@@ -108,8 +108,6 @@ contract RdCoreHookSecurityTest is RdCoreHookBase {
         hook.onCreateTransferLock(bri, lockId, bri, 1, recipients, "", p);
         vm.expectRevert(RdCoreHook.Unsupported.selector);
         hook.onCreateMintLock(minter, lockId, recipients, "", p);
-        vm.expectRevert(RdCoreHook.Unsupported.selector);
-        hook.onCreateBurnLock(bri, lockId, bri, 1, "", p);
         vm.stopPrank();
     }
 

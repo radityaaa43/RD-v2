@@ -855,14 +855,14 @@ Final burn first, Giro credit second (ADR-0007). `REDEMPTION_REQUESTED → LOCKE
 
 | # | Step |
 |---|---|
-| 1 | Bank Operator requests, Bank Approver approves. BI's backend creates the Conversion Reference before any lock. |
-| 2 | The bank burn-locks its RD (`from` matches the sender and RD owner) and prepares the burn. |
-| 3 | The bank delegates the lock to `bi.rd.redemption`, the only allowed delegate. |
-| 4 | BI executes the `spendLock` to finality. The burn is final. |
+| 1 | Bank Operator requests, Bank Approver approves (`conversion.request`). BI's backend pre-checks policy and the conversion pause, and creates the Conversion Reference before any lock (`conversion.status` `ACCEPTED`). |
+| 2 | The bank burn-locks its RD (`from` matches the sender and RD owner) and prepares the burn, in one Noto `createBurnLock`. The RD hook checks the conversion pause, the per-redemption limit and the minimum balance; a refusal locks nothing and ends the redemption `REJECTED`. |
+| 3 | The bank delegates the lock to `bi.rd.redemption`, the only allowed delegate, and sends BI the lock (`conversion.lock`). BI checks on its own node that the lock is delegated to it and is the hook's burn-lock of the bank's Wallet and amount. |
+| 4 | BI executes the `spendLock` to finality. The burn is final once its `LockSpent` event is in a confirmed block (`conversion.status` `BURNED`). |
 | 5 | Based on canonical burn evidence, never on the mirror callback alone, BI credits the Giro Account in Mock RTGS exactly once. |
 | 6 | The mirror callback reduces balance and supply; a failed callback is detected by reconciliation [PROVISIONAL: T13-A]. |
 
-**Failure.** Cancellation is available only before the burn is final: BI as delegate runs the lock's `cancelCall`, returning the RD to the bank. After a final burn, a failed credit is retried until it succeeds and is never answered by a re-mint.
+**Failure.** Cancellation is available only before the burn is final: BI as delegate runs the lock's `cancelCall`, returning the RD to the bank (`CANCELLED`), at the bank's request (`conversion.cancel`) or by recovery once the attempt passed the conversion settlement time limit. After a final burn, a failed credit is retried until it succeeds and is never answered by a re-mint. `REJECTED` means nothing was locked; `CANCELLED` means the lock returned; neither is ever inferred from a missing reply.
 
 **Supply invariant.** `T = S + I_p + R_p`:
 
@@ -1234,7 +1234,7 @@ The receiver verifies the signature, applies replay protection and idempotency, 
 
 | Flow | Messages | Parties |
 |---|---|---|
-| RD conversion | `conversion.request` (`requestId`, Wallet, amount); `conversion.result` (`ISSUED`, `REJECTED` or `COMPENSATED`); `conversion.status` (`OVERDUE` or `VOIDED`, for a conversion not settled yet) | bank ↔ BI |
+| RD conversion | `conversion.request` (`requestId`, conversion type, Wallet, amount); `conversion.status` (`OVERDUE`, `VOIDED`, `ACCEPTED` or `BURNED`, for a conversion not settled yet); `conversion.result` (`ISSUED`, `REJECTED`, `COMPENSATED`, `REDEEMED` or `CANCELLED`); for RD Redemption `conversion.lock` (the delegated burn-lock) and `conversion.cancel` | bank ↔ BI |
 | Auction | `auction.announcement` (Series, Tranche, `settlementDate`, target, window, method); `auction.bid`; `auction.bid.result` (`ACCEPTED` or `REFUSED`) | announcement BI → each participating bank; bid bank → BI; result BI → bidder |
 | Primary Award | `award.notification`; prepared settlement reference; atom reference for verification | BI ↔ winning bank |
 | Secondary Settlement | `trade.proposal`; `trade.acceptance`; `trade.rejection`; prepared settlement and atom references | seller ↔ buyer only |

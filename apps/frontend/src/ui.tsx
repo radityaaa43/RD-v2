@@ -46,6 +46,7 @@ export function PageHeader({ crumb, title, children }: { crumb: string; title: s
 const statusTone: Record<string, string> = {
   ACTIVE: 'success',
   ISSUED: 'success',
+  REDEEMED: 'success',
   REJECTED: 'danger',
   SETTLED: 'success',
   FAILED: 'danger',

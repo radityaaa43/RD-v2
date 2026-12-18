@@ -9,6 +9,7 @@ import { biOrganizationId } from './config.ts';
 import { audit, refuse } from './audit.ts';
 import { calendarPeerRoutes, receiveCalendarAcknowledgement, receiveCalendarVersion } from './calendar.ts';
 import { receiveConversionRequest, receiveConversionResult, receiveConversionStatus } from './conversions.ts';
+import { receiveConversionCancel, receiveConversionLock, receiveRedemptionResult, receiveRedemptionStatus } from './redemptions.ts';
 import { receiveInstanceCompromised } from './integrity.ts';
 import { fingerprint, isEnvelope, payloadProblem, signEnvelope, verifyEnvelope, type Envelope } from './business-message.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
@@ -105,8 +106,10 @@ const handlers: Record<string, (db: pg.PoolClient, e: Envelope, m: Messaging) =>
   'calendar.version': (db, e) => receiveCalendarVersion(db, e),
   'calendar.acknowledgement': (db, e) => receiveCalendarAcknowledgement(db, e),
   'conversion.request': (db, e, m) => receiveConversionRequest(db, e, m),
-  'conversion.result': (db, e) => receiveConversionResult(db, e),
-  'conversion.status': (db, e) => receiveConversionStatus(db, e),
+  'conversion.result': (db, e) => (e.payload.conversionType === 'REDEMPTION' ? receiveRedemptionResult(db, e) : receiveConversionResult(db, e)),
+  'conversion.status': (db, e) => (e.payload.conversionType === 'REDEMPTION' ? receiveRedemptionStatus(db, e) : receiveConversionStatus(db, e)),
+  'conversion.lock': (db, e) => receiveConversionLock(db, e),
+  'conversion.cancel': (db, e) => receiveConversionCancel(db, e),
   'instance.compromised': (db, e) => receiveInstanceCompromised(db, e),
   'auction.announcement': (db, e) => receiveAuctionAnnouncement(db, e),
   'auction.bid': (db, e, m) => receiveAuctionBid(db, e, m),

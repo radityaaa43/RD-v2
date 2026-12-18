@@ -37,6 +37,7 @@ interface PendingInstruction {
 const instructionKinds: Record<string, { what: string; view?: View; subject: (p: PendingInstruction['payload']) => string }> = {
   'rd.transfer': { what: 'RD transfer', view: 'transfers', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
   'rd.issuance': { what: 'RD Issuance request', view: 'conversions', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
+  'rd.redemption': { what: 'RD Redemption request', view: 'conversions', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
   'auction.bid': {
     what: 'Auction bid',
     view: 'auctions',

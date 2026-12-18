@@ -201,12 +201,28 @@ export async function currentRdPolicy(db: pg.Pool | pg.PoolClient, instanceId: s
  * checks them.
  */
 export function issuanceRefusal(current: Awaited<ReturnType<typeof currentRdPolicy>>, c: { organization_id: string; wallet: string; amount: string }) {
+  return conversionRefusal(current, c, 'perIssuance');
+}
+
+/**
+ * BI's pre-check of an RD Redemption (spec §5.4) before the bank locks anything. Minimum balance needs the bank's
+ * spendable balance at the burn-lock: the hook alone checks it.
+ */
+export function redemptionRefusal(current: Awaited<ReturnType<typeof currentRdPolicy>>, c: { organization_id: string; wallet: string; amount: string }) {
+  return conversionRefusal(current, c, 'perRedemption');
+}
+
+function conversionRefusal(
+  current: Awaited<ReturnType<typeof currentRdPolicy>>,
+  c: { organization_id: string; wallet: string; amount: string },
+  limit: 'perIssuance' | 'perRedemption',
+) {
   if (!current) return 'RD has no recorded policy';
   const { limits, paused, marketOpen, frozenWallets } = current.policy;
   if (paused) return 'RD is paused';
   if (!marketOpen) return 'The RD market is closed';
   if (frozenWallets.some(sameWallet({ organizationId: c.organization_id, wallet: c.wallet }))) return 'The wallet is frozen';
-  if (limits.perIssuance !== '0' && BigInt(c.amount) > BigInt(limits.perIssuance)) return 'The amount is above the per-issuance limit';
+  if (limits[limit] !== '0' && BigInt(c.amount) > BigInt(limits[limit])) return `The amount is above the ${limit === 'perIssuance' ? 'per-issuance' : 'per-redemption'} limit`;
   return null;
 }
 

@@ -23,6 +23,7 @@ export const rdSigningIdentities = {
   deployment: 'bi.deployment',
   minter: 'bi.rd.minter',
   conversionRegistrar: 'bi.rd.conversion.registrar',
+  redemption: 'bi.rd.redemption',
   policyAdmin: 'bi.policy.admin',
   registrar: 'bi.asset.registrar',
 } as const;
@@ -342,6 +343,7 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
             minter: rdSigningIdentities.minter,
             conversionRegistrar: rdSigningIdentities.conversionRegistrar,
             policyAdmin,
+            redemptionDelegate: rdSigningIdentities.redemption,
             registry,
             instanceId: instance.instance_id,
           });

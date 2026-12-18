@@ -26,7 +26,7 @@ const conversionReferenceTypes = {
 };
 
 /** The issuance enum value of the RD core hook's `ConversionType`. */
-export const conversionTypes = { ISSUANCE: 0 } as const;
+export const conversionTypes = { ISSUANCE: 0, REDEMPTION: 1 } as const;
 
 export interface ConversionReferencePreimage {
   reference: string;

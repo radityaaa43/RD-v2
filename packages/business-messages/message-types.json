@@ -79,7 +79,7 @@
   "conversion.request": {
     "1": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "title": "conversion.request v1: a bank asks BI for an RD conversion after its maker-checker approval (spec §5.2), bank to BI",
+      "title": "conversion.request v1: a bank asks BI for an RD conversion after its maker-checker approval (spec §5.2, §5.4), bank to BI",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -96,13 +96,13 @@
           "description": "The bank's idempotency key, unique per Organization and operation type"
         },
         "conversionType": {
-          "const": "ISSUANCE"
+          "enum": ["ISSUANCE", "REDEMPTION"]
         },
         "wallet": {
           "type": "string",
           "minLength": 1,
           "maxLength": 100,
-          "description": "The Wallet that receives the RD"
+          "description": "The RD Settlement Wallet: it receives the RD of an issuance and is the source of a redemption"
         },
         "amount": {
           "type": "string",
@@ -116,7 +116,7 @@
   "conversion.result": {
     "1": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "title": "conversion.result v1: the outcome of a conversion.request, BI to the bank; ISSUED only after ledger finality, COMPENSATED only after the void is confirmed on the ledger and Mock RTGS reversed the debit",
+      "title": "conversion.result v1: the outcome of a conversion.request, BI to the bank; ISSUED only after ledger finality, COMPENSATED only after the void is confirmed on the ledger and Mock RTGS reversed the debit; REDEEMED only after the final burn and the Giro credit; REJECTED when BI's pre-check or the hook refused it before anything was locked; CANCELLED once the burn-lock returned to the bank",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -133,7 +133,7 @@
           "maxLength": 100
         },
         "conversionType": {
-          "const": "ISSUANCE"
+          "enum": ["ISSUANCE", "REDEMPTION"]
         },
         "wallet": {
           "type": "string",
@@ -151,7 +151,9 @@
           "enum": [
             "ISSUED",
             "REJECTED",
-            "COMPENSATED"
+            "COMPENSATED",
+            "REDEEMED",
+            "CANCELLED"
           ]
         },
         "conversionReference": {
@@ -161,7 +163,7 @@
         "reason": {
           "type": "string",
           "maxLength": 200,
-          "description": "Why BI refused or compensated the request"
+          "description": "Why BI refused, compensated or cancelled the request"
         },
         "ledger": {
           "type": "object",
@@ -187,17 +189,53 @@
   "conversion.status": {
     "1": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "title": "conversion.status v1: a conversion that is not settled yet changed in a way the bank must see, BI to the bank (spec §5.2): OVERDUE, past the conversion settlement time limit and escalated, never a failure; VOIDED, the Conversion Reference is void on the ledger and the debit will be reversed",
+      "title": "conversion.status v1: a conversion that is not settled yet changed in a way the bank must see, BI to the bank (spec §5.2, §5.4): OVERDUE, past the conversion settlement time limit and escalated, never a failure; VOIDED, the Conversion Reference is void on the ledger and the debit will be reversed; ACCEPTED, BI created the Conversion Reference of a redemption and the bank may burn-lock; BURNED, the redemption's burn is final and the Giro credit follows",
       "type": "object",
       "additionalProperties": false,
       "required": ["requestId", "conversionType", "wallet", "amount", "conversionReference", "status"],
       "properties": {
         "requestId": { "type": "string", "minLength": 1, "maxLength": 100 },
-        "conversionType": { "const": "ISSUANCE" },
+        "conversionType": { "enum": ["ISSUANCE", "REDEMPTION"] },
         "wallet": { "type": "string", "minLength": 1, "maxLength": 100 },
         "amount": { "type": "string", "pattern": "^[1-9][0-9]*00$", "maxLength": 78 },
         "conversionReference": { "type": "string", "maxLength": 100 },
-        "status": { "enum": ["OVERDUE", "VOIDED"] }
+        "status": { "enum": ["OVERDUE", "VOIDED", "ACCEPTED", "BURNED"] }
+      }
+    }
+  },
+  "conversion.lock": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "conversion.lock v1: the bank burn-locked the RD of its redemption and delegated the lock to bi.rd.redemption (spec §5.4 steps 2 and 3), bank to BI; BI checks the lock on its own node before it burns",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "conversionType", "wallet", "amount", "conversionReference", "lockId", "spendCall", "cancelCall"],
+      "properties": {
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "conversionType": { "const": "REDEMPTION" },
+        "wallet": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "amount": { "type": "string", "pattern": "^[1-9][0-9]*00$", "maxLength": 78 },
+        "conversionReference": { "type": "string", "maxLength": 100 },
+        "lockId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "spendCall": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "Noto spendLock calldata: the prepared burn" },
+        "cancelCall": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "Noto cancelLock calldata: the return of the lock to the bank" }
+      }
+    }
+  },
+  "conversion.cancel": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "conversion.cancel v1: the bank asks BI to cancel its redemption before the burn is final, or tells BI the hook refused its burn-lock (with a reason), bank to BI (spec §5.4)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "conversionType", "wallet", "amount", "conversionReference"],
+      "properties": {
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "conversionType": { "const": "REDEMPTION" },
+        "wallet": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "amount": { "type": "string", "pattern": "^[1-9][0-9]*00$", "maxLength": 78 },
+        "conversionReference": { "type": "string", "maxLength": 100 },
+        "reason": { "type": "string", "maxLength": 200, "description": "Why nothing was locked: the hook's refusal of the burn-lock" }
       }
     }
   },
