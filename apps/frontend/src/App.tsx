@@ -34,6 +34,7 @@ import { nextStep } from './conversion-steps.ts';
 import { sidebar } from './navigation.ts';
 import { ProductsPage } from './products-page.tsx';
 import { SettlementsPage } from './settlements-page.tsx';
+import { AssetServicingPage } from './asset-servicing-page.tsx';
 import {
   bankMarkLetters,
   Bank,
@@ -117,6 +118,8 @@ export function App() {
             <SupplyPage key={focus} session={session.data} focus={focus} />
           ) : view === 'settlements' && can('settlements') ? (
             <SettlementsPage isBank={organization.role === 'bank'} />
+          ) : view === 'asset-servicing' && can('asset-servicing') ? (
+            <AssetServicingPage key={focus} session={session.data} isBank={organization.role === 'bank'} focus={focus} />
           ) : view === 'reconciliation' && can('reconciliation') ? (
             <ReconciliationPage session={session.data} />
           ) : view === 'policy' && can('policy') ? (

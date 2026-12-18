@@ -7,6 +7,8 @@ import {
   canProposeMint,
   canProposeTranche,
   canSetAwards,
+  canTakeSnapshot,
+  decidesCouponEvent,
   decidesAwards,
   decidesInstruction,
   decidesMint,
@@ -136,4 +138,25 @@ test('Awards go to the top N ranked bids, in full but for an optional partial fi
   assert.deepEqual(awardsFrom(bids, { count: 4, lastNominal: '', prices }, 'YIELD'), { problem: 'Award between 1 and 3 of the ranked bids' });
   assert.deepEqual(awardsFrom(bids, { count: 1, lastNominal: '1.000,50', prices }, 'YIELD'), { problem: "Enter the last bid's Award Nominal in whole rupiah" });
   assert.deepEqual(awardsFrom(bids, { count: 1, lastNominal: '2.000.000.000', prices }, 'YIELD'), { problem: "A partial fill stays below the last bid's Nominal" });
+});
+
+test('a BI Operator takes the Record Date snapshot once the Checkpoint has passed, unless the coupon has a live Coupon Event', () => {
+  const now = new Date('2027-07-14T00:00:00Z');
+  const entry = (checkpointAt: string | null, status?: string) => ({ checkpointAt, couponEvent: status ? { id: 'e', status } : null });
+  assert.equal(canTakeSnapshot(entry('2027-07-13T17:00:00Z'), operator, now), true);
+  assert.equal(canTakeSnapshot(entry('2027-07-14T17:00:00Z'), operator, now), false);
+  assert.equal(canTakeSnapshot(entry(null), operator, now), false);
+  assert.equal(canTakeSnapshot(entry('2027-07-13T17:00:00Z'), approver, now), false);
+  // A failed or rejected snapshot is taken again; one awaiting approval or approved is not.
+  assert.equal(canTakeSnapshot(entry('2027-07-13T17:00:00Z', 'SNAPSHOT_FAILED'), operator, now), true);
+  assert.equal(canTakeSnapshot(entry('2027-07-13T17:00:00Z', 'REJECTED'), operator, now), true);
+  assert.equal(canTakeSnapshot(entry('2027-07-13T17:00:00Z', 'PENDING_APPROVAL'), operator, now), false);
+  assert.equal(canTakeSnapshot(entry('2027-07-13T17:00:00Z', 'APPROVED'), operator, now), false);
+});
+
+test("a BI Approver decides a Coupon Event's Entitlements, never its maker", () => {
+  assert.equal(decidesCouponEvent({ status: 'PENDING_APPROVAL', makerId: operator.id }, approver), true);
+  assert.equal(decidesCouponEvent({ status: 'PENDING_APPROVAL', makerId: approver.id }, approver), false);
+  assert.equal(decidesCouponEvent({ status: 'APPROVED', makerId: operator.id }, approver), false);
+  assert.equal(decidesCouponEvent({ status: 'PENDING_APPROVAL', makerId: operator.id }, operator), false);
 });

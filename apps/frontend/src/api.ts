@@ -130,6 +130,52 @@ export interface MintAuthorization {
   minted: LedgerEvidence | null;
 }
 
+/** One Entitlement of a Coupon Event (spec §5.9); nominal is DFABI and amount RD, raw ledger units. */
+export interface Entitlement {
+  entitlementId: string;
+  organizationId: string;
+  beneficiary: string;
+  nominal: string;
+  amount: string;
+  status: 'CALCULATED' | 'APPROVED' | 'DISPUTED';
+  failure: string | null;
+}
+
+/** A Coupon Event (spec §5.9): BI holds every Entitlement and the snapshot; a bank holds only its own Entitlements. */
+export interface CouponEvent {
+  id: string;
+  eventId: string;
+  instanceId: string;
+  seriesCode: string;
+  couponDate: string;
+  recordDate: string;
+  calendarVersion: number;
+  status: 'SNAPSHOT_FAILED' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
+  checkpoint: { blockNumber: number; blockHash: string; timestamp: number } | null;
+  holdings: { organizationId: string; owner: string; unlocked: string; locked: string }[] | null;
+  termsReference: string | null;
+  batchVersion: number;
+  commitment: string | null;
+  total: string | null;
+  failure: { code: string; message: string } | null;
+  makerId: string | null;
+  checkerId: string | null;
+  registration: LedgerEvidence | null;
+  createdAt: string;
+  decidedAt: string | null;
+  entitlements: Entitlement[];
+}
+
+/** One coupon date of an active fixed coupon Series, from BI's schedule. */
+export interface CouponScheduleEntry {
+  assetInstanceId: string;
+  seriesCode: string;
+  couponDate: string;
+  recordDate: string | null;
+  checkpointAt: string | null;
+  couponEvent: { id: string; status: string } | null;
+}
+
 /** A Primary Award as this Organization settles it (spec §5.6): BI delivers the DFABI leg, the winning bank pays the RD leg. */
 export interface PrimaryAward {
   awardReference: string;
