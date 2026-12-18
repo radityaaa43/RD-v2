@@ -30,6 +30,7 @@ import { startupBarrier, startupBarrierRoutes } from './startup-barrier.ts';
 import { registryListener, registryRoutes } from './registry.ts';
 import { seriesRoutes } from './series.ts';
 import { trancheRoutes } from './tranches.ts';
+import { inventoryBurnRoutes } from './inventory-burns.ts';
 import { transferRoutes, transfers } from './transfers.ts';
 import { userRoutes } from './users.ts';
 
@@ -185,6 +186,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     app.register(assetInstanceRoutes, { pool, deployments });
     app.register(rdPolicyRoutes, { pool, paladin, organizationId: config.organization.id, peers });
     app.register(trancheRoutes, { pool, paladin, mockDetp });
+    app.register(inventoryBurnRoutes, { pool, paladin, custodian: config.organization.wallets.find((w) => w.function === 'custodian')!.signingIdentity });
     // A restart interrupts deployments; they resume from their last recorded step.
     app.addHook('onReady', () => deployments.resumeAll());
     const issuing = issuances({ pool, engine, paladin, mockRtgs, pollMs: config.ledgerPollMs ?? 2000, timeLimitMs: config.conversionSettlementLimitMs, now, log: app.log });
@@ -199,6 +201,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       intervalMs: config.reconciliationIntervalMs ?? 5 * 60_000,
       settlementLimitMs: config.conversionSettlementLimitMs ?? 15 * 60_000,
       pollMs: config.ledgerPollMs ?? 2000,
+      custodian: config.organization.wallets.find((w) => w.function === 'custodian')?.signingIdentity,
       now,
       log: app.log,
     });

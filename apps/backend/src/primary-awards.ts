@@ -35,6 +35,7 @@ import { enqueueMessage, markSettlementFinalized, type Messaging } from './messa
 import type { MockDetpAdapter } from './mock-detp.ts';
 import type { HookGroup, PaladinAdapter, PreparedLock } from './paladin.ts';
 import { audit, refuse } from './audit.ts';
+import { burnInventory } from './inventory-burns.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 import type { Attempt, RecoveryEngine } from './recovery.ts';
 
@@ -273,7 +274,7 @@ export interface PrimaryAwardsOptions {
 }
 
 /** The Series' Asset Instance on BI: its hook group, hook and Noto. */
-async function biSeriesInstance(db: pg.Pool, seriesCode: string) {
+export async function biSeriesInstance(db: pg.Pool, seriesCode: string) {
   const { rows } = await db.query<{ instance_id: string; group_id: string; group_address: string; hook_address: string; noto_address: string }>(
     `SELECT a.instance_id, g.verification->>'groupId' AS group_id, a.group_address, a.hook_address, a.noto_address
        FROM asset_instance a JOIN deployment_step g ON g.asset_instance_id = a.id AND g.step = 'create-hook-group'
@@ -288,6 +289,33 @@ async function biSeriesInstance(db: pg.Pool, seriesCode: string) {
 async function registered(db: pg.Pool, seriesCode: string) {
   const { rows } = await db.query<{ instance_id: string; noto_address: string }>(`SELECT instance_id, noto_address FROM registry_instance WHERE series_code = $1 AND status = 'ACTIVE'`, [seriesCode]);
   return rows[0] && { instanceId: rows[0].instance_id.toLowerCase(), noto: rows[0].noto_address };
+}
+
+/**
+ * A Tranche's distribution on BI (spec §5.6): its Awards not yet terminal, whether any lock of any Award is still active
+ * on the ledger (both legs, and every lock its attempts tracked), and N_s, the settled Nominal in rupiah.
+ */
+export async function trancheDistribution(pool: pg.Pool, paladin: PaladinAdapter, trancheReference: string) {
+  const { rows } = await pool.query<AwardRow & { locks: { noto: string; lockId: string }[] | null }>(
+    `SELECT ${columns}, (SELECT jsonb_agg(l) FROM settlement_attempt a, jsonb_array_elements(a.locks) l
+                          WHERE a.operation_type = $2 AND a.business_reference = w.award_reference) AS locks
+       FROM primary_award w WHERE tranche_reference = $1`,
+    [trancheReference, operationType],
+  );
+  const [series, rd] = [await biSeriesInstance(pool, rows[0]?.series_code ?? ''), await rdInstance(pool)];
+  const locks = new Map<string, string>();
+  for (const w of rows) {
+    for (const l of w.locks ?? []) locks.set(l.lockId, l.noto);
+    if (w.dfabi_lock && series) locks.set(w.dfabi_lock.lockId, series.noto);
+    if (w.rd_lock && rd) locks.set(w.rd_lock.lockId, rd.noto);
+  }
+  let locked = false;
+  for (const [lockId, noto] of locks) if ((await paladin.notoLock(noto, lockId)).active) locked = true;
+  return {
+    open: rows.filter((w) => !finalStatuses.includes(w.status)).length,
+    locked,
+    settled: rows.filter((w) => w.status === 'SETTLED').reduce((sum, w) => sum + BigInt(w.nominal), 0n),
+  };
 }
 
 /** The `dfabi.primary-award` handler of this Organization's Recovery Engine: BI's side or a bank's, by its role. */
@@ -766,6 +794,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
       if (!mockDetp) return;
       await mint(paladin);
       await discover(mockDetp);
+      await burnInventory({ pool, paladin, custodian: custodian!, barrier, log });
     }
     const { rows } = await pool.query<{ award_reference: string }>(`SELECT award_reference FROM primary_award WHERE status NOT IN (${finalList}) ORDER BY created_at`);
     // ponytail: the engine runs its handlers one at a time in one backend per Organization; a second replica needs a per-Award lock.

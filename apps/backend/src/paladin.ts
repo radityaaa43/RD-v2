@@ -285,6 +285,8 @@ export interface PaladinAdapter {
   mintNoto(key: string, noto: string, from: string, to: string, amount: string, data: string): Promise<LedgerReceipt>;
   /** A Noto transfer from a local Signing Identity to an owner (`name@node`), with 32 bytes of `data` for the hook. The receipt is progress only. */
   transferNoto(key: string, noto: string, from: string, to: string, amount: string, data: string): Promise<LedgerReceipt>;
+  /** A Noto burn of `amount` of a local Signing Identity's own balance, with 32 bytes of `data` for the hook. The receipt is progress only. */
+  burnNoto(key: string, noto: string, from: string, amount: string, data: string): Promise<LedgerReceipt>;
   /** The owner's Noto balance in raw units, from the states this node holds. */
   notoBalance(noto: string, owner: string): Promise<string>;
   /** The Noto's `Transfer` events in confirmed blocks from `fromBlock` on, oldest first. */
@@ -796,6 +798,11 @@ export function paladinAdapter(url: string): PaladinAdapter {
 
     async transferNoto(key, noto, from, to, amount, data) {
       const { id, receipt } = await sendNoto(key, noto, from, 'transfer', { to, amount, data });
+      return ledgerReceipt(id, receipt);
+    },
+
+    async burnNoto(key, noto, from, amount, data) {
+      const { id, receipt } = await sendNoto(key, noto, from, 'burn', { amount, data });
       return ledgerReceipt(id, receipt);
     },
 

@@ -42,7 +42,7 @@ beforeAll(async () => {
   detp = await startMockDetp();
   await detp.app.listen({ host: '127.0.0.1', port: 0 });
   const mockDetp = mockDetpAdapter(`http://127.0.0.1:${(detp.app.server.address() as AddressInfo).port}`, apiToken);
-  s = await startIssuanceStacks((a) => a, { atomDeadlineMs: hour }, { settlementGuardAddress: guard, atomFactoryAddress: factory, atomDeadlineMs: hour }, { mockDetp });
+  s = await startIssuanceStacks((a) => a, { atomDeadlineMs: hour }, { settlementGuardAddress: guard, atomFactoryAddress: factory, atomDeadlineMs: hour, reconciliationIntervalMs: 300 }, { mockDetp });
   await s.bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   policyAdmin = await s.bi.stack.signIn('bi.policy-admin');
   briViewer = await s.bri.stack.signIn('bank.viewer');
@@ -442,4 +442,115 @@ describe('Primary Award recovery by lock state (spec §5.6, §9.3, AC-07.3, T16-
     expect(custodianHolds(series.noto)).toBe(raw(award.nominal));
     expect(await at('bri', award.awardReference)).toBeUndefined(); // never notified
   }, 60_000);
+});
+
+describe('Unsold inventory: BI burns it once distribution is terminal (spec §5.6, AC-07.3)', () => {
+  interface Burn {
+    id: string;
+    trancheId: string;
+    trancheReference: string;
+    amount: string;
+    settled: string;
+    status: string;
+    burned: { transactionHash: string } | null;
+  }
+  interface Finding {
+    scope: string;
+    subject: string | null;
+    class: string;
+    detail: Record<string, string>;
+  }
+  const raw = (nominal: string) => BigInt(nominal) * unitsPerRupiah;
+  const custodian = () => s.ledger.addressOf('bi', 'bi.custodian');
+  const at = async (side: 'bi' | 'bri', ref: string) => (await awardsAt(side)).find((w) => w.awardReference === ref);
+  const propose = (tranche: { id: string }) => biPost(`/v1/tranches/${tranche.id}/inventory-burns`, s.biOperator);
+  const ended = ['SETTLED', 'CANCELLED', 'FAILED'];
+  let supervisor: Session;
+
+  /** One Auction for Bank BRI with two bids, Rp1 bn at 98.25 and Rp2 bn at 98.00, both awarded in full. */
+  async function twoAwards(tranche: { id: string }) {
+    const auction = (
+      await biPost('/v1/auctions', s.biOperator, {
+        trancheId: tranche.id,
+        settlementDate: wibDate(windowEnd()),
+        targetNominal: '30000000000',
+        windowStart: new Date(Date.now() - 60_000).toISOString(),
+        windowEnd: windowEnd().toISOString(),
+        method: 'MULTIPLE_PRICE',
+        quote: 'PRICE',
+        participants: ['bri'],
+      })
+    ).json();
+    await exchange();
+    for (const [nominal, price] of [['1000000000', '98.25'], ['2000000000', '98.00']]) {
+      const made = await s.bri.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...s.briOperator, payload: { operation: 'auction.bid', payload: { auctionId: auction.id, nominal, price } } });
+      await s.bri.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...s.briApprover });
+    }
+    await exchange();
+    detpClock.offsetMs = 2 * hour;
+    const bids = (await biGet(`/v1/auctions/${auction.id}/bids`)).json() as { id: string; nominal: string; price: string }[];
+    const put = await s.bi.stack.app.inject({ method: 'PUT', url: `/v1/auctions/${auction.id}/awards`, ...s.biOperator, payload: { awards: bids.map((b) => ({ bidId: b.id, nominal: b.nominal, price: b.price })) } });
+    expect(put.statusCode).toBe(200);
+    const approved = (await biPost(`/v1/auctions/${auction.id}/awards/approve`, s.biApprover)).json();
+    detpClock.offsetMs = 0;
+    return approved.awards as { awardReference: string; nominal: string }[];
+  }
+
+  const findings = async () =>
+    ((await biGet('/v1/reconciliation/runs?limit=1', supervisor)).json().items as { findings: Finding[] }[])[0]?.findings.filter((f) => f.scope === 'DFABI_DISTRIBUTION') ?? [];
+
+  beforeAll(async () => {
+    supervisor = await s.bi.stack.signIn('bi.supervisor');
+  });
+
+  it('one Award settles, one is refused; the unsold Rp2 bn is burned by maker-checker, once, and reconciliation checks M = N_s + N_b', async () => {
+    const series = await deployedSeries(10);
+    const awards = await twoAwards(series.tranche);
+    const [sold, unsold] = [awards.find((w) => w.nominal === '1000000000'), awards.find((w) => w.nominal === '2000000000')];
+    expect((await propose(series.tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:not-minted' });
+
+    await authorizeMint(series.tranche);
+    const notified = await until(async () => Promise.all([at('bi', sold!.awardReference), at('bi', unsold!.awardReference)]), (ws) => ws.every((w) => w?.status === 'NOTIFIED'));
+    // Before every Award is terminal there is nothing to burn yet.
+    expect((await propose(series.tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:distribution-not-terminal' });
+    // The bank refuses the second Award: its prepared DFABI output does not pay the Award Nominal.
+    s.ledger.states.get(s.ledger.locks.get(notified[1]!.dfabiLockId!)!.outputs![0]!)!.amount = 1n;
+    for (const ref of [sold!.awardReference, unsold!.awardReference]) {
+      await settle(ref, (status) => ended.includes(status));
+    }
+    expect((await at('bi', sold!.awardReference))!.status).toBe('SETTLED');
+    expect((await at('bi', unsold!.awardReference))!.status).toBe('CANCELLED');
+    expect(s.ledger.balances.get(series.noto)?.get(custodian())).toBe(raw(unsold!.nominal));
+
+    // A BI Operator proposes the burn of M − N_s; the maker never approves it; a BI Approver does.
+    const proposed = await propose(series.tranche);
+    expect(proposed.statusCode).toBe(201);
+    const burn = proposed.json() as Burn;
+    expect(burn).toMatchObject({ trancheId: series.tranche.id, amount: unsold!.nominal, settled: sold!.nominal, status: 'PENDING_APPROVAL', burned: null });
+    expect((await biPost(`/v1/inventory-burns/${burn.id}/approve`, s.biOperator)).statusCode).toBe(403);
+    expect((await propose(series.tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:inventory-burn-exists' });
+    expect((await biPost(`/v1/inventory-burns/${burn.id}/approve`, s.biApprover)).statusCode).toBe(200);
+    const burned = await until(async () => ((await biGet('/v1/inventory-burns')).json() as Burn[]).find((b) => b.id === burn.id)!, (b) => !!b.burned);
+    expect(burned).toMatchObject({ status: 'APPROVED', burned: { transactionHash: expect.stringMatching(/^0x/) } });
+
+    // Nothing left in bi.custodian: what remains is Bank BRI's settled holding, the only supply counted from now on.
+    expect(s.ledger.balances.get(series.noto)?.get(custodian())).toBe(0n);
+    expect((await biGet('/v1/dfabi/balances')).json()).toContainEqual(expect.objectContaining({ noto: series.noto, issuerInventory: '0', circulatingSupply: raw(sold!.nominal).toString() }));
+    // Once per Tranche Reference: the burn went out under one key, and a second proposal is refused.
+    expect(s.ledger.receipts.has(`dfabi-inventory-burn/${burned.trancheReference}`)).toBe(true);
+    expect((await propose(series.tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:inventory-burn-exists' });
+
+    // Reconciliation: M = N_s + N_b holds for the Tranche; a mint around the hook into bi.custodian breaks it.
+    await until(findings, (f) => !f.some((x) => x.subject === burned.trancheReference && x.class === 'MISMATCH'));
+    s.ledger.fund(series.noto, custodian(), raw('1000000000'));
+    try {
+      const broken = await until(findings, (f) => f.some((x) => x.subject === burned.trancheReference));
+      expect(broken.find((x) => x.subject === burned.trancheReference)).toMatchObject({
+        class: 'MISMATCH',
+        detail: { minted: '3000000000', settled: '1000000000', burned: '2000000000', inventory: '1000000000' },
+      });
+    } finally {
+      s.ledger.fund(series.noto, custodian(), -raw('1000000000'));
+    }
+  }, 90_000);
 });

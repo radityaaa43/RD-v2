@@ -654,6 +654,23 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         return receipt;
       }),
 
+    // The DFABI core hook's onBurn (#94): only bi.custodian burns, its own spendable inventory, in Denomination multiples.
+    burnNoto: (key, noto, from, amount, data) =>
+      write('burnNoto', key, (receipt) => {
+        const hook = [...ledger.hooks.values()].find((h) => h.noto === noto) ?? refuse('no hook for this Noto');
+        const [sender, value] = [resolve(from), BigInt(amount)];
+        if (hook.kind !== 'dfabi' || sender !== hook.custodian) refuse('Unsupported');
+        if (!hook.active) refuse('StatusForbids');
+        if (value === 0n || value % BigInt(hook.denomination!) !== 0n) refuse('NotDenominationMultiple');
+        const balances = ledger.balances.get(noto) ?? new Map<string, bigint>();
+        if ((balances.get(sender) ?? 0n) < value) refuse('InsufficientBalance');
+        balances.set(sender, balances.get(sender)! - value);
+        hook.mirror.set(sender, (hook.mirror.get(sender) ?? 0n) - value);
+        ledger.notoData.set(receipt.transactionHash, data);
+        ledger.transfers.push({ noto, transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber, logIndex: 0, inputs: [hash(`in/${key}`)], outputs: [] });
+        return receipt;
+      }),
+
     async notoBalance(noto, owner) {
       up();
       return String(ledger.balances.get(noto)?.get(resolve(owner)) ?? 0n);
