@@ -146,14 +146,14 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
   }
 
   /** Records a run and its findings; an unexplained mismatch raises an incident, and a new incident sets the pause. */
-  async function record(trigger: 'RESTART' | 'INTERVAL', evaluation: Evaluation | { failure: string }) {
+  async function record(trigger: 'RESTART' | 'INTERVAL', startedAt: Date, evaluation: Evaluation | { failure: string }) {
     const db = await pool.connect();
     try {
       await db.query('BEGIN');
       const values = 'failure' in evaluation ? null : evaluation;
       const { rows } = await db.query<{ id: string }>(
-        'INSERT INTO reconciliation_run (organization_id, trigger, checkpoint_block, t, s, i_p, r_p, failure) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id',
-        [organizationId, trigger, values?.checkpointBlock ?? null, values?.t ?? null, values?.s ?? null, values?.iP ?? null, values?.rP ?? null, 'failure' in evaluation ? evaluation.failure : null],
+        'INSERT INTO reconciliation_run (organization_id, trigger, started_at, checkpoint_block, t, s, i_p, r_p, failure) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id',
+        [organizationId, trigger, startedAt, values?.checkpointBlock ?? null, values?.t ?? null, values?.s ?? null, values?.iP ?? null, values?.rP ?? null, 'failure' in evaluation ? evaluation.failure : null],
       );
       const runId = rows[0]!.id;
       const findings = values?.findings ?? [{ organizationId, scope: 'RD_SUPPLY' as const, subject: null, class: 'UNKNOWN' as const, detail: {} }];
@@ -192,9 +192,12 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
 
   async function run(trigger: 'RESTART' | 'INTERVAL', paladin: PaladinAdapter, mockRtgs: MockRtgsAdapter) {
     let evaluation: Evaluation | { failure: string };
+    let startedAt: Date;
     const client = await pool.connect();
     try {
-      await client.query('SELECT pg_advisory_lock(hashtext($1))', [conversionsLock]);
+      // Stamped before the evaluation reads anything, the clock included: a run started is never dated after what it saw.
+      const { rows } = await client.query<{ started_at: Date }>('SELECT pg_advisory_lock(hashtext($1)), now() AS started_at', [conversionsLock]);
+      startedAt = rows[0]!.started_at;
       try {
         evaluation = await evaluate(paladin, mockRtgs);
       } catch (err) {
@@ -205,7 +208,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     } finally {
       client.release();
     }
-    await record(trigger, evaluation);
+    await record(trigger, startedAt, evaluation);
   }
 
   /** Applies the pause in force to the hook from `bi.policy.admin`, once per change; retried until it lands. */

@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { clock } from './peer-stack.ts';
-import { startIssuanceStacks } from './issuance-stacks.ts';
+import { startIssuanceStacks, until } from './issuance-stacks.ts';
 
 describe('RD Issuance failure handling and recovery', () => {
   let env: Awaited<ReturnType<typeof startIssuanceStacks>>;
@@ -229,6 +229,27 @@ describe('RD Issuance failure handling and recovery', () => {
     await env.bi.deliver();
     await env.bri.process();
     expect(await env.atBri(stuck.requestId)).toMatchObject({ status: 'ISSUED' });
+  });
+
+  it('shows a reverted mint and its reason together, never one without the other', async () => {
+    const stuck = await stuckIssuance('1250000000');
+    env.ledger.hooks.get(env.hook)!.references.get(stuck.commitment!)!.amount = '1'; // the hook will refuse this mint
+    // Hold the conversion row: BI's run records the reverted mint and then blocks on writing its reason.
+    const holder = await env.bi.stack.pool.connect();
+    try {
+      await holder.query('BEGIN');
+      await holder.query('SELECT 1 FROM conversion WHERE id = $1 FOR UPDATE', [stuck.id]);
+      env.ledger.flush();
+      const { rows } = await holder.query('SELECT pg_backend_pid() AS pid');
+      await until(async () => (await holder.query('SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [rows[0].pid])).rowCount, (n) => !!n);
+
+      expect((await env.atBi(stuck.requestId))[0]!.attempt!.status).toBe('UNKNOWN');
+    } finally {
+      await holder.query('ROLLBACK');
+      holder.release();
+    }
+    const failed = await env.biUntil(stuck.requestId, (c) => c.attempt?.status === 'FAILED');
+    expect(failed.failure).toMatch(/reverted/);
   });
 
   it('never resubmits a reverted mint; BI may compensate it at once, and the bank sees the outcome', async () => {

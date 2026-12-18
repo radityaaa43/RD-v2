@@ -197,8 +197,9 @@ describe('implementation integrity monitoring (§8.7)', () => {
   it('COMPROMISED is not RETIRED: the last clean check stays as investigation evidence and the status never clears', async () => {
     w.proxy.implementation = rogue;
     await until(w.atBi, (r) => r.status === 'COMPROMISED');
-    // Read once Bank BRI holds COMPROMISED: a clean check already running when the proxy changed may still land before.
-    const lastClean = (await until(w.atBri, (r) => r.integrityStatus === 'COMPROMISED')).lastCleanCheck;
+    // Bank BRI's monitor records clean checks every 20 ms until it sees the change: the evidence is the last one before it.
+    const { lastCleanCheck: lastClean } = await until(w.atBri, (r) => r.integrityStatus === 'COMPROMISED');
+    expect(lastClean.implementation).toBe(w.ledger.implementation);
     w.proxy.implementation = w.ledger.implementation; // put back: still COMPROMISED, the evidence unchanged
     await new Promise((r) => setTimeout(r, 100));
 
