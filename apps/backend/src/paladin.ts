@@ -160,8 +160,11 @@ export interface PreparedLock {
   receipt: LedgerReceipt;
 }
 
-/** A Noto lock as Besu holds it: while active, who may spend, cancel or delegate it (the notary until delegated). */
-export type NotoLock = { active: false } | { active: true; spender: string };
+/**
+ * A Noto lock as Besu holds it: while active, who may spend, cancel or delegate it (the notary until delegated), and
+ * whether its unlock is prepared (its spend and cancel commitments are set).
+ */
+export type NotoLock = { active: false } | { active: true; spender: string; prepared: boolean };
 
 /** A Noto state as this node holds it: who owns it, how much, and whether it is final and still spendable. */
 export interface NotoState {
@@ -270,6 +273,8 @@ export interface PaladinAdapter {
   atom(address: string): Promise<Atom>;
   executeAtom(key: string, atom: string, executor: string): Promise<LedgerReceipt>;
   cancelAtom(key: string, atom: string, canceller: string): Promise<LedgerReceipt>;
+  /** A canceller runs a cancelled atom's release `index` again (spec §9.3, "release failed"). */
+  retryRelease(key: string, atom: string, canceller: string, index: number): Promise<LedgerReceipt>;
   /**
    * Canonical Noto supply, including locked, from the confirmed unspent states this node holds (status `confirmed` excludes spent ones). On BI's node, which holds
    * the notary, that is every state of the token.
@@ -779,8 +784,9 @@ export function paladinAdapter(url: string): PaladinAdapter {
     async notoLock(noto, lockId) {
       const fn = (name: string) => JSON.parse(notoPublic.getFunction(name)!.format('json')) as JsonFragment;
       if (String(await callPublic(noto, fn('isLockActive'), { lockId })) !== 'true') return { active: false };
-      const info = (await callPublic(noto, fn('getLock'), { lockId })) as { spender: string };
-      return { active: true, spender: lower(info.spender) };
+      // Besu answers the commitment without 0x; zero until the unlock is prepared.
+      const info = (await callPublic(noto, fn('getLock'), { lockId })) as { spender: string; spendCommitment: string };
+      return { active: true, spender: lower(info.spender), prepared: !/^(0x)?0*$/.test(String(info.spendCommitment)) };
     },
 
     async notoStates(noto, ids) {
@@ -851,6 +857,11 @@ export function paladinAdapter(url: string): PaladinAdapter {
 
     async cancelAtom(key, atom, canceller) {
       const { id, receipt } = await sendPublic(key, canceller, atom, fragment(restrictedAtom.abi, 'cancel'), {});
+      return ledgerReceipt(id, receipt);
+    },
+
+    async retryRelease(key, atom, canceller, index) {
+      const { id, receipt } = await sendPublic(key, canceller, atom, fragment(restrictedAtom.abi, 'retryRelease'), { index });
       return ledgerReceipt(id, receipt);
     },
   };
