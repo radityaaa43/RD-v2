@@ -1,6 +1,8 @@
 import type pg from 'pg';
 import type { OrganizationConfig } from './config.ts';
 import { requestIssuance } from './conversions.ts';
+import { rdSigningIdentities } from './deployments.ts';
+import { liftConversionPause } from './reconciliation.ts';
 import type { BusinessRole } from './roles.ts';
 
 /**
@@ -11,7 +13,9 @@ export interface Operation {
   makers: readonly BusinessRole[];
   checkers: readonly BusinessRole[];
   /** The Wallet function whose Signing Identity becomes `from`. */
-  walletFunction: string;
+  walletFunction?: string;
+  /** Or a BI Signing Identity that holds no Wallet, such as `bi.policy.admin`. */
+  signingIdentity?: string;
   method: string;
   /** JSON Schema of the instruction payload; it never carries a Signing Identity. */
   payload: object;
@@ -54,12 +58,28 @@ export const operations = {
     // An arrow function: conversions.ts reaches this module through messaging.ts, so its export is read at call time.
     approved: (db, instruction, organization) => requestIssuance(db, instruction as { id: string; payload: { amount: string } }, organization),
   },
+  // Lifting the RD conversion pause (spec §5.4, §9.8): a BI Policy Administrator makes it, a BI Approver checks it;
+  // `bi.policy.admin` then clears the pause on the RD core hook.
+  'rd.conversion-pause.lift': {
+    makers: ['bi.policy-admin'],
+    checkers: ['bi.approver'],
+    signingIdentity: rdSigningIdentities.policyAdmin,
+    method: 'setConversionPaused',
+    payload: {
+      type: 'object',
+      required: ['reason'],
+      additionalProperties: false,
+      properties: { reason: { type: 'string', minLength: 1, maxLength: 500 } },
+    },
+    approved: (db, instruction) => liftConversionPause(db, instruction as { id: string; payload: { reason: string } }),
+  },
 } as const satisfies Record<string, Operation>;
 
 export type OperationName = keyof typeof operations;
 
 /** User → Business Role → authorized operation → Signing Identity: the only way `from` is chosen. */
 export function resolveSigner(organization: OrganizationConfig, operation: Operation) {
+  if (operation.signingIdentity) return { from: operation.signingIdentity, method: operation.method };
   const wallet = organization.wallets.find((w) => w.function === operation.walletFunction);
   if (!wallet) throw new Error(`${organization.id} has no ${operation.walletFunction} Wallet`);
   return { from: wallet.signingIdentity, method: operation.method };

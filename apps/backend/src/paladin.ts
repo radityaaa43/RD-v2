@@ -59,7 +59,13 @@ export interface NotoInspection {
   baselineImplementation: string;
 }
 
-export type HookMethod = 'bindNoto' | 'initializePolicy' | 'activate' | 'registerConversionReference';
+export type HookMethod = 'bindNoto' | 'initializePolicy' | 'activate' | 'registerConversionReference' | 'setConversionPaused';
+
+/** Raw-unit amounts as decimal strings; owners are ledger addresses, lowercase. */
+export interface Supply {
+  total: string;
+  balances: Record<string, string>;
+}
 
 /** A Noto `Transfer` event (mint, transfer or burn) in a confirmed block this node indexed: canonical ledger state, not a receipt. */
 export interface NotoTransfer {
@@ -117,6 +123,13 @@ export interface PaladinAdapter {
   notoBalance(noto: string, owner: string): Promise<string>;
   /** The Noto's `Transfer` events in confirmed blocks from `fromBlock` on, oldest first. */
   notoTransfers(noto: string, fromBlock: number): Promise<NotoTransfer[]>;
+  /**
+   * Canonical Noto supply, including locked, from the confirmed unspent states this node holds. On BI's node, which holds
+   * the notary, that is every state of the token.
+   */
+  notoSupply(noto: string): Promise<Supply>;
+  /** The RD core hook's mirror (#76): its `totalSupply` and the `balanceOf` of each owner given. Derived, never canonical. */
+  hookMirror(group: HookGroup, hook: string, owners: string[]): Promise<{ totalSupply: string; balances: Record<string, string> }>;
 }
 
 /** ABI and creation bytecode exported from contracts/ (contracts/export-artifacts.sh). */
@@ -158,6 +171,10 @@ type SdkAbi = NonNullable<ITransactionInput['abi']>;
 /** Calls never sign; they still name a sender, which the node resolves like any other. */
 const caller = 'rd-v2.query';
 const receiptWaitMs = 120_000;
+/** Noto coin and locked coin schemas: their states hold an owner and an amount. */
+const coinSchema = /^type=Noto(Locked)?Coin\(/;
+// ponytail: one query per schema; a token with more unspent states than this fails the read rather than undercount.
+const stateLimit = 10_000;
 
 type Receipt = { success: boolean; transactionHash: string; blockNumber: number | string; contractAddress?: string; failureMessage?: string; domainReceipt?: { receipt?: { contractAddress?: string } } };
 
@@ -302,6 +319,14 @@ export function paladinAdapter(url: string): PaladinAdapter {
       return ledgerReceipt(id, receipt);
     },
 
+    async hookMirror(group, hook, owners) {
+      const read = async (name: string, input: unknown[]) =>
+        BigInt(String(firstOutput(await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, name), input })))).toString();
+      const balances: Record<string, string> = {};
+      for (const owner of owners) balances[owner] = await read('balanceOf', [owner]);
+      return { totalSupply: await read('totalSupply', []), balances };
+    },
+
     async hookActive(group, hook) {
       const result = await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, 'active'), input: [] });
       return String(firstOutput(result)) === 'true';
@@ -401,6 +426,23 @@ export function paladinAdapter(url: string): PaladinAdapter {
         data: { account: owner },
       })) as { totalBalance: string | number };
       return BigInt(result.totalBalance).toString();
+    },
+
+    async notoSupply(noto) {
+      const schemas = (await client.pstate.listSchemas('noto')) as { id: string; signature: string }[];
+      const balances = new Map<string, bigint>();
+      for (const schema of schemas.filter((s) => coinSchema.test(s.signature))) {
+        const states = (await client.pstate.queryContractStates('noto', noto, schema.id, { limit: stateLimit }, 'available')) as {
+          data: { owner: string; amount: string };
+        }[];
+        if (states.length >= stateLimit) throw new Error(`more than ${stateLimit} unspent Noto states: supply not read`);
+        for (const { data } of states) {
+          const owner = data.owner.toLowerCase();
+          balances.set(owner, (balances.get(owner) ?? 0n) + BigInt(data.amount));
+        }
+      }
+      const total = [...balances.values()].reduce((sum, b) => sum + b, 0n);
+      return { total: total.toString(), balances: Object.fromEntries([...balances].map(([o, b]) => [o, b.toString()])) };
     },
 
     async notoTransfers(noto, fromBlock) {

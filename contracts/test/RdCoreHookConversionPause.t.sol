@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: Apache-2.0
+pragma solidity ^0.8.28;
+
+import {RdCoreHook} from "../src/RdCoreHook.sol";
+import {RdCoreHookBase} from "./RdCoreHookBase.sol";
+
+/// The dedicated conversion pause (spec §4.3, §5.4, AC-13.1 conversion pause part, #81).
+contract RdCoreHookConversionPauseTest is RdCoreHookBase {
+    bytes32 constant REF = keccak256("conversion reference 1");
+    uint256 constant RP_1M = 10_000_000_000; // Rp1,000,000 at ledger scale 4
+
+    function setUp() public override {
+        super.setUp();
+        _deployActive();
+    }
+
+    function _pause(bool paused) internal {
+        vm.prank(policyAdmin);
+        hook.setConversionPaused(paused);
+    }
+
+    function test_thePauseBlocksANewMintAndLiftingItAllowsItAgain() public {
+        _register(REF, bri, RP_1M);
+        vm.expectEmit(address(hook));
+        emit RdCoreHook.ConversionPauseSet(true);
+        _pause(true);
+        assertTrue(hook.conversionPaused());
+
+        vm.expectRevert(RdCoreHook.ConversionPaused.selector);
+        _mint(minter, bri, RP_1M, REF);
+
+        _pause(false);
+        _mint(minter, bri, RP_1M, REF);
+        assertEq(hook.totalSupply(), RP_1M);
+    }
+
+    function test_thePauseDoesNotCloseTheRestOfTheMarket() public {
+        _register(REF, bri, RP_1M);
+        _mint(minter, bri, RP_1M, REF);
+        _pause(true);
+
+        _transfer(bri, bri, mandiri, RP_1M);
+        assertEq(hook.balanceOf(mandiri), RP_1M);
+    }
+
+    function test_onlyThePolicyAdministratorSetsOrLiftsThePause() public {
+        address[5] memory others = [deployer, notary, minter, conversionRegistrar, bri];
+        for (uint256 i; i < others.length; i++) {
+            vm.prank(others[i]);
+            vm.expectRevert(RdCoreHook.Unauthorized.selector);
+            hook.setConversionPaused(true);
+        }
+        assertFalse(hook.conversionPaused());
+    }
+
+    function test_settingTheSameValueAgainChangesNothing() public {
+        _pause(true);
+        _pause(true);
+        assertTrue(hook.conversionPaused());
+    }
+}
