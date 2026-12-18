@@ -12,10 +12,15 @@ export type AttemptStatus = (typeof attemptStatuses)[number];
 const endStatuses: readonly AttemptStatus[] = ['SETTLED', 'FAILED', 'CANCELLED'];
 
 /**
- * The ledger barrier's revert (`LeaseGuard.UnprocessedUnlock`, by name or selector): a "not yet", never a failure (spec §9.6).
- * Only a mirror-dependent operation calls the guard, so no other step can revert with it.
+ * Reverts that mean "not yet", never a failure, by name or selector: the ledger barrier (`LeaseGuard.UnprocessedUnlock`,
+ * spec §9.6), which only a mirror-dependent operation meets, and the RD conversion pause (`ConversionPaused`), which blocks
+ * new RD Issuance and Redemption but never ends one already under way (spec §5.4).
  */
-const ledgerBarrierRevert = /UnprocessedUnlock|5d3f8023/i;
+const notYet: [RegExp, string][] = [
+  [/UnprocessedUnlock|5d3f8023/i, 'the ledger barrier'],
+  [/ConversionPaused|8be54e1c/i, 'the conversion pause'],
+];
+const notYetOf = (failure: string) => notYet.find(([revert]) => revert.test(failure))?.[1];
 
 /** The default recovery grace period (spec §6.2): 5 minutes; it triggers recovery and never extends execution rights. */
 export const defaultRecoveryGracePeriodMs = 5 * 60_000;
@@ -281,7 +286,15 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
    * `newOperation`: the step starts a mirror-dependent operation (a mint, a transfer, a lock), which the startup barrier
    * holds until READY.
    */
-  async function submit(a: Attempt, step: string, send: (key: string) => Promise<LedgerReceipt>, { newOperation = false } = {}): Promise<Submission> {
+  /**
+   * `holdWhile`: asked only when nothing was sent under the step's key; a reason it gives holds the step unsent.
+   */
+  async function submit(
+    a: Attempt,
+    step: string,
+    send: (key: string) => Promise<LedgerReceipt>,
+    { newOperation = false, holdWhile }: { newOperation?: boolean; holdWhile?: () => Promise<string | undefined> } = {},
+  ): Promise<Submission> {
     const key = keyOf(a, step);
     if (!a.idempotencyKeys[step]) {
       await pool.query('UPDATE settlement_attempt SET idempotency_keys = idempotency_keys || jsonb_build_object($2::text, $3::text) WHERE id = $1', [a.id, step, key]);
@@ -292,15 +305,17 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
       await mark(a, 'UNKNOWN');
       return { status: 'pending' };
     }
-    if (known?.status === 'failed') return ledgerBarrierRevert.test(known.failure) ? heldByLedgerBarrier(a, step, key, known.failure) : known;
+    if (known?.status === 'failed') return notYetOf(known.failure) ? heldNotYet(a, step, key, known.failure) : known;
     if (!known && newOperation && barrier && !barrier.open()) return { status: 'pending', reason: `held by the startup barrier (${barrier.state()})`, held: true };
+    const hold = !known && holdWhile ? await holdWhile() : undefined;
+    if (hold) return { status: 'pending', reason: `held by ${hold}`, held: true };
     let receipt = known?.receipt;
     if (!receipt) {
       try {
         receipt = await send(key);
       } catch (err) {
         const reason = err instanceof Error ? err.message : String(err);
-        if (ledgerBarrierRevert.test(reason)) return heldByLedgerBarrier(a, step, key, reason);
+        if (notYetOf(reason)) return heldNotYet(a, step, key, reason);
         await mark(a, 'UNKNOWN');
         return { status: 'pending', reason };
       }
@@ -316,15 +331,15 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
   }
 
   /**
-   * The ledger barrier reverted the step: it is held, and its next try goes under a new key, since the reverted key would
-   * only replay the revert. The attempt's own deadline, not the barrier, ends it.
+   * A "not yet" revert: the step is held, and its next try goes under a new key, since the reverted key would only replay
+   * the revert. The attempt's own deadline, not the barrier or pause, ends it.
    */
-  async function heldByLedgerBarrier(a: Attempt, step: string, key: string, failure: string): Promise<Submission> {
-    const retry = /^(.*)\/barrier-(\d+)$/.exec(key);
-    const next = retry ? `${retry[1]}/barrier-${Number(retry[2]) + 1}` : `${key}/barrier-1`;
+  async function heldNotYet(a: Attempt, step: string, key: string, failure: string): Promise<Submission> {
+    const retry = /^(.*)\/retry-(\d+)$/.exec(key);
+    const next = retry ? `${retry[1]}/retry-${Number(retry[2]) + 1}` : `${key}/retry-1`;
     await pool.query('UPDATE settlement_attempt SET idempotency_keys = idempotency_keys || jsonb_build_object($2::text, $3::text) WHERE id = $1', [a.id, step, next]);
     a.idempotencyKeys[step] = next;
-    return { status: 'pending', reason: `held by the ledger barrier (${failure.slice(0, 200)})`, held: true };
+    return { status: 'pending', reason: `held by ${notYetOf(failure)} (${failure.slice(0, 200)})`, held: true };
   }
 
   /** Escalates once (spec §9.2): an incident and an alert. Returns whether this call escalated it. */

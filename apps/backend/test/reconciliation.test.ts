@@ -206,8 +206,8 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     clock.offsetMs = 0;
     expect((await pause()).paused).toBe(false); // explained differences never pause conversions
 
-    // A reverted mint is never sent again (#80): BI compensates it, the void before the reversal, each under maker-checker.
-    ledger.hooks.get(hook)!.conversionPaused = false;
+    // An overdue issuance may be compensated (#80): the void before the reversal, each under maker-checker. The pause
+    // holds its mint meanwhile; once voided, the mint can never land.
     const compensate = async (operation: 'rd.issuance.void' | 'rd.issuance.reversal') => {
       const made = await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...biOperator, payload: { operation, payload: { conversionId: pending.id } } });
       expect((await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...biApprover })).statusCode).toBe(200);
@@ -217,6 +217,7 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     expect((await nextRun()).findings).toEqual([expect.objectContaining({ subject: pending.conversionReference, class: 'EXPECTED' })]); // the debit stands until reversed
     await compensate('rd.issuance.reversal');
     await until(() => atBi(requestId), (c) => c?.status === 'COMPENSATED');
+    ledger.hooks.get(hook)!.conversionPaused = false;
     expect(await nextRun()).toMatchObject({ t: '1000000000', s: '1000000000', iP: '0', findings: [] });
   });
 
