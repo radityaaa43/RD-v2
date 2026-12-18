@@ -150,15 +150,18 @@ describe('the conditions of a Retirement (AC-12.1)', () => {
 
   it('refuses an SBN Series until its final Coupon Event, and every earlier one, is complete', async () => {
     expect(await unmet(sbn)).toEqual(['final-coupon-complete']);
+    // The final event closed, the earlier ones still awaiting approval. Not REGISTERED and PAYING: with no Entitlements,
+    // the coupon payment engine would rightly close such an event on its next run.
     const dates = couponDates('2027-07-15', '2028-01-15');
     for (const [i, date] of dates.entries()) {
+      const final = i === dates.length - 1;
       await sql(
-        `INSERT INTO coupon_event (event_id, instance_id, series_code, coupon_date, record_date, calendar_version, status, payment_status) VALUES ($1, $2, $3, $4, $4, 1, 'REGISTERED', $5)`,
-        [`c${i}`, sbn.instanceId, sbn.seriesCode, date, i === dates.length - 1 ? 'CLOSED' : 'PAYING'],
+        `INSERT INTO coupon_event (event_id, instance_id, series_code, coupon_date, record_date, calendar_version, status, payment_status) VALUES ($1, $2, $3, $4, $4, 1, $5, $6)`,
+        [`c${i}`, sbn.instanceId, sbn.seriesCode, date, final ? 'REGISTERED' : 'CALCULATED', final ? 'CLOSED' : null],
       );
     }
     expect((await conditions(sbn)).conditions.find((c) => c.condition === 'final-coupon-complete')!.detail).toMatch(/2027-07-15/);
-    await sql(`UPDATE coupon_event SET payment_status = 'CLOSED' WHERE lower(instance_id) = lower($1)`, [sbn.instanceId]);
+    await sql(`UPDATE coupon_event SET status = 'REGISTERED', payment_status = 'CLOSED' WHERE lower(instance_id) = lower($1)`, [sbn.instanceId]);
     expect(await unmet(sbn)).toEqual([]);
   });
 });
