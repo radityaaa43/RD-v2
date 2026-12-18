@@ -6,13 +6,15 @@ export class Problem extends Error {
   readonly type: string;
   readonly title: string;
   readonly status: number;
+  readonly detail?: string;
 
-  constructor(status: number, slug: string, title: string) {
+  constructor(status: number, slug: string, title: string, detail?: string) {
     super(title);
     this.name = 'Problem';
     this.type = `urn:rd-v2:problem:${slug}`;
     this.title = title;
     this.status = status;
+    this.detail = detail;
   }
 }
 
@@ -56,7 +58,7 @@ export function registerProblemHandlers(app: FastifyInstance) {
   app.setErrorHandler((err: FastifyError | Problem, request, reply) => {
     let body: { type: string; title: string; status: number; detail?: string };
     if (err instanceof Problem) {
-      body = { type: err.type, title: err.title, status: err.status };
+      body = { type: err.type, title: err.title, status: err.status, ...(err.detail ? { detail: err.detail } : {}) };
     } else if (err.validation) {
       body = { type: 'urn:rd-v2:problem:invalid-request', title: 'Invalid request', status: 400, detail: err.message };
     } else if (err.statusCode && err.statusCode >= 400 && err.statusCode < 500) {

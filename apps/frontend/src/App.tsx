@@ -10,6 +10,7 @@ import {
   type RegistryInstance,
   type RtgsAccount,
   type RtgsEntry,
+  type Series,
   type Session,
   type TermsManifest,
 } from './api.ts';
@@ -232,7 +233,8 @@ function ProductsPage() {
               <thead>
                 <tr>
                   <th scope="col">Product</th>
-                  <th scope="col">Reference</th>
+                  <th scope="col">Contract Module</th>
+                  <th scope="col">Issuer</th>
                   <th scope="col" className="num">Created</th>
                 </tr>
               </thead>
@@ -240,9 +242,8 @@ function ProductsPage() {
                 {page.items.map((p) => (
                   <tr key={p.id}>
                     <td>{p.name}</td>
-                    <td className="mono" title={p.id}>
-                      {middleTruncate(p.id)}
-                    </td>
+                    <td>{p.contractModuleName}</td>
+                    <td>{p.configuration.issuer === 'BI' ? 'Bank Indonesia' : 'Government (simulated)'}</td>
                     <td className="num">{businessDate.format(new Date(p.createdAt))}</td>
                   </tr>
                 ))}
@@ -267,7 +268,58 @@ function ProductsPage() {
           </>
         )}
       </section>
+      <SeriesTable />
     </>
+  );
+}
+
+/** Series with their terms version in force and its pinned Terms Manifest (spec §2.5). */
+function SeriesTable() {
+  const { data: page, problem } = usePoll<Page<Series>>('/v1/series?limit=50');
+  return (
+    <section className="card" aria-live="polite">
+      <h2>Series</h2>
+      {problem ? (
+        <ProblemNotice problem={problem} />
+      ) : !page ? (
+        <div className="skeleton" />
+      ) : page.items.length === 0 ? (
+        <div className="empty">
+          <p>No Series yet</p>
+          <p className="helper">A BI Operator prepares a Series under a Product; a BI Approver approves its terms.</p>
+        </div>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Series</th>
+              <th scope="col">Product</th>
+              <th scope="col" className="num">Terms version</th>
+              <th scope="col">Status</th>
+              <th scope="col">Terms Manifest</th>
+            </tr>
+          </thead>
+          <tbody>
+            {page.items.map((s) => (
+              <tr key={s.id}>
+                <td>
+                  {s.terms.name}
+                  <div className="helper mono">{s.seriesCode}</div>
+                </td>
+                <td>{s.productName}</td>
+                <td className="num">{s.termsVersion}</td>
+                <td>
+                  <StatusPill status={s.status} />
+                </td>
+                <td className="mono" title={s.inForce?.termsManifestCid}>
+                  {s.inForce ? middleTruncate(s.inForce.termsManifestCid) : 'Not yet approved'}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
   );
 }
 
@@ -477,6 +529,8 @@ function InstanceTable({ rows, problem, empty, helper, selected, onSelect }: Sel
 const statusTone: Record<string, string> = {
   ACTIVE: 'success',
   DRAFT: 'neutral',
+  APPROVED: 'success',
+  REJECTED: 'neutral',
   ABANDONED: 'neutral',
   RETIRED: 'neutral',
   COMPROMISED: 'danger',
