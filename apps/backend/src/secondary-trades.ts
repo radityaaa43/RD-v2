@@ -26,8 +26,7 @@ import { transaction } from './conversions.ts';
 import { assertOperable } from './integrity.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
 import type { PaladinAdapter } from './paladin.ts';
-import type { PeerDirectory } from './peers.ts';
-import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
+import { errorResponses as errors, Problem } from './problem.ts';
 import type { Attempt, RecoveryEngine } from './recovery.ts';
 
 export const tradeStatuses = ['PROPOSED', 'ACCEPTED', 'TRANSFER_PENDING', 'LEDGER_SETTLED', 'SETTLED', 'REJECTED', 'EXPIRED', 'FAILED'] as const;
@@ -501,21 +500,10 @@ const tradeSchema = {
   },
 } as const;
 
-const settlementSchema = {
-  type: 'object',
-  required: ['seriesCode', 'from', 'to', 'nominal', 'ledger'],
-  properties: {
-    seriesCode: { type: 'string' },
-    from: { type: 'string', description: "The seller: the bank whose DFABI Holding Wallet paid" },
-    to: { type: 'string', description: "The buyer: the bank whose DFABI Holding Wallet received" },
-    nominal: { type: 'string', description: 'Rupiah' },
-    ledger: { type: 'object', required: ['transactionHash', 'blockNumber'], properties: { transactionHash: { type: 'string' }, blockNumber: { type: 'integer' } } },
-  },
-} as const;
-
-/** A bank's trades, both sides; BI's view of Secondary Settlements as they reached the ledger, never their terms. */
-export async function secondaryTradeRoutes(app: FastifyInstance, { pool, paladin, organization, peers }: { pool: pg.Pool; paladin?: PaladinAdapter; organization: OrganizationConfig; peers?: PeerDirectory }) {
-  if (organization.role === 'bank') {
+/** A bank's trades, both sides. BI sees Secondary Settlements only as ledger movements, in the supervisory view (#107). */
+export async function secondaryTradeRoutes(app: FastifyInstance, { pool, organization }: { pool: pg.Pool; organization: OrganizationConfig }) {
+  if (organization.role !== 'bank') return;
+  {
     app.get(
       '/v1/secondary-trades',
       {
@@ -552,43 +540,5 @@ export async function secondaryTradeRoutes(app: FastifyInstance, { pool, paladin
         }));
       },
     );
-    return;
   }
-
-  app.get(
-    '/v1/secondary-settlements',
-    {
-      config: { access: ['bi.supervisor'] },
-      schema: {
-        summary: "DFABI transfers between banks' DFABI Holding Wallets, as BI's notary node sees them on the ledger; BI never sees the negotiation",
-        response: { 200: { type: 'array', items: settlementSchema }, ...errors, 503: problemResponse },
-      },
-    },
-    async () => {
-      if (!paladin) throw new Problem(503, 'paladin-unconfigured', 'This Organization has no Paladin node configured');
-      const holdings = new Map<string, string>();
-      for (const bank of (peers?.organizationIds() ?? []).filter((id) => id !== biOrganizationId)) {
-        holdings.set((await paladin.resolveSigningIdentity(`${holdingOf(bank)}@${bank}`)).toLowerCase(), bank);
-      }
-      const { rows } = await pool.query<{ series_code: string; noto_address: string; registered_block: string | null }>(
-        `SELECT series_code, noto_address, registered_block FROM registry_instance WHERE series_code <> 'RD' ORDER BY series_code`,
-      );
-      const found = [];
-      // ponytail: reads every Noto transfer of every Series on each call; keep a checkpointed projection if this grows.
-      for (const r of rows) {
-        for (const x of await paladin.notoTransfers(r.noto_address, Number(r.registered_block ?? 0))) {
-          if (!x.inputs.length) continue; // a mint
-          const states = await paladin.notoStates(r.noto_address, [...x.inputs, ...x.outputs]);
-          const from = holdings.get(states.find((s) => x.inputs.includes(s.id))?.owner.toLowerCase() ?? '');
-          if (!from) continue;
-          for (const out of states.filter((s) => x.outputs.includes(s.id))) {
-            const to = holdings.get(out.owner.toLowerCase());
-            if (!to || to === from) continue;
-            found.push({ seriesCode: r.series_code, from, to, nominal: (BigInt(out.amount) / ledgerUnitsPerRupiah).toString(), ledger: { transactionHash: x.transactionHash, blockNumber: x.blockNumber } });
-          }
-        }
-      }
-      return found.reverse();
-    },
-  );
 }

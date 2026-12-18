@@ -209,17 +209,19 @@ describe('a FoP trade agreed bank to bank settles in one Noto transfer between t
     expect((await s.bi.stack.pool.query('SELECT 1 FROM secondary_trade')).rowCount).toBe(0);
   });
 
-  it("BI's Secondary market shows the transfer as it reached the ledger: Series, banks and Nominal, never the terms", async () => {
-    const res = await s.bi.stack.app.inject({ method: 'GET', url: '/v1/secondary-settlements', cookies: supervisor.cookies });
+  it("BI's supervisory view shows the transfer as it reached the ledger: Series, both DFABI Holding Wallets and the amount, never the terms", async () => {
+    const res = await s.bi.stack.app.inject({ method: 'GET', url: '/v1/supervision/ledger', cookies: supervisor.cookies });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toContainEqual({
-      seriesCode: series.seriesCode,
-      from: 'bri',
-      to: 'mandiri',
-      nominal: (2n * BN).toString(),
-      ledger: settled.bri.ledger,
-    });
-    expect((await s.bi.stack.app.inject({ method: 'GET', url: '/v1/secondary-settlements', cookies: s.biOperator.cookies })).statusCode).toBe(403);
+    expect(res.json().movements).toContainEqual(
+      expect.objectContaining({
+        seriesCode: series.seriesCode,
+        transactionHash: settled.bri.ledger!.transactionHash,
+        kind: 'transfer',
+        from: expect.objectContaining({ organizationId: 'bri', wallet: 'bri.dfabi.holding' }),
+        to: expect.objectContaining({ organizationId: 'mandiri', wallet: 'mandiri.dfabi.holding' }),
+        amount: (2n * BN * unitsPerRupiah).toString(),
+      }),
+    );
   });
 });
 

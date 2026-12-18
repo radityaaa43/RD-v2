@@ -199,16 +199,6 @@ export interface SecondaryTrade {
   attempt: { status: string } | null;
 }
 
-/** A DFABI transfer between two banks' DFABI Holding Wallets as BI's notary node sees it; BI never sees the terms. */
-export interface SecondarySettlement {
-  seriesCode: string;
-  from: string;
-  to: string;
-  /** Whole rupiah. */
-  nominal: string;
-  ledger: LedgerEvidence;
-}
-
 /** A bank's own bid, with BI's answer from Mock D-ETP. */
 export interface OwnBid {
   id: string;

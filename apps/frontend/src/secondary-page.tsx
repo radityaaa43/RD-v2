@@ -1,11 +1,12 @@
 // Secondary market (DESIGN.md sidebar, DFABI; spec §5.7, §5.8 agreement). A bank: its Trade Proposals and the ones it
 // received, each under its own maker-checker, and their Secondary Settlement by FoP transfer, with the ledger evidence on the
-// record. BI: the Secondary Settlements its notary node sees on the ledger; it never sees the negotiation.
-import { useState, type FormEvent } from 'react';
-import { send, usePoll, type Instruction, type Organization, type Page, type Problem, type RegistryInstance, type SecondarySettlement, type SecondaryTrade, type Session } from './api.ts';
+// record. BI: the Secondary Settlements its notary node sees on the ledger (#107's supervisory view); never the negotiation.
+import { useEffect, useState, type FormEvent } from 'react';
+import { getJson, send, usePoll, type Instruction, type Organization, type Page, type Problem, type RegistryInstance, type SecondaryTrade, type Session } from './api.ts';
 import { wibInstant } from './auctions-page.tsx';
 import { decidesInstruction, tradeActions } from './dfabi-actions.ts';
-import { formatNominal, nominalFromText } from './format.ts';
+import { formatNominal, formatRupiah, nominalFromText } from './format.ts';
+import { secondarySettlements, type SupervisedLedger } from './supervision.ts';
 import { Bank, businessDate, businessTime, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, time, useOrganizationNames } from './ui.tsx';
 
 const operationNames: Record<string, string> = { 'trade.proposal': 'Trade Proposal', 'trade.acceptance': 'Trade Acceptance', 'trade.rejection': 'Trade Rejection' };
@@ -395,21 +396,42 @@ function TradeDetail({ trade: t, organization, session, names, onChanged }: { tr
   );
 }
 
-/** BI: what reached the ledger between banks' DFABI Holding Wallets, read on BI's notary node. */
+/**
+ * BI: what reached the ledger between banks' DFABI Holding Wallets, from the supervisory view (#107). Each read is an
+ * audited supervisory access, so the page reads once when opened and again only on Refresh.
+ */
 function BiSecondarySettlements() {
-  const { data, problem } = usePoll<SecondarySettlement[]>('/v1/secondary-settlements');
+  const [ledger, setLedger] = useState<{ data?: SupervisedLedger; problem?: Problem }>({});
+  const [reads, setReads] = useState(0);
   const names = useOrganizationNames();
+  useEffect(() => {
+    let active = true;
+    getJson<SupervisedLedger>('/v1/supervision/ledger').then(
+      (data) => active && setLedger({ data }),
+      (problem: Problem) => active && setLedger({ problem }),
+    );
+    return () => {
+      active = false;
+    };
+  }, [reads]);
+  const settlements = ledger.data && secondarySettlements(ledger.data);
+
   return (
     <>
-      <PageHeader crumb="DFABI" title="Secondary market" />
+      <PageHeader crumb="DFABI" title="Secondary market">
+        <button type="button" className="quiet" onClick={() => setReads((n) => n + 1)}>
+          Refresh
+        </button>
+      </PageHeader>
+      <p className="helper">Banks agree their trades without BI. BI sees each Secondary Settlement once it reaches the ledger. Each read of this page is recorded in the audit log.</p>
       <section className="card" aria-live="polite">
         <h2>Secondary Settlements on the ledger</h2>
-        {problem ? (
-          <ProblemNotice problem={problem} />
-        ) : !data ? (
+        {ledger.problem ? (
+          <ProblemNotice problem={ledger.problem} />
+        ) : !settlements ? (
           <div className="skeleton" />
-        ) : data.length === 0 ? (
-          <Empty line="No Secondary Settlements yet" helper="DFABI transfers between banks appear here once they reach the ledger. Banks agree their trades without BI." />
+        ) : settlements.length === 0 ? (
+          <Empty line="No Secondary Settlements yet" helper="DFABI transfers between banks appear here once they reach the ledger." />
         ) : (
           <table>
             <thead>
@@ -422,18 +444,18 @@ function BiSecondarySettlements() {
               </tr>
             </thead>
             <tbody>
-              {data.map((x) => (
-                <tr key={`${x.ledger.transactionHash}/${x.to}`}>
-                  <td>{x.seriesCode}</td>
+              {settlements.map((m) => (
+                <tr key={`${m.transactionHash}/${m.to!.owner}`}>
+                  <td>{m.seriesCode}</td>
                   <td>
-                    <Bank id={x.from} names={names} />
+                    <Bank id={m.from!.organizationId!} names={names} />
                   </td>
                   <td>
-                    <Bank id={x.to} names={names} />
+                    <Bank id={m.to!.organizationId!} names={names} />
                   </td>
-                  <td className="num">{formatNominal(x.nominal)}</td>
-                  <td className="mono" title={x.ledger.transactionHash}>
-                    {middleTruncate(x.ledger.transactionHash)} · block {x.ledger.blockNumber}
+                  <td className="num">{formatRupiah(m.amount)}</td>
+                  <td className="mono" title={m.transactionHash}>
+                    {middleTruncate(m.transactionHash)} · block {m.blockNumber}
                   </td>
                 </tr>
               ))}

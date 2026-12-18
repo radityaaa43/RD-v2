@@ -70,3 +70,11 @@ test("BI's Secondary market is the BI Supervisor's: Secondary Settlements as BI'
   assert.deepEqual(labels(sidebar(bi, ['bi.supervisor'])).find(([g]) => g === 'DFABI'), ['DFABI', ['Products & series', 'Auctions', 'Secondary market']]);
   assert.ok(!sidebar(bi, ['bi.operator']).some((g) => g.items.some((i) => i.view === 'secondary')));
 });
+
+test('Supervision is for the BI Supervisor alone: never a BI Operator, a BI Approver or a bank (AC-15.1)', () => {
+  assert.deepEqual(labels(sidebar(bi, ['bi.supervisor'])).at(-1), ['Governance', ['Supervision']]);
+  for (const roles of [['bi.operator'], ['bi.approver'], ['bi.policy-admin']]) {
+    assert.ok(!sidebar(bi, roles).some((g) => g.items.some((i) => i.view === 'supervision')), roles[0]);
+  }
+  assert.ok(!sidebar(bank, ['bank.viewer']).some((g) => g.items.some((i) => i.view === 'supervision')));
+});

@@ -27,6 +27,7 @@ import { reconciliation, reconciliationRoutes } from './reconciliation.ts';
 import { redemptionRoutes, redemptions } from './redemptions.ts';
 import { recoveryEngine } from './recovery.ts';
 import { startupBarrier, startupBarrierRoutes } from './startup-barrier.ts';
+import { supervisionRoutes } from './supervision.ts';
 import { registryListener, registryRoutes } from './registry.ts';
 import { secondaryTradeRoutes, secondaryTrades } from './secondary-trades.ts';
 import { seriesRoutes } from './series.ts';
@@ -244,7 +245,8 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     const trading = secondaryTrades({ pool, engine, organization: config.organization, chainId: config.chainId, paladin, now, log: app.log });
     app.addHook('onReady', async () => trading.start());
   }
-  app.register(secondaryTradeRoutes, { pool, paladin, organization: config.organization, peers });
+  app.register(secondaryTradeRoutes, { pool, organization: config.organization });
+  app.register(supervisionRoutes, { pool, paladin, organization: config.organization, peers });
   app.register(calendarChangeRoutes, { pool, now, peers });
   app.register(calendarVersionRoutes, {
     pool,

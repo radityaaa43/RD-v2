@@ -48,7 +48,7 @@ async function until<T>(read: () => Promise<T>, done: (value: T) => boolean, tim
 }
 
 describe('Secondary FoP between Bank BRI and Bank Mandiri on their own devnet nodes', () => {
-  const [biCreds, briCreds, mandiriCreds, bcaCreds] = ['bi', 'bri', 'mandiri', 'bca'].map((org) => credentials(org));
+  const [biCreds, briCreds, mandiriCreds, bcaCreds] = [credentials('bi'), credentials('bri'), credentials('mandiri'), credentials('bca')] as const;
   const biPaladin = paladinAdapter(nodeOf('bi').paladinUrl);
   const briPaladin = paladinAdapter(nodeOf('bri').paladinUrl);
   const mandiriPaladin = paladinAdapter(nodeOf('mandiri').paladinUrl);
@@ -177,10 +177,19 @@ describe('Secondary FoP between Bank BRI and Bank Mandiri on their own devnet no
     // A third bank is no party: its node holds none of the trade's states. BI's backend took no negotiation message.
     expect(await outsider.notoSupply(f.srbi.noto)).toEqual({ total: '0', balances: {} });
     expect((await biStack.stack.pool.query("SELECT 1 FROM inbox_message WHERE message_type LIKE 'trade.%'")).rowCount).toBe(0);
-    // BI's notary node sees what reached the ledger: Series, both banks and the Nominal, never the terms.
-    const seen = (await biStack.stack.app.inject({ method: 'GET', url: '/v1/secondary-settlements', cookies: supervisor.cookies })).json();
-    expect(seen).toContainEqual({ seriesCode, from: 'bri', to: 'mandiri', nominal: (2n * NOMINAL).toString(), ledger: bri!.ledger });
-    evidence.settled = { bri, mandiri, seen };
+    // BI's notary node sees what reached the ledger (supervisory view, #107): Series, both wallets and the amount, never the terms.
+    const seen = (await biStack.stack.app.inject({ method: 'GET', url: '/v1/supervision/ledger', cookies: supervisor.cookies })).json();
+    expect(seen.movements).toContainEqual(
+      expect.objectContaining({
+        seriesCode,
+        transactionHash: bri!.ledger!.transactionHash,
+        kind: 'transfer',
+        from: expect.objectContaining({ organizationId: 'bri', wallet: 'bri.dfabi.holding' }),
+        to: expect.objectContaining({ organizationId: 'mandiri', wallet: 'mandiri.dfabi.holding' }),
+        amount: (2n * DENOMINATION).toString(),
+      }),
+    );
+    evidence.settled = { bri, mandiri, movements: seen.movements.filter((m: { transactionHash: string }) => m.transactionHash === bri!.ledger!.transactionHash) };
   }, minutes(10));
 
   test('T17-B: past the Series tradingCutoff, with the Series still ACTIVE, the DFABI hook and the settlement guard revert the transfer', async () => {
