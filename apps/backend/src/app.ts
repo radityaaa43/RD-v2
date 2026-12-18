@@ -7,6 +7,7 @@ import { auditRoutes } from './audit.ts';
 import { registerAuth } from './auth.ts';
 import { calendarChangeRoutes, calendarVersionRoutes } from './calendar.ts';
 import { modulesFor, type Config } from './config.ts';
+import { conversionRoutes, issuances } from './conversions.ts';
 import { deployments as createDeployments } from './deployments.ts';
 import type { IpfsAdapter } from './ipfs.ts';
 import type { PaladinAdapter } from './paladin.ts';
@@ -101,7 +102,11 @@ export async function buildApp({ config, pool, paladin, ipfs, mockRtgs, logStrea
     app.register(assetInstanceRoutes, { pool, deployments });
     // A restart interrupts deployments; they resume from their last recorded step.
     app.addHook('onReady', () => deployments.resumeAll());
+    const issuing = issuances({ pool, paladin, mockRtgs, pollMs: config.ledgerPollMs ?? 2000, log: app.log });
+    app.addHook('onReady', async () => issuing.start());
+    app.addHook('onClose', async () => issuing.stop());
   }
+  app.register(conversionRoutes, { pool, paladin, organization: config.organization });
   app.register(rtgsRoutes, { mockRtgs });
   app.register(calendarChangeRoutes, { pool, now });
   app.register(calendarVersionRoutes, {
