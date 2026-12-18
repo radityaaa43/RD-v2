@@ -92,6 +92,9 @@ contract DfabiCoreHookLockTest is DfabiCoreHookBase {
         _prepare(custodian, _to(bri, NOMINAL));
         _restrict(custodian);
 
+        vm.expectRevert(TransferLocks.NotRecovery.selector); // checkpoint 2: never while the spend pays someone else
+        _delegate(custodian, custodian);
+        _prepare(custodian, _to(custodian, NOMINAL));
         _delegate(custodian, custodian);
         _unlocked(custodian, _to(custodian, NOMINAL));
         assertEq(hook.balanceOf(custodian), AWARDED);
@@ -178,7 +181,7 @@ contract DfabiCoreHookLockTest is DfabiCoreHookBase {
 
     function test_aRecoveryNeverRedirectsTheLockToAnotherParty() public {
         _lock(custodian, NOMINAL);
-        _prepare(custodian, _to(bri, NOMINAL));
+        _prepare(custodian, _to(custodian, NOMINAL));
         _delegate(custodian, custodian);
         vm.expectRevert(TransferLocks.UnexpectedUnlock.selector);
         _unlocked(custodian, _to(mandiri, NOMINAL));

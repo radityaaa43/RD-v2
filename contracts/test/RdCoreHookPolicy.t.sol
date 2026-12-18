@@ -93,9 +93,9 @@ contract RdCoreHookPolicyTest is RdCoreHookBase {
         assertTrue(hook.marketOpen());
         assertFalse(hook.paused());
 
-        _issue(bri, RP_10_TRILIUN - 1);
-        _refusedIssue(mandiri, 2, RdCoreHook.CirculationLimitExceeded.selector);
-        _issue(mandiri, 1);
+        _issue(bri, RP_10_TRILIUN - 100);
+        _refusedIssue(mandiri, 200, RdCoreHook.CirculationLimitExceeded.selector);
+        _issue(mandiri, 100);
         assertEq(hook.totalSupply(), RP_10_TRILIUN);
     }
 

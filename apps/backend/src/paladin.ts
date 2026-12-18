@@ -275,7 +275,8 @@ export interface PaladinAdapter {
   /** Deploys the RD core hook into a group, inactive. */
   deployCoreHook(key: string, group: HookGroup, args: CoreHookArguments): Promise<LedgerReceipt>;
   /** Deploys a Contract Module (by its exported artifact name) into a group; it serves no hook until bound. */
-  deployModule(key: string, group: HookGroup, deployer: string, artifact: string): Promise<LedgerReceipt>;
+  /** `chainId`: the configured `CHAIN_ID`, for a module whose constructor takes it (the Fixed Coupon Module, spec §2.8). */
+  deployModule(key: string, group: HookGroup, deployer: string, artifact: string, chainId: number): Promise<LedgerReceipt>;
   /** Deploys the DFABI core hook into a group, inactive. */
   deployDfabiHook(key: string, group: HookGroup, args: DfabiHookArguments): Promise<LedgerReceipt>;
   /** The Contract Module a DFABI hook is bound to: its `VERSION` and its runtime code hash, read in the group. */
@@ -582,8 +583,9 @@ export function paladinAdapter(url: string): PaladinAdapter {
       return ledgerReceipt(id, receipt, receipt.domainReceipt?.receipt?.contractAddress);
     },
 
-    async deployModule(key, group, deployer, name) {
+    async deployModule(key, group, deployer, name, chainId) {
       const module = artifact(name);
+      const creation = fragment(module.abi, 'constructor');
       const { id, receipt } = await submit(key, () =>
         client.pgroup.sendTransaction({
           idempotencyKey: key,
@@ -591,8 +593,8 @@ export function paladinAdapter(url: string): PaladinAdapter {
           group: group.id,
           from: deployer,
           bytecode: module.bytecode,
-          function: fragment(module.abi, 'constructor'),
-          input: {},
+          function: creation,
+          input: creation.inputs?.length ? { chainId_: chainId } : {},
         }),
       );
       return ledgerReceipt(id, receipt, receipt.domainReceipt?.receipt?.contractAddress);

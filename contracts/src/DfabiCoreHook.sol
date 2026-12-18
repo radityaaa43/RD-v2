@@ -495,8 +495,8 @@ contract DfabiCoreHook is INotoHooks {
         _submit(prepared, NOTO_UPDATE_LOCK);
     }
 
-    /// @notice The lock's owner delegates its prepared lock. To an atom it is a new operation; to itself it is the first
-    ///         step of recovering the lock (spec §9.4) and always allowed.
+    /// @notice The lock's owner delegates its prepared lock. To an atom it is a new operation; to itself, once prepared
+    ///         back to itself, it is a step of recovering the lock (spec §9.4) and always allowed.
     function onDelegateLock(address sender, bytes32 lockId, address delegate, PreparedTransaction calldata prepared)
         external
         fromNoto(prepared)
@@ -510,12 +510,12 @@ contract DfabiCoreHook is INotoHooks {
 
     /// @notice After the delegate spent or cancelled a lock on Besu: updates the mirror, if the outcome is the prepared
     ///         spend or the return to the owner (spec §4.7 rule 7). No policy applies: the ledger already settled.
-    function handleDelegateUnlock(address sender, bytes32 lockId, UnlockRecipient[] calldata recipients, bytes calldata)
+    function handleDelegateUnlock(address, bytes32 lockId, UnlockRecipient[] calldata recipients, bytes calldata)
         external
     {
         if (msg.sender != notary) revert Unauthorized();
         if (status == AssetRegistry.Status.DEPLOYED) revert NotActive();
-        _locks.settle(balanceOf, lockId, sender, recipients);
+        _locks.settle(balanceOf, lockId, recipients);
     }
 
     // ---- internal ----

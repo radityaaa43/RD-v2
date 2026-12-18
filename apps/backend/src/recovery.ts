@@ -103,6 +103,7 @@ export type Submission =
  */
 export type LockView =
   | { active: false; byDelegate?: boolean }
+  /** `prepared`: prepared back to its owner by this engine's recovery (the only spend the owner may take back, §9.4). */
   | { active: true; prepared: boolean; delegate: 'none' | 'atom' | 'owner' | 'named' };
 
 export interface CanonicalState {
@@ -149,7 +150,7 @@ export function decide(s: CanonicalState): RecoveryAction {
     }
     if (!lock.active || !ours) continue;
     if (lock.delegate === 'owner') return { kind: 'cancel-lock', lock: i };
-    if (!lock.prepared) return { kind: 'prepare', lock: i }; // the matching Noto path: prepare back to the owner, then §9.4
+    if (!lock.prepared) return { kind: 'prepare', lock: i }; // prepare back to the owner (never prepared, or prepared to another), then §9.4
     return { kind: 'delegate-to-owner', lock: i }; // §9.4: the owner delegates to itself, then runs the cancelCall
   }
   // Another Organization's undelegated lock is recovered by its owner only (spec §9.9); nobody gains a forced transfer.
@@ -399,7 +400,10 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
               : l.delegate && on.spender === (await resolved(l.delegate))
                 ? 'named'
                 : 'none';
-        return { ours, delegateOurs, lock: { active: true, prepared: on.prepared, delegate } as const };
+        // The owner delegates to itself only a lock prepared back to it (spec §9.4): a spend prepared to someone else is
+        // prepared back first, so `prepared` here means this engine's own return landed.
+        const prepared = on.prepared && !!a.transactions[`recover/prepare/${l.lockId}`];
+        return { ours, delegateOurs, lock: { active: true, prepared, delegate } as const };
       }),
     );
     const mayCancelAtom = !!a.atom && a.signingIdentities.includes(a.atom.canceller);

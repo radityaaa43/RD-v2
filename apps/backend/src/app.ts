@@ -184,6 +184,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       guard: config.settlementGuardAddress,
       leaseGuard: config.leaseGuardAddress,
       custodian,
+      chainId: config.chainId,
       calendars: () => heldVersions(pool),
       log: app.log,
     });

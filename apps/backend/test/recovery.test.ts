@@ -175,7 +175,8 @@ describe('Recovery Engine', () => {
     await until(() => engine.get(a.id), (x) => x.status === 'CANCELLED');
     expect(await biNode.notoLock(rd, lock.lockId)).toEqual({ active: false });
     expect(await balance(biNode, 'bi.rd.treasury')).toBe('10000');
-    expect(script.submitted).toEqual(['lockNoto', 'prepareUnlock', 'delegateLock', 'spendLock']); // delegate to itself, then cancelCall
+    // prepared back to itself, delegated to itself, then the cancelCall (checkpoint 2: never self-delegated while the spend pays BRI)
+    expect(script.submitted).toEqual(['lockNoto', 'prepareUnlock', 'prepareUnlock', 'delegateLock', 'spendLock']);
   });
 
   it('recovers a lock that was never prepared through the matching Noto path: prepare back to the owner, then §9.4', async () => {

@@ -283,9 +283,9 @@ contract RdCoreHook is INotoHooks {
     }
 
     /// @notice Sets or lifts the conversion pause. BI's backend sets it on an unexplained supply difference and lifts it
-    ///         only after maker-checker (spec §5.4, §9.5); setting the value it already has changes nothing.
-    function setConversionPaused(bool paused_) external {
-        if (msg.sender != policyAdmin) revert Unauthorized();
+    ///         only after maker-checker (spec §5.4, §9.5). A policy change like any other (spec §6.2): the next
+    ///         `policyVersion`, in the `PolicyChanged` audit trail; setting the value it already has changes nothing else.
+    function setConversionPaused(uint256 version, bool paused_) external policyChange(version) {
         conversionPaused = paused_;
         emit ConversionPauseSet(paused_);
     }
@@ -305,6 +305,7 @@ contract RdCoreHook is INotoHooks {
         if (wallet == address(0) || _isSigningIdentity(wallet) || amount == 0 || rtgsConfirmation == bytes32(0)) {
             revert InvalidReference();
         }
+        if (amount % SEN != 0) revert NotWholeSen();
         if (_references[key].status != ReferenceStatus.NONE) revert AlreadyRegistered();
         _references[key] =
             ConversionReference(conversionType, wallet, amount, rtgsConfirmation, ReferenceStatus.REGISTERED);
@@ -325,6 +326,7 @@ contract RdCoreHook is INotoHooks {
         PreparedTransaction calldata prepared
     ) external fromNoto(prepared) {
         if (sender != minter) revert Unauthorized();
+        if (amount % SEN != 0) revert NotWholeSen();
         _requireOpen(to);
         if (conversionPaused) revert ConversionPaused();
         if (data.length != 32) revert InvalidReference();
@@ -571,8 +573,9 @@ contract RdCoreHook is INotoHooks {
         _submit(prepared, NOTO_UPDATE_LOCK);
     }
 
-    /// @notice The lock's owner delegates its prepared lock: to an atom while open, or to itself to recover it at any
-    ///         time (spec §6.4, §9.4). A burn-lock goes to `bi.rd.redemption` only, and nothing else ever does (AC-05.1).
+    /// @notice The lock's owner delegates its prepared lock: to an atom while open, or, once prepared back to itself, to
+    ///         itself to recover it at any time (spec §6.4, §9.4). A burn-lock goes to `bi.rd.redemption` only, and nothing
+    ///         else ever does (AC-05.1).
     function onDelegateLock(address sender, bytes32 lockId, address delegate, PreparedTransaction calldata prepared)
         external
         fromNoto(prepared)
@@ -588,14 +591,14 @@ contract RdCoreHook is INotoHooks {
 
     /// @notice After the delegate spent or cancelled a lock on Besu: updates the mirror, if the outcome is the prepared
     ///         spend or the return to the owner (spec §4.7 rule 7). A burn reduces the supply by what nobody received.
-    function handleDelegateUnlock(address sender, bytes32 lockId, UnlockRecipient[] calldata recipients, bytes calldata)
+    function handleDelegateUnlock(address, bytes32 lockId, UnlockRecipient[] calldata recipients, bytes calldata)
         external
     {
         if (msg.sender != notary) revert Unauthorized();
         if (!active) revert NotActive();
         _releaseIncoming(lockId);
         uint256 locked = _locks.locks[lockId].amount;
-        _locks.settle(balanceOf, lockId, sender, recipients);
+        _locks.settle(balanceOf, lockId, recipients);
         uint256 received;
         for (uint256 i; i < recipients.length; i++) {
             received += recipients[i].amount;

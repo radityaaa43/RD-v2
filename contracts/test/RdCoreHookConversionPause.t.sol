@@ -15,8 +15,9 @@ contract RdCoreHookConversionPauseTest is RdCoreHookBase {
     }
 
     function _pause(bool paused) internal {
+        uint256 next = hook.policyVersion() + 1;
         vm.prank(policyAdmin);
-        hook.setConversionPaused(paused);
+        hook.setConversionPaused(next, paused);
     }
 
     function test_thePauseBlocksANewMintAndLiftingItAllowsItAgain() public {
@@ -45,10 +46,11 @@ contract RdCoreHookConversionPauseTest is RdCoreHookBase {
 
     function test_onlyThePolicyAdministratorSetsOrLiftsThePause() public {
         address[5] memory others = [deployer, notary, minter, conversionRegistrar, bri];
+        uint256 next = hook.policyVersion() + 1;
         for (uint256 i; i < others.length; i++) {
             vm.prank(others[i]);
             vm.expectRevert(RdCoreHook.Unauthorized.selector);
-            hook.setConversionPaused(true);
+            hook.setConversionPaused(next, true);
         }
         assertFalse(hook.conversionPaused());
     }
@@ -56,6 +58,21 @@ contract RdCoreHookConversionPauseTest is RdCoreHookBase {
     function test_settingTheSameValueAgainChangesNothing() public {
         _pause(true);
         _pause(true);
+        assertTrue(hook.conversionPaused());
+    }
+
+    /// Checkpoint 2 (contracts #5): the conversion pause is a policy change like any other (spec §6.2, AC-13.1): the next
+    /// `policyVersion` exactly, in the `PolicyChanged` audit trail.
+    function test_theConversionPauseIsAVersionedAuditedPolicyChange() public {
+        uint256 next = hook.policyVersion() + 1;
+        vm.expectEmit(address(hook));
+        emit RdCoreHook.PolicyChanged(next, abi.encodeCall(RdCoreHook.setConversionPaused, (next, true)));
+        _pause(true);
+        assertEq(hook.policyVersion(), next);
+
+        vm.prank(policyAdmin);
+        vm.expectRevert(RdCoreHook.StalePolicyVersion.selector);
+        hook.setConversionPaused(next, false);
         assertTrue(hook.conversionPaused());
     }
 }

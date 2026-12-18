@@ -187,6 +187,8 @@ export interface DeploymentsOptions {
   leaseGuard?: string;
   /** BI's custodian Wallet's Signing Identity: the only Wallet a DFABI mint reaches. */
   custodian: string;
+  /** The configured `CHAIN_ID` (spec §2.8): a coupon-bearing module hashes its commitments with it. */
+  chainId: number;
   /** The Business Calendar versions BI holds (calendar.ts `heldVersions`), passed in so this module stays off the messaging import graph. */
   calendars: () => Promise<CalendarVersion[]>;
   /** The approved Noto implementation every new Noto is verified against (spec §3.6, §5.1 step 8); nothing deploys without it. */
@@ -196,7 +198,7 @@ export interface DeploymentsOptions {
 
 export type Deployments = ReturnType<typeof deployments>;
 
-export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline, guard, leaseGuard, custodian, calendars, log }: DeploymentsOptions) {
+export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline, guard, leaseGuard, custodian, chainId, calendars, log }: DeploymentsOptions) {
   /** Runs the saga on one instance until it is ACTIVE; resumes from the first step without a record. */
   const running = (): never => {
     throw new Problem(409, 'deployment-running', 'A deployment of this Asset Instance is already running');
@@ -403,7 +405,7 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
           'deploy-module',
           async () => {
             await assertGroupOpenForDeployment(pool, paladin, group());
-            const receipt = await paladin.deployModule(key('deploy-module'), group(), deployment, module.artifact);
+            const receipt = await paladin.deployModule(key('deploy-module'), group(), deployment, module.artifact, chainId);
             return { reference: key('deploy-module'), receipt, verification: { moduleVersion: b.contract_module }, columns: { module_address: receipt.contractAddress! } };
           },
         ],
