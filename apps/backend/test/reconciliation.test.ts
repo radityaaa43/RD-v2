@@ -260,6 +260,12 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     expect(approved.json()).toMatchObject({ status: 'approved', from: 'bi.policy.admin', method: 'setConversionPaused' });
     await until(pause, (p) => !p.paused && p.appliedOnLedger);
     expect(ledger.hooks.get(hook)!.conversionPaused).toBe(false);
+    // Checkpoint 2 (contracts #5): each is the hook's next policy version, in the RD policy audit trail (spec §6.2).
+    const versions = (await bi.stack.app.inject({ method: 'GET', url: '/v1/rd/policy/versions?limit=2', ...policyAdmin })).json().items;
+    expect(versions.map((v: { version: number; change: object }) => [v.version, v.change])).toEqual([
+      [ledger.hooks.get(hook)!.policyVersion, { change: 'conversion-pause', paused: false }],
+      [ledger.hooks.get(hook)!.policyVersion! - 1, { change: 'conversion-pause', paused: true }],
+    ]);
 
     // Lifting a pause that is not in force has no effect and is refused.
     const again = await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Twice' } } });

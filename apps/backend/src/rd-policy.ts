@@ -39,7 +39,9 @@ export type RdPolicyChange =
   | { change: 'pause'; paused: boolean }
   | { change: 'market'; open: boolean }
   | ({ change: 'freeze'; frozen: boolean } & FrozenWallet)
-  | ({ change: 'eligibility'; eligible: boolean } & FrozenWallet);
+  | ({ change: 'eligibility'; eligible: boolean } & FrozenWallet)
+  /** The conversion pause (spec §4.3): set by reconciliation, lifted by an approved Instruction; never this route's body. */
+  | { change: 'conversion-pause'; paused: boolean };
 
 /** Spec §6.2: every limit available, only the circulation cap active at Rp10 triliun (ledger scale 4). */
 export const defaultRdPolicy: RdPolicy = {
@@ -154,6 +156,8 @@ function applyChange(policy: RdPolicy, c: RdPolicyChange): RdPolicy {
       const others = policy.eligibleWallets.filter((w) => !sameWallet(w)(c));
       return { ...policy, eligibleWallets: c.eligible ? [...others, { organizationId: c.organizationId, wallet: c.wallet }] : others };
     }
+    case 'conversion-pause':
+      return policy; // the pause in force is conversion_pause's to serve
   }
 }
 
@@ -170,6 +174,8 @@ async function hookCall(paladin: PaladinAdapter, version: number, c: RdPolicyCha
       return ['setFrozen', [version, await paladin.resolveSigningIdentity(`${c.wallet}@${c.organizationId}`), c.frozen]];
     case 'eligibility':
       return ['setEligible', [version, await paladin.resolveSigningIdentity(`${c.wallet}@${c.organizationId}`), c.eligible]];
+    case 'conversion-pause':
+      return ['setConversionPaused', [version, c.paused]];
   }
 }
 

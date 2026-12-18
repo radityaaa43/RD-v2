@@ -134,8 +134,9 @@ contract RdCoreHookRedemptionTest is RdCoreHookBase {
 
     /// Spec §4.3: the conversion pause blocks a new RD Redemption.
     function test_theConversionPauseBlocksTheBurnLock() public {
+        uint256 pauseVersion = hook.policyVersion() + 1;
         vm.prank(policyAdmin);
-        hook.setConversionPaused(true);
+        hook.setConversionPaused(pauseVersion, true);
         vm.expectRevert(RdCoreHook.ConversionPaused.selector);
         _burnLock(bri, bri, AMOUNT);
     }
@@ -144,8 +145,9 @@ contract RdCoreHookRedemptionTest is RdCoreHookBase {
     function test_aDelegatedBurnLockSettlesWhilePaused() public {
         _burnLock(bri, bri, AMOUNT);
         _delegate(bri, redemptionDelegate);
+        uint256 pauseVersion = hook.policyVersion() + 1;
         vm.prank(policyAdmin);
-        hook.setConversionPaused(true);
+        hook.setConversionPaused(pauseVersion, true);
         uint256 v = hook.policyVersion() + 1;
         vm.prank(policyAdmin);
         hook.setPaused(v, true);

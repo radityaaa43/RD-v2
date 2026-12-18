@@ -1356,6 +1356,8 @@ function describeChange(names: Record<string, string>, change: RdPolicyVersion['
       return change.paused ? 'RD paused' : 'RD pause lifted';
     case 'market':
       return change.open ? 'Market opened' : 'Market closed';
+    case 'conversion-pause':
+      return change.paused ? 'Conversion pause set' : 'Conversion pause lifted';
     case 'freeze':
       return `${walletName(names, change as { organizationId: string; wallet: string })} ${change.frozen ? 'frozen' : 'unfrozen'}`;
     case 'eligibility':

@@ -7,10 +7,11 @@
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { audit } from './audit.ts';
-import { rdInstance, rdSigningIdentities } from './deployments.ts';
+import { rdInstance } from './deployments.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import type { PaladinAdapter } from './paladin.ts';
+import { changeRdPolicy } from './rd-policy.ts';
 import { lockEventsOf } from './redemptions.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 
@@ -39,7 +40,7 @@ interface PauseRow {
   paused: boolean;
   reason: string;
   incident_id: string | null;
-  ledger: { transactionHash: string; blockNumber: number } | null;
+  ledger: { transactionHash: string; policyVersion: number } | null;
   failure: string | null;
   created_at: Date;
 }
@@ -293,15 +294,14 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     return !('failure' in evaluation) && !evaluation.findings.some((f) => f.class === 'MISMATCH');
   }
 
-  /** Applies the pause in force to the hook from `bi.policy.admin`, once per change; retried until it lands. */
+  /** Applies the pause in force to the hook as the next RD policy version (spec §6.2), once per change; retried until it lands. */
   async function applyPause(paladin: PaladinAdapter) {
     const pause = await currentPause(pool);
     if (!pause || pause.ledger) return;
-    const rd = await rdInstance(pool);
-    if (!rd) return;
+    if (!(await rdInstance(pool))) return;
     try {
-      const receipt = await paladin.sendToHook(`conversion-pause/${pause.id}`, rd.group, rd.hook, rdSigningIdentities.policyAdmin, 'setConversionPaused', [pause.paused]);
-      await pool.query('UPDATE conversion_pause SET ledger = $2, failure = NULL WHERE id = $1', [pause.id, { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber }]);
+      const applied = await changeRdPolicy(pool, paladin, { change: 'conversion-pause', paused: pause.paused }, null);
+      await pool.query('UPDATE conversion_pause SET ledger = $2, failure = NULL WHERE id = $1', [pause.id, { transactionHash: applied.transactionHash, policyVersion: applied.version }]);
     } catch (err) {
       await pool.query('UPDATE conversion_pause SET failure = $2 WHERE id = $1', [pause.id, (err instanceof Error ? err.message : String(err)).slice(0, 500)]);
       log.warn({ errorCategory: 'conversion-pause-not-applied' }, 'The conversion pause did not reach the hook; it is retried');

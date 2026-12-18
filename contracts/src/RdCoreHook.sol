@@ -283,9 +283,9 @@ contract RdCoreHook is INotoHooks {
     }
 
     /// @notice Sets or lifts the conversion pause. BI's backend sets it on an unexplained supply difference and lifts it
-    ///         only after maker-checker (spec §5.4, §9.5); setting the value it already has changes nothing.
-    function setConversionPaused(bool paused_) external {
-        if (msg.sender != policyAdmin) revert Unauthorized();
+    ///         only after maker-checker (spec §5.4, §9.5). A policy change like any other (spec §6.2): the next
+    ///         `policyVersion`, in the `PolicyChanged` audit trail; setting the value it already has changes nothing else.
+    function setConversionPaused(uint256 version, bool paused_) external policyChange(version) {
         conversionPaused = paused_;
         emit ConversionPauseSet(paused_);
     }
