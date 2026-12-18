@@ -21,6 +21,9 @@ export interface LedgerListenerOptions<E extends LedgerEvent> {
   log: FastifyBaseLogger;
 }
 
+/** The listener (and checkpoint) name of a Noto's `Transfer` events: every mint, transfer and burn of that Noto. */
+export const notoTransfersListener = (noto: string) => `noto-transfer:${noto.toLowerCase()}`;
+
 /** Polls `read` from the checkpoint and stores what it finds. */
 export function ledgerListener<E extends LedgerEvent>({ pool, source, pollMs, log }: LedgerListenerOptions<E>) {
   async function sync() {

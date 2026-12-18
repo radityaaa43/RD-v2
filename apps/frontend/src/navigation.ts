@@ -62,6 +62,7 @@ const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
       items: [
         { view: 'wallet', label: 'RD wallet', roles: bankReaders },
         { view: 'conversions', label: 'Conversions', roles: bankReaders },
+        { view: 'transfers', label: 'Transfers', roles: bankReaders },
       ],
     },
     { label: 'DFABI', items: [{ view: 'auctions', label: 'Auctions', roles: bankReaders }] },

@@ -15,6 +15,7 @@ contract RdCoreHookLeaseTest is RdCoreHookBase {
     bytes32 constant REF2 = keccak256("conversion reference 2");
     bytes32 constant LOCK = keccak256("lock 1");
     uint256 constant AMOUNT = 10_000_000_000;
+    uint256 constant SEN = 100; // one whole sen at ledger scale 4
     address atom = makeAddr("atom");
 
     function setUp() public override {
@@ -56,21 +57,21 @@ contract RdCoreHookLeaseTest is RdCoreHookBase {
         emit IPenteExternalCall.PenteExternalCall(address(lease), abi.encodeCall(LeaseGuard.check, (noto, none)));
         vm.expectEmit(address(hook));
         emit IPenteExternalCall.PenteExternalCall(noto, _prepared(NOTO_TRANSFER).encodedCall);
-        _transition(notary, _transferCall(1));
+        _transition(notary, _transferCall(SEN));
     }
 
     function test_onceTheLeaseLapsesEveryNewOperationRevertsItsWholeTransition() public {
         vm.warp(lease.validUntil());
         vm.expectRevert(LeaseGuard.LeaseLapsed.selector);
-        this.transitionThroughPente(notary, _transferCall(1));
+        this.transitionThroughPente(notary, _transferCall(SEN));
         vm.expectRevert(LeaseGuard.LeaseLapsed.selector);
         this.transitionThroughPente(
-            notary, abi.encodeCall(RdCoreHook.onLock, (bri, LOCK, bri, 1, "", _prepared(NOTO_CREATE_LOCK)))
+            notary, abi.encodeCall(RdCoreHook.onLock, (bri, LOCK, bri, SEN, "", _prepared(NOTO_CREATE_LOCK)))
         );
-        _register(REF2, bri, 1);
+        _register(REF2, bri, SEN);
         vm.expectRevert(LeaseGuard.LeaseLapsed.selector);
         this.transitionThroughPente(
-            notary, abi.encodeCall(RdCoreHook.onMint, (minter, bri, 1, abi.encode(REF2), _prepared(NOTO_MINT)))
+            notary, abi.encodeCall(RdCoreHook.onMint, (minter, bri, SEN, abi.encode(REF2), _prepared(NOTO_MINT)))
         );
         assertEq(hook.balanceOf(bri), AMOUNT);
         assertEq(hook.balanceOf(mandiri), 0);
@@ -84,13 +85,13 @@ contract RdCoreHookLeaseTest is RdCoreHookBase {
         // The atom executed on Besu while BI was down: the lease is still valid, the callback is not applied yet.
         vm.mockCall(noto, abi.encodeCall(ILockableCapability.isLockActive, (LOCK)), abi.encode(false));
         vm.expectRevert(abi.encodeWithSelector(LeaseGuard.UnprocessedUnlock.selector, LOCK));
-        this.transitionThroughPente(notary, _transferCall(1));
+        this.transitionThroughPente(notary, _transferCall(SEN));
 
         vm.prank(notary);
         hook.handleDelegateUnlock(atom, LOCK, _to(mandiri, AMOUNT / 2), "");
         assertEq(hook.delegatedLocks().length, 0);
-        _transition(notary, _transferCall(1));
-        assertEq(hook.balanceOf(mandiri), AMOUNT / 2 + 1);
+        _transition(notary, _transferCall(SEN));
+        assertEq(hook.balanceOf(mandiri), AMOUNT / 2 + SEN);
     }
 
     function test_callbacksCancellationAndRecoveryNeverDependOnTheLease() public {

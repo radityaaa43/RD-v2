@@ -83,7 +83,7 @@ contract RdCoreHookSecurityTest is RdCoreHookBase {
 
         vm.expectRevert(RdCoreHook.WrongNotoCall.selector);
         vm.prank(notary);
-        hook.onTransfer(bri, bri, mandiri, 1, "", _prepared(NOTO_MINT));
+        hook.onTransfer(bri, bri, mandiri, 100, "", _prepared(NOTO_MINT));
 
         vm.expectRevert(RdCoreHook.WrongNotoCall.selector);
         vm.prank(notary);

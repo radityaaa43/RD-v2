@@ -85,10 +85,19 @@ abstract contract RdCoreHookBase is Test {
         _transition(deployer, abi.encodeCall(RdCoreHook.activate, ()));
     }
 
+    /// An active instance whose banks' RD Settlement Wallets Bank BRI and Bank Mandiri are eligible (policy versions 2, 3).
     function _deployActive() internal {
         _bindAndRegister();
         _initializePolicy();
         _activate();
+        _makeEligible(bri);
+        _makeEligible(mandiri);
+    }
+
+    function _makeEligible(address wallet) internal {
+        uint256 next = hook.policyVersion() + 1;
+        vm.prank(policyAdmin);
+        hook.setEligible(next, wallet, true);
     }
 
     function _transition(address caller, bytes memory privateCall) internal {

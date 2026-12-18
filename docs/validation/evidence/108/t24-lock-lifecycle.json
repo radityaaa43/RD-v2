@@ -1,0 +1,54 @@
+{
+  "ticket": 87,
+  "runId": "s3-mxsmlcy0",
+  "fixture": {
+    "registry": "0x51291137de9ee7da437e578efca235d597397211",
+    "guard": "0x0929694c6c28cfe52702045f6c914840f41e8b9a",
+    "factory": "0xc20199d97d5ddcd4329f7bcfb5425756fa817014",
+    "rd": "0x4fa4a30dd3c5bd1dfb9e111f48f7e2ccd2f70fd3",
+    "srbi": "0x25e2f8a5cca33f90fe5ecd45970a0001f062324b"
+  },
+  "settled": {
+    "atom": "0x495e4055785faeb85bfd5df7f773f5bd798e2170",
+    "executor": "0x3992ca98e4297ff781ef9d4eac1aa1e00c6e5a3f",
+    "identities": {
+      "bi": "0x4c82bc03036ab61c93c28a50cc2ff2154e3fb723",
+      "bri": "0x3992ca98e4297ff781ef9d4eac1aa1e00c6e5a3f"
+    },
+    "transactionHash": "0x2792ffb769967a67650c09668c4cbd75bee4c7a865ade7242a9e7f1906c1720c"
+  },
+  "cancelled": {
+    "atom": "0x4afa5b6ad37cbc7945b2ce8b49c0917f21d51cf2",
+    "canceller": "0x25706aed0beea4248a6d8caa11094710f52bcc7c",
+    "identities": {
+      "bi": "0xc2e1fa80981e3c9651452e4678240c6083b1b319",
+      "bri": "0x25706aed0beea4248a6d8caa11094710f52bcc7c"
+    },
+    "transactionHash": "0x98a383b80cf2563baf56340334d9ed9259313a581ba8d0978c9ddba11fc2e3fb"
+  },
+  "race": {
+    "atom": "0xa96a26731f845e8d118b27791b1f72be4db5c82d",
+    "outcome": "EXECUTED"
+  },
+  "restricted": {
+    "atom": "0xcd679f29dc20562bfd1482c1ff76174cf91a15ea",
+    "deadline": 1797576518
+  },
+  "t32a": {
+    "methods": [
+      "bidx_decodeTransactionEvents",
+      "pgroup_call",
+      "pgroup_createGroup",
+      "pgroup_sendTransaction",
+      "pstate_listSchemas",
+      "pstate_queryContractStates",
+      "ptx_call",
+      "ptx_getTransactionByIdempotencyKey",
+      "ptx_getTransactionReceipt",
+      "ptx_getTransactionReceiptFull",
+      "ptx_resolveVerifier",
+      "ptx_sendTransaction"
+    ],
+    "calls": 968
+  }
+}

@@ -97,7 +97,7 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
       }
       const op: Operation = operations[operation];
       if (op.seriesCode) await assertOperable(pool, op.seriesCode).catch((problem: Problem) => refuse(pool, request, 'submit-instruction', operation, problem));
-      await op.check?.(pool, payload).catch((err: unknown) => (err instanceof Problem ? refuse(pool, request, 'submit-instruction', operation, err) : Promise.reject(err)));
+      await op.check?.(pool, payload, organization).catch((err: unknown) => (err instanceof Problem ? refuse(pool, request, 'submit-instruction', operation, err) : Promise.reject(err)));
       const { rows } = await pool.query<InstructionRow>(
         `INSERT INTO instruction (operation, payload, maker_id) VALUES ($1, $2, $3) RETURNING ${columns}`,
         [operation, payload, request.user!.id],

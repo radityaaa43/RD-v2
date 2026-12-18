@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { hashPassword } from '../src/auth.ts';
 import { startStack, type Session } from './stack.ts';
 
-const transfer = { operation: 'rd.transfer', payload: { to: 'mandiri.rd.settlement', amount: '250000000' } };
+const transfer = { operation: 'rd.transfer', payload: { recipient: 'mandiri', amount: '250000000' } };
 
 describe('maker-checker on a bank stack', () => {
   let stack: Awaited<ReturnType<typeof startStack>>;
@@ -83,7 +83,7 @@ describe('maker-checker on a bank stack', () => {
     ['a Signing Identity next to the instruction', { ...transfer, from: 'bri.dfabi.holding' }],
     ['a Signing Identity inside the payload', { ...transfer, payload: { ...transfer.payload, signingIdentity: 'x' } }],
     ['an unknown operation', { operation: 'rd.mint', payload: transfer.payload }],
-    ['a payload that is not the operation’s', { operation: 'rd.transfer', payload: { to: 'mandiri.rd.settlement' } }],
+    ['a payload that is not the operation’s', { operation: 'rd.transfer', payload: { recipient: 'mandiri' } }],
   ])('refuses %s', async (_, body) => {
     const res = await submit(body);
 
