@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import type paladinSdk from '@lfdecentralizedtrust/paladin-sdk';
 import { Algorithms, notoConstructorABI, TransactionType, Verifiers } from '@lfdecentralizedtrust/paladin-sdk';
 import type { ITransactionInput } from '@lfdecentralizedtrust/paladin-sdk';
-import { AbiCoder, dataSlice, id as eventTopic, Interface, type JsonFragment } from 'ethers';
+import { AbiCoder, dataSlice, id as eventTopic, Interface, keccak256, type JsonFragment } from 'ethers';
 
 // The SDK is CommonJS exporting its client as `exports.default`. Node and Vitest disagree on what a default import of it
 // gives; require gives the same everywhere.
@@ -35,6 +35,8 @@ export interface CoreHookArguments {
   minter: string;
   conversionRegistrar: string;
   policyAdmin: string;
+  /** `bi.rd.redemption`: the only delegate of an RD Redemption burn-lock. */
+  redemptionDelegate: string;
   registry: string;
   instanceId: string;
 }
@@ -111,6 +113,20 @@ export type TransactionState = { status: 'pending' } | { status: 'failed'; failu
 export interface Supply {
   total: string;
   balances: Record<string, string>;
+}
+
+/**
+ * A Noto lock's end on Besu (`LockSpent` or `LockCancelled`) in a confirmed block this node indexed: canonical evidence that
+ * its delegate spent it (for a burn-lock, the burn) or cancelled it back to its owner.
+ */
+export interface NotoLockEvent {
+  noto: string;
+  transactionHash: string;
+  blockNumber: number;
+  logIndex: number;
+  lockId: string;
+  spender: string;
+  outcome: 'spent' | 'cancelled';
 }
 
 /** A Noto `Transfer` event (mint, transfer or burn) in a confirmed block this node indexed: canonical ledger state, not a receipt. */
@@ -242,6 +258,12 @@ export interface PaladinAdapter {
   /** One of the hook's deployment-time methods, from a BI Signing Identity. */
   sendToHook(key: string, group: HookGroup, hook: string, from: string, method: HookMethod, args: unknown[]): Promise<LedgerReceipt>;
   hookActive(group: HookGroup, hook: string, kind?: HookKind): Promise<boolean>;
+  /**
+   * The RD core hook's record of a lock (TransferLocks), from the hook group's private state on this node: its owner and
+   * amount as the notary validated them, whether its prepared spend is the burn of an RD Redemption burn-lock, and the
+   * delegate the hook accepted. Null for a lock the hook does not hold (never made, or already settled).
+   */
+  hookLock(group: HookGroup, hook: string, lockId: string): Promise<{ owner: string; amount: string; burn: boolean; delegate: string } | null>;
   /** A Conversion Reference's status in the RD hook, from the hook group's confirmed private state on this node. */
   conversionReferenceStatus(group: HookGroup, hook: string, key: string): Promise<ReferenceStatus>;
   /** The transaction under an idempotency key, without waiting; null when this node never received it. */
@@ -261,12 +283,19 @@ export interface PaladinAdapter {
   notoBalance(noto: string, owner: string): Promise<string>;
   /** The Noto's `Transfer` events in confirmed blocks from `fromBlock` on, oldest first. */
   notoTransfers(noto: string, fromBlock: number): Promise<NotoTransfer[]>;
+  /** The Noto's `LockSpent` and `LockCancelled` events in confirmed blocks from `fromBlock` on, oldest first. */
+  notoLockEvents(noto: string, fromBlock: number): Promise<NotoLockEvent[]>;
   /** The outcome of the write submitted under `key`, or undefined if this node holds none. Never submits. */
   receiptOf(key: string): Promise<WriteOutcome | undefined>;
 
   // The lock lifecycle of a DvP leg (spec §5.0): lock → prepareUnlock → delegateLock, then the delegate's spendLock.
   /** Locks `amount` of the owner's Noto balance. */
   lockNoto(key: string, noto: string, owner: string, amount: string): Promise<{ lockId: string; receipt: LedgerReceipt }>;
+  /**
+   * RD Redemption (spec §5.4): the owner burn-locks `amount` of its own balance in one transaction, its spend prepared as
+   * the burn (no outputs) and its cancel back to itself.
+   */
+  createBurnLock(key: string, noto: string, owner: string, amount: string): Promise<Omit<PreparedLock, 'spendOutputs'>>;
   /** The owner fixes the lock's spend to `recipients` (for exactly the locked amount) and its cancel back to itself. */
   prepareUnlock(key: string, noto: string, owner: string, lockId: string, recipients: UnlockRecipient[]): Promise<PreparedLock>;
   /** The owner hands a prepared lock to `delegate` (an address): an atom, or the owner's own Wallet to recover it. */
@@ -346,6 +375,20 @@ const notoTransferEvent = {
   ],
 };
 const notoTransferTopic = eventTopic('Transfer(bytes32,address,bytes32[],bytes32[],bytes,bytes)');
+// ILockableCapability's end of a lock, which Noto emits on its delegate's spendLock or cancelLock.
+const lockEndEvent = (name: 'LockSpent' | 'LockCancelled') => ({
+  type: 'event',
+  name,
+  anonymous: false,
+  inputs: [
+    { name: 'lockId', type: 'bytes32', indexed: true },
+    { name: 'spender', type: 'address', indexed: true },
+    { name: 'data', type: 'bytes', indexed: false },
+  ],
+});
+const lockEndEvents = [lockEndEvent('LockSpent'), lockEndEvent('LockCancelled')];
+/** The RD core hook's recorded spend of a burn-lock: the hash of no recipients (RdCoreHook.onCreateBurnLock). */
+const burnSpend = keccak256(AbiCoder.defaultAbiCoder().encode(['tuple(address to,uint256 amount)[]'], [[]]));
 
 /** The SDK's ABI type, from its CommonJS copy of ethers. */
 type SdkAbi = NonNullable<ITransactionInput['abi']>;
@@ -463,8 +506,8 @@ export function paladinAdapter(url: string): PaladinAdapter {
     },
 
     async deployCoreHook(key, group, args) {
-      const [notary, minter, conversionRegistrar, policyAdmin] = await Promise.all(
-        [args.notary, args.minter, args.conversionRegistrar, args.policyAdmin].map(resolve),
+      const [notary, minter, conversionRegistrar, policyAdmin, redemptionDelegate] = await Promise.all(
+        [args.notary, args.minter, args.conversionRegistrar, args.policyAdmin, args.redemptionDelegate].map(resolve),
       );
       const { id, receipt } = await submit(key, () =>
         client.pgroup.sendTransaction({
@@ -474,7 +517,15 @@ export function paladinAdapter(url: string): PaladinAdapter {
           from: args.deployer,
           bytecode: coreHook.bytecode,
           function: fragment(coreHook.abi, 'constructor'),
-          input: { notary_: notary, minter_: minter, conversionRegistrar_: conversionRegistrar, policyAdmin_: policyAdmin, registry_: args.registry, instanceId_: args.instanceId },
+          input: {
+            notary_: notary,
+            minter_: minter,
+            conversionRegistrar_: conversionRegistrar,
+            policyAdmin_: policyAdmin,
+            redemptionDelegate_: redemptionDelegate,
+            registry_: args.registry,
+            instanceId_: args.instanceId,
+          },
         }),
       );
       return ledgerReceipt(id, receipt, receipt.domainReceipt?.receipt?.contractAddress);
@@ -574,6 +625,17 @@ export function paladinAdapter(url: string): PaladinAdapter {
       );
       // A DFABI hook leaves DEPLOYED only by its activation.
       return kind === 'rd' ? String(result) === 'true' : registryStatuses[Number(result)] !== 'DEPLOYED';
+    },
+
+    async hookLock(group, hook, lockId) {
+      const lock = firstOutput(await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, 'lockOf'), input: [lockId] })) as {
+        owner: string;
+        amount: string | number;
+        spend: string;
+        delegate: string;
+      };
+      if (/^(0x)?0*$/.test(String(lock.owner))) return null;
+      return { owner: lower(lock.owner), amount: BigInt(lock.amount).toString(), burn: lower(lock.spend) === burnSpend, delegate: lower(lock.delegate) };
     },
 
     async conversionReferenceStatus(group, hook, key) {
@@ -767,6 +829,41 @@ export function paladinAdapter(url: string): PaladinAdapter {
       return found;
     },
 
+    async notoLockEvents(noto, fromBlock) {
+      // ponytail: up to 1000 events of each kind per poll, as notoTransfers; the caller's checkpoint re-reads from the last block.
+      const events = (
+        await Promise.all(
+          ['LockSpent(bytes32,address,bytes)', 'LockCancelled(bytes32,address,bytes)'].map((signature) =>
+            client.bidx.queryIndexedEvents({ eq: [{ field: 'signature', value: eventTopic(signature) }], gte: [{ field: 'blockNumber', value: fromBlock }], limit: 1000 }),
+          ),
+        )
+      ).flat() as { transactionHash: string }[];
+      const found: NotoLockEvent[] = [];
+      for (const hash of new Set(events.map((e) => e.transactionHash))) {
+        const decoded = (await client.bidx.decodeTransactionEvents(hash, lockEndEvents as SdkAbi, '')) as {
+          address: string;
+          blockNumber: number;
+          logIndex: number;
+          transactionHash: string;
+          soliditySignature?: string;
+          data?: { lockId?: string; spender?: string };
+        }[];
+        for (const e of decoded) {
+          if (e.address.toLowerCase() !== noto.toLowerCase() || !e.data?.lockId) continue;
+          found.push({
+            noto,
+            transactionHash: hex(e.transactionHash ?? hash),
+            blockNumber: Number(e.blockNumber),
+            logIndex: Number(e.logIndex),
+            lockId: lower(e.data.lockId),
+            spender: lower(e.data.spender),
+            outcome: e.soliditySignature?.includes('LockCancelled') ? 'cancelled' : 'spent',
+          });
+        }
+      }
+      return found.sort((a, b) => a.blockNumber - b.blockNumber || a.logIndex - b.logIndex);
+    },
+
     async receiptOf(key) {
       const existing = (await client.ptx.getTransactionByIdempotencyKey(key)) as { id: string } | null;
       if (!existing) return undefined;
@@ -780,6 +877,13 @@ export function paladinAdapter(url: string): PaladinAdapter {
       const lockId = receipt.domainReceipt?.lockInfo?.lockId;
       if (!lockId) throw new Error(`${key}: the receipt names no lock`);
       return { lockId, receipt: ledgerReceipt(id, receipt) };
+    },
+
+    async createBurnLock(key, noto, owner, amount) {
+      const { id, receipt } = await sendNoto(key, noto, owner, 'createBurnLock', { from: owner, amount, unlockData: '0x', data: '0x' });
+      const { lockId, unlockCall, cancelCall } = receipt.domainReceipt?.lockInfo ?? {};
+      if (!lockId || !unlockCall || !cancelCall) throw new Error(`${key}: the receipt names no burn-lock`);
+      return { noto, lockId: lower(lockId), spendCall: unlockCall, cancelCall, receipt: ledgerReceipt(id, receipt) };
     },
 
     async prepareUnlock(key, noto, owner, lockId, recipients) {

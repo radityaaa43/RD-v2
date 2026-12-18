@@ -21,3 +21,20 @@ test('a bank sees what BI is doing and that it has nothing to do until the outco
   assert.equal(nextStep({ ...base, status: 'COMPENSATED', attempt: null }, 'bank'), 'Debit reversed; you may request RD issuance again');
   assert.equal(nextStep({ ...base, status: 'ISSUED', attempt: null }, 'bank'), '—');
 });
+
+const redemption = { ...base, conversionType: 'REDEMPTION' as const, status: 'DELEGATED' };
+
+test('a bank may cancel its RD Redemption while the burn-lock is with BI, and sees its cancel waiting on BI', () => {
+  assert.equal(nextStep({ ...redemption, actions: ['cancel'] }, 'bank'), 'With BI for the burn; you may still cancel');
+  assert.equal(nextStep(redemption, 'bank'), 'Cancel requested; BI returns the RD unless the burn is final');
+});
+
+test('after the final burn a failed Giro credit is retried, never shown as failed', () => {
+  assert.equal(nextStep({ ...redemption, status: 'CREDIT_PENDING', failure: 'Mock RTGS unreachable' }, 'bi'), 'Burn final; the Giro credit is retried until it succeeds');
+  assert.equal(nextStep({ ...redemption, status: 'CREDIT_PENDING' }, 'bank'), 'Burn final; crediting the Giro Account');
+});
+
+test('a refused redemption locked nothing; a cancelled one returned the RD', () => {
+  assert.equal(nextStep({ ...redemption, status: 'REJECTED' }, 'bank'), 'Refused before anything was locked; you may request RD Redemption again');
+  assert.equal(nextStep({ ...redemption, status: 'CANCELLED' }, 'bank'), 'RD returned to your Wallet');
+});

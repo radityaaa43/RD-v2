@@ -30,6 +30,7 @@ import { currentRdPolicy, issuanceRefusal } from './rd-policy.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 import { conversionsLock, currentPause } from './reconciliation.ts';
 import { attemptStatuses, type Attempt, type AttemptStatus, type RecoveryEngine } from './recovery.ts';
+import { redemptionActions, redemptionStatuses, type RedemptionStatus } from './redemptions.ts';
 
 const statuses = [
   'ISSUANCE_REQUESTED',
@@ -62,15 +63,15 @@ interface AttemptRow {
 
 const operationType = 'rd.issuance';
 
-interface ConversionRow {
+export interface ConversionRow {
   id: string;
   organization_id: string;
   request_id: string;
-  conversion_type: 'ISSUANCE';
+  conversion_type: 'ISSUANCE' | 'REDEMPTION';
   wallet: string;
   amount: string;
-  status: Status;
-  history: { status: Status; at: string }[];
+  status: Status | RedemptionStatus;
+  history: { status: Status | RedemptionStatus; at: string }[];
   reference: string | null;
   salt: string | null;
   commitment: string | null;
@@ -78,6 +79,10 @@ interface ConversionRow {
   rtgs_confirmation: Confirmation | null;
   reversal_confirmation: Confirmation | null;
   finality: { transactionHash: string; blockNumber: number } | null;
+  /** RD Redemption: the bank's burn-lock. */
+  burn_lock: { lockId: string; spendCall: string; cancelCall: string } | null;
+  credit_confirmation: Confirmation | null;
+  cancel_requested_at: Date | null;
   failure: string | null;
   overdue_at: Date | null;
   created_at: Date;
@@ -85,19 +90,19 @@ interface ConversionRow {
   updated_at: Date;
 }
 
-const columns = '*, amount::text AS amount, created_at::text AS created_at_key';
+export const columns = '*, amount::text AS amount, created_at::text AS created_at_key';
 
-/** The RD Settlement Wallet of a bank (spec §2.3): the only destination of its RD Issuance. */
-const settlementWallet = (bank: string) => `${bank}.rd.settlement`;
+/** The RD Settlement Wallet of a bank (spec §2.3): the only destination of its RD Issuance and source of its RD Redemption. */
+export const settlementWallet = (bank: string) => `${bank}.rd.settlement`;
 
 /**
  * The Wallet on the bank's node, as the ledger names an owner there. In this sandbox a Wallet's id is also the name of its
  * Signing Identity (infra/local/organizations), and a node is named after its Organization.
  */
-const walletOnLedger = (c: Pick<ConversionRow, 'wallet' | 'organization_id'>) => `${c.wallet}@${c.organization_id}`;
+export const walletOnLedger = (c: Pick<ConversionRow, 'wallet' | 'organization_id'>) => `${c.wallet}@${c.organization_id}`;
 
 /** Moves a conversion to its next status, recording it in its history; a step that succeeds clears the last failure. */
-async function advance(db: pg.Pool | pg.PoolClient, id: string, status: Status, set: Record<string, unknown> = {}) {
+export async function advance(db: pg.Pool | pg.PoolClient, id: string, status: Status | RedemptionStatus, set: Record<string, unknown> = {}) {
   const assignments = Object.keys(set).map((column, i) => `, ${column} = $${i + 3}`);
   await db.query(
     `UPDATE conversion
@@ -122,11 +127,12 @@ export async function requestIssuance(db: pg.PoolClient, instruction: { id: stri
   await enqueueMessage(db, { messageType: 'conversion.request', recipientOrganizationId: 'bi', correlationId: request.requestId, schemaVersion: 1, payload: request });
 }
 
-const resultOf = (c: Pick<ConversionRow, 'request_id' | 'wallet' | 'amount'>, outcome: Record<string, unknown>) => ({
+/** A conversion.result: BI's outcome of the bank's request. */
+export const resultOf = (c: Pick<ConversionRow, 'request_id' | 'wallet' | 'amount'> & { conversion_type?: ConversionRow['conversion_type'] }, outcome: Record<string, unknown>) => ({
   messageType: 'conversion.result',
   correlationId: c.request_id,
   schemaVersion: 1,
-  payload: { requestId: c.request_id, conversionType: 'ISSUANCE', wallet: c.wallet, amount: c.amount, ...outcome },
+  payload: { requestId: c.request_id, conversionType: c.conversion_type ?? 'ISSUANCE', wallet: c.wallet, amount: c.amount, ...outcome },
 });
 
 /**
@@ -138,15 +144,16 @@ export async function receiveConversionRequest(db: pg.PoolClient, e: Envelope) {
     console.error(JSON.stringify({ alert: 'conversion-request-misrouted', senderOrganizationId: e.senderOrganizationId }));
     return;
   }
-  const request = e.payload as { requestId: string; conversionType: 'ISSUANCE'; wallet: string; amount: string };
+  const request = e.payload as { requestId: string; conversionType: ConversionRow['conversion_type']; wallet: string; amount: string };
   const reference = `CR-${randomUUID()}`;
   const salt = `0x${randomBytes(32).toString('hex')}`;
-  const commitment = conversionReferenceCommitment({ reference, conversionType: 'ISSUANCE', wallet: request.wallet, amount: request.amount, salt });
+  const commitment = conversionReferenceCommitment({ reference, conversionType: request.conversionType, wallet: request.wallet, amount: request.amount, salt });
+  const status = request.conversionType === 'ISSUANCE' ? 'ISSUANCE_REQUESTED' : 'REDEMPTION_REQUESTED';
   const { rows } = await db.query<ConversionRow>(
-    `INSERT INTO conversion (organization_id, request_id, conversion_type, wallet, amount, reference, salt, commitment, request_message_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+    `INSERT INTO conversion (organization_id, request_id, conversion_type, wallet, amount, reference, salt, commitment, request_message_id, status, history)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, jsonb_build_array(jsonb_build_object('status', $10::text, 'at', now())))
      ON CONFLICT (organization_id, conversion_type, request_id) DO NOTHING RETURNING id`,
-    [e.senderOrganizationId, request.requestId, request.conversionType, request.wallet, request.amount, reference, salt, commitment, e.messageId],
+    [e.senderOrganizationId, request.requestId, request.conversionType, request.wallet, request.amount, reference, salt, commitment, e.messageId, status],
   );
   if (rows[0]) return;
   const { rows: known } = await db.query<ConversionRow>(
@@ -155,18 +162,24 @@ export async function receiveConversionRequest(db: pg.PoolClient, e: Envelope) {
   );
   if (known[0]!.wallet === request.wallet && known[0]!.amount === request.amount) return; // the same request: no new effect
   await enqueueMessage(db, {
-    ...resultOf({ request_id: request.requestId, wallet: request.wallet, amount: request.amount }, { status: 'REJECTED', reason: 'requestId already used with another Wallet or amount' }),
+    ...resultOf(
+      { request_id: request.requestId, wallet: request.wallet, amount: request.amount, conversion_type: request.conversionType },
+      { status: 'REJECTED', reason: 'requestId already used with another Wallet or amount' },
+    ),
     recipientOrganizationId: e.senderOrganizationId,
   });
 }
 
 /** A conversion.status about the conversion: what the bank sees of it before its outcome. */
-const statusOf = (c: Pick<ConversionRow, 'request_id' | 'wallet' | 'amount' | 'reference' | 'organization_id'>, status: 'OVERDUE' | 'VOIDED') => ({
+export const statusOf = (
+  c: Pick<ConversionRow, 'request_id' | 'wallet' | 'amount' | 'reference' | 'organization_id' | 'conversion_type'>,
+  status: 'OVERDUE' | 'VOIDED' | 'ACCEPTED' | 'BURNED',
+) => ({
   messageType: 'conversion.status',
   recipientOrganizationId: c.organization_id,
   correlationId: c.request_id,
   schemaVersion: 1,
-  payload: { requestId: c.request_id, conversionType: 'ISSUANCE', wallet: c.wallet, amount: c.amount, conversionReference: c.reference, status },
+  payload: { requestId: c.request_id, conversionType: c.conversion_type, wallet: c.wallet, amount: c.amount, conversionReference: c.reference, status },
 });
 
 /**
@@ -437,38 +450,22 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
 
   /** Runs one conversion as far as it goes now; one run per conversion at a time, across every replica. */
   async function run(id: string, paladin: PaladinAdapter, mockRtgs: MockRtgsAdapter) {
-    const client = await pool.connect();
-    try {
-      const { rows: lock } = await client.query<{ ok: boolean }>(
-        'SELECT pg_try_advisory_lock(hashtext($1)) AND pg_try_advisory_lock_shared(hashtext($2)) AS ok',
-        [`conversion:${id}`, conversionsLock],
-      );
-      if (!lock[0]!.ok) {
-        // A reconciliation run is reading: wait for the next poll. Releases whichever lock was taken.
-        await client.query('SELECT pg_advisory_unlock_all()');
-        return;
-      }
-      try {
-        for (;;) {
-          const { rows } = await pool.query<ConversionRow>(`SELECT ${columns} FROM conversion WHERE id = $1`, [id]);
-          const c = rows[0]!;
-          if (finalStatuses.includes(c.status)) return;
-          try {
-            await escalate(c);
-            if (!(await step(c, paladin, mockRtgs))) return;
-          } catch (err) {
-            const failure = `${c.status}: ${err instanceof Error ? err.message : String(err)}`.slice(0, 500);
-            await pool.query('UPDATE conversion SET failure = $2, updated_at = now() WHERE id = $1', [id, failure]);
-            log.warn({ errorCategory: 'issuance-step-failed' }, 'RD Issuance step failed; it is retried');
-            return;
-          }
+    await withConversionLock(pool, id, async () => {
+      for (;;) {
+        const { rows } = await pool.query<ConversionRow>(`SELECT ${columns} FROM conversion WHERE id = $1`, [id]);
+        const c = rows[0]!;
+        if (finalStatuses.includes(c.status as Status)) return;
+        try {
+          await escalate(c);
+          if (!(await step(c, paladin, mockRtgs))) return;
+        } catch (err) {
+          const failure = `${c.status}: ${err instanceof Error ? err.message : String(err)}`.slice(0, 500);
+          await pool.query('UPDATE conversion SET failure = $2, updated_at = now() WHERE id = $1', [id, failure]);
+          log.warn({ errorCategory: 'issuance-step-failed' }, 'RD Issuance step failed; it is retried');
+          return;
         }
-      } finally {
-        await client.query('SELECT pg_advisory_unlock(hashtext($1)), pg_advisory_unlock_shared(hashtext($2))', [`conversion:${id}`, conversionsLock]);
       }
-    } finally {
-      client.release();
-    }
+    });
   }
 
   return {
@@ -478,7 +475,7 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
         operationType,
         async run() {
           if (!paladin || !mockRtgs) return;
-          const { rows } = await pool.query<{ id: string }>(`SELECT id FROM conversion WHERE status NOT IN (${finalList}) ORDER BY created_at`);
+          const { rows } = await pool.query<{ id: string }>(`SELECT id FROM conversion WHERE conversion_type = 'ISSUANCE' AND status NOT IN (${finalList}) ORDER BY created_at`);
           for (const { id } of rows) await run(id, paladin, mockRtgs);
         },
       });
@@ -489,7 +486,32 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
   };
 }
 
-async function transaction(pool: pg.Pool, work: (db: pg.PoolClient) => Promise<void>) {
+/**
+ * Runs `work` holding the conversion's advisory lock and a shared hold on every conversion, across every replica. Skips
+ * it when another run holds the conversion or a reconciliation run is reading: the next poll tries again.
+ */
+export async function withConversionLock(pool: pg.Pool, id: string, work: () => Promise<void>) {
+  const client = await pool.connect();
+  try {
+    const { rows: lock } = await client.query<{ ok: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AND pg_try_advisory_lock_shared(hashtext($2)) AS ok', [
+      `conversion:${id}`,
+      conversionsLock,
+    ]);
+    if (!lock[0]!.ok) {
+      await client.query('SELECT pg_advisory_unlock_all()'); // releases whichever lock was taken
+      return;
+    }
+    try {
+      await work();
+    } finally {
+      await client.query('SELECT pg_advisory_unlock(hashtext($1)), pg_advisory_unlock_shared(hashtext($2))', [`conversion:${id}`, conversionsLock]);
+    }
+  } finally {
+    client.release();
+  }
+}
+
+export async function transaction(pool: pg.Pool, work: (db: pg.PoolClient) => Promise<void>) {
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
@@ -528,26 +550,26 @@ const conversionSchema = {
     id: { type: 'string', format: 'uuid' },
     organizationId: { type: 'string', description: 'The requesting bank' },
     requestId: { type: 'string' },
-    conversionType: { type: 'string', enum: ['ISSUANCE'] },
+    conversionType: { type: 'string', enum: ['ISSUANCE', 'REDEMPTION'] },
     wallet: { type: 'string' },
     amount: { type: 'string', description: 'Raw ledger units (scale 4), decimal string' },
     conversionReference: { type: ['string', 'null'] },
     commitment: { type: ['string', 'null'], description: 'BI only: the ConversionReference commitment the hook holds' },
-    status: { type: 'string', enum: statuses },
+    status: { type: 'string', enum: [...statuses, ...redemptionStatuses] },
     history: {
       type: 'array',
-      items: { type: 'object', required: ['status', 'at'], properties: { status: { type: 'string', enum: statuses }, at: { type: 'string' } } },
+      items: { type: 'object', required: ['status', 'at'], properties: { status: { type: 'string', enum: [...statuses, ...redemptionStatuses] }, at: { type: 'string' } } },
     },
     ledger: {
       type: ['object', 'null'],
-      description: 'The mint in a confirmed block: finality evidence',
+      description: 'The mint, or the burn of a redemption, in a confirmed block: finality evidence',
       properties: { transactionHash: { type: 'string' }, blockNumber: { type: 'integer' } },
     },
     failure: { type: ['string', 'null'], description: 'Why the last step stopped, or why BI refused the request' },
     overdueAt: { type: ['string', 'null'], format: 'date-time', description: 'When it passed the conversion settlement time limit and escalated' },
     attempt: {
       type: ['object', 'null'],
-      description: 'BI only: the Settlement Attempt the issuance runs as; its status is decided from canonical state',
+      description: 'The Settlement Attempt the conversion runs as in this Organization (a bank: its redemption burn-lock); its status is decided from canonical state',
       required: ['attemptNumber', 'status', 'deadline', 'parties', 'policy', 'escalatedAt', 'signingIdentities', 'idempotencyKeys', 'transactions'],
       properties: {
         attemptNumber: { type: 'integer' },
@@ -572,7 +594,7 @@ const conversionSchema = {
     actions: {
       type: 'array',
       description: 'What this Organization may start on the conversion now, under maker-checker',
-      items: { type: 'string', enum: ['request-void', 'request-reversal'] },
+      items: { type: 'string', enum: ['request-void', 'request-reversal', 'cancel'] },
     },
     createdAt: { type: 'string', format: 'date-time' },
     updatedAt: { type: 'string', format: 'date-time' },
@@ -591,7 +613,15 @@ export const compensable = (c: Pick<ConversionRow, 'status' | 'overdue_at'>, att
 
 /** BI owns Mock RTGS compensation (spec §9.8); a bank waits on BI's outcome and starts nothing on a conversion. */
 const actionsOf = (c: ConversionRow & { attempt: AttemptJson | null }, role: OrganizationConfig['role']) =>
-  role !== 'bi' ? [] : compensable(c, c.attempt) ? ['request-void'] : c.status === 'VOIDED' ? ['request-reversal'] : [];
+  c.conversion_type === 'REDEMPTION'
+    ? redemptionActions(c, role)
+    : role !== 'bi'
+      ? []
+      : compensable(c, c.attempt)
+        ? ['request-void']
+        : c.status === 'VOIDED'
+          ? ['request-reversal']
+          : [];
 
 /**
  * A compensation step under maker-checker (spec §5.2, AC-03.3): checks that the conversion allows it now and, in the
@@ -663,7 +693,9 @@ export async function conversionRoutes(app: FastifyInstance, { pool, paladin, or
         .query<ConversionRow & { attempt: AttemptJson | null }>(
           `SELECT c.*, c.amount::text AS amount, c.created_at::text AS created_at_key, to_jsonb(a) AS attempt
              FROM conversion c
-             LEFT JOIN settlement_attempt a ON a.operation_type = '${operationType}' AND a.business_reference = c.reference AND a.attempt_number = 1
+             LEFT JOIN settlement_attempt a
+               ON a.operation_type = CASE c.conversion_type WHEN 'ISSUANCE' THEN '${operationType}' ELSE 'rd.redemption' END
+              AND a.business_reference = c.reference AND a.attempt_number = 1
             WHERE $1::timestamptz IS NULL OR (c.created_at, c.id) > ($1::timestamptz, $2::uuid)
             ORDER BY c.created_at, c.id LIMIT $3`,
           [after?.[0] ?? null, after?.[1] ?? null, limit + 1],

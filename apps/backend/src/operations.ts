@@ -4,6 +4,7 @@ import type { OrganizationConfig } from './config.ts';
 import { requestIssuance, startCompensation } from './conversions.ts';
 import { rdSigningIdentities } from './deployments.ts';
 import { liftConversionPause } from './reconciliation.ts';
+import { requestRedemption } from './redemptions.ts';
 import { approveTransfer, checkTransfer, type TransferPayload } from './transfers.ts';
 import type { BusinessRole } from './roles.ts';
 
@@ -80,6 +81,24 @@ export const operations = {
     },
     // An arrow function: conversions.ts reaches this module through messaging.ts, so its export is read at call time.
     approved: (db, instruction, organization) => requestIssuance(db, instruction as { id: string; payload: { amount: string } }, organization),
+  },
+  // RD Redemption (spec §5.4): on approval the bank sends conversion.request to BI. Once BI accepts it, the Wallet named
+  // here burn-locks the RD and delegates the lock to bi.rd.redemption, which burns it before Mock RTGS credits the Giro Account.
+  'rd.redemption': {
+    makers: ['bank.operator'],
+    checkers: ['bank.approver'],
+    walletFunction: 'rd.settlement',
+    method: 'conversion.request',
+    seriesCode: 'RD',
+    payload: {
+      type: 'object',
+      required: ['amount'],
+      additionalProperties: false,
+      properties: {
+        amount: { type: 'string', pattern: '^[1-9][0-9]*00$', maxLength: 78, description: 'Raw ledger units (scale 4), decimal string, whole sen' },
+      },
+    },
+    approved: (db, instruction, organization) => requestRedemption(db, instruction as { id: string; payload: { amount: string } }, organization),
   },
   // A competitive bid (spec §5.5 step 2): on approval the bank sends a signed auction.bid to BI. Off the ledger: Mock D-ETP
   // records it, so it signs nothing.
