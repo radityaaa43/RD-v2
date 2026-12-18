@@ -13,6 +13,12 @@
   --indigo: #5266eb;
   --danger-ink: #b91c1c;
   --danger-tint: #fef2f2;
+  --hairline: #ededf3;
+  --sandbox-amber: #fbbf24; /* Sandbox Amber text on night */
+  --bi-navy: #1e3a8a;
+  --bank-a: #0f766e; /* Deep Teal */
+  --bank-b: #b45309; /* Burnt Amber */
+  --bank-c: #9f1239; /* Crimson */
   font-family: 'Inter Variable', system-ui, sans-serif;
   font-weight: 400;
   color: var(--ink);
@@ -52,7 +58,7 @@ body {
   font-weight: 500;
   letter-spacing: 0.06em;
   text-transform: uppercase;
-  color: #fbbf24;
+  color: var(--sandbox-amber);
   background: rgb(180 83 9 / 20%);
   border-radius: 999px;
   padding: 2px 8px;
@@ -62,15 +68,15 @@ body {
   display: inline-grid;
   place-items: center;
   font-weight: 500;
-  color: #fff;
+  color: var(--surface);
 }
 
 .mark-bi {
   width: 28px;
   height: 28px;
   border-radius: 8px;
-  background: #fff;
-  color: #1e3a8a;
+  background: var(--surface);
+  color: var(--bi-navy);
   font-size: 12px;
 }
 
@@ -81,9 +87,9 @@ body {
   font-size: 13px;
 }
 
-.mark-bank-a { background: #0f766e; }
-.mark-bank-b { background: #b45309; }
-.mark-bank-c { background: #9f1239; }
+.mark-bank-a { background: var(--bank-a); }
+.mark-bank-b { background: var(--bank-b); }
+.mark-bank-c { background: var(--bank-c); }
 
 .shell {
   display: flex;
@@ -207,7 +213,7 @@ th {
 td {
   height: 52px;
   padding: 0 12px;
-  border-top: 1px solid #ededf3;
+  border-top: 1px solid var(--hairline);
   white-space: nowrap;
 }
 
@@ -398,7 +404,7 @@ input:focus-visible {
   border: 0;
   border-radius: 999px;
   background: var(--indigo);
-  color: #fff;
+  color: var(--surface);
   font: inherit;
   font-size: 15px;
   font-weight: 420;
