@@ -11,8 +11,9 @@ import { calendarPeerRoutes, receiveCalendarAcknowledgement, receiveCalendarVers
 import { receiveConversionRequest, receiveConversionResult, receiveConversionStatus } from './conversions.ts';
 import { receiveConversionCancel, receiveConversionLock, receiveRedemptionResult, receiveRedemptionStatus } from './redemptions.ts';
 import { receiveInstanceCompromised } from './integrity.ts';
-import { receiveAwardAtom, receiveAwardNotification, receiveAwardPrepared } from './primary-awards.ts';
+import { receiveAwardAtom, receiveAwardNotification, receiveAwardPrepared, receiveAwardRefused } from './primary-awards.ts';
 import { receiveTradeAcceptance, receiveTradeProposal, receiveTradeRejection, receiveTradeTransfer, receiveTradePrepared, receiveTradeAtom, receiveTradeCancellation } from './secondary-trades.ts';
+import { receiveEntitlementNotification } from './coupon-events.ts';
 import { fingerprint, isEnvelope, payloadProblem, signEnvelope, verifyEnvelope, type Envelope } from './business-message.ts';
 import type { IpfsAdapter } from './ipfs.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
@@ -129,6 +130,8 @@ const handlers: Record<string, (db: pg.PoolClient, e: Envelope, m: Messaging) =>
   'trade.prepared': (db, e, m) => receiveTradePrepared(db, e, m),
   'trade.atom': (db, e, m) => receiveTradeAtom(db, e, m),
   'trade.cancellation': (db, e, m) => receiveTradeCancellation(db, e, m),
+  'award.refused': (db, e) => receiveAwardRefused(db, e),
+  'entitlement.notification': (db, e, m) => receiveEntitlementNotification(db, e, m),
 };
 
 /** The listener other Organizations' backends deliver Business Messages to: mTLS with per-peer pinned certificates. */

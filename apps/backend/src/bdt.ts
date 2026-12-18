@@ -89,7 +89,7 @@ export function addMonths(date: string, months: number): string {
 }
 
 /** Semi-annual payment dates from the first coupon date up to and including the first one on or after Maturity. */
-function couponDates(first: string, maturity: string): string[] {
+export function couponDates(first: string, maturity: string): string[] {
   const dates = [first];
   while (dates.at(-1)! < maturity) dates.push(addMonths(first, 6 * dates.length));
   return dates;

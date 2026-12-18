@@ -4,11 +4,16 @@ import {
   awardsFrom,
   bidWindow,
   canDeploySeries,
+  cancelsAward,
+  canProposeInventoryBurn,
   canProposeMint,
   canProposeTranche,
   canSetAwards,
+  canTakeSnapshot,
+  decidesCouponEvent,
   decidesAwards,
   decidesInstruction,
+  decidesInventoryBurn,
   decidesMint,
   decidesTranche,
   seriesActions,
@@ -180,4 +185,51 @@ test('a Bank Approver decides Trade Proposals, Acceptances and Rejections, never
     assert.equal(decidesInstruction({ operation, status: 'pending', makerId: 'bank-operator' }, bankApprover), true);
     assert.equal(decidesInstruction({ operation, status: 'pending', makerId: bankApprover.id }, bankApprover), false);
   }
+});
+
+test('a BI Operator proposes the inventory burn once the mint is final and every Award of the Tranche is terminal', () => {
+  const minted = { status: 'APPROVED', minted: { transactionHash: '0x1', blockNumber: 1 } };
+  assert.equal(canProposeInventoryBurn(minted, ['SETTLED', 'CANCELLED', 'FAILED'], [], operator), true);
+  assert.equal(canProposeInventoryBurn(minted, ['SETTLED'], [{ status: 'REJECTED' }], operator), true);
+  assert.equal(canProposeInventoryBurn(minted, ['SETTLED', 'CANCELLING'], [], operator), false);
+  assert.equal(canProposeInventoryBurn(minted, [], [], operator), false);
+  assert.equal(canProposeInventoryBurn({ status: 'APPROVED', minted: null }, ['CANCELLED'], [], operator), false);
+  assert.equal(canProposeInventoryBurn(minted, ['CANCELLED'], [{ status: 'PENDING_APPROVAL' }], operator), false);
+  assert.equal(canProposeInventoryBurn(minted, ['CANCELLED'], [{ status: 'APPROVED' }], operator), false);
+  assert.equal(canProposeInventoryBurn(minted, ['CANCELLED'], [], approver), false);
+});
+
+test('a BI Approver decides a pending inventory burn, never its maker', () => {
+  assert.equal(decidesInventoryBurn({ status: 'PENDING_APPROVAL', makerId: operator.id }, approver), true);
+  assert.equal(decidesInventoryBurn({ status: 'PENDING_APPROVAL', makerId: approver.id }, approver), false);
+  assert.equal(decidesInventoryBurn({ status: 'APPROVED', makerId: operator.id }, approver), false);
+  assert.equal(decidesInventoryBurn({ status: 'PENDING_APPROVAL', makerId: 'x' }, operator), false);
+});
+
+test('a Bank Operator cancels a Primary Award only before its atom is final (T16-B)', () => {
+  const bankOperator = { id: 'bank-operator', roles: ['bank.operator'] };
+  for (const status of ['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'RECOVERY_PENDING']) assert.equal(cancelsAward({ status }, bankOperator), true, status);
+  for (const status of ['LEDGER_SETTLED', 'SETTLED', 'CANCELLING', 'CANCELLED', 'FAILED']) assert.equal(cancelsAward({ status }, bankOperator), false, status);
+  assert.equal(cancelsAward({ status: 'PREPARED' }, { id: 'viewer', roles: ['bank.viewer'] }), false);
+});
+
+test('a BI Operator takes the Record Date snapshot once the Checkpoint has passed, unless the coupon has a live Coupon Event', () => {
+  const now = new Date('2027-07-14T00:00:00Z');
+  const entry = (checkpointAt: string | null, status?: string) => ({ checkpointAt, couponEvent: status ? { id: 'e', status } : null });
+  assert.equal(canTakeSnapshot(entry('2027-07-13T17:00:00Z'), operator, now), true);
+  assert.equal(canTakeSnapshot(entry('2027-07-14T17:00:00Z'), operator, now), false);
+  assert.equal(canTakeSnapshot(entry(null), operator, now), false);
+  assert.equal(canTakeSnapshot(entry('2027-07-13T17:00:00Z'), approver, now), false);
+  // A failed or rejected snapshot is taken again; one awaiting approval or approved is not.
+  assert.equal(canTakeSnapshot(entry('2027-07-13T17:00:00Z', 'SNAPSHOT_FAILED'), operator, now), true);
+  assert.equal(canTakeSnapshot(entry('2027-07-13T17:00:00Z', 'REJECTED'), operator, now), true);
+  assert.equal(canTakeSnapshot(entry('2027-07-13T17:00:00Z', 'PENDING_APPROVAL'), operator, now), false);
+  assert.equal(canTakeSnapshot(entry('2027-07-13T17:00:00Z', 'APPROVED'), operator, now), false);
+});
+
+test("a BI Approver decides a Coupon Event's Entitlements, never its maker", () => {
+  assert.equal(decidesCouponEvent({ status: 'PENDING_APPROVAL', makerId: operator.id }, approver), true);
+  assert.equal(decidesCouponEvent({ status: 'PENDING_APPROVAL', makerId: approver.id }, approver), false);
+  assert.equal(decidesCouponEvent({ status: 'APPROVED', makerId: operator.id }, approver), false);
+  assert.equal(decidesCouponEvent({ status: 'PENDING_APPROVAL', makerId: operator.id }, operator), false);
 });

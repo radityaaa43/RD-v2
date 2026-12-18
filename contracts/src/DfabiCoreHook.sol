@@ -17,9 +17,9 @@ import {TransferLocks} from "./TransferLocks.sol";
 ///      the only external calls are the prepared Noto call (Noto address and expected selector), the public settlement
 ///      guard, the lease guard before every new operation (§9.6) and the registry's activation. The transfer-lock
 ///      path of a DvP leg (spec §5.0) is open: policy gates each new step, never the return of a lock to its owner
-///      (§6.4). Burn, mint-lock, burn-lock and direct unlock paths are refused until they are delivered; those that
-///      name an owner check the owner's own Signing Identity first, so nothing ever burns or moves a holding for its
-///      owner.
+///      (§6.4). The inventory burn of `bi.custodian` is open (§5.6); other burn, mint-lock, burn-lock and direct unlock
+///      paths are refused until they are delivered; those that name an owner check the owner's own Signing Identity
+///      first, so nothing ever burns or moves a holding for its owner.
 contract DfabiCoreHook is INotoHooks {
     using TransferLocks for TransferLocks.Book;
 
@@ -369,15 +369,22 @@ contract DfabiCoreHook is INotoHooks {
         _submitNew(prepared, NOTO_TRANSFER);
     }
 
-    /// @dev No forced burn: only the holder's own Signing Identity may ever burn its holding. The inventory burn and
-    ///      the Redemption burn-lock arrive with their tickets.
-    function onBurn(address sender, address from, uint256, bytes calldata, PreparedTransaction calldata prepared)
+    /// @notice The inventory burn (spec §5.6): `bi.custodian` burns its own unsold, spendable inventory once
+    ///         distribution is terminal, while `ACTIVE`, in Denomination multiples. Noto v1.0.0 submits a burn as its
+    ///         `transfer`. No forced burn: only the holder's own Signing Identity may ever burn its holding; a bank's
+    ///         burn is the Redemption burn-lock, which arrives with its ticket.
+    function onBurn(address sender, address from, uint256 amount, bytes calldata, PreparedTransaction calldata prepared)
         external
-        view
         fromNoto(prepared)
     {
         if (sender != from) revert Unauthorized();
-        revert Unsupported();
+        if (from != custodian) revert Unsupported();
+        if (status != AssetRegistry.Status.ACTIVE) revert StatusForbids();
+        _checkDenomination(amount);
+        if (balanceOf[from] < amount) revert InsufficientBalance();
+        balanceOf[from] -= amount;
+        totalSupply -= amount;
+        _submitNew(prepared, NOTO_TRANSFER);
     }
 
     /// @notice A new DvP leg: a Wallet locks only its own spendable DFABI, while `ACTIVE` and unpaused, eligible and

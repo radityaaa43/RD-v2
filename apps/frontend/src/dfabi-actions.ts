@@ -66,6 +66,31 @@ export function decidesMint(authorization: { status: string; makerId: string }, 
   return user.roles.includes('bi.approver') && authorization.status === 'PENDING_APPROVAL' && authorization.makerId !== user.id;
 }
 
+/**
+ * A BI Operator proposes burning a Tranche's unsold inventory once its mint is final and every Award of it is terminal,
+ * while none of its burns is pending or approved (spec §5.6); after a rejection, again. The backend checks the ledger.
+ */
+export function canProposeInventoryBurn(mint: { status: string; minted: object | null }, awardStatuses: string[], burns: { status: string }[], user: User): boolean {
+  return (
+    user.roles.includes('bi.operator') &&
+    mint.status === 'APPROVED' &&
+    !!mint.minted &&
+    awardStatuses.length > 0 &&
+    awardStatuses.every((s) => s === 'SETTLED' || s === 'CANCELLED' || s === 'FAILED') &&
+    burns.every((b) => b.status === 'REJECTED')
+  );
+}
+
+/** A BI Approver decides a pending inventory burn, never its maker. */
+export function decidesInventoryBurn(burn: { status: string; makerId: string }, user: User): boolean {
+  return user.roles.includes('bi.approver') && burn.status === 'PENDING_APPROVAL' && burn.makerId !== user.id;
+}
+
+/** A Bank Operator cancels its Primary Award while its atom is not final and it is not already stopping (T16-B). */
+export function cancelsAward(award: { status: string }, user: User): boolean {
+  return user.roles.includes('bank.operator') && ['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'RECOVERY_PENDING'].includes(award.status);
+}
+
 /** Awards are set once the bid window has ended, and changed until a BI Approver approves them. */
 export function canSetAwards(auctionStatus: string, user: User): boolean {
   return user.roles.includes('bi.operator') && (auctionStatus === 'CLOSED' || auctionStatus === 'AWARDS_PROPOSED');
@@ -149,4 +174,18 @@ export function awardsFrom(
       ...(quote === 'YIELD' && bid.yield ? { yield: bid.yield } : {}),
     })),
   };
+}
+
+/**
+ * A BI Operator takes the Record Date snapshot of a coupon once its Checkpoint has passed (spec §5.9), again after a failed
+ * or rejected one, never while one awaits approval or is approved.
+ */
+export function canTakeSnapshot(entry: { checkpointAt: string | null; couponEvent: { status: string } | null }, user: User, now: Date): boolean {
+  const live = entry.couponEvent?.status === 'PENDING_APPROVAL' || entry.couponEvent?.status === 'APPROVED';
+  return user.roles.includes('bi.operator') && entry.checkpointAt !== null && Date.parse(entry.checkpointAt) <= now.getTime() && !live;
+}
+
+/** A BI Approver, never the maker, approves or rejects a Coupon Event's Entitlements. */
+export function decidesCouponEvent(event: { status: string; makerId: string | null }, user: User): boolean {
+  return user.roles.includes('bi.approver') && event.status === 'PENDING_APPROVAL' && event.makerId !== user.id;
 }
