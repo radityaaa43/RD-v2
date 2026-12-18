@@ -44,17 +44,22 @@ const stepSchema = {
 
 const instanceSchema = {
   type: 'object',
-  required: ['id', 'instanceId', 'seriesCode', 'terms', 'status', 'makerId', 'checkerId', 'termsManifestCid', 'group', 'hook', 'noto', 'failure', 'createdAt'],
+  required: [
+    'id', 'instanceId', 'seriesCode', 'seriesId', 'termsVersion', 'terms', 'status', 'makerId', 'checkerId', 'termsManifestCid', 'group', 'module', 'hook', 'noto', 'failure', 'createdAt',
+  ],
   properties: {
     id: { type: 'string', format: 'uuid' },
     instanceId: { type: 'string', description: 'The Asset Instance id on AssetRegistry' },
     seriesCode: { type: 'string' },
-    terms: rdTermsSchema,
+    seriesId: { type: ['string', 'null'], description: 'The DFABI Series it represents; null for RD' },
+    termsVersion: { type: ['integer', 'null'], description: "The Series' approved terms version it is bound to; null for RD" },
+    terms: { type: 'object', additionalProperties: true, description: "RD's attribute schema, or the Series' approved terms" },
     status: { type: 'string', enum: statuses },
     makerId: { type: 'string', format: 'uuid' },
     checkerId: { type: ['string', 'null'] },
     termsManifestCid: { type: ['string', 'null'] },
     group: { type: ['string', 'null'], description: 'Address of the BI-only Pente group' },
+    module: { type: ['string', 'null'], description: 'The Contract Module in the group; null for RD' },
     hook: { type: ['string', 'null'] },
     noto: { type: ['string', 'null'] },
     failure: { type: ['string', 'null'], description: 'Why the last deployment run stopped' },
@@ -67,12 +72,15 @@ interface InstanceRow {
   id: string;
   instance_id: string;
   series_code: string;
+  series_id: string | null;
+  terms_version: number | null;
   terms: object;
   status: (typeof statuses)[number];
   maker_id: string;
   checker_id: string | null;
   terms_manifest_cid: string | null;
   group_address: string | null;
+  module_address: string | null;
   hook_address: string | null;
   noto_address: string | null;
   failure: string | null;
@@ -95,12 +103,15 @@ const toInstance = (r: InstanceRow) => ({
   id: r.id,
   instanceId: r.instance_id,
   seriesCode: r.series_code,
+  seriesId: r.series_id,
+  termsVersion: r.terms_version,
   terms: r.terms,
   status: r.status,
   makerId: r.maker_id,
   checkerId: r.checker_id,
   termsManifestCid: r.terms_manifest_cid,
   group: r.group_address,
+  module: r.module_address,
   hook: r.hook_address,
   noto: r.noto_address,
   failure: r.failure,
@@ -122,7 +133,10 @@ const columns = '*, created_at::text AS created_at_key';
 const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } };
 const readers = ['bi.operator', 'bi.approver', 'bi.supervisor'] as const;
 
-/** RD Asset Instance deployment (FR-02, spec §5.1): BI Operator makes, a different BI Approver approves, the saga deploys. */
+/**
+ * Asset Instance deployment (FR-02, spec §5.1) for RD and for an approved DFABI Series: BI Operator makes, a different BI
+ * Approver approves, the saga deploys.
+ */
 export async function assetInstanceRoutes(app: FastifyInstance, { pool, deployments }: { pool: pg.Pool; deployments: Deployments }) {
   const find = async (id: string) => {
     const { rows } = await pool.query<InstanceRow>(`SELECT ${columns} FROM asset_instance WHERE id = $1`, [id]);
@@ -149,21 +163,43 @@ export async function assetInstanceRoutes(app: FastifyInstance, { pool, deployme
   };
   const write = { config: { access: ['bi.operator'] as const, module: 'product-series' } };
 
-  app.post<{ Body: { terms: object } }>(
+  app.post<{ Body: { terms: object } | { seriesId: string } }>(
     '/v1/asset-instances',
     {
       ...write,
       schema: {
-        summary: 'Create the RD Asset Instance as a draft (BI Operator)',
-        body: { type: 'object', required: ['terms'], additionalProperties: false, properties: { terms: rdTermsSchema } },
+        summary: "Create the RD Asset Instance, or an approved Series' Asset Instance bound to its terms in force, as a draft (BI Operator)",
+        body: {
+          oneOf: [
+            { type: 'object', required: ['terms'], additionalProperties: false, properties: { terms: rdTermsSchema } },
+            { type: 'object', required: ['seriesId'], additionalProperties: false, properties: { seriesId: { type: 'string', format: 'uuid' } } },
+          ],
+        },
         response: { 201: instanceSchema, ...errors },
       },
     },
     async (request, reply) => {
       const id = randomUUID();
+      let instance: { seriesCode: string; terms: object; seriesId: string | null; termsVersion: number | null };
+      if ('seriesId' in request.body) {
+        const { seriesId } = request.body;
+        const { rows: series } = await pool.query<{ series_code: string }>('SELECT series_code FROM series WHERE id = $1', [seriesId]);
+        if (!series[0]) throw new Problem(404, 'series-not-found', 'Series not found');
+        const { rows: inForce } = await pool.query<{ version: number; terms: object }>(
+          `SELECT version, terms FROM series_terms WHERE series_id = $1 AND status = 'APPROVED' ORDER BY version DESC LIMIT 1`,
+          [seriesId],
+        );
+        if (!inForce[0]) {
+          await refuse(request, 'create-asset-instance', `series ${seriesId}`, new Problem(409, 'series-not-approved', 'Only a Series with approved terms deploys'));
+        }
+        instance = { seriesCode: series[0].series_code, terms: inForce[0]!.terms, seriesId, termsVersion: inForce[0]!.version };
+      } else {
+        instance = { seriesCode: 'RD', terms: request.body.terms, seriesId: null, termsVersion: null };
+      }
       const { rows } = await pool.query<InstanceRow>(
-        `INSERT INTO asset_instance (id, instance_id, series_code, terms, maker_id) VALUES ($1, $2, 'RD', $3, $4) RETURNING ${columns}`,
-        [id, keccakText(`asset-instance/${id}`), request.body.terms, request.user!.id],
+        `INSERT INTO asset_instance (id, instance_id, series_code, terms, maker_id, series_id, terms_version)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING ${columns}`,
+        [id, keccakText(`asset-instance/${id}`), instance.seriesCode, instance.terms, request.user!.id, instance.seriesId, instance.termsVersion],
       );
       await audit(pool, request, 'create-asset-instance', 'allowed', `asset-instance ${id}`);
       return reply.code(201).send(toInstance(rows[0]!));

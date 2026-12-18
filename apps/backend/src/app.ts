@@ -6,7 +6,7 @@ import { assetInstanceRoutes } from './asset-instances.ts';
 import type { BesuAdapter } from './besu.ts';
 import { auditRoutes } from './audit.ts';
 import { registerAuth } from './auth.ts';
-import { calendarChangeRoutes, calendarVersionRoutes } from './calendar.ts';
+import { calendarChangeRoutes, calendarVersionRoutes, heldVersions } from './calendar.ts';
 import { modulesFor, type Config } from './config.ts';
 import { conversionRoutes, issuances } from './conversions.ts';
 import { deployments as createDeployments } from './deployments.ts';
@@ -21,6 +21,7 @@ import { rdPolicyRoutes } from './rd-policy.ts';
 import { reconciliation, reconciliationRoutes } from './reconciliation.ts';
 import { registryListener, registryRoutes } from './registry.ts';
 import { seriesRoutes } from './series.ts';
+import { trancheRoutes } from './tranches.ts';
 import { userRoutes } from './users.ts';
 
 export interface AppOptions {
@@ -113,9 +114,20 @@ export async function buildApp({ config, pool, paladin, ipfs, besu, mockRtgs, lo
     app.addHook('onClose', async () => monitor.stop());
   }
   if (config.organization.role === 'bi') {
-    const deployments = createDeployments({ pool, paladin, ipfs, registry: config.assetRegistryAddress, log: app.log });
+    const custodian = config.organization.wallets.find((w) => w.function === 'custodian')!.signingIdentity;
+    const deployments = createDeployments({
+      pool,
+      paladin,
+      ipfs,
+      registry: config.assetRegistryAddress,
+      guard: config.settlementGuardAddress,
+      custodian,
+      calendars: () => heldVersions(pool),
+      log: app.log,
+    });
     app.register(assetInstanceRoutes, { pool, deployments });
     app.register(rdPolicyRoutes, { pool, paladin });
+    app.register(trancheRoutes, { pool, paladin });
     // A restart interrupts deployments; they resume from their last recorded step.
     app.addHook('onReady', () => deployments.resumeAll());
     const issuing = issuances({ pool, paladin, mockRtgs, pollMs: config.ledgerPollMs ?? 2000, timeLimitMs: config.conversionSettlementLimitMs, now, log: app.log });
