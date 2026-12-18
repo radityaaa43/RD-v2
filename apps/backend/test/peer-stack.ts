@@ -63,6 +63,7 @@ export async function startPeerStack(role: 'bi' | 'bank', creds: Credentials, op
     signingKey: creds.signingKey,
     tls: creds.tls,
     now: clock.now,
+    chainId: stack.config.chainId,
     mockDetp: options.mockDetp,
   };
   const peer = await buildPeerApp(messaging, { logLevel: 'silent' });

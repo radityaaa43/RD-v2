@@ -56,6 +56,7 @@ export async function startStack(role: keyof typeof organizations, options: Part
     organization: organizations[role],
     databaseUrl: url.toString(),
     port: 0,
+    chainId: 1337,
     logLevel: options.logStream ? 'info' : 'silent',
     ...configured,
   };

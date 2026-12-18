@@ -6,7 +6,7 @@ import type { ScriptedLedger } from './scripted-paladin.ts';
 const noCode = keccak256('0x');
 
 /** Stands in for this Organization's Besu node in S1 tests: reads the scripted ledger's proxies. Set `down` to take it away. */
-export function scriptedBesu(ledger: ScriptedLedger, script: { down?: boolean } = {}): BesuAdapter {
+export function scriptedBesu(ledger: ScriptedLedger, script: { down?: boolean; chainId?: number } = {}): BesuAdapter {
   const codeHash = (address: string) => ledger.code.get(address) ?? noCode;
   return {
     async inspectProxy(proxy, fromBlock) {
@@ -23,6 +23,9 @@ export function scriptedBesu(ledger: ScriptedLedger, script: { down?: boolean } 
     async codeHash(address) {
       if (script.down) throw new Error('Besu node down (scripted)');
       return codeHash(address);
+    },
+    async chainId() {
+      return script.chainId ?? 1337;
     },
   };
 }

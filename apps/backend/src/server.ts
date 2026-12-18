@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { buildApp } from './app.ts';
-import { besuAdapter } from './besu.ts';
+import { besuAdapter, checkChainId } from './besu.ts';
 import { loadConfig } from './config.ts';
 import { migrate } from './db.ts';
 import { ipfsAdapter } from './ipfs.ts';
@@ -24,6 +24,8 @@ const mockDetp = config.organization.role === 'bi' && config.mockDetp ? mockDetp
 const paladin = config.paladinUrl ? paladinAdapter(config.paladinUrl) : undefined;
 const besu = config.besuUrl ? besuAdapter(config.besuUrl) : undefined;
 const ipfs = config.ipfsUrl ? ipfsAdapter(config.ipfsUrl) : undefined;
+// Every commitment's EIP-712 domain carries CHAIN_ID: a backend on another chain than its own Besu node never starts.
+if (besu) await checkChainId(besu, config.chainId);
 const readPeers = () => JSON.parse(readFileSync(config.messaging!.peersFile, 'utf8'));
 const peers = config.messaging ? createPeerDirectory(readPeers()) : undefined;
 const app = await buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mockDetp, peers });
@@ -45,7 +47,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 async function startMessaging() {
   if (!config.messaging || !peers) return async () => {};
   const { port, tls, signingKeyId, signingKey } = config.messaging;
-  const messaging = { organizationId: config.organization.id, pool, peers, tls, signingKeyId, signingKey, now: () => new Date(), mockDetp };
+  const messaging = { organizationId: config.organization.id, pool, peers, tls, signingKeyId, signingKey, now: () => new Date(), chainId: config.chainId, mockDetp };
   const peer = await buildPeerApp(messaging, { logLevel: config.logLevel });
   await peer.app.listen({ host: '0.0.0.0', port });
   // Peer trust changes (rotation, revocation) are approved out of band (spec §8.8), then applied by replacing the peer

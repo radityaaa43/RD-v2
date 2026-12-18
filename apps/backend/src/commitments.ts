@@ -2,11 +2,12 @@
 // CSPRNG salt. A hash binds data and grants no authority; hooks verify against approved private data.
 import { getAddress, keccak256, toUtf8Bytes, TypedDataEncoder } from 'ethers';
 
-/** The sandbox ledger (infra/devnet: Besu QBFT chain id 1337). */
-const chainId = 1337;
-
-/** `verifyingContract` is fixed per commitment kind, never the contract that stores the commitment. */
-const domain = (kind: string) => ({
+/**
+ * `verifyingContract` is fixed per commitment kind, never the contract that stores the commitment. The chain id is the
+ * configured `CHAIN_ID`, checked against the Organization's own Besu node at start; nothing else in the domain differs
+ * between Organizations, and it never changes for a commitment already made.
+ */
+const domain = (chainId: number, kind: string) => ({
   name: 'RD-v2',
   version: '1',
   chainId,
@@ -37,8 +38,8 @@ export interface ConversionReferencePreimage {
 }
 
 /** The `ConversionReference` commitment: the key the RD core hook registers and the only data a mint carries on the ledger. */
-export function conversionReferenceCommitment(p: ConversionReferencePreimage): string {
-  return TypedDataEncoder.hash(domain('ConversionReference'), conversionReferenceTypes, {
+export function conversionReferenceCommitment(chainId: number, p: ConversionReferencePreimage): string {
+  return TypedDataEncoder.hash(domain(chainId, 'ConversionReference'), conversionReferenceTypes, {
     schemaVersion: 1,
     reference: p.reference,
     conversionType: conversionTypes[p.conversionType],

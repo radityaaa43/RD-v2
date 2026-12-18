@@ -18,7 +18,7 @@ import { conversionReferenceCommitment, conversionTypes } from './commitments.ts
 import type { OrganizationConfig } from './config.ts';
 import { rdSigningIdentities } from './deployments.ts';
 import { ledgerListener } from './ledger-events.ts';
-import { enqueueMessage, markSettlementFinalized } from './messaging.ts';
+import { enqueueMessage, markSettlementFinalized, type Messaging } from './messaging.ts';
 import { MockRtgsRefusal, type Confirmation, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import type { HookGroup, LedgerReceipt, NotoTransfer, PaladinAdapter } from './paladin.ts';
@@ -129,7 +129,7 @@ const resultOf = (c: Pick<ConversionRow, 'request_id' | 'wallet' | 'amount'>, ou
  * conversion.request on BI (spec §5.2 step 2): creates the Conversion Reference. The same requestId keeps its reference;
  * the requestId reused with another Wallet or amount is refused and changes nothing.
  */
-export async function receiveConversionRequest(db: pg.PoolClient, e: Envelope) {
+export async function receiveConversionRequest(db: pg.PoolClient, e: Envelope, m: Pick<Messaging, 'chainId'>) {
   if (e.recipientOrganizationId !== 'bi' || e.senderOrganizationId === 'bi') {
     console.error(JSON.stringify({ alert: 'conversion-request-misrouted', senderOrganizationId: e.senderOrganizationId }));
     return;
@@ -137,7 +137,7 @@ export async function receiveConversionRequest(db: pg.PoolClient, e: Envelope) {
   const request = e.payload as { requestId: string; conversionType: 'ISSUANCE'; wallet: string; amount: string };
   const reference = `CR-${randomUUID()}`;
   const salt = `0x${randomBytes(32).toString('hex')}`;
-  const commitment = conversionReferenceCommitment({ reference, conversionType: 'ISSUANCE', wallet: request.wallet, amount: request.amount, salt });
+  const commitment = conversionReferenceCommitment(m.chainId, { reference, conversionType: 'ISSUANCE', wallet: request.wallet, amount: request.amount, salt });
   const { rows } = await db.query<ConversionRow>(
     `INSERT INTO conversion (organization_id, request_id, conversion_type, wallet, amount, reference, salt, commitment, request_message_id)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)

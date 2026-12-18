@@ -1,6 +1,9 @@
 import { AbiCoder, concat, keccak256, toUtf8Bytes } from 'ethers';
 import { describe, expect, it } from 'vitest';
+import { checkChainId } from '../src/besu.ts';
 import { conversionReferenceCommitment } from '../src/commitments.ts';
+import { scriptedBesu } from './scripted-besu.ts';
+import { ScriptedLedger } from './scripted-paladin.ts';
 
 const k = (text: string) => keccak256(toUtf8Bytes(text));
 const abi = AbiCoder.defaultAbiCoder();
@@ -40,13 +43,30 @@ describe('ConversionReference commitment (spec §2.8)', () => {
   const preimage = { reference: 'CR-6f1c2a8e-3b4d-4e5f-8a9b-0c1d2e3f4a5b', wallet: 'bri.rd.settlement', amount: '1000000000', salt: `0x${'ab'.repeat(32)}` };
 
   it('is the EIP-712 hash of the typed struct in the RD-v2 domain', () => {
-    expect(conversionReferenceCommitment({ ...preimage, conversionType: 'ISSUANCE' })).toBe(byHand({ ...preimage, amount: 1000000000n }));
+    expect(conversionReferenceCommitment(1337, { ...preimage, conversionType: 'ISSUANCE' })).toBe(byHand({ ...preimage, amount: 1000000000n }));
+  });
+
+  it('a commitment stored earlier still verifies after a restart with the same CHAIN_ID; the domain names no Organization', () => {
+    // Recorded once and kept: the hook holds it, so the same configuration must always yield it again.
+    const stored = '0x3af13148b50e3856b0d4798f95be43155abe1655ef47297a4775c09c9fe60029';
+
+    expect(conversionReferenceCommitment(1337, { ...preimage, conversionType: 'ISSUANCE' })).toBe(stored);
+    expect(conversionReferenceCommitment(1338, { ...preimage, conversionType: 'ISSUANCE' })).not.toBe(stored);
   });
 
   it('changes with the Wallet, the amount or the salt', () => {
-    const base = conversionReferenceCommitment({ ...preimage, conversionType: 'ISSUANCE' });
+    const base = conversionReferenceCommitment(1337, { ...preimage, conversionType: 'ISSUANCE' });
     for (const change of [{ wallet: 'mandiri.rd.settlement' }, { amount: '1000000100' }, { salt: `0x${'cd'.repeat(32)}` }]) {
-      expect(conversionReferenceCommitment({ ...preimage, ...change, conversionType: 'ISSUANCE' })).not.toBe(base);
+      expect(conversionReferenceCommitment(1337, { ...preimage, ...change, conversionType: 'ISSUANCE' })).not.toBe(base);
     }
+  });
+});
+
+describe('CHAIN_ID against the Organization’s own Besu node (decisions of 2026-12-18)', () => {
+  it('the backend starts only when CHAIN_ID is the chain id of its own Besu node', async () => {
+    const besu = scriptedBesu(new ScriptedLedger(), { chainId: 1337 });
+
+    await expect(checkChainId(besu, 1337)).resolves.toBeUndefined();
+    await expect(checkChainId(besu, 1338)).rejects.toThrow("CHAIN_ID 1338 is not the chain id 1337 of this Organization's Besu node");
   });
 });

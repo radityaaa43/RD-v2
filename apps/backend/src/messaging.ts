@@ -26,6 +26,8 @@ export interface Messaging {
   /** This Organization's mTLS certificate and key, PEM; one pair serves the listener and the outbox. */
   tls: { key: string; cert: string };
   now: () => Date;
+  /** The configured CHAIN_ID, the chain id of every commitment's EIP-712 domain. */
+  chainId: number;
   /** BI's way to Mock D-ETP, for the bids banks send; absent on a bank. */
   mockDetp?: MockDetpAdapter;
 }
@@ -102,7 +104,7 @@ const handlers: Record<string, (db: pg.PoolClient, e: Envelope, m: Messaging) =>
   // Arrow functions: calendar.ts imports this module, so its exports are read at call time.
   'calendar.version': (db, e) => receiveCalendarVersion(db, e),
   'calendar.acknowledgement': (db, e) => receiveCalendarAcknowledgement(db, e),
-  'conversion.request': (db, e) => receiveConversionRequest(db, e),
+  'conversion.request': (db, e, m) => receiveConversionRequest(db, e, m),
   'conversion.result': (db, e) => receiveConversionResult(db, e),
   'conversion.status': (db, e) => receiveConversionStatus(db, e),
   'instance.compromised': (db, e) => receiveInstanceCompromised(db, e),
