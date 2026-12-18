@@ -92,6 +92,10 @@ describe('BI: who reads what (spec §8.4)', () => {
       // Mirror correction (spec §9.7): asked for by a BI Operator, checked by a BI Approver, supervised.
       'GET /v1/mirror-corrections': biBusiness,
       'GET /v1/mirror-corrections/plan': biBusiness,
+      // The Recovery Console (spec §9.8): BI's own Settlement Attempts; incidents also for the BI Policy Administrator, who lifts their pauses.
+      'GET /v1/settlement-attempts': biBusiness,
+      'GET /v1/settlement-attempts/{id}': biBusiness,
+      'GET /v1/incidents': [...biBusiness, 'bi.policy-admin'],
       // The startup barrier and lease: BI's operations and supervision, not policy administration or approvals.
       'GET /v1/startup-barrier': ['bi.operator', 'bi.supervisor'],
       'GET /v1/rd/policy': ['bi.supervisor', 'bi.policy-admin'],
@@ -138,6 +142,10 @@ describe('a bank: who reads what (spec §6.5)', () => {
       'GET /v1/calendar-versions': bankBusiness,
       'GET /v1/calendar-versions/current': bankBusiness,
       'GET /v1/calendar-versions/{version}': bankBusiness,
+      // The Recovery Console (spec §9.8): the bank's own Settlement Attempts and incidents.
+      'GET /v1/settlement-attempts': bankBusiness,
+      'GET /v1/settlement-attempts/{id}': bankBusiness,
+      'GET /v1/incidents': bankBusiness,
       'GET /v1/users': ['bank.user-admin'],
       'GET /v1/audit-events': ['bank.viewer'],
     });

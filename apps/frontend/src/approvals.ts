@@ -17,6 +17,7 @@ export type View =
   | 'settlements'
   | 'asset-servicing'
   | 'reconciliation'
+  | 'recovery'
   | 'policy'
   | 'supervision';
 
@@ -57,6 +58,9 @@ interface PendingInstruction {
     frozen?: boolean;
     organizationId?: string;
     eligible?: boolean;
+    attemptId?: string;
+    status?: string;
+    note?: string;
   };
   status: string;
   makerId: string;
@@ -99,6 +103,8 @@ const instructionKinds: Record<string, { view?: View; subject: (p: PendingInstru
   'coupon-event.retry': { view: 'asset-servicing', subject: () => 'Manual payment override' },
   'mirror.correction': { view: 'reconciliation', subject: (p) => `${p.seriesCode} · ${p.reason}` },
   'dfabi.pause.lift': { view: 'reconciliation', subject: (p) => `${p.seriesCode} · ${p.reason}` },
+  'settlement-attempt.recover': { view: 'recovery', subject: (p) => `Settlement Attempt ${p.attemptId?.slice(0, 8)}…` },
+  'incident.update': { view: 'recovery', subject: (p) => `${p.status === 'RESOLVED' ? 'Resolve' : 'Investigate'} · ${p.note}` },
 };
 
 /** Every item of a paged list. ponytail: walks every page on each poll; a sandbox holds few records, add a status filter if not. */

@@ -11,6 +11,7 @@ import { approveRdPolicyChange, changeSchema, checkRdPolicyChange, type RdPolicy
 import { approveCorrection, checkCorrectionRequest, correctionPayload, type CorrectionRequest } from './mirror-corrections.ts';
 import { checkDfabiPauseLift, checkPauseLift, liftConversionPause, liftDfabiPause, type DfabiPauseLift, type PauseLift } from './reconciliation.ts';
 import { requestRedemption } from './redemptions.ts';
+import { approveIncidentUpdate, approveRecovery, checkIncidentUpdate, checkRecovery, incidentPayload, recoveryPayload, type IncidentUpdate } from './recovery-console.ts';
 import { approveProposal, approveResponse, checkProposal, checkResponse, proposalPayload, responsePayload, type ProposalPayload } from './secondary-trades.ts';
 import { approveTransfer, checkTransfer, type TransferPayload } from './transfers.ts';
 import type { BusinessRole } from './roles.ts';
@@ -257,6 +258,28 @@ export const operations = {
     },
     check: (db, payload) => couponEventRetry(db, (payload as { couponEventId: string }).couponEventId, false),
     approved: (db, instruction) => couponEventRetry(db, (instruction.payload as { couponEventId: string }).couponEventId, true),
+  },
+  // Recovery Console manual actions (spec §9.8, ADR-0013, ADR-0024): each Organization's Operator makes them and its Approver
+  // checks them. A recovery signs nothing itself: the Recovery Engine runs it from canonical state with the attempt's own
+  // Signing Identities (spec §9.3), so it returns locks to their owners and never moves another Organization's assets.
+  'settlement-attempt.recover': {
+    makers: ['bi.operator', 'bank.operator'],
+    checkers: ['bi.approver', 'bank.approver'],
+    signingIdentity: null,
+    method: 'settlement-attempt.recover',
+    payload: recoveryPayload,
+    check: (db, payload, _organization, now) => checkRecovery(db, (payload as { attemptId: string }).attemptId, now, true),
+    approved: (db, instruction, _organization, _chainId, now) => approveRecovery(db, instruction, now),
+  },
+  // An incident's lifecycle (spec §9.8): opened when raised, then investigated and resolved, each step approved.
+  'incident.update': {
+    makers: ['bi.operator', 'bank.operator'],
+    checkers: ['bi.approver', 'bank.approver'],
+    signingIdentity: null,
+    method: 'incident.update',
+    payload: incidentPayload,
+    check: (db, payload) => checkIncidentUpdate(db, payload as IncidentUpdate, true),
+    approved: (db, instruction) => approveIncidentUpdate(db, instruction),
   },
   // Void-before-compensate (spec §5.2, AC-03.3): BI owns Mock RTGS compensation; each step needs its own approval. The
   // void runs as bi.rd.conversion.registrar in the RD hook; the reversal signs nothing on the ledger.

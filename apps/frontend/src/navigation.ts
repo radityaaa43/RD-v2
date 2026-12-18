@@ -51,6 +51,7 @@ const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
       items: [
         { view: 'settlements', label: 'Settlements', roles: biReaders },
         { view: 'reconciliation', label: 'Reconciliation', roles: [...biReaders, 'bi.policy-admin'] },
+        { view: 'recovery', label: 'Recovery console', roles: biReaders },
       ],
     },
     {
@@ -86,7 +87,13 @@ const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
         { view: 'asset-servicing', label: 'Asset servicing', roles: bankReaders },
       ],
     },
-    { label: 'Operations', items: [{ view: 'settlements', label: 'Settlements', roles: bankReaders }] },
+    {
+      label: 'Operations',
+      items: [
+        { view: 'settlements', label: 'Settlements', roles: bankReaders },
+        { view: 'recovery', label: 'Recovery console', roles: bankReaders },
+      ],
+    },
   ],
 };
 

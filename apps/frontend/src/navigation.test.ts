@@ -11,7 +11,7 @@ test('a BI Approver gets the BI stack, Approvals included', () => {
     ['Workspace', ['Dashboard', 'Approvals']],
     ['Rupiah Digital', ['Conversions', 'Supply & backing']],
     ['DFABI', ['Products & series', 'Auctions', 'Asset servicing']],
-    ['Operations', ['Settlements', 'Reconciliation']],
+    ['Operations', ['Settlements', 'Reconciliation', 'Recovery console']],
   ]);
 });
 
@@ -33,12 +33,12 @@ test('a BI Policy Administrator reaches Reconciliation for the conversion pause'
   ]);
 });
 
-test('a bank gets the bank stack: RD wallet, Conversions, Transfers, Auctions, Secondary market, Asset servicing and Settlements, no BI-only module', () => {
+test('a bank gets the bank stack: RD wallet, Conversions, Transfers, Auctions, Secondary market, Asset servicing, Settlements and Recovery console, no BI-only module', () => {
   assert.deepEqual(labels(sidebar(bank, ['bank.approver'])), [
     ['Workspace', ['Dashboard', 'Approvals']],
     ['Rupiah Digital', ['RD wallet', 'Conversions', 'Transfers']],
     ['DFABI', ['Auctions', 'Secondary market', 'Asset servicing']],
-    ['Operations', ['Settlements']],
+    ['Operations', ['Settlements', 'Recovery console']],
   ]);
   assert.deepEqual(labels(sidebar(bank, ['bank.user-admin'])), [['Workspace', ['Dashboard']]]);
 });
@@ -54,7 +54,7 @@ test('Policies & limits needs the rd-policy module and a role that reads the pol
     ['Operations', ['Reconciliation']],
     ['Governance', ['Policies & limits']],
   ]);
-  assert.deepEqual(labels(sidebar(withPolicy, ['bi.operator'])).at(-1), ['Operations', ['Settlements', 'Reconciliation']]);
+  assert.deepEqual(labels(sidebar(withPolicy, ['bi.operator'])).at(-1), ['Operations', ['Settlements', 'Reconciliation', 'Recovery console']]);
   // The BI Approver decides DFABI market status and eligibility changes there (#97).
   assert.deepEqual(labels(sidebar(withPolicy, ['bi.approver'])).at(-1), ['Governance', ['Policies & limits']]);
 });
@@ -64,7 +64,7 @@ test('a BI module the backend reports disabled is not offered', () => {
     ['Workspace', ['Dashboard']],
     ['Rupiah Digital', ['Conversions']],
     ['DFABI', ['Products & series', 'Asset servicing']],
-    ['Operations', ['Settlements', 'Reconciliation']],
+    ['Operations', ['Settlements', 'Reconciliation', 'Recovery console']],
   ]);
 });
 
@@ -79,4 +79,12 @@ test('Supervision is for the BI Supervisor alone: never a BI Operator, a BI Appr
     assert.ok(!sidebar(bi, roles).some((g) => g.items.some((i) => i.view === 'supervision')), roles[0]);
   }
   assert.ok(!sidebar(bank, ['bank.viewer']).some((g) => g.items.some((i) => i.view === 'supervision')));
+});
+
+test('each Organization has its own Recovery console, for its business roles; never the User Administrator or the BI Policy Administrator', () => {
+  const hasConsole = (org: Parameters<typeof sidebar>[0], roles: string[]) => sidebar(org, roles).some((g) => g.items.some((i) => i.view === 'recovery'));
+  for (const roles of [['bi.operator'], ['bi.approver'], ['bi.supervisor']]) assert.ok(hasConsole(bi, roles), roles[0]);
+  for (const roles of [['bank.operator'], ['bank.approver'], ['bank.viewer']]) assert.ok(hasConsole(bank, roles), roles[0]);
+  for (const roles of [['bi.policy-admin'], ['bi.user-admin']]) assert.ok(!hasConsole(bi, roles), roles[0]);
+  assert.ok(!hasConsole(bank, ['bank.user-admin']));
 });
