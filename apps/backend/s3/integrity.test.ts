@@ -91,7 +91,7 @@ describe('implementation integrity monitoring on the devnet', () => {
     );
   const atBi = () => seenBy(biStack, operator)();
   const atBri = () => seenBy(bankStack, briOperator)();
-  const transfer = { operation: 'rd.transfer', payload: { to: 'mandiri.rd.settlement', amount: '100' } };
+  const transfer = { operation: 'rd.transfer', payload: { recipient: 'mandiri', amount: '100' } };
 
   test('every backend baselines the Noto proxy from its initialization at deployment', async () => {
     const verified = deployed.steps.find((s) => s.step === 'verify-noto')!.verification.implementation as string;

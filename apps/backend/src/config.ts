@@ -19,6 +19,12 @@ export interface OrganizationConfig {
   name: string;
   role: Role;
   wallets: Wallet[];
+  /**
+   * A bank's own RD transfer limits (spec §6.1 rule 5, §6.3), raw ledger units as decimal strings, enforced by its backend
+   * before submission: `daily` caps what it pays per WIB business date; `counterparties` lists the only banks it pays, each
+   * with its own daily limit ('0': no limit of its own). Without `counterparties` it pays no one.
+   */
+  rdTransferLimits?: RdTransferLimits;
 }
 
 export interface Config {
@@ -62,6 +68,11 @@ export interface Config {
   mockDetp?: { url: string; token: string };
   /** The listener and keys for Business Messages with other Organizations (spec §7.2); absent when PEER_PORT is unset. */
   messaging?: MessagingConfig;
+}
+
+export interface RdTransferLimits {
+  daily?: string;
+  counterparties?: Record<string, string>;
 }
 
 /** The approved Noto implementation from the platform baseline: its address and the keccak256 of its runtime bytecode. */
@@ -120,7 +131,12 @@ export function parseOrganizationConfig(raw: unknown): OrganizationConfig {
   for (const fn of requiredWallets[o.role]) {
     if (wallets.filter((w) => w.function === fn).length !== 1) throw new Error(`${id} needs exactly one ${fn} Wallet`);
   }
-  return { id, name, role: o.role, wallets };
+  const limits = o.rdTransferLimits as RdTransferLimits | undefined;
+  const units = /^(0|[1-9][0-9]*)$/;
+  if (limits !== undefined && ((limits.daily !== undefined && !units.test(limits.daily)) || !Object.values(limits.counterparties ?? {}).every((l) => units.test(l)))) {
+    throw new Error(`${id} rdTransferLimits must be raw ledger units as decimal strings`);
+  }
+  return { id, name, role: o.role, wallets, ...(limits && { rdTransferLimits: limits }) };
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv): Config {

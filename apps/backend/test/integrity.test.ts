@@ -179,7 +179,7 @@ describe('implementation integrity monitoring (§8.7)', () => {
   });
 
   it('every backend blocks new operations on a COMPROMISED instance', async () => {
-    const transfer = { operation: 'rd.transfer', payload: { to: 'mandiri.rd.settlement', amount: '100' } };
+    const transfer = { operation: 'rd.transfer', payload: { recipient: 'mandiri', amount: '100' } };
     const before = (await w.bri.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...w.briOperator, payload: transfer })).json();
     w.proxy.implementation = rogue;
     await until(w.atBri, (r) => r.integrityStatus === 'COMPROMISED');

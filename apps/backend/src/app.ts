@@ -27,6 +27,7 @@ import { recoveryEngine } from './recovery.ts';
 import { registryListener, registryRoutes } from './registry.ts';
 import { seriesRoutes } from './series.ts';
 import { trancheRoutes } from './tranches.ts';
+import { transferRoutes, transfers } from './transfers.ts';
 import { userRoutes } from './users.ts';
 
 export interface AppOptions {
@@ -123,7 +124,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   app.register(productRoutes, { pool });
   app.register(seriesRoutes, { pool, ipfs, dltPlatformIdentifier: config.dltPlatformIdentifier ?? 'besu-qbft:1337' });
   app.register(userRoutes, { pool, role: config.organization.role });
-  app.register(instructionRoutes, { pool, organization: config.organization });
+  app.register(instructionRoutes, { pool, organization: config.organization, chainId: config.chainId });
   app.register(auditRoutes, { pool });
   app.register(outboxRoutes, { pool });
   app.register(registryRoutes, { pool, ipfs });
@@ -158,7 +159,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       log: app.log,
     });
     app.register(assetInstanceRoutes, { pool, deployments });
-    app.register(rdPolicyRoutes, { pool, paladin });
+    app.register(rdPolicyRoutes, { pool, paladin, organizationId: config.organization.id, peers });
     app.register(trancheRoutes, { pool, paladin, mockDetp });
     // A restart interrupts deployments; they resume from their last recorded step.
     app.addHook('onReady', () => deployments.resumeAll());
@@ -181,6 +182,12 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     app.addHook('onReady', async () => reconciling.start());
     app.addHook('onClose', async () => reconciling.stop());
   }
+  if (config.organization.role === 'bank') {
+    const paying = transfers({ pool, engine, paladin, organization: config.organization, pollMs: config.ledgerPollMs ?? 2000, log: app.log });
+    app.addHook('onReady', async () => paying.start());
+    app.addHook('onClose', async () => paying.stop());
+  }
+  app.register(transferRoutes, { pool, organization: config.organization });
   app.register(conversionRoutes, { pool, paladin, organization: config.organization });
   app.register(rtgsRoutes, { mockRtgs });
   app.register(auctionRoutes, { pool, organization: config.organization, mockDetp, peers });

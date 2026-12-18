@@ -1,5 +1,5 @@
-// RD policy administration (spec §6.2 to §6.4, FR-13): the six Garuda limits and the pause, market status and Wallet
-// freeze flags live in the RD hook's private state and change only through `bi.policy.admin`, without redeploy. Every
+// RD policy administration (spec §6.2 to §6.4, FR-13): the six Garuda limits, the pause, market status and Wallet
+// freeze flags, and the Wallets eligible to send and receive an RD transfer (spec §6.1 rule 3) live in the RD hook's private state and change only through `bi.policy.admin`, without redeploy. Every
 // change is the hook's next `policyVersion`, recorded here as the private audit trail (AC-13.1).
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
@@ -7,6 +7,7 @@ import { audit } from './audit.ts';
 import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import type { HookGroup, HookMethod, PaladinAdapter } from './paladin.ts';
+import type { PeerDirectory } from './peers.ts';
 import { errorResponses, Problem, problemResponse } from './problem.ts';
 
 /** BI's six RD limits (spec §6.3), raw ledger units as decimal strings; '0' means the limit is not active. */
@@ -29,13 +30,16 @@ export interface RdPolicy {
   paused: boolean;
   marketOpen: boolean;
   frozenWallets: FrozenWallet[];
+  /** The Wallets the hook lets send and receive an RD transfer (#82); none at deployment. */
+  eligibleWallets: FrozenWallet[];
 }
 
 export type RdPolicyChange =
   | { change: 'limits'; limits: RdLimits }
   | { change: 'pause'; paused: boolean }
   | { change: 'market'; open: boolean }
-  | ({ change: 'freeze'; frozen: boolean } & FrozenWallet);
+  | ({ change: 'freeze'; frozen: boolean } & FrozenWallet)
+  | ({ change: 'eligibility'; eligible: boolean } & FrozenWallet);
 
 /** Spec §6.2: every limit available, only the circulation cap active at Rp10 triliun (ledger scale 4). */
 export const defaultRdPolicy: RdPolicy = {
@@ -43,6 +47,7 @@ export const defaultRdPolicy: RdPolicy = {
   paused: false,
   marketOpen: true,
   frozenWallets: [],
+  eligibleWallets: [],
 };
 
 const raw = { type: 'string', pattern: '^(0|[1-9][0-9]*)$', maxLength: 78, description: "Raw ledger units (scale 4); '0' is not active" } as const;
@@ -53,14 +58,20 @@ const limitsSchema = {
   properties: { totalCirculation: raw, perIssuance: raw, perRedemption: raw, perTransfer: raw, maximumBalance: raw, minimumBalance: raw },
 } as const;
 const walletFields = {
-  organizationId: { type: 'string', enum: ['bi', 'bri', 'mandiri', 'bca'] },
+  organizationId: { type: 'string', pattern: '^[a-z]{1,32}$', description: 'BI or a bank of the approved Organization configuration' },
   wallet: { type: 'string', pattern: '^[a-z0-9][a-z0-9.-]*$', maxLength: 100, description: 'Wallet id' },
 } as const;
 const frozenWalletSchema = { type: 'object', required: ['organizationId', 'wallet'], additionalProperties: false, properties: walletFields } as const;
 const policySchema = {
   type: 'object',
-  required: ['limits', 'paused', 'marketOpen', 'frozenWallets'],
-  properties: { limits: limitsSchema, paused: { type: 'boolean' }, marketOpen: { type: 'boolean' }, frozenWallets: { type: 'array', items: frozenWalletSchema } },
+  required: ['limits', 'paused', 'marketOpen', 'frozenWallets', 'eligibleWallets'],
+  properties: {
+    limits: limitsSchema,
+    paused: { type: 'boolean' },
+    marketOpen: { type: 'boolean' },
+    frozenWallets: { type: 'array', items: frozenWalletSchema },
+    eligibleWallets: { type: 'array', items: frozenWalletSchema },
+  },
 } as const;
 const flag = (change: string, field: string) =>
   ({ type: 'object', required: ['change', field], additionalProperties: false, properties: { change: { const: change }, [field]: { type: 'boolean' } } }) as const;
@@ -74,6 +85,12 @@ const changeSchema = {
       required: ['change', 'organizationId', 'wallet', 'frozen'],
       additionalProperties: false,
       properties: { change: { const: 'freeze' }, ...walletFields, frozen: { type: 'boolean' } },
+    },
+    {
+      type: 'object',
+      required: ['change', 'organizationId', 'wallet', 'eligible'],
+      additionalProperties: false,
+      properties: { change: { const: 'eligibility' }, ...walletFields, eligible: { type: 'boolean' } },
     },
   ],
 } as const;
@@ -133,6 +150,10 @@ function applyChange(policy: RdPolicy, c: RdPolicyChange): RdPolicy {
       const others = policy.frozenWallets.filter((w) => !sameWallet(w)(c));
       return { ...policy, frozenWallets: c.frozen ? [...others, { organizationId: c.organizationId, wallet: c.wallet }] : others };
     }
+    case 'eligibility': {
+      const others = policy.eligibleWallets.filter((w) => !sameWallet(w)(c));
+      return { ...policy, eligibleWallets: c.eligible ? [...others, { organizationId: c.organizationId, wallet: c.wallet }] : others };
+    }
   }
 }
 
@@ -147,6 +168,8 @@ async function hookCall(paladin: PaladinAdapter, version: number, c: RdPolicyCha
       return ['setMarketOpen', [version, c.open]];
     case 'freeze':
       return ['setFrozen', [version, await paladin.resolveSigningIdentity(`${c.wallet}@${c.organizationId}`), c.frozen]];
+    case 'eligibility':
+      return ['setEligible', [version, await paladin.resolveSigningIdentity(`${c.wallet}@${c.organizationId}`), c.eligible]];
   }
 }
 
@@ -248,7 +271,10 @@ export async function changeRdPolicy(pool: pg.Pool, paladin: PaladinAdapter, cha
 const readers = ['bi.policy-admin', 'bi.supervisor'] as const;
 
 /** BI-only: the BI Policy Administrator views and changes RD policy; BI Supervisor views it. */
-export async function rdPolicyRoutes(app: FastifyInstance, { pool, paladin }: { pool: pg.Pool; paladin?: PaladinAdapter }) {
+export async function rdPolicyRoutes(
+  app: FastifyInstance,
+  { pool, paladin, organizationId, peers }: { pool: pg.Pool; paladin?: PaladinAdapter; organizationId: string; peers?: PeerDirectory },
+) {
   const config = { access: readers, module: 'rd-policy' };
 
   app.get(
@@ -256,7 +282,7 @@ export async function rdPolicyRoutes(app: FastifyInstance, { pool, paladin }: { 
     {
       config,
       schema: {
-        summary: 'The RD policy in force: Garuda limits, pause, market status and frozen Wallets',
+        summary: 'The RD policy in force: Garuda limits, pause, market status, frozen and eligible Wallets',
         response: {
           200: {
             type: 'object',
@@ -314,6 +340,10 @@ export async function rdPolicyRoutes(app: FastifyInstance, { pool, paladin }: { 
     },
     async (request, reply) => {
       if (!paladin) throw new Problem(409, 'rd-not-active', 'RD has no active Asset Instance');
+      const c = request.body as { organizationId?: string };
+      if (c.organizationId && c.organizationId !== organizationId && !peers?.organizationIds().includes(c.organizationId)) {
+        throw new Problem(422, 'unknown-organization', 'Not an Organization of the approved configuration');
+      }
       const version = await changeRdPolicy(pool, paladin, request.body, request.user!.id);
       await audit(pool, request, 'change-rd-policy', 'allowed', String(version.version));
       return reply.code(201).send(version);

@@ -225,10 +225,30 @@ export interface Conversion {
 export interface Instruction {
   id: string;
   operation: string;
-  payload: { amount?: string; reason?: string; conversionId?: string; auctionId?: string; nominal?: string; price?: string; yield?: string };
+  payload: { amount?: string; reason?: string; conversionId?: string; recipient?: string; auctionId?: string; nominal?: string; price?: string; yield?: string };
   status: 'pending' | 'approved' | 'rejected';
   makerId: string;
   createdAt: string;
+}
+
+/** An RD transfer of a bank (spec §5.3): paid to another bank, or received from canonical state. Amounts are raw ledger units. */
+export interface RdTransfer {
+  id: string;
+  direction: 'OUTGOING' | 'INCOMING';
+  /** The payee bank of an outgoing transfer; null on an incoming one: the ledger does not show the payer. */
+  counterparty: string | null;
+  wallet: string;
+  amount: string;
+  status: string;
+  failure: string | null;
+  ledger: { transactionHash: string; blockNumber: number } | null;
+  createdAt: string;
+}
+
+/** A bank's own RD transfer limits and what it paid against them today; a limit of '0' means none of its own. */
+export interface RdTransferLimits {
+  daily: { limit: string; used: string } | null;
+  counterparties: { organizationId: string; limit: string; used: string }[];
 }
 
 /** BI's six Garuda limits for RD, raw ledger units; '0' is not active (spec §6.3). */
@@ -246,6 +266,7 @@ export interface RdPolicyState {
   paused: boolean;
   marketOpen: boolean;
   frozenWallets: { organizationId: string; wallet: string }[];
+  eligibleWallets: { organizationId: string; wallet: string }[];
 }
 
 /** The RD policy in force on the hook (spec §6.2). */
@@ -257,7 +278,7 @@ export interface RdPolicy extends RdPolicyState {
 /** One applied policy version: the private audit trail. */
 export interface RdPolicyVersion {
   version: number;
-  change: { change: string; paused?: boolean; open?: boolean; frozen?: boolean; organizationId?: string; wallet?: string };
+  change: { change: string; paused?: boolean; open?: boolean; frozen?: boolean; eligible?: boolean; organizationId?: string; wallet?: string };
   policy: RdPolicyState;
   changedByName: string | null;
   createdAt: string;

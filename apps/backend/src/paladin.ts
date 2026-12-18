@@ -93,6 +93,7 @@ export type HookMethod =
   | 'setPaused'
   | 'setMarketOpen'
   | 'setFrozen'
+  | 'setEligible'
   | 'setConversionPaused'
   | 'registerCouponEvent'
   | 'recordEntitlementPayment';
@@ -255,6 +256,8 @@ export interface PaladinAdapter {
   registeredInstances(registry: string, fromBlock: number): Promise<{ instanceId: string; blockNumber: number }[]>;
   /** A Noto mint from a Signing Identity to an owner (`name@node`), with 32 bytes of `data` for the hook. The receipt is progress only. */
   mintNoto(key: string, noto: string, from: string, to: string, amount: string, data: string): Promise<LedgerReceipt>;
+  /** A Noto transfer from a local Signing Identity to an owner (`name@node`), with 32 bytes of `data` for the hook. The receipt is progress only. */
+  transferNoto(key: string, noto: string, from: string, to: string, amount: string, data: string): Promise<LedgerReceipt>;
   /** The owner's Noto balance in raw units, from the states this node holds. */
   notoBalance(noto: string, owner: string): Promise<string>;
   /** The Noto's `Transfer` events in confirmed blocks from `fromBlock` on, oldest first. */
@@ -695,6 +698,11 @@ export function paladinAdapter(url: string): PaladinAdapter {
           data: { to, amount, data },
         }),
       );
+      return ledgerReceipt(id, receipt);
+    },
+
+    async transferNoto(key, noto, from, to, amount, data) {
+      const { id, receipt } = await sendNoto(key, noto, from, 'transfer', { to, amount, data });
       return ledgerReceipt(id, receipt);
     },
 

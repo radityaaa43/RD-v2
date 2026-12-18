@@ -33,10 +33,10 @@ test('a BI Policy Administrator reaches Reconciliation for the conversion pause'
   ]);
 });
 
-test('a bank gets the bank stack: RD wallet, Conversions and Auctions, no BI-only module', () => {
+test('a bank gets the bank stack: RD wallet, Conversions, Transfers and Auctions, no BI-only module', () => {
   assert.deepEqual(labels(sidebar(bank, ['bank.approver'])), [
     ['Workspace', ['Dashboard', 'Approvals']],
-    ['Rupiah Digital', ['RD wallet', 'Conversions']],
+    ['Rupiah Digital', ['RD wallet', 'Conversions', 'Transfers']],
     ['DFABI', ['Auctions']],
   ]);
   assert.deepEqual(labels(sidebar(bank, ['bank.user-admin'])), [['Workspace', ['Dashboard']]]);

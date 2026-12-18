@@ -3,6 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { scriptedBesu } from './scripted-besu.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
+import { createPeerDirectory } from '../src/peers.ts';
+import { credentials, peerEntry } from './peer-stack.ts';
 import { startStack, type Session } from './stack.ts';
 
 const rdTerms = {
@@ -25,7 +27,13 @@ async function biWithActiveRd() {
   const registry = deployScriptedRegistry(script, ledger, 'bi.asset.registrar');
   const stack = await startStack(
     'bi',
-    { paladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(new Map()) },
+    {
+      paladin,
+      besu: scriptedBesu(ledger),
+      ipfs: scriptedIpfs(new Map()),
+      // The banks of the approved Organization configuration (the peer directory).
+      peers: createPeerDirectory(['bri', 'mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1'))),
+    },
     { assetRegistryAddress: registry, registryPollMs: 20, notoBaseline: ledger.baseline },
   );
   const operator = await stack.signIn('bi.operator');
@@ -70,7 +78,7 @@ describe('RD policy administration (FR-13)', () => {
     const res = await policy(admin);
 
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ policyVersion: 1, limits: limits(), paused: false, marketOpen: true, frozenWallets: [] });
+    expect(res.json()).toMatchObject({ policyVersion: 1, limits: limits(), paused: false, marketOpen: true, frozenWallets: [], eligibleWallets: [] });
     expect(env.hook.policyVersion).toBe(1);
     expect(env.hook.limits).toEqual(limits());
   });
@@ -123,6 +131,14 @@ describe('RD policy administration (FR-13)', () => {
     expect(env.hook.policyVersion).toBe(8);
   });
 
+  it('refuses a Wallet of an Organization outside the approved configuration (decisions of 2026-12-18)', async () => {
+    const res = await change(admin, { change: 'freeze', organizationId: 'danamon', wallet: 'danamon.rd.settlement', frozen: true });
+
+    expect(res.statusCode).toBe(422);
+    expect(res.json()).toMatchObject({ type: 'urn:rd-v2:problem:unknown-organization' });
+    expect(env.hook.policyVersion).toBe(8);
+  });
+
   it('refuses limits where the minimum balance is above the maximum balance, changing nothing', async () => {
     const res = await change(admin, { change: 'limits', limits: limits({ maximumBalance: RP_1M, minimumBalance: '10000000100' }) });
 
@@ -157,17 +173,27 @@ describe('RD policy administration (FR-13)', () => {
     expect((await policy(admin)).json()).toMatchObject({ policyVersion: 10, pending: false });
     env.hook.policyVersion = 10;
   });
+
+  it('makes a Wallet eligible for RD transfers, and no longer eligible, as the next version on the hook (spec §6.1 rule 3)', async () => {
+    const made = await change(admin, { change: 'eligibility', organizationId: 'mandiri', wallet: 'mandiri.rd.settlement', eligible: true });
+    expect(made.json()).toMatchObject({ version: 11, policy: { eligibleWallets: [{ organizationId: 'mandiri', wallet: 'mandiri.rd.settlement' }] } });
+    expect(env.hook.eligible.has(env.ledger.addressOf('mandiri', 'mandiri.rd.settlement'))).toBe(true);
+
+    const removed = await change(admin, { change: 'eligibility', organizationId: 'mandiri', wallet: 'mandiri.rd.settlement', eligible: false });
+    expect(removed.json()).toMatchObject({ version: 12, policy: { eligibleWallets: [] } });
+    expect(env.hook.eligible.size).toBe(0);
+  });
 });
 
 describe('RD hook policy functions (AC-13.2)', () => {
-  it('are exactly the limits and the four flags: none reaches ledger scale or a Denomination', () => {
+  it('are exactly the limits, the four flags and eligibility: none reaches ledger scale or a Denomination', () => {
     const { abi } = JSON.parse(readFileSync(new URL('../contracts/RdCoreHook.json', import.meta.url), 'utf8')) as {
       abi: { type: string; name?: string; stateMutability?: string; inputs?: { name: string }[] }[];
     };
     const writes = abi.filter((e) => e.type === 'function' && e.stateMutability !== 'view' && e.stateMutability !== 'pure');
     const policy = writes.filter((f) => /^(set|initialize)/.test(f.name!));
 
-    expect(policy.map((f) => f.name).sort()).toEqual(['initializePolicy', 'setConversionPaused', 'setFrozen', 'setLimits', 'setMarketOpen', 'setPaused']);
+    expect(policy.map((f) => f.name).sort()).toEqual(['initializePolicy', 'setConversionPaused', 'setEligible', 'setFrozen', 'setLimits', 'setMarketOpen', 'setPaused']);
     expect(JSON.stringify(writes)).not.toMatch(/scale|decimals|denomination/i);
   });
 });

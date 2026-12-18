@@ -50,6 +50,8 @@ interface Hook {
   paused: boolean;
   marketOpen: boolean;
   frozen: Set<string>;
+  /** RD only: Wallet addresses eligible to send and receive an RD transfer. */
+  eligible: Set<string>;
   active: boolean;
   /** DFABI only: the configuration fixed at deployment, the raw Denomination as a decimal string. */
   custodian?: string;
@@ -109,6 +111,10 @@ export class ScriptedLedger {
   readonly minters = new Map<string, string[]>();
   /** Noto Transfer events on the base ledger. While `indexing` is false, none is in a confirmed block a node indexed. */
   readonly transfers: NotoTransfer[] = [];
+  /** The `data` each Noto transfer carried on the base ledger, by transaction hash. */
+  readonly notoData = new Map<string, string>();
+  /** Noto coin states of transfers by id (owner an address), with the nodes that hold them: the owner's and the notary's. */
+  readonly states = new Map<string, { noto: string; owner: string; amount: bigint; spent: boolean; holders: string[] }>();
   indexing = true;
   /** The ledger address of a Signing Identity held on a node. */
   addressOf = (node: string, name: string) => address(`${node}/${name}`);
@@ -165,9 +171,6 @@ export class ScriptedLedger {
   }
 }
 
-const notScripted = async (): Promise<never> => {
-  throw new Error('not scripted: S3 only');
-};
 const address = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex').slice(0, 40)}`;
 const noMetadata: RegistryMetadata = { tradingCutoff: 0, maturityDate: 0, freezeWindowStart: 0, freezeWindowEnd: 0, paused: false };
 const hash = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex')}`;
@@ -272,6 +275,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           paused: false,
           marketOpen: false,
           frozen: new Set(),
+          eligible: new Set(),
           references: new Map(),
           conversionPaused: false,
           mirror: new Map(),
@@ -310,6 +314,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           paused: false,
           marketOpen: true,
           frozen: new Set(),
+          eligible: new Set(),
           references: new Map(),
           conversionPaused: false,
           mirror: new Map(),
@@ -365,7 +370,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
             hook.limits = { ...(args[1] as RdLimits) };
             hook.marketOpen = true;
           }
-        } else if (hook.kind === 'rd' && (method === 'setLimits' || method === 'setPaused' || method === 'setMarketOpen' || method === 'setFrozen')) {
+        } else if (hook.kind === 'rd' && (method === 'setLimits' || method === 'setPaused' || method === 'setMarketOpen' || method === 'setFrozen' || method === 'setEligible')) {
           if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
           if (!hook.policyVersion) refuse('PolicyNotInitialized');
           if (args[0] !== hook.policyVersion! + 1) refuse('StalePolicyVersion');
@@ -375,7 +380,10 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
             hook.limits = { ...l };
           } else if (method === 'setPaused') hook.paused = args[1] as boolean;
           else if (method === 'setMarketOpen') hook.marketOpen = args[1] as boolean;
-          else if (args[2]) hook.frozen.add(args[1] as string);
+          else if (method === 'setEligible') {
+            if (args[2]) hook.eligible.add(args[1] as string);
+            else hook.eligible.delete(args[1] as string);
+          } else if (args[2]) hook.frozen.add(args[1] as string);
           else hook.frozen.delete(args[1] as string);
           hook.policyVersion = args[0] as number;
         } else if (method === 'approveTranche') {
@@ -543,6 +551,38 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         return receipt;
       }),
 
+    // The RD core hook's onTransfer (#82, #83): the sender's own RD, in whole sen, while open, between eligible unfrozen
+    // Wallets, within BI's limits. A refusal reverts the whole transfer: nothing moves.
+    transferNoto: (key, noto, from, to, amount, data) =>
+      write('transferNoto', key, (receipt) => {
+        const [, hook] = [...ledger.hooks].find(([, h]) => h.noto === noto) ?? refuse('no hook for this Noto');
+        const [sender, recipient, value] = [resolve(from), resolve(to), BigInt(amount)];
+        if (!hook.active) refuse('NotActive');
+        if (value % 100n !== 0n) refuse('NotWholeSen');
+        if (hook.paused) refuse('TokenPaused');
+        if (!hook.marketOpen) refuse('MarketClosed');
+        if (hook.frozen.has(sender) || hook.frozen.has(recipient)) refuse('WalletFrozen');
+        if (!hook.eligible.has(sender) || !hook.eligible.has(recipient)) refuse('NotEligible');
+        const balances = ledger.balances.get(noto) ?? new Map<string, bigint>();
+        const exceeds = (v: bigint, limit: string) => limit !== '0' && v > BigInt(limit);
+        if (exceeds(value, hook.limits!.perTransfer)) refuse('TransferLimitExceeded');
+        if (exceeds((balances.get(recipient) ?? 0n) + value, hook.limits!.maximumBalance)) refuse('MaximumBalanceExceeded');
+        const held = balances.get(sender) ?? 0n;
+        if (held < value + BigInt(hook.limits!.minimumBalance)) refuse(held < value ? 'insufficient funds' : 'BelowMinimumBalance');
+        balances.set(sender, held - value);
+        balances.set(recipient, (balances.get(recipient) ?? 0n) + value);
+        hook.mirror.set(sender, (hook.mirror.get(sender) ?? 0n) - value);
+        hook.mirror.set(recipient, (hook.mirror.get(recipient) ?? 0n) + value);
+        const nodeOf = (name: string) => name.split('@')[1] ?? script.node;
+        const [input, output, change] = [hash(`in/${key}`), hash(`out/${key}`), hash(`change/${key}`)];
+        ledger.states.set(input, { noto, owner: sender, amount: held, spent: true, holders: [nodeOf(from), 'bi'] });
+        ledger.states.set(output, { noto, owner: recipient, amount: value, spent: false, holders: [nodeOf(to), 'bi'] });
+        ledger.states.set(change, { noto, owner: sender, amount: held - value, spent: false, holders: [nodeOf(from), 'bi'] });
+        ledger.notoData.set(receipt.transactionHash, data);
+        ledger.transfers.push({ noto, transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber, logIndex: 0, inputs: [input], outputs: [output, change] });
+        return receipt;
+      }),
+
     async notoBalance(noto, owner) {
       up();
       return String(ledger.balances.get(noto)?.get(resolve(owner)) ?? 0n);
@@ -623,7 +663,15 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       return lock?.active ? { active: true, spender: lock.spender, prepared: !!lock.recipients } : { active: false };
     },
 
-    notoStates: notScripted,
+    // Only the transfer states this node holds; a lock test's states stay S3 only.
+    async notoStates(noto, ids) {
+      up();
+      return ids.flatMap((id) => {
+        const s = ledger.states.get(id);
+        if (!s || s.noto !== noto || !s.holders.includes(script.node)) return [];
+        return [{ id, owner: s.owner, amount: String(s.amount), confirmed: true, spent: s.spent }];
+      });
+    },
 
     createAtom: (key, _factory, _from, settlement, legs, executors, cancellers) =>
       write('createAtom', key, (receipt) => {
