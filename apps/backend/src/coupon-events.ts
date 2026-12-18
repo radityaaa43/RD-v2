@@ -324,7 +324,14 @@ export async function couponEventRoutes(app: FastifyInstance, { pool, paladin, b
       }
 
       const { entitlements, total } = couponEntitlements(
-        { issueDate: s.terms.issueDate, firstCouponDate: s.terms.firstCouponDate!, maturityDate: s.terms.maturityDate, couponRate: s.terms.couponRate! },
+        {
+          issueDate: s.terms.issueDate,
+          firstCouponDate: s.terms.firstCouponDate!,
+          maturityDate: s.terms.maturityDate,
+          couponRate: s.terms.couponRate!,
+          couponFrequency: s.configuration.couponFrequency!,
+          couponRounding: s.configuration.couponRounding!,
+        },
         couponDate,
         snapshot.holdings.map((h) => ({ organizationId: h.organizationId, nominal: String(BigInt(h.unlocked) + BigInt(h.locked)) })),
       );

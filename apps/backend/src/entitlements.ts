@@ -11,10 +11,16 @@ export interface CouponTerms {
   maturityDate: string;
   /** Annual rate in percent. */
   couponRate: string;
+  /** The Product's payment frequency (its Terms Manifest / BDT document). */
+  couponFrequency: string;
+  /** The Product's rounding rule (Terms Manifest extension terms). */
+  couponRounding: string;
 }
 
-/** Semi-annual coupons (the SBN preset). */
-const paymentsPerYear = 2n;
+// ponytail: the coupon schedule (bdt.ts couponDates) is semi-annual only; another frequency needs it generalized first.
+const paymentsPerYearOf: Record<string, bigint> = { 'semi-annual': 2n };
+/** Up to Rp0.50 down, above up, per beneficiary per event (spec §5.9). */
+const implementedRounding = 'whole-rupiah-per-beneficiary-half-down';
 const unitsPerRupiah = 10_000n;
 const dayMs = 86_400_000;
 const days = (from: string, to: string) => BigInt((Date.parse(to) - Date.parse(from)) / dayMs);
@@ -51,6 +57,9 @@ export interface Holding {
 
 /** Each beneficiary Organization's Entitlement for one Coupon Event, by Organization id, and the event total. */
 export function couponEntitlements(terms: CouponTerms, couponDate: string, holdings: Holding[]) {
+  const paymentsPerYear = paymentsPerYearOf[terms.couponFrequency];
+  if (!paymentsPerYear) throw new Error(`coupon frequency ${terms.couponFrequency} is not implemented`);
+  if (terms.couponRounding !== implementedRounding) throw new Error(`coupon rounding ${terms.couponRounding} is not implemented`);
   const share = periodShare(terms, couponDate);
   const byOrganization = new Map<string, bigint>();
   for (const h of holdings) byOrganization.set(h.organizationId, (byOrganization.get(h.organizationId) ?? 0n) + BigInt(h.nominal));
