@@ -459,10 +459,10 @@
   "entitlement.notification": {
     "1": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "title": "entitlement.notification v1: an approved Coupon Event (spec §5.9 step 8), BI to each beneficiary bank with only that bank's Entitlements, the Checkpoint and the EntitlementBatch commitment registered in the Series' Fixed Coupon Module",
+      "title": "entitlement.notification v1: an approved Coupon Event (spec §5.9 step 8), BI to each beneficiary bank with only that bank's Entitlement and its calculation details: eligible Nominal, rate, period, amount and Checkpoint. Nothing waits on the bank",
       "type": "object",
       "additionalProperties": false,
-      "required": ["eventId", "instanceId", "seriesCode", "couponDate", "recordDate", "calendarVersion", "checkpoint", "termsReference", "batchVersion", "commitment", "entitlements"],
+      "required": ["eventId", "instanceId", "seriesCode", "couponDate", "recordDate", "calendarVersion", "checkpoint", "termsReference", "batchVersion", "commitment", "calculation", "entitlements"],
       "properties": {
         "eventId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
         "instanceId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The Series' Asset Instance id on AssetRegistry" },
@@ -483,6 +483,17 @@
         "termsReference": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "keccak256 of the Terms Manifest CID in force" },
         "batchVersion": { "type": "integer", "minimum": 1 },
         "commitment": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The EntitlementBatch commitment of the whole Coupon Event" },
+        "calculation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["couponRate", "periodStart", "periodEnd"],
+          "description": "How the Entitlement was calculated: the annual rate in percent and the coupon period",
+          "properties": {
+            "couponRate": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]{1,6})?$" },
+            "periodStart": { "type": "string", "format": "date" },
+            "periodEnd": { "type": "string", "format": "date" }
+          }
+        },
         "entitlements": {
           "type": "array",
           "minItems": 1,
@@ -498,6 +509,22 @@
             }
           }
         }
+      }
+    }
+  },
+  "entitlement.payment": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "entitlement.payment v1: BI's word that one Entitlement of the recipient bank is paid (spec §5.9 step 8), with the COUPON transfer in a confirmed block, BI to that bank only",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["eventId", "entitlementId", "amount", "transactionHash", "blockNumber"],
+      "properties": {
+        "eventId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "entitlementId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "amount": { "type": "string", "pattern": "^[1-9][0-9]*0000$", "maxLength": 78, "description": "RD, raw ledger units (scale 4), whole rupiah" },
+        "transactionHash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "blockNumber": { "type": "integer", "minimum": 0 }
       }
     }
   }

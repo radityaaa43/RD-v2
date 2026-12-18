@@ -2,6 +2,7 @@ import type pg from 'pg';
 import { bidPayload, checkBid, submitBid } from './auctions.ts';
 import type { OrganizationConfig } from './config.ts';
 import { requestIssuance, startCompensation } from './conversions.ts';
+import { couponEventRetry } from './coupon-payments.ts';
 import { rdSigningIdentities } from './deployments.ts';
 import { liftConversionPause } from './reconciliation.ts';
 import { requestRedemption } from './redemptions.ts';
@@ -159,6 +160,23 @@ export const operations = {
       properties: { reason: { type: 'string', minLength: 1, maxLength: 500 } },
     },
     approved: (db, instruction) => liftConversionPause(db, instruction as { id: string; payload: { reason: string } }),
+  },
+  // Releasing a held coupon (spec §5.9, control by exception): an anomaly holds a Coupon Event's snapshot, funding or a
+  // payment and never pays it; a BI Operator makes the override, a BI Approver checks it. It signs nothing itself: the
+  // coupon scheduler then retakes or retries, under the same funding and single-use authorizations.
+  'coupon-event.retry': {
+    makers: ['bi.operator'],
+    checkers: ['bi.approver'],
+    signingIdentity: null,
+    method: 'coupon-event.retry',
+    payload: {
+      type: 'object',
+      required: ['couponEventId'],
+      additionalProperties: false,
+      properties: { couponEventId: { type: 'string', format: 'uuid', description: 'The held Coupon Event' } },
+    },
+    check: (db, payload) => couponEventRetry(db, (payload as { couponEventId: string }).couponEventId, false),
+    approved: (db, instruction) => couponEventRetry(db, (instruction.payload as { couponEventId: string }).couponEventId, true),
   },
   // Void-before-compensate (spec §5.2, AC-03.3): BI owns Mock RTGS compensation; each step needs its own approval. The
   // void runs as bi.rd.conversion.registrar in the RD hook; the reversal signs nothing on the ledger.

@@ -221,7 +221,7 @@ The single point in ledger history at which holdings are fixed, for a **Record D
 _Avoid_: snapshot time, cut-off
 
 **Entitlement**:
-The amount of a **Coupon Payment** or **Redemption** a holder is owed, from its holding on the **Record Date**.
+The amount of a **Coupon Payment** or **Redemption** a holder is owed, from its holding on the **Record Date**. BI's internal payment authorization record: a bank receives its own calculation details and payment confirmation, and approves nothing.
 
 **Payment Authorization**:
 BI's approval of one specific **RD** payment from the **Treasury Wallet**: a **Coupon Payment**, a **Redemption** or the return of **Primary Award** proceeds to the **Issuer**. Usable once.

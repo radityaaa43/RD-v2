@@ -156,8 +156,10 @@ export interface Entitlement {
   beneficiary: string;
   nominal: string;
   amount: string;
-  status: 'CALCULATED' | 'APPROVED' | 'DISPUTED';
+  status: 'CALCULATED' | 'APPROVED' | 'AUTHORIZED' | 'PAYMENT_PENDING' | 'PAID' | 'DISPUTED' | 'PAYMENT_BLOCKED' | 'RETRY_PENDING';
   failure: string | null;
+  /** The COUPON transfer in a confirmed block. */
+  payment: LedgerEvidence | null;
 }
 
 /** A Coupon Event (spec §5.9): BI holds every Entitlement and the snapshot; a bank holds only its own Entitlements. */
@@ -180,6 +182,13 @@ export interface CouponEvent {
   makerId: string | null;
   checkerId: string | null;
   registration: LedgerEvidence | null;
+  /** How the Entitlements were calculated: the annual rate in percent and the coupon period. */
+  calculation: { couponRate: string; periodStart: string; periodEnd: string } | null;
+  /** BI: funding, authorization and payment of an APPROVED Coupon Event; CLOSED once every Entitlement is paid. */
+  paymentStatus: 'FUNDING_PENDING' | 'FUNDED' | 'MINT_PENDING' | 'AUTHORIZATION_PENDING' | 'SCHEDULED' | 'PAYING' | 'CLOSED' | null;
+  paymentFailure: string | null;
+  funding: { conversionReference: string; rtgsConfirmation: { confirmationId: string; account: string; amount: string } | null; mint: LedgerEvidence | null } | null;
+  authorization: (LedgerEvidence & { commitment: string }) | null;
   createdAt: string;
   decidedAt: string | null;
   entitlements: Entitlement[];
@@ -385,6 +394,7 @@ export interface Instruction {
     amount?: string;
     reason?: string;
     conversionId?: string;
+    couponEventId?: string;
     recipient?: string;
     auctionId?: string;
     nominal?: string;

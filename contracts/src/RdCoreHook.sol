@@ -3,6 +3,8 @@ pragma solidity ^0.8.28;
 
 import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
 import {AssetRegistry} from "./AssetRegistry.sol";
+import {EntitlementBatch} from "./EntitlementBatch.sol";
+import {ICouponModule} from "./ICouponModule.sol";
 import {LeaseGuard} from "./LeaseGuard.sol";
 import {TransferLocks} from "./TransferLocks.sol";
 
@@ -55,10 +57,53 @@ contract RdCoreHook is INotoHooks {
     error InvalidDelegate();
     error NotEligible();
     error NotWholeSen();
+    error AlreadyFunded();
+    error NotFunded();
+    error AlreadyAuthorized();
+    error InvalidEntitlements();
+    error InvalidCommitment();
+    error FundingMismatch();
+    error PaymentNotAuthorized();
+    error AuthorizationMismatch();
+    error AuthorizationConsumed();
+    error ReservedFunds();
 
+    /// @dev `COUPON_FUNDING`: the Government's funding of one Coupon Event, minted to the Treasury Wallet (spec §5.9 step 6).
     enum ConversionType {
         ISSUANCE,
-        REDEMPTION
+        REDEMPTION,
+        COUPON_FUNDING
+    }
+
+    /// @notice The typed Payment Authorizations of spec §4.3; only `COUPON` is built (REDEMPTION #101, sweep #95).
+    enum PaymentType {
+        COUPON,
+        REDEMPTION,
+        ISSUANCE_PROCEEDS_SWEEP
+    }
+
+    enum AuthorizationStatus {
+        NONE,
+        AUTHORIZED,
+        CONSUMED
+    }
+
+    /// @notice One single-use Payment Authorization: the Treasury Wallet pays exactly `amount` to `beneficiary`, once.
+    struct PaymentAuthorization {
+        PaymentType paymentType;
+        bytes32 eventId;
+        address beneficiary;
+        uint256 amount;
+        AuthorizationStatus status;
+    }
+
+    /// @notice A Coupon Event's funding: minted once to the Treasury Wallet and reserved for the event until paid out.
+    ///         `commitment` is the `EntitlementBatch` commitment its authorizations produced; zero until authorized.
+    struct CouponFunding {
+        address treasury;
+        uint256 amount;
+        uint256 reserved;
+        bytes32 commitment;
     }
 
     enum ReferenceStatus {
@@ -105,6 +150,9 @@ contract RdCoreHook is INotoHooks {
     /// @notice `bi.rd.redemption`: the only delegate of an RD Redemption burn-lock (AC-05.1). It burns or cancels the lock
     ///         on Besu and never owns RD.
     address public immutable redemptionDelegate;
+    /// @notice `bi.coupon.servicer` (spec §4.3): registers coupon Payment Authorizations from approved terms, and nothing
+    ///         else; it never holds RD. The `COUPON` transfers themselves are the Treasury Wallet's, under its authorizations.
+    address public immutable couponServicer;
     /// @notice The deployment identity: binds Noto and activates, orchestrated by BI's deployment saga.
     address public immutable deployer;
     address public immutable registry;
@@ -131,6 +179,17 @@ contract RdCoreHook is INotoHooks {
     /// @dev Keyed by the commitment the mint carries as its Noto `data`; the plaintext reference never goes on-ledger.
     mapping(bytes32 key => ConversionReference) internal _references;
 
+    /// @dev The Coupon Event each funding reference funds; set only by `registerCouponFundingReference`.
+    mapping(bytes32 key => bytes32 eventId) internal _fundingEvents;
+    mapping(bytes32 eventId => CouponFunding) internal _couponFundings;
+    mapping(bytes32 entitlementId => PaymentAuthorization) internal _authorizations;
+    /// @dev The opaque payment key a `COUPON` transfer carries as its Noto `data`, to its Entitlement id.
+    mapping(bytes32 paymentKey => bytes32 entitlementId) internal _paymentKeys;
+    /// @notice A Treasury Wallet: one that received coupon funding. It pays only under a Payment Authorization (§4.3).
+    mapping(address wallet => bool) public treasuries;
+    /// @notice RD a Wallet holds reserved for Coupon Events not yet paid: no lock or ordinary transfer may spend it.
+    mapping(address wallet => uint256) public reservedOf;
+
     /// @notice The mirror: derived from hook callbacks and reconciled against Noto, never a source of ownership.
     ///         `balanceOf` is the unlocked balance; locked RD is in `lockedBalanceOf` until its lock is spent or returned.
     mapping(address wallet => uint256) public balanceOf;
@@ -150,12 +209,14 @@ contract RdCoreHook is INotoHooks {
         address conversionRegistrar_,
         address policyAdmin_,
         address redemptionDelegate_,
+        address couponServicer_,
         address registry_,
         address leaseGuard_,
         bytes32 instanceId_
     ) {
         if (registry_ == address(0) || leaseGuard_ == address(0)) revert InvalidConfiguration();
-        address[6] memory ids = [msg.sender, notary_, minter_, conversionRegistrar_, policyAdmin_, redemptionDelegate_];
+        address[7] memory ids =
+            [msg.sender, notary_, minter_, conversionRegistrar_, policyAdmin_, redemptionDelegate_, couponServicer_];
         for (uint256 i; i < ids.length; i++) {
             if (ids[i] == address(0)) revert InvalidConfiguration();
             for (uint256 j = i + 1; j < ids.length; j++) {
@@ -167,6 +228,7 @@ contract RdCoreHook is INotoHooks {
         conversionRegistrar = conversionRegistrar_;
         policyAdmin = policyAdmin_;
         redemptionDelegate = redemptionDelegate_;
+        couponServicer = couponServicer_;
         deployer = msg.sender;
         registry = registry_;
         leaseGuard = leaseGuard_;
@@ -302,12 +364,86 @@ contract RdCoreHook is INotoHooks {
         uint256 amount,
         bytes32 rtgsConfirmation
     ) external onlyActive onlyConversionRegistrar {
+        if (conversionType == ConversionType.COUPON_FUNDING) revert InvalidReference(); // it needs its Coupon Event
+        _registerReference(key, conversionType, wallet, amount, rtgsConfirmation);
+    }
+
+    /// @notice Registers the one funding Conversion Reference of a Coupon Event (spec §5.9 step 6) once Mock RTGS confirmed
+    ///         the Government account's debit: its mint goes to the Treasury Wallet and is reserved for the event.
+    function registerCouponFundingReference(
+        bytes32 key,
+        bytes32 eventId,
+        address treasury,
+        uint256 amount,
+        bytes32 rtgsConfirmation
+    ) external onlyActive onlyConversionRegistrar {
+        if (eventId == bytes32(0)) revert InvalidReference();
+        if (_couponFundings[eventId].amount != 0) revert AlreadyFunded();
+        _registerReference(key, ConversionType.COUPON_FUNDING, treasury, amount, rtgsConfirmation);
+        _fundingEvents[key] = eventId;
+    }
+
+    function _registerReference(
+        bytes32 key,
+        ConversionType conversionType,
+        address wallet,
+        uint256 amount,
+        bytes32 rtgsConfirmation
+    ) internal {
         if (wallet == address(0) || _isSigningIdentity(wallet) || amount == 0 || rtgsConfirmation == bytes32(0)) {
             revert InvalidReference();
         }
         if (_references[key].status != ReferenceStatus.NONE) revert AlreadyRegistered();
         _references[key] =
             ConversionReference(conversionType, wallet, amount, rtgsConfirmation, ReferenceStatus.REGISTERED);
+    }
+
+    function couponFunding(bytes32 eventId) external view returns (CouponFunding memory) {
+        return _couponFundings[eventId];
+    }
+
+    function paymentAuthorization(bytes32 entitlementId) external view returns (PaymentAuthorization memory) {
+        return _authorizations[entitlementId];
+    }
+
+    /// @notice The opaque `data` of a Coupon Payment: no Entitlement id or payment type appears on the base ledger.
+    function couponPaymentKey(bytes32 entitlementId, bytes32 salt) public pure returns (bytes32) {
+        return keccak256(abi.encode(PaymentType.COUPON, entitlementId, salt));
+    }
+
+    /// @notice Registers the Payment Authorizations of a funded Coupon Event (spec §5.9 step 7), by `bi.coupon.servicer`
+    ///         from approved terms. The list must produce `commitment`, the `EntitlementBatch` commitment registered in the
+    ///         Series' Fixed Coupon Module, and sum to exactly the funded total.
+    function authorizeCouponPayments(
+        bytes32 eventId,
+        bytes32 salt,
+        bytes32 commitment,
+        ICouponModule.Entitlement[] calldata entitlements
+    ) external onlyActive {
+        if (msg.sender != couponServicer) revert Unauthorized();
+        CouponFunding storage f = _couponFundings[eventId];
+        if (f.amount == 0) revert NotFunded();
+        if (f.commitment != bytes32(0)) revert AlreadyAuthorized();
+        if (entitlements.length == 0) revert InvalidEntitlements();
+        if (EntitlementBatch.commitment(eventId, entitlements, salt) != commitment) revert InvalidCommitment();
+        uint256 total;
+        for (uint256 i; i < entitlements.length; i++) {
+            ICouponModule.Entitlement calldata e = entitlements[i];
+            if (i > 0 && e.entitlementId <= entitlements[i - 1].entitlementId) revert InvalidEntitlements();
+            if (
+                e.beneficiary == address(0) || _isSigningIdentity(e.beneficiary) || e.amount == 0 || e.amount % SEN != 0
+            ) {
+                revert InvalidEntitlements();
+            }
+            if (_authorizations[e.entitlementId].status != AuthorizationStatus.NONE) revert AlreadyAuthorized();
+            _authorizations[e.entitlementId] = PaymentAuthorization(
+                PaymentType.COUPON, eventId, e.beneficiary, e.amount, AuthorizationStatus.AUTHORIZED
+            );
+            _paymentKeys[couponPaymentKey(e.entitlementId, salt)] = e.entitlementId;
+            total += e.amount;
+        }
+        if (total != f.amount) revert FundingMismatch();
+        f.commitment = commitment;
     }
 
     /// @notice Voids an unused reference, so its pending mint fails (void-before-compensate, spec §5.2).
@@ -332,10 +468,21 @@ contract RdCoreHook is INotoHooks {
         // forge-lint: disable-next-line(unsafe-typecast)
         ConversionReference storage ref = _references[bytes32(data)];
         if (ref.status != ReferenceStatus.REGISTERED) revert InvalidReference();
-        if (ref.conversionType != ConversionType.ISSUANCE || ref.wallet != to || ref.amount != amount) {
+        if (ref.conversionType == ConversionType.REDEMPTION || ref.wallet != to || ref.amount != amount) {
             revert ReferenceMismatch();
         }
         ref.status = ReferenceStatus.USED;
+        if (ref.conversionType == ConversionType.COUPON_FUNDING) {
+            // casting to bytes32 is safe because data is exactly 32 bytes
+            // forge-lint: disable-next-line(unsafe-typecast)
+            CouponFunding storage f = _couponFundings[_fundingEvents[bytes32(data)]];
+            if (f.amount != 0) revert AlreadyFunded();
+            f.treasury = to;
+            f.amount = amount;
+            f.reserved = amount;
+            reservedOf[to] += amount;
+            treasuries[to] = true;
+        }
         if (_exceeds(amount, _limits.perIssuance)) revert IssuanceLimitExceeded();
         if (_exceeds(totalSupply + amount, _limits.totalCirculation)) revert CirculationLimitExceeded();
         _checkMaximumBalance(to, amount);
@@ -354,7 +501,7 @@ contract RdCoreHook is INotoHooks {
         address from,
         address to,
         uint256 amount,
-        bytes calldata,
+        bytes calldata data,
         PreparedTransaction calldata prepared
     ) external fromNoto(prepared) {
         if (sender != from) revert Unauthorized();
@@ -365,10 +512,27 @@ contract RdCoreHook is INotoHooks {
         if (!eligible[from] || !eligible[to]) revert NotEligible();
         if (_exceeds(amount, _limits.perTransfer)) revert TransferLimitExceeded();
         if (from != to) _checkMaximumBalance(to, amount);
+        // casting to bytes32 is safe because data is exactly 32 bytes
+        // forge-lint: disable-next-line(unsafe-typecast)
+        bytes32 entitlementId = data.length == 32 ? _paymentKeys[bytes32(data)] : bytes32(0);
+        if (entitlementId != bytes32(0)) _consumeCouponAuthorization(entitlementId, from, to, amount);
+        else if (treasuries[from]) revert PaymentNotAuthorized();
         _checkMinimumBalance(from, amount);
         balanceOf[from] -= amount;
         balanceOf[to] += amount;
         _submitNew(prepared, NOTO_TRANSFER);
+    }
+
+    /// @dev A `COUPON` Treasury transfer (spec §5.9 step 9): consumes its single-use authorization in this transition,
+    ///      so a transfer that fails on Besu leaves it authorized (T19-A), and releases the amount from the event's reserve.
+    function _consumeCouponAuthorization(bytes32 entitlementId, address from, address to, uint256 amount) internal {
+        PaymentAuthorization storage a = _authorizations[entitlementId];
+        if (a.status == AuthorizationStatus.CONSUMED) revert AuthorizationConsumed();
+        CouponFunding storage f = _couponFundings[a.eventId];
+        if (f.treasury != from || a.beneficiary != to || a.amount != amount) revert AuthorizationMismatch();
+        a.status = AuthorizationStatus.CONSUMED;
+        f.reserved -= amount;
+        reservedOf[from] -= amount;
     }
 
     /// @dev Pause, market close and freeze block new operations only (spec §6.4): never on a cancellation, a lock
@@ -394,10 +558,13 @@ contract RdCoreHook is INotoHooks {
         }
     }
 
-    /// @dev Minimum balance is checked against spendable balance after the operation (spec §6.3).
+    /// @dev Every outgoing path: RD reserved for a Coupon Event is never spent by it (spec §5.9), and the minimum balance
+    ///      is checked against spendable balance after the operation (spec §6.3).
     function _checkMinimumBalance(address wallet, uint256 outgoing) internal view {
+        uint256 reserved = reservedOf[wallet];
+        if (reserved != 0 && balanceOf[wallet] < outgoing + reserved) revert ReservedFunds();
         uint256 min = _limits.minimumBalance;
-        if (min != 0 && balanceOf[wallet] < outgoing + min) revert BelowMinimumBalance();
+        if (min != 0 && balanceOf[wallet] < outgoing + reserved + min) revert BelowMinimumBalance();
     }
 
     /// @dev The RD Redemption burn-lock path: BI's per-redemption and minimum balance limits.
@@ -410,7 +577,7 @@ contract RdCoreHook is INotoHooks {
     ///      which is checked at registration.
     function _isSigningIdentity(address account) internal view returns (bool) {
         return account == notary || account == minter || account == conversionRegistrar || account == policyAdmin
-            || account == redemptionDelegate || account == deployer;
+            || account == redemptionDelegate || account == couponServicer || account == deployer;
     }
 
     /// @dev Passes the prepared Noto call on, only if it is the call this hook path expects.

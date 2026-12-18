@@ -311,7 +311,8 @@ More function Wallets per bank MAY be added by configuration. Eligibility is eva
 | `bi.rd.conversion.registrar` | registers Conversion References in the RD hook against verified Mock RTGS funding; voids an eligible reference under the approved compensation workflow (§5.2) | never mints, never holds a balance; distinct from `bi.rd.minter`, the notary and the deployment identity; no Business Role of its own |
 | `bi.dfabi.minter` | authorizes the mint of every DFABI Series (the Series' Minting Wallet), only to `bi.custodian` | never holds a balance; one identity for all Series in the sandbox, each Series' hook still checks its own authorization and caps |
 | `bi.rd.redemption` | delegate for RD Redemption burn-locks | never owns RD |
-| `bi.policy.admin` | changes private policy parameters; registers the approved Tranche and authorizes its mint, each behind a business maker-checker (§6.5) (decisions of 2026-12-18) | cannot change immutable parameters; distinct from `bi.dfabi.minter`, so the identity that authorizes a mint never mints |
+| `bi.policy.admin` | changes private policy parameters; registers the approved Tranche and authorizes its mint, each behind a business maker-checker (§6.5) (decisions of 2026-12-18) | cannot change immutable parameters; distinct from `bi.dfabi.minter`, so the identity that authorizes a mint never mints; registers no Coupon Event and authorizes no coupon payment |
+| `bi.coupon.servicer` | coupon servicing only (§5.9): in a DFABI core hook, `registerCouponEvent` and `recordEntitlementPayment`; in the RD hook, the coupon Payment Authorizations | changes no policy, Tranche or status, mints nothing and holds no token; the `COUPON` transfers stay `bi.rd.treasury`'s, and the hook lets them through only under its authorizations |
 | `bi.asset.registrar` | writes `AssetRegistry` registrations, metadata and status | under maker-checker |
 | deployment identity | the only identity that deploys into a hook group; binds Noto to the hook and activates it | only through the deployment saga, which BI's backend orchestrates |
 | recovery identity | restricted mirror correction | §9.7 |
@@ -981,19 +982,20 @@ alternatives: REJECTED, EXPIRED, CANCELLING, RECOVERY_PENDING, CANCELLED, FAILED
 
 ### 5.9 Coupon
 
-ADR-0010, [Coupon, record date and entitlement](https://github.com/radityaaa43/RD-v2/issues/14).
+ADR-0010, [Coupon, record date and entitlement](https://github.com/radityaaa43/RD-v2/issues/14), [Coupon payment and Treasury funding](https://github.com/radityaaa43/RD-v2/issues/100).
 
-| # | Step |
-|---|---|
-| 1 | **Checkpoint.** The Record Date checkpoint is the last final Besu block before 00:00:00 WIB on the day after the Record Date (BI calendar). |
-| 2 | **Snapshot.** On BI's notary node, ownership at the checkpoint is derived as a replay projection of canonical Noto history, accounting for lock status and finality, and reconciled with the hook mirror once callbacks for atoms settled up to that block have landed [PROVISIONAL: T18-A]. If either fails, Entitlements are not finalized. |
-| 3 | **Calculation**, off-ledger, per beneficiary Organization. |
-| 4 | **Approval** of Entitlements (maker-checker). |
-| 5 | **Commitment.** The `EntitlementBatch` commitment (the EIP-712 hash of the sorted Entitlement list, with an `eventId`) is registered in the SBN group's Fixed Coupon Module, with the Coupon Event, its checkpoint binding and the approved terms reference. |
-| 6 | **Funding**, once per Coupon Event: Mock RTGS debits the simulated Government account and credits BI's RD technical account; BI mints exactly the approved total to `bi.rd.treasury` under one funding Conversion Reference (§5.2). |
-| 7 | **Authorization.** BI's backend registers the authorization list in the RD hook and checks that it produces the same commitment as the Series batch. |
-| 8 | **Notification.** Each bank receives only its own Entitlements, with the checkpoint and commitment needed to verify them. |
-| 9 | **Payment.** Per Entitlement, a `COUPON` Treasury transfer `bi.rd.treasury` → `<bank>.rd.settlement`. The RD hook refuses a payment whose beneficiary, amount or Entitlement id does not match, and consumes the single-use authorization in the same Pente transition as the transfer [PROVISIONAL: T19-A]. |
+**Approve once, execute automatically, control by exception.** The coupon terms (rate, frequency, day count, coupon dates) are approved once, with the Series terms at issuance (§6.5). Every Coupon Event then runs without a human step: BI's scheduler takes each step below as a system action, records each in the audit trail, and pays on the payment date. A person acts only on an exception, through a maker-checker override. An Entitlement is BI's internal payment authorization record; a bank receives its calculation details and payment confirmation, and nothing waits on a bank.
+
+| # | Step | By |
+|---|---|---|
+| 1 | **Checkpoint.** The Record Date checkpoint is the last final Besu block before 00:00:00 WIB on the day after the Record Date (BI calendar). | — |
+| 2 | **Snapshot**, once the checkpoint is final. On BI's notary node, ownership at the checkpoint is derived as a replay projection of canonical Noto history, accounting for lock status and finality, and reconciled with the hook mirror once callbacks for atoms settled up to that block have landed [PROVISIONAL: T18-A]. If either fails, Entitlements are not finalized and the Coupon Event is held (`SNAPSHOT_FAILED`). | scheduler |
+| 3 | **Calculation**, off-ledger, per beneficiary Organization, from the approved terms. | scheduler |
+| 4 | **Commitment.** The `EntitlementBatch` commitment (the EIP-712 hash of the sorted Entitlement list, with an `eventId`) is registered in the SBN group's Fixed Coupon Module, with the Coupon Event, its checkpoint binding and the approved terms reference. | `bi.coupon.servicer` |
+| 5 | **Funding**, once per Coupon Event: Mock RTGS debits the simulated Government account and credits BI's RD technical account; BI mints exactly the approved total to `bi.rd.treasury` under one funding Conversion Reference (§5.2). The RD issuance controls apply unchanged. | `bi.rd.conversion.registrar`, `bi.rd.minter` |
+| 6 | **Authorization.** The single-use Payment Authorizations are registered in the RD hook, which refuses a list that does not produce the Series' commitment or does not sum to the funded total. | `bi.coupon.servicer` |
+| 7 | **Payment**, on the payment date: the coupon date, or the next business day on the BI calendar, WIB. Per Entitlement, a `COUPON` Treasury transfer `bi.rd.treasury` → `<bank>.rd.settlement`. The RD hook refuses a payment whose beneficiary, amount or Entitlement id does not match, and consumes the single-use authorization in the same Pente transition as the transfer [PROVISIONAL: T19-A]. The payment is then recorded in the Fixed Coupon Module, which refuses a second record. | `bi.rd.treasury`, `bi.coupon.servicer` |
+| 8 | **Notification.** Each bank receives only its own Entitlement's calculation details (eligible Nominal, rate, period, amount, checkpoint) when the event is registered, and its payment confirmation once the payment is final and reconciled. | BI backend |
 
 **Entitlement at the checkpoint.**
 
@@ -1006,7 +1008,11 @@ ADR-0010, [Coupon, record date and entitlement](https://github.com/radityaaa43/R
 
 **Calculation.** Regular period: `C_i = N_i × r / f` (N_i: eligible Nominal; r: annual rate; f: payments per year). Default day count ACT/ACT ICMA. Holdings are aggregated per beneficiary Organization before rounding. Rounding per beneficiary per event to whole rupiah: ≤ Rp0.50 down, > Rp0.50 up. Event total = the sum of the rounded individual amounts.
 
-**Entitlement state machine.** `CALCULATED → APPROVED → AUTHORIZED → PAYMENT_PENDING → PAID`; alternatives `DISPUTED`, `PAYMENT_BLOCKED`, `RETRY_PENDING`. None of the alternatives removes the obligation.
+**Entitlement state machine.** `CALCULATED → APPROVED → AUTHORIZED → PAYMENT_PENDING → PAID` (`APPROVED`: registered under the approved terms); alternatives `DISPUTED`, `PAYMENT_BLOCKED`, `RETRY_PENDING`. None of the alternatives removes the obligation.
+
+**Exceptions.** An anomaly holds and never pays. A snapshot failure, a commitment mismatch or funding not available on the payment date holds the whole Coupon Event; a blocked beneficiary holds only its own Entitlement, and the others are paid. A held Coupon Event resumes only through the manual payment override, the `coupon-event.retry` instruction a BI Operator makes and a different BI Approver approves; it resumes under the same funding and authorizations, never a second mint or payment. Maker-checker otherwise applies only to issuance and terms approval, coupon parameter changes and Entitlement corrections.
+
+**Idempotency.** A scheduler restart, a timeout or a retry never registers a Coupon Event twice, mints its funding twice or pays an Entitlement twice: each ledger transaction has a fixed key per Coupon Event or per Entitlement, the backend asks the ledger for that key before sending again, and the hooks refuse a second registration, a second funding and a consumed authorization.
 
 **Rules.**
 
@@ -1160,7 +1166,7 @@ The six BI limits apply to RD, not automatically to DFABI: total circulation, pe
 | Organization | Business Role | Authority |
 |---|---|---|
 | BI | BI Operator | maker: Products, Series, Tranches, mint authorizations, Auctions, Awards, servicing, recovery actions; sees BI's own business activity and the Asset Instances it manages |
-| BI | BI Approver | checker: Series terms and, separately, Asset Instance deployment; Tranches and mint authorizations; Awards, Entitlements, RD Issuance compensation, Retirement; sees what an approval decision needs |
+| BI | BI Approver | checker: Series terms and, separately, Asset Instance deployment; Tranches and mint authorizations; Awards, Entitlement corrections and coupon payment overrides (§5.9), RD Issuance compensation, Retirement; sees what an approval decision needs |
 | BI | BI Supervisor | sees all ledger activity BI sees as notary; access audited |
 | BI | BI Policy Administrator | policy configuration within its authority |
 | BI | BI Infrastructure Administrator | infrastructure; the trusted technical boundary |
@@ -1238,7 +1244,7 @@ The receiver verifies the signature, applies replay protection and idempotency, 
 | Auction | `auction.announcement` (Series, Tranche, `settlementDate`, target, window, method); `auction.bid`; `auction.bid.result` (`ACCEPTED` or `REFUSED`) | announcement BI → each participating bank; bid bank → BI; result BI → bidder |
 | Primary Award | `award.notification`; prepared settlement reference; atom reference for verification | BI ↔ winning bank |
 | Secondary Settlement | `trade.proposal`; `trade.acceptance`; `trade.rejection`; prepared settlement and atom references | seller ↔ buyer only |
-| Coupon and Redemption | `entitlement.notification` (own Entitlements, checkpoint, commitment) | BI → each bank |
+| Coupon and Redemption | `entitlement.notification` (own Entitlement's calculation details and checkpoint); `entitlement.payment` (payment confirmation, once final and reconciled) | BI → each bank |
 | Incident | `instance.compromised` | BI → every bank |
 | Business Calendar | `calendar.version`; `calendar.acknowledgement` | BI → every bank; acknowledgement bank → BI |
 
