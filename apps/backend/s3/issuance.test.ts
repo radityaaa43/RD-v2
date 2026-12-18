@@ -14,7 +14,7 @@ import { paladinAdapter, type HookGroup, type PaladinAdapter } from '../src/pala
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { clock, credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
 import type { Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployAssetRegistry, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployLeaseGuard, deployAssetRegistry, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 
 const bi = nodeOf('bi');
 const bri = nodeOf('bri');
@@ -74,7 +74,7 @@ describe('RD Issuance between BI and Bank BRI on the devnet', () => {
           ipfs: ipfsAdapter(bi.ipfsUrl),
           mockRtgs,
         },
-        { ...polling, notoBaseline: await approvedNotoBaseline() },
+        { ...polling, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/issuance/lease-guard`) },
       ),
       startPeerStack('bank', briCreds, { paladin: paladinAdapter(bri.paladinUrl) }, polling),
     ]);

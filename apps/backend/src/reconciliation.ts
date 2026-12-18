@@ -190,7 +190,8 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     }
   }
 
-  async function run(trigger: 'RESTART' | 'INTERVAL', paladin: PaladinAdapter, mockRtgs: MockRtgsAdapter) {
+  /** Runs, records, and says whether the run is clean: it read the ledger and found no unexplained mismatch. */
+  async function run(trigger: 'RESTART' | 'INTERVAL', paladin: PaladinAdapter, mockRtgs: MockRtgsAdapter): Promise<boolean> {
     let evaluation: Evaluation | { failure: string };
     let startedAt: Date;
     const client = await pool.connect();
@@ -209,6 +210,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       client.release();
     }
     await record(trigger, startedAt, evaluation);
+    return !('failure' in evaluation) && !evaluation.findings.some((f) => f.class === 'MISMATCH');
   }
 
   /** Applies the pause in force to the hook from `bi.policy.admin`, once per change; retried until it lands. */
@@ -226,7 +228,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     }
   }
 
-  let running: Promise<void> | undefined;
+  let running: Promise<unknown> | undefined;
   let applying: Promise<void> | undefined;
   const timers: NodeJS.Timeout[] = [];
   const guarded = (trigger: 'RESTART' | 'INTERVAL') => {
@@ -247,6 +249,17 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
             .finally(() => (applying = undefined));
         }, pollMs),
       );
+    },
+    /**
+     * A run now, after any run in progress, for the startup barrier's STATE_RECONCILIATION (spec §9.6): whether it is clean.
+     * Without Paladin or Mock RTGS there is no RD supply to reconcile.
+     */
+    async reconcile(): Promise<boolean> {
+      if (!paladin || !mockRtgs) return true;
+      while (running) await running;
+      const thisRun = run('RESTART', paladin, mockRtgs);
+      running = thisRun.catch(() => undefined).finally(() => (running = undefined));
+      return thisRun;
     },
     async stop() {
       timers.forEach(clearInterval);

@@ -58,7 +58,10 @@ export async function until<T>(read: () => Promise<T>, done: (value: T) => boole
   return value;
 }
 
-export async function startIssuanceStacks(wrapRtgs: (adapter: MockRtgsAdapter) => MockRtgsAdapter = (a) => a, briConfig: Partial<Config> = {}) {
+/** The lease guard every S1 stack binds its hooks to (spec §9.6); the scripted ledger keeps its lease. */
+export const leaseGuardAddress = '0x00000000000000000000000000000000000ea5e0';
+
+export async function startIssuanceStacks(wrapRtgs: (adapter: MockRtgsAdapter) => MockRtgsAdapter = (a) => a, briConfig: Partial<Config> = {}, biConfig: Partial<Config> = {}) {
   const biCreds = credentials('bi');
   const briCreds = credentials('bri');
   const ledger = new ScriptedLedger();
@@ -71,7 +74,7 @@ export async function startIssuanceStacks(wrapRtgs: (adapter: MockRtgsAdapter) =
   const polling = { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20 };
   const briScript: PaladinScript = { node: 'bri', blockHeight: 1, submitted: [] };
   const [bi, bri] = await Promise.all([
-    startPeerStack('bi', biCreds, { paladin: biPaladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs: wrapRtgs(mockRtgs) }, { ...polling, notoBaseline: ledger.baseline }),
+    startPeerStack('bi', biCreds, { paladin: biPaladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs: wrapRtgs(mockRtgs) }, { ...polling, notoBaseline: ledger.baseline, leaseGuardAddress, ...biConfig }),
     startPeerStack('bank', briCreds, { paladin: scriptedPaladin(briScript, ledger) }, { ...polling, ...briConfig }),
   ]);
   bi.reloadPeers([peerEntry(briCreds, bri.url)]);

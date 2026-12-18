@@ -9,7 +9,7 @@ import { besuAdapter } from '../src/besu.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter, type HookGroup } from '../src/paladin.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployAssetRegistry, fn, nodeOf, paladinOf, runId as run, saveEvidence, type Abi } from './devnet.ts';
+import { approvedNotoBaseline, deployLeaseGuard, deployAssetRegistry, fn, nodeOf, paladinOf, runId as run, saveEvidence, type Abi } from './devnet.ts';
 
 const bi = nodeOf('bi');
 const minutes = (n: number) => n * 60_000;
@@ -54,7 +54,7 @@ describe('RD policy administration on the devnet', () => {
     stack = await startStack(
       'bi',
       { paladin, besu: besuAdapter(bi.besuUrl), ipfs: ipfsAdapter(bi.ipfsUrl) },
-      { assetRegistryAddress: registry, registryPollMs: 2000, notoBaseline: await approvedNotoBaseline() },
+      { assetRegistryAddress: registry, registryPollMs: 2000, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/rd-policy/lease-guard`) },
     );
     const [operator, approver] = await Promise.all([stack.signIn('bi.operator'), stack.signIn('bi.approver')]);
     admin = await stack.signIn('bi.policy-admin');

@@ -11,7 +11,7 @@ import { rdSigningIdentities } from '../src/deployments.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter, type PaladinAdapter } from '../src/paladin.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployAssetRegistry, fixture, fn, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployLeaseGuard, deployAssetRegistry, fixture, fn, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 
 const bi = nodeOf('bi');
 const minutes = (n: number) => n * 60_000;
@@ -75,7 +75,7 @@ describe('SRBI Series deployment on the devnet', () => {
     biStack = await startStack(
       'bi',
       { paladin: adapter, besu: besuAdapter(bi.besuUrl), ipfs: ipfsAdapter(bi.ipfsUrl) },
-      { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 2000, notoBaseline: await approvedNotoBaseline() },
+      { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 2000, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/series-deployment/lease-guard`) },
     );
     await biStack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
     operator = await biStack.signIn('bi.operator');

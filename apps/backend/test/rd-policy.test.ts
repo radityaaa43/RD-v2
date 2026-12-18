@@ -4,6 +4,7 @@ import { scriptedBesu } from './scripted-besu.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
+import { leaseGuardAddress } from './issuance-stacks.ts';
 
 const rdTerms = {
   tokenName: 'Rupiah Digital',
@@ -26,7 +27,7 @@ async function biWithActiveRd() {
   const stack = await startStack(
     'bi',
     { paladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(new Map()) },
-    { assetRegistryAddress: registry, registryPollMs: 20, notoBaseline: ledger.baseline },
+    { assetRegistryAddress: registry, registryPollMs: 20, notoBaseline: ledger.baseline, leaseGuardAddress },
   );
   const operator = await stack.signIn('bi.operator');
   const approver = await stack.signIn('bi.approver');

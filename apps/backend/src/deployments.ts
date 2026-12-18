@@ -164,6 +164,8 @@ export interface DeploymentsOptions {
   registry?: string;
   /** The public settlement guard every DFABI hook calls; a Series does not deploy without it. */
   guard?: string;
+  /** The lease guard every core hook calls before a new operation (spec §9.6); nothing deploys without it. */
+  leaseGuard?: string;
   /** BI's custodian Wallet's Signing Identity: the only Wallet a DFABI mint reaches. */
   custodian: string;
   /** The Business Calendar versions BI holds (calendar.ts `heldVersions`), passed in so this module stays off the messaging import graph. */
@@ -175,11 +177,11 @@ export interface DeploymentsOptions {
 
 export type Deployments = ReturnType<typeof deployments>;
 
-export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline, guard, custodian, calendars, log }: DeploymentsOptions) {
+export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline, guard, leaseGuard, custodian, calendars, log }: DeploymentsOptions) {
   /** Runs the saga on one instance until it is ACTIVE; resumes from the first step without a record. */
   async function run(id: string): Promise<void> {
-    if (!paladin || !besu || !ipfs || !registry || !notoBaseline) {
-      throw new Problem(409, 'deployment-unconfigured', 'Deployment needs Paladin, Besu, IPFS, an AssetRegistry and the approved Noto baseline');
+    if (!paladin || !besu || !ipfs || !registry || !notoBaseline || !leaseGuard) {
+      throw new Problem(409, 'deployment-unconfigured', 'Deployment needs Paladin, Besu, IPFS, an AssetRegistry, the lease guard and the approved Noto baseline');
     }
     const client = await pool.connect();
     try {
@@ -338,6 +340,7 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
             conversionRegistrar: rdSigningIdentities.conversionRegistrar,
             policyAdmin,
             registry,
+            leaseGuard: leaseGuard!,
             instanceId: instance.instance_id,
           });
           return {
@@ -403,6 +406,7 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
               policyAdmin,
               registry,
               guard: guard!,
+              leaseGuard: leaseGuard!,
               instanceId: instance.instance_id,
               module: contract('deploy-module'),
               denomination: (BigInt(b.terms.denomination) * ledgerUnitsPerRupiah).toString(),

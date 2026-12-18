@@ -13,7 +13,7 @@ import { paladinAdapter } from '../src/paladin.ts';
 import { mockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployAssetRegistry, fixture, fn, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployLeaseGuard, deployAssetRegistry, fixture, fn, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 
 const bi = nodeOf('bi');
 const minutes = (n: number) => n * 60_000;
@@ -72,7 +72,7 @@ describe('RD supply reconciliation on the devnet', () => {
     stack = await startStack(
       'bi',
       { paladin, besu: besuAdapter(bi.besuUrl), ipfs: ipfsAdapter(bi.ipfsUrl), mockRtgs },
-      { assetRegistryAddress: registry, registryPollMs: 2000, ledgerPollMs: 1000, reconciliationIntervalMs: 5000, notoBaseline: await approvedNotoBaseline() },
+      { assetRegistryAddress: registry, registryPollMs: 2000, ledgerPollMs: 1000, reconciliationIntervalMs: 5000, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/reconciliation/lease-guard`) },
     );
     await stack.app.ready();
     const [operator, approver] = await Promise.all([stack.signIn('bi.operator'), stack.signIn('bi.approver')]);

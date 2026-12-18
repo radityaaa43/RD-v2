@@ -6,6 +6,10 @@ import { scriptedIpfs } from './scripted-ipfs.ts';
 import { scriptedBesu } from './scripted-besu.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
+import { leaseGuardAddress } from './issuance-stacks.ts';
+
+/** The ledger writes the saga submitted; BI's lease renewals (spec §9.6) go on alongside them. */
+const sagaWrites = (script: PaladinScript) => script.submitted!.filter((m) => m !== 'renewLease');
 
 
 const guard = '0x00000000000000000000000000000000000000a1';
@@ -29,7 +33,7 @@ async function biStack(ledger = new ScriptedLedger(), swarm = new Map<string, Ui
   const stack = await startStack(
     'bi',
     { paladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(swarm) },
-    { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 20, notoBaseline: ledger.baseline },
+    { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 20, notoBaseline: ledger.baseline, leaseGuardAddress },
   );
   await stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   const operator = await stack.signIn('bi.operator');
@@ -177,7 +181,7 @@ describe('a Series deploys only from pinned and verified terms', () => {
 
       expect(stopped).toMatchObject({ status: 'DEPLOYING', steps: [] });
       expect(stopped.failure).toMatch(/^verify-terms-documents/);
-      expect(env.script.submitted).toEqual([]);
+      expect(sagaWrites(env.script)).toEqual([]);
     } finally {
       env.swarm.set(series.inForce.bdtCid, genuine);
     }

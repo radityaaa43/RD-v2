@@ -24,6 +24,7 @@ import { productRoutes } from './products.ts';
 import { rdPolicyRoutes } from './rd-policy.ts';
 import { reconciliation, reconciliationRoutes } from './reconciliation.ts';
 import { recoveryEngine } from './recovery.ts';
+import { startupBarrier, startupBarrierRoutes } from './startup-barrier.ts';
 import { registryListener, registryRoutes } from './registry.ts';
 import { seriesRoutes } from './series.ts';
 import { trancheRoutes } from './tranches.ts';
@@ -124,8 +125,28 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     app.addHook('onReady', async () => monitor.start());
     app.addHook('onClose', async () => monitor.stop());
   }
+  // BI's startup barrier and lease (spec §9.6); its RD reconciliation run is wired below.
+  let reconcile: (() => Promise<boolean>) | undefined;
+  const barrier =
+    config.organization.role === 'bi' && paladin && config.leaseGuardAddress
+      ? startupBarrier({
+          pool,
+          paladin,
+          leaseGuard: config.leaseGuardAddress,
+          pollMs: config.ledgerPollMs ?? 2000,
+          renewMs: config.leaseRenewMs,
+          validMs: config.leaseValidMs,
+          reconcile: () => reconcile?.() ?? Promise.resolve(true),
+          log: app.log,
+        })
+      : undefined;
+  if (barrier) {
+    app.register(startupBarrierRoutes, { pool, barrier });
+    app.addHook('onReady', async () => barrier.start());
+    app.addHook('onClose', async () => barrier.stop());
+  }
   // One Recovery Engine per Organization (spec §9.2): every flow's Settlement Attempts, each through its own handler.
-  const engine = recoveryEngine({ pool, paladin, pollMs: config.ledgerPollMs ?? 2000, recoveryGracePeriodMs: config.recoveryGracePeriodMs, now, log: app.log });
+  const engine = recoveryEngine({ pool, paladin, barrier, pollMs: config.ledgerPollMs ?? 2000, recoveryGracePeriodMs: config.recoveryGracePeriodMs, now, log: app.log });
   app.addHook('onReady', async () => engine.start());
   app.addHook('onClose', async () => engine.stop());
   if (config.organization.role === 'bi') {
@@ -138,6 +159,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       registry: config.assetRegistryAddress,
       notoBaseline: config.notoBaseline,
       guard: config.settlementGuardAddress,
+      leaseGuard: config.leaseGuardAddress,
       custodian,
       calendars: () => heldVersions(pool),
       log: app.log,
@@ -162,6 +184,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       now,
       log: app.log,
     });
+    reconcile = () => reconciling.reconcile();
     // Also on every start: a restart is reconciled before the first interval (spec §9.5).
     app.addHook('onReady', async () => reconciling.start());
     app.addHook('onClose', async () => reconciling.stop());

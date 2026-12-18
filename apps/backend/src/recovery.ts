@@ -72,7 +72,11 @@ export interface AttemptSpec {
 }
 
 /** What the node says of a write after `submit`: pending covers a timeout and any reply that never came. */
-export type Submission = { status: 'success'; receipt: LedgerReceipt; fresh: boolean } | { status: 'pending'; reason?: string } | { status: 'failed'; failure: string };
+export type Submission =
+  | { status: 'success'; receipt: LedgerReceipt; fresh: boolean }
+  /** `held`: a new operation the startup barrier kept back; nothing was sent. */
+  | { status: 'pending'; reason?: string; held?: true }
+  | { status: 'failed'; failure: string };
 
 /** A lock as canonical state shows it to this Organization. */
 export type LockView = { active: false } | { active: true; prepared: boolean; delegate: 'none' | 'atom' | 'owner' };
@@ -167,6 +171,11 @@ const toAttempt = (r: Row): Attempt => ({
 export interface RecoveryEngineOptions {
   pool: pg.Pool;
   paladin?: PaladinAdapter;
+  /**
+   * BI's startup barrier (spec §9.6): while it is not open, a new-operation step is held, never sent. Recovery, cancellation
+   * and steps already on the node never wait for it. Absent on a bank, whose new operations the lease guard stops on Besu.
+   */
+  barrier?: { open(): boolean; state(): string };
   pollMs?: number;
   recoveryGracePeriodMs?: number;
   now?: () => Date;
@@ -175,7 +184,7 @@ export interface RecoveryEngineOptions {
 
 type Db = pg.Pool | pg.PoolClient;
 
-export function recoveryEngine({ pool, paladin, pollMs = 2000, recoveryGracePeriodMs = defaultRecoveryGracePeriodMs, now = () => new Date(), log }: RecoveryEngineOptions) {
+export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recoveryGracePeriodMs = defaultRecoveryGracePeriodMs, now = () => new Date(), log }: RecoveryEngineOptions) {
   const handlers: RecoveryHandler[] = [];
   const node = () => {
     if (!paladin) throw new Error('this Organization has no Paladin node');
@@ -240,7 +249,11 @@ export function recoveryEngine({ pool, paladin, pollMs = 2000, recoveryGracePeri
    * pending is waited for and a reverted one reported, never sent again; only a key the node never received is sent. A
    * timeout or lost reply makes the attempt UNKNOWN, and the next call asks the node again.
    */
-  async function submit(a: Attempt, step: string, send: (key: string) => Promise<LedgerReceipt>): Promise<Submission> {
+  /**
+   * `newOperation`: the step starts a mirror-dependent operation (a mint, a transfer, a lock), which the startup barrier
+   * holds until READY.
+   */
+  async function submit(a: Attempt, step: string, send: (key: string) => Promise<LedgerReceipt>, { newOperation = false } = {}): Promise<Submission> {
     const key = keyOf(a, step);
     if (!a.idempotencyKeys[step]) {
       await pool.query('UPDATE settlement_attempt SET idempotency_keys = idempotency_keys || jsonb_build_object($2::text, $3::text) WHERE id = $1', [a.id, step, key]);
@@ -252,6 +265,7 @@ export function recoveryEngine({ pool, paladin, pollMs = 2000, recoveryGracePeri
       return { status: 'pending' };
     }
     if (known?.status === 'failed') return known;
+    if (!known && newOperation && barrier && !barrier.open()) return { status: 'pending', reason: `held by the startup barrier (${barrier.state()})`, held: true };
     let receipt = known?.receipt;
     if (!receipt) {
       try {

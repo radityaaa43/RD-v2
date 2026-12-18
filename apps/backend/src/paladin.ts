@@ -36,6 +36,8 @@ export interface CoreHookArguments {
   conversionRegistrar: string;
   policyAdmin: string;
   registry: string;
+  /** The lease guard on Besu (spec §9.6), checked before every new operation. */
+  leaseGuard: string;
   instanceId: string;
 }
 
@@ -51,6 +53,7 @@ export interface DfabiHookArguments {
   policyAdmin: string;
   registry: string;
   guard: string;
+  leaseGuard: string;
   instanceId: string;
   module: string;
   denomination: string;
@@ -297,8 +300,16 @@ export interface PaladinAdapter {
    * the notary, that is every state of the token.
    */
   notoSupply(noto: string): Promise<Supply>;
-  /** The RD core hook's mirror (#76): its `totalSupply` and each given owner's holding, unlocked plus locked. Derived, never canonical. */
+  /** A core hook's mirror (#76): its `totalSupply` and each given owner's holding, unlocked plus locked. Derived, never canonical. */
   hookMirror(group: HookGroup, hook: string, owners: string[]): Promise<{ totalSupply: string; balances: Record<string, string> }>;
+  /** The locks a core hook's mirror holds as delegated (spec §9.6), from the group's confirmed private state on this node. */
+  delegatedLocks(group: HookGroup, hook: string): Promise<string[]>;
+
+  // The lease guard (spec §9.6).
+  /** BI's lease Signing Identity renews the lease for `validForSeconds` from Besu time now. */
+  renewLease(key: string, guard: string, keeper: string, validForSeconds: number): Promise<LedgerReceipt>;
+  /** The Besu time, in seconds, until which the lease holds; 0 before its first renewal. */
+  leaseValidUntil(guard: string): Promise<number>;
 }
 
 /** ABI and creation bytecode exported from contracts/ (contracts/export-artifacts.sh). */
@@ -307,6 +318,7 @@ const artifact = (name: string) =>
 const coreHook = artifact('RdCoreHook');
 const dfabiHook = artifact('DfabiCoreHook');
 const assetRegistry = artifact('AssetRegistry');
+const leaseGuard = artifact('LeaseGuard');
 /** Every contract a hook group holds; a method name shared by several has the same signature in each. */
 const groupAbi = [...coreHook.abi, ...dfabiHook.abi, ...artifact('DiscountModule').abi];
 const atomFactory = artifact('RestrictedAtomFactory');
@@ -474,7 +486,15 @@ export function paladinAdapter(url: string): PaladinAdapter {
           from: args.deployer,
           bytecode: coreHook.bytecode,
           function: fragment(coreHook.abi, 'constructor'),
-          input: { notary_: notary, minter_: minter, conversionRegistrar_: conversionRegistrar, policyAdmin_: policyAdmin, registry_: args.registry, instanceId_: args.instanceId },
+          input: {
+            notary_: notary,
+            minter_: minter,
+            conversionRegistrar_: conversionRegistrar,
+            policyAdmin_: policyAdmin,
+            registry_: args.registry,
+            leaseGuard_: args.leaseGuard,
+            instanceId_: args.instanceId,
+          },
         }),
       );
       return ledgerReceipt(id, receipt, receipt.domainReceipt?.receipt?.contractAddress);
@@ -498,7 +518,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
 
     async deployDfabiHook(key, group, args) {
       const [notary, minter, custodian, policyAdmin] = await Promise.all([args.notary, args.minter, args.custodian, args.policyAdmin].map(resolve));
-      const { registry, guard, instanceId, module, denomination } = args;
+      const { registry, guard, leaseGuard, instanceId, module, denomination } = args;
       const { id, receipt } = await submit(key, () =>
         client.pgroup.sendTransaction({
           idempotencyKey: key,
@@ -507,7 +527,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
           from: args.deployer,
           bytecode: dfabiHook.bytecode,
           function: fragment(dfabiHook.abi, 'constructor'),
-          input: { c: { notary, minter, custodian, policyAdmin, registry, guard, instanceId, module, denomination } },
+          input: { c: { notary, minter, custodian, policyAdmin, registry, guard, leaseGuard, instanceId, module, denomination } },
         }),
       );
       return ledgerReceipt(id, receipt, receipt.domainReceipt?.receipt?.contractAddress);
@@ -565,6 +585,20 @@ export function paladinAdapter(url: string): PaladinAdapter {
       // Canonical supply counts locked states too, so an owner's mirrored holding is its unlocked plus its locked RD.
       for (const owner of owners) balances[owner] = (BigInt(await read('balanceOf', [owner])) + BigInt(await read('lockedBalanceOf', [owner]))).toString();
       return { totalSupply: await read('totalSupply', []), balances };
+    },
+
+    async delegatedLocks(group, hook) {
+      const result = await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, 'delegatedLocks'), input: [] });
+      return (firstOutput(result) as string[]).map(hex);
+    },
+
+    async renewLease(key, guard, keeper, validForSeconds) {
+      const { id, receipt } = await sendPublic(key, keeper, guard, fragment(leaseGuard.abi, 'renew'), { validFor: validForSeconds });
+      return ledgerReceipt(id, receipt);
+    },
+
+    async leaseValidUntil(guard) {
+      return Number(await callPublic(guard, fragment(leaseGuard.abi, 'validUntil'), {}));
     },
 
     async hookActive(group, hook, kind = 'rd') {

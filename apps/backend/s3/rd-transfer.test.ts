@@ -9,7 +9,7 @@ import { besuAdapter } from '../src/besu.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter } from '../src/paladin.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployAssetRegistry, nodeOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployLeaseGuard, deployAssetRegistry, nodeOf, runId as run, saveEvidence } from './devnet.ts';
 
 const minutes = (n: number) => n * 60_000;
 const RP_100K = 1_000_000_000n; // Rp100,000 at ledger scale 4
@@ -74,7 +74,7 @@ describe('RD transfer on the devnet: Bank BRI pays Bank Mandiri, Bank BCA is not
     bi = await startStack(
       'bi',
       { paladin: nodes.bi, besu: besuAdapter(nodeOf('bi').besuUrl), ipfs: ipfsAdapter(nodeOf('bi').ipfsUrl) },
-      { ...polling, notoBaseline: await approvedNotoBaseline() },
+      { ...polling, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/rd-transfer/lease-guard`) },
     );
     [bri, mandiri, bca] = await Promise.all([
       startStack('bank', { paladin: nodes.bri }, { ...polling, organization: bank('bri', 'Bank BRI', { counterparties: { mandiri: '0', bca: '0' } }) }),
