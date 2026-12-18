@@ -20,12 +20,13 @@ import type pg from 'pg';
 import type { Envelope } from './business-message.ts';
 import { conversionReferenceCommitment, conversionTypes } from './commitments.ts';
 import type { OrganizationConfig } from './config.ts';
-import { rdSigningIdentities } from './deployments.ts';
+import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { ledgerListener } from './ledger-events.ts';
 import { enqueueMessage, markSettlementFinalized } from './messaging.ts';
 import { MockRtgsRefusal, type Confirmation, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
-import type { HookGroup, LedgerReceipt, NotoTransfer, PaladinAdapter } from './paladin.ts';
+import type { LedgerReceipt, NotoTransfer, PaladinAdapter } from './paladin.ts';
+import { currentRdPolicy, issuanceRefusal } from './rd-policy.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 import { conversionsLock, currentPause } from './reconciliation.ts';
 import { attemptStatuses, type Attempt, type AttemptStatus, type RecoveryEngine } from './recovery.ts';
@@ -205,19 +206,6 @@ export async function receiveConversionResult(db: pg.PoolClient, e: Envelope) {
   );
 }
 
-/** BI's active RD Asset Instance, as its deployment saga recorded it. */
-export async function rdInstance(db: pg.Pool | pg.PoolClient) {
-  const { rows } = await db.query<{ group_id: string; group_address: string; hook_address: string; noto_address: string; noto_block: string }>(
-    `SELECT g.verification->>'groupId' AS group_id, a.group_address, a.hook_address, a.noto_address, n.receipt->>'blockNumber' AS noto_block
-       FROM asset_instance a
-       JOIN deployment_step g ON g.asset_instance_id = a.id AND g.step = 'create-hook-group'
-       JOIN deployment_step n ON n.asset_instance_id = a.id AND n.step = 'deploy-noto'
-      WHERE a.series_code = 'RD' AND a.status = 'ACTIVE'`,
-  );
-  const r = rows[0];
-  return r && { group: { id: r.group_id, address: r.group_address } satisfies HookGroup, hook: r.hook_address, noto: r.noto_address, notoBlock: Number(r.noto_block) };
-}
-
 const transfersOf = (noto: string) => `noto-transfer:${noto.toLowerCase()}`;
 
 /** A Mock RTGS confirmation id (a UUID) as the hook's `bytes32 rtgsConfirmation`: its 16 bytes, left-padded. */
@@ -288,7 +276,7 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
     if (c.wallet !== settlementWallet(c.organization_id)) return 'The wallet is not the RD Settlement Wallet of the requesting bank';
     if (!(await rdInstance(pool))) return 'RD has no active Asset Instance';
     if ((await currentPause(pool))?.paused) return 'RD conversions are paused';
-    return null;
+    return issuanceRefusal(await currentRdPolicy(pool), c);
   }
 
   /** Refuses the conversion before anything was debited, and tells the bank why. */

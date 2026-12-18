@@ -36,6 +36,16 @@ contract RdCoreHook is INotoHooks {
     error PolicyNotInitialized();
     error AlreadyInitialized();
     error InvalidRecipient();
+    error StalePolicyVersion();
+    error TokenPaused();
+    error MarketClosed();
+    error WalletFrozen();
+    error CirculationLimitExceeded();
+    error IssuanceLimitExceeded();
+    error RedemptionLimitExceeded();
+    error TransferLimitExceeded();
+    error MaximumBalanceExceeded();
+    error BelowMinimumBalance();
     error ConversionPaused();
 
     enum ConversionType {
@@ -59,8 +69,20 @@ contract RdCoreHook is INotoHooks {
         ReferenceStatus status;
     }
 
+    /// @notice BI's six Garuda limits for RD (spec §6.3), in raw ledger units. Zero means the limit is not active.
+    struct Limits {
+        uint256 totalCirculation;
+        uint256 perIssuance;
+        uint256 perRedemption;
+        uint256 perTransfer;
+        uint256 maximumBalance;
+        uint256 minimumBalance;
+    }
+
     event Activated();
     event PolicyInitialized(uint256 policyVersion);
+    /// @notice The private audit trail (AC-13.1): every policy change with its version and the exact call that made it.
+    event PolicyChanged(uint256 policyVersion, bytes change);
     event ConversionPauseSet(bool paused);
 
     /// @notice The instance's notary Signing Identity (`rd.notary`): the only caller of the Noto entry points.
@@ -79,10 +101,17 @@ contract RdCoreHook is INotoHooks {
 
     address public noto;
     bool public active;
-    /// @notice Zero until `bi.policy.admin` initializes private policy; activation needs it.
+    /// @notice Zero until `bi.policy.admin` initializes private policy; activation needs it. Every policy change
+    ///         moves it up by one.
     uint256 public policyVersion;
     /// @notice The dedicated conversion pause (spec §4.3): blocks new RD Issuance and RD Redemption only, never transfers.
     bool public conversionPaused;
+
+    Limits internal _limits;
+    mapping(address wallet => bool) public frozen;
+    bool public paused;
+    /// @notice The market status flag BI toggles (spec §6.1 rule 6); open from policy initialization.
+    bool public marketOpen;
 
     /// @dev Keyed by the commitment the mint carries as its Noto `data`; the plaintext reference never goes on-ledger.
     mapping(bytes32 key => ConversionReference) internal _references;
@@ -92,6 +121,11 @@ contract RdCoreHook is INotoHooks {
     mapping(address wallet => uint256) public balanceOf;
     uint256 public totalSupply;
     TransferLocks.Book internal _locks;
+    /// @notice A Wallet's committed incoming settlements: the prepared spends of locks addressed to it, not yet settled.
+    ///         With its locked balance they count towards its maximum balance (spec §6.3).
+    mapping(address wallet => uint256) public incomingOf;
+    /// @dev The prepared non-owner recipients of each lock, so its incoming amounts are released when it settles.
+    mapping(bytes32 lockId => UnlockRecipient[]) internal _incoming;
 
     constructor(
         address notary_,
@@ -128,6 +162,16 @@ contract RdCoreHook is INotoHooks {
         _;
     }
 
+    /// @dev A policy change: by `bi.policy.admin` only, on initialized policy, to exactly the next version, audited.
+    modifier policyChange(uint256 version) {
+        if (msg.sender != policyAdmin) revert Unauthorized();
+        if (policyVersion == 0) revert PolicyNotInitialized();
+        if (version != policyVersion + 1) revert StalePolicyVersion();
+        policyVersion = version;
+        emit PolicyChanged(version, msg.data);
+        _;
+    }
+
     modifier onlyActive() {
         if (!active) revert NotActive();
         _;
@@ -147,14 +191,45 @@ contract RdCoreHook is INotoHooks {
         noto = noto_;
     }
 
-    /// @notice Initializes mandatory private policy once (spec §5.1 step 9). The RD policy parameters (eligibility,
-    ///         limits, pause flags) extend this with the Garuda limits and policy administration ticket.
-    function initializePolicy(uint256 policyVersion_) external {
+    /// @notice Initializes mandatory private policy once (spec §5.1 step 9): the Garuda limits, an open market.
+    function initializePolicy(uint256 policyVersion_, Limits calldata limits_) external {
         if (msg.sender != policyAdmin) revert Unauthorized();
         if (policyVersion != 0) revert AlreadyInitialized();
         if (policyVersion_ == 0) revert InvalidConfiguration();
+        _setLimits(limits_);
+        marketOpen = true;
         policyVersion = policyVersion_;
         emit PolicyInitialized(policyVersion_);
+    }
+
+    function limits() external view returns (Limits memory) {
+        return _limits;
+    }
+
+    // ---- Policy administration (spec §6.2): `bi.policy.admin` only, without redeploy, prospectively. No policy
+    //      function reaches ledger scale (Noto's, fixed) or a Denomination (AC-13.2). ----
+
+    function setLimits(uint256 version, Limits calldata limits_) external policyChange(version) {
+        _setLimits(limits_);
+    }
+
+    function setPaused(uint256 version, bool paused_) external policyChange(version) {
+        paused = paused_;
+    }
+
+    function setMarketOpen(uint256 version, bool open) external policyChange(version) {
+        marketOpen = open;
+    }
+
+    function setFrozen(uint256 version, address wallet, bool frozen_) external policyChange(version) {
+        frozen[wallet] = frozen_;
+    }
+
+    function _setLimits(Limits calldata l) internal {
+        if (l.minimumBalance != 0 && l.maximumBalance != 0 && l.minimumBalance > l.maximumBalance) {
+            revert InvalidConfiguration();
+        }
+        _limits = l;
     }
 
     /// @notice Activates the hook and, in the same Pente transition, moves the registry entry `DEPLOYED → ACTIVE`
@@ -179,10 +254,10 @@ contract RdCoreHook is INotoHooks {
 
     /// @notice Sets or lifts the conversion pause. BI's backend sets it on an unexplained supply difference and lifts it
     ///         only after maker-checker (spec §5.4, §9.5); setting the value it already has changes nothing.
-    function setConversionPaused(bool paused) external {
+    function setConversionPaused(bool paused_) external {
         if (msg.sender != policyAdmin) revert Unauthorized();
-        conversionPaused = paused;
-        emit ConversionPauseSet(paused);
+        conversionPaused = paused_;
+        emit ConversionPauseSet(paused_);
     }
 
     function conversionReference(bytes32 key) external view returns (ConversionReference memory) {
@@ -220,6 +295,7 @@ contract RdCoreHook is INotoHooks {
         PreparedTransaction calldata prepared
     ) external fromNoto(prepared) {
         if (sender != minter) revert Unauthorized();
+        _requireOpen(to);
         if (conversionPaused) revert ConversionPaused();
         if (data.length != 32) revert InvalidReference();
         // casting to bytes32 is safe because data is exactly 32 bytes
@@ -230,13 +306,17 @@ contract RdCoreHook is INotoHooks {
             revert ReferenceMismatch();
         }
         ref.status = ReferenceStatus.USED;
+        if (_exceeds(amount, _limits.perIssuance)) revert IssuanceLimitExceeded();
+        if (_exceeds(totalSupply + amount, _limits.totalCirculation)) revert CirculationLimitExceeded();
+        _checkMaximumBalance(to, amount);
 
         totalSupply += amount;
         balanceOf[to] += amount;
         _submit(prepared, NOTO_MINT);
     }
 
-    /// @notice A Wallet moves only its own RD. Eligibility, freeze, pause and limits arrive with the RD transfer ticket.
+    /// @notice A Wallet moves only its own RD, unpaused, on an open market, between unfrozen Wallets, within BI's
+    ///         per-transfer and balance limits. Eligibility arrives with the RD transfer ticket.
     function onTransfer(
         address sender,
         address from,
@@ -247,9 +327,49 @@ contract RdCoreHook is INotoHooks {
     ) external fromNoto(prepared) {
         if (sender != from) revert Unauthorized();
         if (_isSigningIdentity(to)) revert InvalidRecipient();
+        _requireOpen(from);
+        _requireOpen(to);
+        if (_exceeds(amount, _limits.perTransfer)) revert TransferLimitExceeded();
+        if (from != to) _checkMaximumBalance(to, amount);
+        _checkMinimumBalance(from, amount);
         balanceOf[from] -= amount;
         balanceOf[to] += amount;
         _submit(prepared, NOTO_TRANSFER);
+    }
+
+    /// @dev Pause, market close and freeze block new operations only (spec §6.4): never on a cancellation, a lock
+    ///      recovery (prepare or delegate back to the owner) or `handleDelegateUnlock`.
+    function _requireOpen(address wallet) internal view {
+        if (paused) revert TokenPaused();
+        if (!marketOpen) revert MarketClosed();
+        if (frozen[wallet]) revert WalletFrozen();
+    }
+
+    /// @dev An inactive (zero) limit is never exceeded.
+    function _exceeds(uint256 value, uint256 limit) internal pure returns (bool) {
+        return limit != 0 && value > limit;
+    }
+
+    /// @dev Maximum balance counts locked balance and committed incoming settlements (spec §6.3).
+    function _checkMaximumBalance(address wallet, uint256 incoming) internal view {
+        if (_exceeds(
+                balanceOf[wallet] + _locks.lockedBalanceOf[wallet] + incomingOf[wallet] + incoming,
+                _limits.maximumBalance
+            )) {
+            revert MaximumBalanceExceeded();
+        }
+    }
+
+    /// @dev Minimum balance is checked against spendable balance after the operation (spec §6.3).
+    function _checkMinimumBalance(address wallet, uint256 outgoing) internal view {
+        uint256 min = _limits.minimumBalance;
+        if (min != 0 && balanceOf[wallet] < outgoing + min) revert BelowMinimumBalance();
+    }
+
+    /// @dev The RD Redemption burn-lock path (#84) calls this: BI's per-redemption and minimum balance limits.
+    function _checkRedemption(address wallet, uint256 amount) internal view {
+        if (_exceeds(amount, _limits.perRedemption)) revert RedemptionLimitExceeded();
+        _checkMinimumBalance(wallet, amount);
     }
 
     /// @dev The hook's Signing Identities never hold RD (spec §2.3). A mint reaches only a registered reference's Wallet,
@@ -273,7 +393,8 @@ contract RdCoreHook is INotoHooks {
         revert Unsupported();
     }
 
-    /// @notice A Wallet locks only its own RD, never more than its unlocked balance.
+    /// @notice A Wallet locks only its own RD, never more than its unlocked balance, unpaused, on an open market, unfrozen,
+    ///         keeping its minimum spendable balance: a lock starts a new settlement.
     function onLock(
         address sender,
         bytes32 lockId,
@@ -283,6 +404,8 @@ contract RdCoreHook is INotoHooks {
         PreparedTransaction calldata prepared
     ) external fromNoto(prepared) {
         if (sender != from) revert Unauthorized();
+        _requireOpen(from);
+        _checkMinimumBalance(from, amount);
         _locks.open(balanceOf, lockId, from, amount);
         _submit(prepared, NOTO_CREATE_LOCK);
     }
@@ -348,7 +471,9 @@ contract RdCoreHook is INotoHooks {
         revert Unsupported();
     }
 
-    /// @notice The lock's owner prepares its spend, for exactly the locked amount, never to a Signing Identity.
+    /// @notice The lock's owner prepares its spend, for exactly the locked amount, never to a Signing Identity. A spend to
+    ///         others is a new settlement: open parties, BI's per-transfer limit, and each recipient's maximum balance with
+    ///         the spend counted as its committed incoming settlement. A spend back to the owner is a recovery: no policy.
     function onPrepareUnlock(
         address sender,
         bytes32 lockId,
@@ -359,16 +484,32 @@ contract RdCoreHook is INotoHooks {
         for (uint256 i; i < recipients.length; i++) {
             if (_isSigningIdentity(recipients[i].to)) revert InvalidRecipient();
         }
-        _locks.prepare(lockId, sender, recipients);
+        bool toOwner = _locks.prepare(lockId, sender, recipients);
+        _releaseIncoming(lockId); // a lock prepared again replaces its earlier spend
+        if (!toOwner) {
+            _requireOpen(sender);
+            uint256 outgoing;
+            for (uint256 i; i < recipients.length; i++) {
+                UnlockRecipient calldata r = recipients[i];
+                if (r.to == sender) continue;
+                _requireOpen(r.to);
+                _checkMaximumBalance(r.to, r.amount);
+                incomingOf[r.to] += r.amount;
+                _incoming[lockId].push(r);
+                outgoing += r.amount;
+            }
+            if (_exceeds(outgoing, _limits.perTransfer)) revert TransferLimitExceeded();
+        }
         _submit(prepared, NOTO_UPDATE_LOCK);
     }
 
-    /// @notice The lock's owner delegates its prepared lock: to an atom, or to itself to recover it (spec §9.4).
+    /// @notice The lock's owner delegates its prepared lock: to an atom while open, or to itself to recover it at any
+    ///         time (spec §6.4, §9.4).
     function onDelegateLock(address sender, bytes32 lockId, address delegate, PreparedTransaction calldata prepared)
         external
         fromNoto(prepared)
     {
-        _locks.delegate(lockId, sender, delegate);
+        if (!_locks.delegate(lockId, sender, delegate)) _requireOpen(sender);
         _submit(prepared, NOTO_DELEGATE_LOCK);
     }
 
@@ -379,6 +520,16 @@ contract RdCoreHook is INotoHooks {
     {
         if (msg.sender != notary) revert Unauthorized();
         if (!active) revert NotActive();
+        _releaseIncoming(lockId);
         _locks.settle(balanceOf, lockId, sender, recipients);
+    }
+
+    /// @dev Drops a lock's prepared spend from its recipients' committed incoming settlements.
+    function _releaseIncoming(bytes32 lockId) internal {
+        UnlockRecipient[] storage pending = _incoming[lockId];
+        for (uint256 i; i < pending.length; i++) {
+            incomingOf[pending[i].to] -= pending[i].amount;
+        }
+        delete _incoming[lockId];
     }
 }

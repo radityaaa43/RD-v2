@@ -11,6 +11,7 @@ import { enqueueMessage } from './messaging.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import type { PeerDirectory } from './peers.ts';
 import { Problem } from './problem.ts';
+import { changeRdPolicy } from './rd-policy.ts';
 
 export type CompromiseReason = 'upgraded' | 'implementation-changed' | 'bytecode-changed';
 
@@ -89,16 +90,17 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi }: IntegrityOptio
     if (!bi) return;
     let outcome = 'failed';
     try {
-      const { rows } = await pool.query<{ id: string; group_address: string; hook_address: string; group_id: string }>(
-        `SELECT a.id, a.group_address, a.hook_address, s.verification->>'groupId' AS group_id
+      const { rows } = await pool.query<{ group_address: string; hook_address: string; group_id: string }>(
+        `SELECT a.group_address, a.hook_address, s.verification->>'groupId' AS group_id
            FROM asset_instance a JOIN deployment_step s ON s.asset_instance_id = a.id AND s.step = 'create-hook-group'
           WHERE a.instance_id = $1`,
         [instanceId],
       );
       const found = rows[0];
       if (found) {
-        const group = { id: found.group_id, address: found.group_address };
-        await bi.paladin.sendToHook(`asset-instance/${found.id}/compromised-pause`, group, found.hook_address, rdSigningIdentities.policyAdmin, 'setPaused', [true]);
+        // The RD policy pause, as the next policy version: audited like every policy change, with no User behind it.
+        const target = { instanceId, group: { id: found.group_id, address: found.group_address }, hook: found.hook_address };
+        await changeRdPolicy(pool, bi.paladin, { change: 'pause', paused: true }, null, target);
         outcome = 'paused';
       }
     } catch (err) {

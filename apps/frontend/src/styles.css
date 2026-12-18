@@ -530,3 +530,20 @@ tr[aria-selected='true'] {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.line {
+  margin: 0;
+}
+
+.freeze-form {
+  margin-top: 16px;
+}
+
+.freeze-form .quiet {
+  justify-self: start;
+  margin-left: 0;
+}

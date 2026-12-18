@@ -77,8 +77,8 @@ export interface NotoInspection {
 }
 
 /**
- * Deployment-time and policy methods of the contracts in a hook group: `bindHook` is the Contract Module's, `setPaused` the
- * hook pause (the DFABI core hook has it, the RD core hook gains it with #83 and refuses it until then).
+ * Deployment-time and policy methods of the contracts in a hook group: `bindHook` is the Contract Module's; `setPaused` is
+ * the hook pause, versioned on the RD core hook (#83), unversioned on the DFABI core hook.
  */
 export type HookMethod =
   | 'bindNoto'
@@ -88,7 +88,10 @@ export type HookMethod =
   | 'approveTranche'
   | 'registerConversionReference'
   | 'voidConversionReference'
+  | 'setLimits'
   | 'setPaused'
+  | 'setMarketOpen'
+  | 'setFrozen'
   | 'setConversionPaused'
   | 'registerCouponEvent'
   | 'recordEntitlementPayment';
@@ -544,8 +547,10 @@ export function paladinAdapter(url: string): PaladinAdapter {
     },
 
     async sendToHook(key, group, hook, from, method, args) {
+      // RD and DFABI hooks share method names with different inputs (`initializePolicy`, `setPaused`): match by arity.
+      const fn = groupAbi.find((e) => e.name === method && e.inputs?.length === args.length) ?? fragment(groupAbi, method);
       const { id, receipt } = await submit(key, () =>
-        client.pgroup.sendTransaction({ idempotencyKey: key, domain: 'pente', group: group.id, from, to: hook, function: fragment(groupAbi, method), input: args }),
+        client.pgroup.sendTransaction({ idempotencyKey: key, domain: 'pente', group: group.id, from, to: hook, function: fn, input: args }),
       );
       return ledgerReceipt(id, receipt);
     },
