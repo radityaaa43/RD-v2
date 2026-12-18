@@ -4,6 +4,7 @@ import Fastify, { type FastifyError, type FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { auditRoutes } from './audit.ts';
 import { registerAuth } from './auth.ts';
+import { calendarChangeRoutes, calendarVersionRoutes } from './calendar.ts';
 import { modulesFor, type Config } from './config.ts';
 import { registerProblemHandlers } from './problem.ts';
 import { instructionRoutes } from './instructions.ts';
@@ -18,6 +19,8 @@ export interface AppOptions {
   mockRtgs?: MockRtgsAdapter;
   /** Where log lines go; stdout when absent. */
   logStream?: { write(line: string): void };
+  /** The clock business dates are taken from; the system clock when absent. */
+  now?: () => Date;
 }
 
 /** Logger options of every listener of this backend. */
@@ -31,7 +34,7 @@ export const loggerOptions = (level: string, stream?: AppOptions['logStream']) =
   },
 });
 
-export async function buildApp({ config, pool, mockRtgs, logStream }: AppOptions) {
+export async function buildApp({ config, pool, mockRtgs, logStream, now = () => new Date() }: AppOptions) {
   const app = Fastify({
     logger: loggerOptions(config.logLevel, logStream),
     genReqId: () => randomUUID(),
@@ -79,6 +82,12 @@ export async function buildApp({ config, pool, mockRtgs, logStream }: AppOptions
   app.register(instructionRoutes, { pool, organization: config.organization });
   app.register(auditRoutes, { pool });
   app.register(rtgsRoutes, { mockRtgs });
+  app.register(calendarChangeRoutes, { pool, now });
+  app.register(calendarVersionRoutes, {
+    pool,
+    now,
+    access: ['bi.operator', 'bi.approver', 'bi.supervisor', 'bank.operator', 'bank.approver', 'bank.viewer'],
+  });
 
   app.get(
     '/v1/wallets',

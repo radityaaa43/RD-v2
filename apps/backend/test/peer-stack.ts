@@ -51,7 +51,7 @@ export const clock = { offsetMs: 0, now: () => new Date(Date.now() + clock.offse
 
 /** A backend stack with its peer listener on mTLS, at first trusting no peer. */
 export async function startPeerStack(role: 'bi' | 'bank', creds: Credentials) {
-  const stack = await startStack(role);
+  const stack = await startStack(role, { now: clock.now });
   const messaging: Messaging = {
     organizationId: stack.config.organization.id,
     pool: stack.pool,
