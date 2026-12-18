@@ -70,6 +70,8 @@ describe('Issuer Representative', () => {
     'POST /v1/series/{id}/reject',
     'POST /v1/redemption-events/{id}/issuer-approve',
     'POST /v1/redemption-events/{id}/reject',
+    'POST /v1/retirements/{id}/issuer-approve',
+    'POST /v1/retirements/{id}/reject',
   ]);
 
   it('is refused on every write endpoint but its own sign-in and sign-out and the issuer decisions on terms', async () => {

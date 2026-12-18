@@ -6,6 +6,7 @@ import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { biOrganizationId } from './config.ts';
 import { dfabiSigningIdentities } from './deployments.ts';
+import { assertOperable } from './integrity.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import { biSeriesInstance } from './primary-awards.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
@@ -38,6 +39,7 @@ export async function checkDfabiPolicyChange(db: pg.Pool | pg.PoolClient, p: Dfa
   if (p.change === 'eligibility' && p.organizationId === biOrganizationId) throw new Problem(409, 'not-a-bank', "Only a bank's DFABI Holding Wallet takes DvP eligibility");
   const { rowCount } = await db.query(`SELECT 1 FROM asset_instance WHERE series_code = $1 AND status = 'ACTIVE'`, [p.seriesCode]);
   if (!rowCount) throw new Problem(409, 'series-not-active', 'The Series has no active Asset Instance');
+  await assertOperable(db, p.seriesCode);
 }
 
 /** On approval: the change to apply, in the approval's transaction. */

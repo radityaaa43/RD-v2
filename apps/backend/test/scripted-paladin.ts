@@ -119,7 +119,8 @@ interface Registry {
   registrar: string;
   entries: Map<string, RegistryEntry>;
   latest: Map<string, string>;
-  registered: { instanceId: string; blockNumber: number }[];
+  /** The registry's InstanceRegistered and StatusChanged events. */
+  registered: { instanceId: string; blockNumber: number; registered: boolean }[];
 }
 
 /**
@@ -262,6 +263,13 @@ const noMetadata: RegistryMetadata = { tradingCutoff: 0, maturityDate: 0, freeze
 const hash = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex')}`;
 const zero = `0x${'0'.repeat(64)}`;
 /** A lock's prepared spend or cancel: opaque calldata the double alone reads back. */
+/** SeriesLifecycle.allows (spec §5.11): ACTIVE → TRADING_CLOSED → MATURED → RETIRED; COMPROMISED from any live status, then only RETIRED. */
+function lifecycleAllows(from: RegistryStatus, to: RegistryStatus) {
+  const order = ['NONE', 'DEPLOYED', 'ACTIVE', 'TRADING_CLOSED', 'MATURED', 'RETIRED', 'COMPROMISED'];
+  if (to === 'COMPROMISED') return from !== 'NONE' && order.indexOf(from) < order.indexOf('RETIRED');
+  if (to === 'RETIRED') return from === 'MATURED' || from === 'COMPROMISED';
+  return (from === 'ACTIVE' && to === 'TRADING_CLOSED') || (from === 'TRADING_CLOSED' && to === 'MATURED');
+}
 const lockCall = (how: 'spend' | 'cancel', lockId: string) => hexlify(toUtf8Bytes(`${how}:${lockId}`));
 const guardCheck = new Interface(['function checkAtom(uint8 kind, bytes32 seriesInstance, bytes32 rdInstance, uint64 deadline, uint64 createdAt)']);
 
@@ -605,7 +613,8 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
           const to = (['NONE', 'DEPLOYED', 'ACTIVE', 'TRADING_CLOSED', 'MATURED', 'RETIRED', 'COMPROMISED'] as const)[args[0] as number]!;
           const from_ = hook.status!;
-          if (from_ === 'DEPLOYED' || from_ === 'RETIRED' || (from_ === 'COMPROMISED' && to !== 'RETIRED') || ['NONE', 'DEPLOYED', 'ACTIVE'].includes(to)) refuse('InvalidStatus');
+          if (from_ === 'DEPLOYED' || !lifecycleAllows(from_, to)) refuse('InvalidStatus');
+          if (to === 'RETIRED' && [...hook.mirror.values()].some((b) => b > 0n)) refuse('SupplyOutstanding');
           hook.status = to;
         } else if (method === 'recordEntitlementPayment') {
           if (hook.kind !== 'dfabi') refuse('no such method');
@@ -734,7 +743,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         if (latest && latest !== 'RETIRED' && latest !== 'COMPROMISED') refuse('SeriesHasLiveInstance');
         registry.entries.set(instanceId, { status: 'DEPLOYED', registration: { ...registration }, metadata: { ...noMetadata } });
         registry.latest.set(registration.seriesCode, instanceId);
-        registry.registered.push({ instanceId, blockNumber: receipt.blockNumber });
+        registry.registered.push({ instanceId, blockNumber: receipt.blockNumber, registered: true });
         return receipt;
       }),
 
@@ -757,9 +766,9 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         const registry = ledger.registries.get(registryAddress) ?? refuse('no registry');
         if (resolve(registrar) !== registry.registrar) refuse('Unauthorized');
         const entry = registry.entries.get(instanceId) ?? refuse('NotRegistered');
-        const from = entry.status;
-        if (from === 'RETIRED' || (from === 'COMPROMISED' && to !== 'RETIRED') || ['NONE', 'DEPLOYED', 'ACTIVE'].includes(to)) refuse('InvalidStatus');
+        if (!lifecycleAllows(entry.status, to)) refuse('InvalidStatus');
         entry.status = to;
+        registry.registered.push({ instanceId, blockNumber: receipt.blockNumber, registered: false });
         return receipt;
       }),
 
