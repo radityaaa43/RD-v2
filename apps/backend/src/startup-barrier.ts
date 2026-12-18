@@ -190,7 +190,8 @@ export async function startupBarrierRoutes(app: FastifyInstance, { pool, barrier
       );
       const lease = (await pool.query<{ valid_until: Date; renewed_at: Date }>('SELECT valid_until, renewed_at FROM lease_renewal ORDER BY id DESC LIMIT 1')).rows[0];
       return {
-        state: barrier.state(),
+        // The last saved transition, not the in-memory state: the two would differ between a save and its publication.
+        state: rows.at(-1)?.state ?? 'RECONCILIATION_PENDING',
         transitions: rows.map((r) => ({ state: r.state, at: r.created_at.toISOString(), detail: r.detail })),
         lease: { validUntil: lease?.valid_until.toISOString() ?? null, renewedAt: lease?.renewed_at.toISOString() ?? null },
       };

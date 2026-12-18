@@ -70,6 +70,20 @@ describe('the startup barrier in BI’s backend', { timeout: 30_000 }, () => {
     await env.biUntil(requestId, (c) => c.status === 'ISSUED');
     expect(mints()).toBe(before + 1);
   });
+
+  it('shows the state of its last saved transition: the state and the transitions come from one read', async () => {
+    await barrierUntil('READY');
+    // A transition saved but not yet published in memory, as when the route reads between the two.
+    const { rows } = await env.bi.stack.pool.query<{ id: string }>(
+      `INSERT INTO startup_barrier_transition (state, detail) VALUES ('RECONCILIATION_PENDING', '{"reason": "saved, not yet published"}') RETURNING id`,
+    );
+    try {
+      const shown = await barrier();
+      expect(shown.state).toBe(shown.transitions.at(-1)!.state);
+    } finally {
+      await env.bi.stack.pool.query('DELETE FROM startup_barrier_transition WHERE id = $1', [rows[0]!.id]);
+    }
+  });
 });
 
 describe('the lease renewal condition (spec §9.6)', { timeout: 30_000 }, () => {
