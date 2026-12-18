@@ -82,6 +82,12 @@ interface RegistryRow {
   maturity_date: Date | null;
   freeze_window_start: Date | null;
   freeze_window_end: Date | null;
+  baseline_implementation: string | null;
+  baseline_code_hash: string | null;
+  integrity_status: string;
+  last_clean_check: object | null;
+  compromise: object | null;
+  compromised_at: Date | null;
   discovered_at: Date;
   discovered_at_key: string;
   reconciled_at: Date;
@@ -90,8 +96,26 @@ interface RegistryRow {
 const registryInstanceSchema = {
   type: 'object',
   required: [
-    'instanceId', 'seriesCode', 'termsVersion', 'termsManifestCid', 'moduleVersion', 'noto', 'group', 'hook', 'status',
-    'tradingCutoff', 'maturityDate', 'freezeWindow', 'discoveredAt', 'reconciledAt',
+    'instanceId',
+    'seriesCode',
+    'termsVersion',
+    'termsManifestCid',
+    'moduleVersion',
+    'noto',
+    'group',
+    'hook',
+    'status',
+    'integrityStatus',
+    'baselineImplementation',
+    'baselineCodeHash',
+    'lastCleanCheck',
+    'compromise',
+    'compromisedAt',
+    'tradingCutoff',
+    'maturityDate',
+    'freezeWindow',
+    'discoveredAt',
+    'reconciledAt',
   ],
   properties: {
     instanceId: { type: 'string' },
@@ -111,6 +135,20 @@ const registryInstanceSchema = {
       required: ['start', 'end'],
       properties: { start: { type: 'string', format: 'date-time' }, end: { type: 'string', format: 'date-time' } },
     },
+    integrityStatus: {
+      type: 'string',
+      enum: ['UNVERIFIED', 'CLEAN', 'COMPROMISED'],
+      description: "This backend's implementation integrity check of the Noto proxy (spec §8.7); COMPROMISED stays",
+    },
+    baselineImplementation: { type: ['string', 'null'], description: 'Noto implementation set by the proxy initialization at deployment' },
+    baselineCodeHash: { type: ['string', 'null'] },
+    lastCleanCheck: {
+      type: ['object', 'null'],
+      description: 'The last check that found the baseline; kept as investigation evidence once COMPROMISED',
+      properties: { implementation: { type: 'string' }, codeHash: { type: 'string' }, blockNumber: { type: 'integer' }, checkedAt: { type: 'string', format: 'date-time' } },
+    },
+    compromise: { type: ['object', 'null'], additionalProperties: true, description: 'What was found, by whom, and the hook pause outcome' },
+    compromisedAt: { type: ['string', 'null'], format: 'date-time' },
     discoveredAt: { type: 'string', format: 'date-time' },
     reconciledAt: { type: 'string', format: 'date-time' },
   },
@@ -154,6 +192,12 @@ export async function registryRoutes(app: FastifyInstance, { pool, ipfs }: { poo
           tradingCutoff: r.trading_cutoff?.toISOString() ?? null,
           maturityDate: r.maturity_date?.toISOString() ?? null,
           freezeWindow: r.freeze_window_start && r.freeze_window_end ? { start: r.freeze_window_start.toISOString(), end: r.freeze_window_end.toISOString() } : null,
+          integrityStatus: r.integrity_status,
+          baselineImplementation: r.baseline_implementation,
+          baselineCodeHash: r.baseline_code_hash,
+          lastCleanCheck: r.last_clean_check,
+          compromise: r.compromise,
+          compromisedAt: r.compromised_at?.toISOString() ?? null,
           discoveredAt: r.discovered_at.toISOString(),
           reconciledAt: r.reconciled_at.toISOString(),
         }),

@@ -44,6 +44,28 @@
       }
     }
   },
+  "instance.compromised": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "instance.compromised v1: BI found an unauthorized Noto implementation change and marked the Asset Instance COMPROMISED (spec §8.7), BI to every bank",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instanceId", "seriesCode", "reasons", "implementation", "codeHash", "blockNumber"],
+      "properties": {
+        "instanceId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The Asset Instance id on AssetRegistry" },
+        "seriesCode": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "reasons": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["upgraded", "implementation-changed", "bytecode-changed"] }
+        },
+        "implementation": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The address found in the ERC-1967 implementation slot" },
+        "codeHash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "keccak256 of that implementation's runtime bytecode" },
+        "blockNumber": { "type": "integer", "minimum": 0, "description": "The Besu block the check read" }
+      }
+    }
+  },
   "calendar.acknowledgement": {
     "1": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -52,6 +74,113 @@
       "additionalProperties": false,
       "required": ["version"],
       "properties": { "version": { "type": "integer", "minimum": 1 } }
+    }
+  },
+  "conversion.request": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "conversion.request v1: a bank asks BI for an RD conversion after its maker-checker approval (spec §5.2), bank to BI",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "conversionType",
+        "wallet",
+        "amount"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "The bank's idempotency key, unique per Organization and operation type"
+        },
+        "conversionType": {
+          "const": "ISSUANCE"
+        },
+        "wallet": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "The Wallet that receives the RD"
+        },
+        "amount": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*00$",
+          "maxLength": 78,
+          "description": "Raw ledger units (scale 4), decimal string, whole sen"
+        }
+      }
+    }
+  },
+  "conversion.result": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "conversion.result v1: the outcome of a conversion.request, BI to the bank; ISSUED only after ledger finality",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "conversionType",
+        "wallet",
+        "amount",
+        "status"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "conversionType": {
+          "const": "ISSUANCE"
+        },
+        "wallet": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "As the request named it"
+        },
+        "amount": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*00$",
+          "maxLength": 78,
+          "description": "Raw ledger units (scale 4), decimal string, whole sen"
+        },
+        "status": {
+          "enum": [
+            "ISSUED",
+            "REJECTED"
+          ]
+        },
+        "conversionReference": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Why BI refused the request"
+        },
+        "ledger": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "transactionHash",
+            "blockNumber"
+          ],
+          "properties": {
+            "transactionHash": {
+              "type": "string",
+              "pattern": "^0x[0-9a-f]{64}$"
+            },
+            "blockNumber": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
     }
   }
 }

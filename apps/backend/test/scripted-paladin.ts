@@ -5,6 +5,7 @@ import type {
   HookGroup,
   LedgerReceipt,
   NodeHealth,
+  NotoTransfer,
   PaladinAdapter,
   Registration,
   RegistryEntry,
@@ -29,17 +30,26 @@ interface Hook {
   deployer: string;
   notary: string;
   policyAdmin: string;
+  minter: string;
+  /** RD only. */
+  conversionRegistrar?: string;
   registry: string;
   instanceId: string;
   noto?: string;
   policyVersion?: number;
   active: boolean;
   /** DFABI only: the configuration fixed at deployment, the raw Denomination as a decimal string. */
-  minter?: string;
   custodian?: string;
   guard?: string;
   module?: string;
   denomination?: string;
+  /** DFABI only: the hook pause. */
+  paused?: boolean;
+  /** Conversion References by the commitment a mint carries as its data. */
+  references: Map<string, { wallet: string; amount: string; rtgsConfirmation: string; status: 'REGISTERED' | 'USED' }>;
+  conversionPaused: boolean;
+  /** The hook's mirror, moved only by its own callbacks; Noto balances on the ledger stay canonical. */
+  mirror: Map<string, bigint>;
 }
 
 /** A Contract Module in a group, with the Discount Module's Tranche rules (#90). */
@@ -76,6 +86,30 @@ export class ScriptedLedger {
   readonly registries = new Map<string, Registry>();
   readonly receipts = new Map<string, unknown>();
   readonly implementation = address('noto-implementation');
+  /** Noto balances by Noto, then owner address. */
+  readonly balances = new Map<string, Map<string, bigint>>();
+  /** Who minted through each hook, in order. */
+  readonly minters = new Map<string, string[]>();
+  /** Noto Transfer events on the base ledger. While `indexing` is false, none is in a confirmed block a node indexed. */
+  readonly transfers: NotoTransfer[] = [];
+  indexing = true;
+  /** The ledger address of a Signing Identity held on a node. */
+  addressOf = (node: string, name: string) => address(`${node}/${name}`);
+  /** Each Noto's ERC-1967 proxy: the implementation slot and its `Upgraded` events. Tests change them to tamper. */
+  readonly proxies = new Map<string, { implementation: string; upgrades: { implementation: string; blockNumber: number }[] }>();
+  /** keccak256 of the runtime bytecode at an address; an address without an entry has no code. */
+  readonly code = new Map<string, string>([[this.implementation, hash('noto-implementation-code')]]);
+  /** Every `setPaused` a hook accepted. The RD core hook has none yet (#83), so it refuses the call. */
+  readonly paused = new Set<string>();
+
+  /** A mint on Noto that bypasses the hook (T7 c): canonical Noto supply grows, the hook's mirror does not. */
+  bypassMint(noto: string, owner: string, amount: bigint) {
+    const balances = this.balances.get(noto) ?? new Map<string, bigint>();
+    this.balances.set(noto, balances);
+    balances.set(owner, (balances.get(owner) ?? 0n) + amount);
+    const block = ++this.block;
+    this.transfers.push({ noto, transactionHash: hash(`bypass/${block}`), blockNumber: block, logIndex: 0, inputs: [], outputs: [hash(`bypass-state/${block}`)] });
+  }
 }
 
 const address = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex').slice(0, 40)}`;
@@ -87,7 +121,11 @@ const hash = (seed: string) => `0x${createHash('sha256').update(seed).digest('he
  * Like a node whose key manager derives keys on demand, it resolves any Signing Identity to a stable address of its own.
  */
 export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedger()): PaladinAdapter {
-  const resolve = (name: string) => address(`${script.node}/${name}`);
+  /** `name@node` is a Signing Identity on another node, reached over the transport. */
+  const resolve = (name: string) => {
+    const [local, node = script.node] = name.split('@');
+    return ledger.addressOf(node, local!);
+  };
   const up = () => {
     if (script.down) throw new Error('node down (scripted)');
   };
@@ -147,9 +185,14 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           deployer: resolve(args.deployer),
           notary: resolve(args.notary),
           policyAdmin: resolve(args.policyAdmin),
+          minter: resolve(args.minter),
+          conversionRegistrar: resolve(args.conversionRegistrar),
           registry: args.registry,
           instanceId: args.instanceId,
           active: false,
+          references: new Map(),
+          conversionPaused: false,
+          mirror: new Map(),
         });
         return { ...receipt, contractAddress: hook };
       }),
@@ -182,6 +225,9 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           module: args.module,
           denomination: args.denomination,
           active: false,
+          references: new Map(),
+          conversionPaused: false,
+          mirror: new Map(),
         });
         return { ...receipt, contractAddress: hook };
       }),
@@ -196,6 +242,8 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       write('deployNoto', key, (receipt) => {
         const noto = address(`noto/${key}`);
         ledger.notos.set(noto, { name: args.name, symbol: args.symbol, notary: args.group.address, hook: args.hook });
+        // The proxy's constructor sets the implementation and emits the initialization `Upgraded` event.
+        ledger.proxies.set(noto, { implementation: ledger.implementation, upgrades: [{ implementation: ledger.implementation, blockNumber: receipt.blockNumber }] });
         return { ...receipt, contractAddress: noto };
       }),
 
@@ -239,6 +287,20 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (bound.tranches.has(reference)) refuse('TrancheAlreadyApproved');
           bound.tranches.set(reference, cap);
           bound.cumulativeCap = cumulativeCap;
+        } else if (method === 'registerConversionReference') {
+          if (!hook.active) refuse('NotActive');
+          if (resolve(from) !== hook.conversionRegistrar) refuse('Unauthorized');
+          const [key, conversionType, wallet, amount, rtgsConfirmation] = args as [string, number, string, string, string];
+          if (conversionType !== 0 || BigInt(amount) <= 0n || /^0x0*$/.test(rtgsConfirmation)) refuse('InvalidReference');
+          if (hook.references.has(key)) refuse('AlreadyRegistered');
+          hook.references.set(key, { wallet, amount, rtgsConfirmation, status: 'REGISTERED' });
+        } else if (method === 'setConversionPaused') {
+          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
+          hook.conversionPaused = args[0] as boolean;
+        } else if (method === 'setPaused') {
+          if (hook.kind !== 'dfabi') refuse('no setPaused on the RD core hook');
+          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
+          hook.paused = args[0] as boolean;
         } else if (method === 'activate') {
           if (resolve(from) !== hook.deployer) refuse('Unauthorized');
           if (!hook.noto) refuse('NotoNotBound');
@@ -298,6 +360,17 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         return receipt;
       }),
 
+    setRegistryStatus: (key, registryAddress, registrar, instanceId, to) =>
+      write('setRegistryStatus', key, (receipt) => {
+        const registry = ledger.registries.get(registryAddress) ?? refuse('no registry');
+        if (resolve(registrar) !== registry.registrar) refuse('Unauthorized');
+        const entry = registry.entries.get(instanceId) ?? refuse('NotRegistered');
+        const from = entry.status;
+        if (from === 'RETIRED' || (from === 'COMPROMISED' && to !== 'RETIRED') || ['NONE', 'DEPLOYED', 'ACTIVE'].includes(to)) refuse('InvalidStatus');
+        entry.status = to;
+        return receipt;
+      }),
+
     async registryEntry(registry, instanceId) {
       up();
       const entry = ledger.registries.get(registry)?.entries.get(instanceId);
@@ -314,6 +387,51 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     async registeredInstances(registry, fromBlock) {
       up();
       return (ledger.registries.get(registry)?.registered ?? []).filter((e) => e.blockNumber >= fromBlock);
+    },
+
+    // The RD core hook's onMint (#76): only the minter, only against a registered reference bound to `to` and `amount`.
+    mintNoto: (key, noto, from, to, amount, data) =>
+      write('mintNoto', key, (receipt) => {
+        const [hookAddress, hook] = [...ledger.hooks].find(([, h]) => h.noto === noto) ?? refuse('no hook for this Noto');
+        if (!hook.active) refuse('NotActive');
+        if (resolve(from) !== hook.minter) refuse('Unauthorized');
+        if (hook.conversionPaused) refuse('ConversionPaused');
+        const reference = hook.references.get(data);
+        if (reference?.status !== 'REGISTERED') refuse('InvalidReference');
+        if (reference!.wallet !== resolve(to) || reference!.amount !== amount) refuse('ReferenceMismatch');
+        reference!.status = 'USED';
+        const balances = ledger.balances.get(noto) ?? new Map<string, bigint>();
+        ledger.balances.set(noto, balances);
+        balances.set(resolve(to), (balances.get(resolve(to)) ?? 0n) + BigInt(amount));
+        hook.mirror.set(resolve(to), (hook.mirror.get(resolve(to)) ?? 0n) + BigInt(amount));
+        ledger.minters.set(hookAddress, [...(ledger.minters.get(hookAddress) ?? []), resolve(from)]);
+        ledger.transfers.push({ noto, transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber, logIndex: 0, inputs: [], outputs: [hash(`state/${key}`)] });
+        return receipt;
+      }),
+
+    async notoBalance(noto, owner) {
+      up();
+      return String(ledger.balances.get(noto)?.get(resolve(owner)) ?? 0n);
+    },
+
+    async notoSupply(noto) {
+      up();
+      const balances = [...(ledger.balances.get(noto) ?? [])].filter(([, b]) => b > 0n);
+      return { total: String(balances.reduce((sum, [, b]) => sum + b, 0n)), balances: Object.fromEntries(balances.map(([o, b]) => [o, String(b)])) };
+    },
+
+    async hookMirror(_group, hookAddress, owners) {
+      up();
+      const hook = hookAt(hookAddress);
+      return {
+        totalSupply: String([...hook.mirror.values()].reduce((sum, b) => sum + b, 0n)),
+        balances: Object.fromEntries(owners.map((o) => [o, String(hook.mirror.get(o) ?? 0n)])),
+      };
+    },
+
+    async notoTransfers(noto, fromBlock) {
+      up();
+      return ledger.indexing ? ledger.transfers.filter((t) => t.noto === noto && t.blockNumber >= fromBlock) : [];
     },
   };
 }

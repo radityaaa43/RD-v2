@@ -7,7 +7,7 @@ import type { Deployments } from './deployments.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 
-const statuses = ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'DEPLOYING', 'DEPLOYED', 'ACTIVE', 'ABANDONED'] as const;
+const statuses = ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'DEPLOYING', 'DEPLOYED', 'ACTIVE', 'ABANDONED', 'COMPROMISED'] as const;
 
 /** The RD attribute schema of the Terms Manifest (spec §2.5): Cash Token metadata, no supply, interest or maturity. */
 const rdTermsSchema = {
