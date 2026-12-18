@@ -1,0 +1,86 @@
+{
+  "test": "T33",
+  "runId": "s3-mxsgh0y3",
+  "operations": {
+    "mint 100": {
+      "txId": "b73d5e93-9d55-4597-a5c3-4cf718e0c657",
+      "success": true,
+      "transactionHash": "0x8a655cfb01239e513dea90e02e19a327a9a6b9e23cda0e27dcbad9d00ae79928"
+    },
+    "partial lock: lock 30": {
+      "txId": "f634fd90-e128-4b88-88f6-38f3064d8542",
+      "success": true,
+      "transactionHash": "0x544be4564931760d5f37b5904e6a52069bf6b29440663aa03f97d36f400f1a2e"
+    },
+    "direct unlock 30": {
+      "txId": "b34ea042-e412-4ef1-9a00-0d4e2d16fbdc",
+      "success": false,
+      "transactionHash": "0x2821a1169a3b66b2d36eb421430c6b7d62ad2f90bb03c5310d1512b13445c732",
+      "failureMessage": "PD012216: Transaction reverted NotoInvalidUnlockInputs(\"1\",\"2\")"
+    },
+    "prepared unlock: lock 20": {
+      "txId": "41ae8991-8429-4321-8ad1-d9c9f903ff70",
+      "success": true,
+      "transactionHash": "0x875fff505f56f157da1ae4f068a12158079ce4943faf0e01168ded7448055f85"
+    },
+    "prepared unlock: prepareUnlock": {
+      "txId": "2a26e736-3286-4fbf-8b25-d6debb7c2281",
+      "success": true,
+      "transactionHash": "0x3b91f06a65666455798ea5aa4049cec3b1470844a678a91a4dd1b6fbf36d5dff"
+    },
+    "prepared unlock: delegateLock": {
+      "txId": "a487d450-f9ef-4dd5-aea4-4a113751a76b",
+      "success": true,
+      "transactionHash": "0x9a510476f334cfece91a93e54fcc05dcc9c032d4d8b17788296d3373816a789f"
+    },
+    "prepared unlock: spendLock": {
+      "txId": "e7f2baa8-d20a-4e87-97a2-554bd357f0f2",
+      "success": true,
+      "transactionHash": "0x593acbde3d1fb8349ec9f4a3aa9e7d698395c556732cce646064e3c8d115b203"
+    },
+    "cancellation: lock 20": {
+      "txId": "94f7221e-9e62-4ddb-a502-01b3cb52c846",
+      "success": true,
+      "transactionHash": "0xc7abfc2dc5564a2f371078bb224ac23b94065caea4d308dfac267d73528a07d6"
+    },
+    "cancellation: prepareUnlock": {
+      "txId": "f552903b-7c73-46fc-9c6b-cd6452963d0c",
+      "success": true,
+      "transactionHash": "0xb36ebba73515cfa2ebcc44c5ecab80d4b183271a5fc0360389b1e94c1c6810da"
+    },
+    "cancellation: delegateLock": {
+      "txId": "8a66c539-1c9c-4233-be89-dc32772ea35c",
+      "success": true,
+      "transactionHash": "0x0c0d78643ee26abd670e630006cdada31b5307584d5b0bc863ec2cf4a2f3f9b8"
+    },
+    "cancellation: cancelLock": {
+      "txId": "3b1015c6-78df-4f10-a8f9-561013cc2f0e",
+      "success": true,
+      "transactionHash": "0x51aae9250996dfcf44893d795b59b42286339299b2cd35826dcf252b16dfb4cc"
+    },
+    "recovery: lock 50": {
+      "txId": "e5f1ec30-6a34-44f2-9794-047d8345c298",
+      "success": true,
+      "transactionHash": "0x3c6eba793c45a98e8e9cd4d046b8ba60266ce253863c8ed9b2f4fe28e948615e"
+    },
+    "recovery: prepareUnlock": {
+      "txId": "fecfb9c7-d289-41fb-8280-5abebd4dbf0b",
+      "success": true,
+      "transactionHash": "0xad0270cae575432ca17e4287b170ddd96bbe417ceb7d18a4ed0bdcc01ffa49b1"
+    },
+    "recovery: delegateLock": {
+      "txId": "2561cd63-7d58-4889-8363-8b0af00ff3de",
+      "success": true,
+      "transactionHash": "0x254719fbabdaf96c013fbe2f4041e9a3c6b93885c366f641a30fc559d3e45520"
+    },
+    "recovery: cancelLock": {
+      "txId": "17f3ddf8-86e6-4221-9a79-fd1dcce4f31d",
+      "success": true,
+      "transactionHash": "0x7a7204b1bb3a6e713b3b84ab1e3e974e2cfde42309f960474495f79687ff7e44"
+    }
+  },
+  "group": "0x859e3bd271829270384c906e66d0f587c2ae76a9",
+  "hook": "0x42ad52256a77cfc53be1fb5b95abfa94e2db46eb",
+  "noto": "0xab2ce88eff02e747a91964cd84f10b50423877dd",
+  "partialLockId": "0x23abea3c8c3d55c533f88e9296c2b962044bfd782bb8b196cf34e42188691d77"
+}
