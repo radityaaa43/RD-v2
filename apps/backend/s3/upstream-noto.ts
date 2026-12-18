@@ -1,5 +1,5 @@
 // T35 (spec §11.3): Noto and its ERC-1967 proxy compiled from upstream source the way upstream builds them. Sources: Paladin
-// v1.0.0 vendored in contracts/vendor/paladin-v1.0.0, OpenZeppelin 5.4.0 from the lockfile (upstream's
+// v1.0.1-rc.2 vendored in contracts/vendor/paladin-v1.0.1-rc.2, OpenZeppelin 5.4.0 from the lockfile (upstream's
 // solidity/package-lock.json). Settings: upstream solidity/hardhat.config.ts, with the solc version the deployed bytecode's
 // metadata names. Source unit names follow hardhat's, so the metadata hash matches too.
 import { createHash } from 'node:crypto';
@@ -11,8 +11,8 @@ const solc = require('solc') as { version(): string; compile(input: string, call
 
 export const UPSTREAM_SOURCE = {
   repository: 'https://github.com/LFDT-Paladin/paladin',
-  tag: 'v1.0.0',
-  commit: '6d4b91343426d17d713a0d61dfbcb2e262cb346d',
+  tag: 'v1.0.1-rc.2',
+  commit: '979a6692cbf36a56673bac0761dc6a9ea32166c0',
 };
 export const COMPILER_SETTINGS = {
   evmVersion: 'shanghai',
@@ -34,7 +34,7 @@ export type CompiledContract = {
 /** Reads a source by its hardhat source unit name. */
 function source(unit: string): string {
   const url = unit.startsWith('contracts/')
-    ? new URL(`../../../contracts/vendor/paladin-v1.0.0/${unit.slice('contracts/'.length)}`, import.meta.url)
+    ? new URL(`../../../contracts/vendor/paladin-v1.0.1-rc.2/${unit.slice('contracts/'.length)}`, import.meta.url)
     : require.resolve(unit);
   return readFileSync(url, 'utf8');
 }

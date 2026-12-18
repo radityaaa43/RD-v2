@@ -15,3 +15,7 @@ v2 handles this with a contract rule instead of a fork change. Every event a bac
 - A review checks every new contract called from inside a privacy group for `emit` statements.
 - If a later baseline carries the upstream fix, this rule can be relaxed; until then T34-A stays the evidence that it is needed.
 - Decided by the driving developer on 2026-12-18 during the implementation of #109 (spec #71).
+
+## Status note (2026-12-18)
+
+The baseline moved to official Paladin v1.0.1-rc.2 (ADR-0015), which carries upstream fix `489bbab99`: T34-A now asserts that an event is recorded against its emitter. The rule stays in force; relaxing it is a separate decision.

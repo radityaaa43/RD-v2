@@ -47,7 +47,7 @@ In each Organization namespace the application database answers its own backend 
 
 `s4:up` pins the Noto implementation the devnet's chart deployed (spec §3.6 local baseline) in ConfigMap `noto-baseline` in every
 Organization namespace: `NOTO_IMPLEMENTATION` (address) and `NOTO_IMPLEMENTATION_CODEHASH` (keccak256 of its runtime bytecode),
-passed to every backend. T35 (`pnpm devnet:smoke`) proves it matches upstream v1.0.0. A later `s4:up` that finds another
+passed to every backend. T35 (`pnpm devnet:smoke`) proves it matches upstream v1.0.1-rc.2. A later `s4:up` that finds another
 implementation refuses to run. The pin is per devnet: Noto is UUPS, so its runtime bytecode holds its own address.
 
 ## Lease guard

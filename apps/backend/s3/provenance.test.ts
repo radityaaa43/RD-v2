@@ -8,7 +8,7 @@ import { compileUpstreamNoto, withoutImmutables } from './upstream-noto.ts';
 const WAIT_MS = 120_000;
 
 describe('T35: Noto implementation and proxy against upstream source', () => {
-  test('the implementation matches upstream v1.0.0 compiled with upstream settings, and so does a Noto proxy, separately', async () => {
+  test('the implementation matches upstream v1.0.1-rc.2 compiled with upstream settings, and so does a Noto proxy, separately', async () => {
     const upstream = compileUpstreamNoto();
     const bi = paladinOf('bi');
     const notary = bi.getVerifiers(`${runId}.t35.notary@bi`)[0]!;
@@ -71,7 +71,7 @@ describe('AC-N06.1: provenance record on the devnet', () => {
     expect(record.runtime.paladinSource).toMatch(/\/commit\/[0-9a-f]{40}$/);
 
     // Dependency.
-    expect(record.dependency.sdk).toBe('@lfdecentralizedtrust/paladin-sdk@1.0.0');
+    expect(record.dependency.sdk).toBe('@lfdecentralizedtrust/paladin-sdk@1.0.1-rc.2');
     expect(record.dependency.lockfile.hash).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(record.dependency.compilers.upstreamPaladin.solc).toMatch(/^0\.8\.30\+commit\./);
     expect(record.dependency.compilers.rdV2).toMatchObject({

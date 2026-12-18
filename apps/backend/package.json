@@ -12,7 +12,7 @@
   "dependencies": {
     "@fastify/cookie": "^11.1.6",
     "@fastify/swagger": "^9.10.0",
-    "@lfdecentralizedtrust/paladin-sdk": "1.0.0",
+    "@lfdecentralizedtrust/paladin-sdk": "1.0.1-rc.2",
     "@node-rs/argon2": "^2.2.2",
     "@rd-v2/business-messages": "workspace:*",
     "@rd-v2/convention": "workspace:*",
