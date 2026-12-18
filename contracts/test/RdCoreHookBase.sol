@@ -23,6 +23,7 @@ abstract contract RdCoreHookBase is Test {
     address minter = makeAddr("bi.rd.minter");
     address conversionRegistrar = makeAddr("bi.rd.conversion.registrar");
     address policyAdmin = makeAddr("bi.policy.admin");
+    address redemptionDelegate = makeAddr("bi.rd.redemption");
     address registrar = makeAddr("bi.asset.registrar");
     address group = makeAddr("rd group");
     address noto = makeAddr("rd noto");
@@ -35,7 +36,8 @@ abstract contract RdCoreHookBase is Test {
     function setUp() public virtual {
         registry = new AssetRegistry(registrar);
         vm.prank(deployer);
-        hook = new RdCoreHook(notary, minter, conversionRegistrar, policyAdmin, address(registry), RD);
+        hook =
+            new RdCoreHook(notary, minter, conversionRegistrar, policyAdmin, redemptionDelegate, address(registry), RD);
     }
 
     function _bindAndRegister() internal {

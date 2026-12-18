@@ -10,8 +10,9 @@ import {TransferLocks} from "./TransferLocks.sol";
 ///         hook of RD's Noto token. Noto stays canonical for ownership; the mirror here is derived from hook callbacks.
 /// @dev Security standard §4.7: every Noto entry point checks `msg.sender == notary`, activation and the bound Noto;
 ///      the only external calls are the prepared Noto call (Noto address and expected selector) and the registry's
-///      activation; no upstream `NotoLocks` is used. The transfer-lock path of a DvP leg (spec §5.0) is open; burn,
-///      mint-lock, burn-lock and direct unlock paths are refused until they are delivered.
+///      activation; no upstream `NotoLocks` is used. The transfer-lock path of a DvP leg (spec §5.0) and the RD
+///      Redemption burn-lock (spec §5.4: `createBurnLock`, delegated only to `bi.rd.redemption`) are open; direct burn,
+///      mint-lock, prepared burn of a plain lock and direct unlock paths are refused.
 contract RdCoreHook is INotoHooks {
     using TransferLocks for TransferLocks.Book;
 
@@ -47,6 +48,7 @@ contract RdCoreHook is INotoHooks {
     error MaximumBalanceExceeded();
     error BelowMinimumBalance();
     error ConversionPaused();
+    error InvalidDelegate();
 
     enum ConversionType {
         ISSUANCE,
@@ -94,6 +96,9 @@ contract RdCoreHook is INotoHooks {
     address public immutable conversionRegistrar;
     /// @notice `bi.policy.admin`: initializes and administers private policy.
     address public immutable policyAdmin;
+    /// @notice `bi.rd.redemption`: the only delegate of an RD Redemption burn-lock (AC-05.1). It burns or cancels the lock
+    ///         on Besu and never owns RD.
+    address public immutable redemptionDelegate;
     /// @notice The deployment identity: binds Noto and activates, orchestrated by BI's deployment saga.
     address public immutable deployer;
     address public immutable registry;
@@ -126,17 +131,20 @@ contract RdCoreHook is INotoHooks {
     mapping(address wallet => uint256) public incomingOf;
     /// @dev The prepared non-owner recipients of each lock, so its incoming amounts are released when it settles.
     mapping(bytes32 lockId => UnlockRecipient[]) internal _incoming;
+    /// @dev The RD Redemption burn-locks not yet settled: their prepared spend is the burn.
+    mapping(bytes32 lockId => bool) internal _burnLocks;
 
     constructor(
         address notary_,
         address minter_,
         address conversionRegistrar_,
         address policyAdmin_,
+        address redemptionDelegate_,
         address registry_,
         bytes32 instanceId_
     ) {
         if (registry_ == address(0)) revert InvalidConfiguration();
-        address[5] memory ids = [msg.sender, notary_, minter_, conversionRegistrar_, policyAdmin_];
+        address[6] memory ids = [msg.sender, notary_, minter_, conversionRegistrar_, policyAdmin_, redemptionDelegate_];
         for (uint256 i; i < ids.length; i++) {
             if (ids[i] == address(0)) revert InvalidConfiguration();
             for (uint256 j = i + 1; j < ids.length; j++) {
@@ -147,6 +155,7 @@ contract RdCoreHook is INotoHooks {
         minter = minter_;
         conversionRegistrar = conversionRegistrar_;
         policyAdmin = policyAdmin_;
+        redemptionDelegate = redemptionDelegate_;
         deployer = msg.sender;
         registry = registry_;
         instanceId = instanceId_;
@@ -366,7 +375,7 @@ contract RdCoreHook is INotoHooks {
         if (min != 0 && balanceOf[wallet] < outgoing + min) revert BelowMinimumBalance();
     }
 
-    /// @dev The RD Redemption burn-lock path (#84) calls this: BI's per-redemption and minimum balance limits.
+    /// @dev The RD Redemption burn-lock path: BI's per-redemption and minimum balance limits.
     function _checkRedemption(address wallet, uint256 amount) internal view {
         if (_exceeds(amount, _limits.perRedemption)) revert RedemptionLimitExceeded();
         _checkMinimumBalance(wallet, amount);
@@ -376,7 +385,7 @@ contract RdCoreHook is INotoHooks {
     ///      which is checked at registration.
     function _isSigningIdentity(address account) internal view returns (bool) {
         return account == notary || account == minter || account == conversionRegistrar || account == policyAdmin
-            || account == deployer;
+            || account == redemptionDelegate || account == deployer;
     }
 
     /// @dev Passes the prepared Noto call on, only if it is the call this hook path expects.
@@ -463,12 +472,25 @@ contract RdCoreHook is INotoHooks {
         revert Unsupported();
     }
 
-    function onCreateBurnLock(address, bytes32, address, uint256, bytes calldata, PreparedTransaction calldata prepared)
-        external
-        view
-        fromNoto(prepared)
-    {
-        revert Unsupported();
+    /// @notice RD Redemption step 2 (spec §5.4): the bank burn-locks its own RD with the burn prepared. A new
+    ///         conversion: not while conversions are paused, unpaused, on an open market, unfrozen, within BI's
+    ///         per-redemption limit and keeping the minimum spendable balance. The RD stays supply until the burn.
+    function onCreateBurnLock(
+        address sender,
+        bytes32 lockId,
+        address from,
+        uint256 amount,
+        bytes calldata,
+        PreparedTransaction calldata prepared
+    ) external fromNoto(prepared) {
+        if (sender != from) revert Unauthorized();
+        if (conversionPaused) revert ConversionPaused();
+        _requireOpen(from);
+        _checkRedemption(from, amount);
+        _locks.open(balanceOf, lockId, from, amount);
+        _locks.locks[lockId].spend = keccak256(abi.encode(new UnlockRecipient[](0)));
+        _burnLocks[lockId] = true;
+        _submit(prepared, NOTO_CREATE_LOCK);
     }
 
     /// @notice The lock's owner prepares its spend, for exactly the locked amount, never to a Signing Identity. A spend to
@@ -485,6 +507,11 @@ contract RdCoreHook is INotoHooks {
             if (_isSigningIdentity(recipients[i].to)) revert InvalidRecipient();
         }
         bool toOwner = _locks.prepare(lockId, sender, recipients);
+        if (_burnLocks[lockId]) {
+            // A burn-lock never becomes a payment: only its return to the owner, which ends it as a burn-lock.
+            if (!toOwner) revert InvalidDelegate();
+            delete _burnLocks[lockId];
+        }
         _releaseIncoming(lockId); // a lock prepared again replaces its earlier spend
         if (!toOwner) {
             _requireOpen(sender);
@@ -504,24 +531,33 @@ contract RdCoreHook is INotoHooks {
     }
 
     /// @notice The lock's owner delegates its prepared lock: to an atom while open, or to itself to recover it at any
-    ///         time (spec §6.4, §9.4).
+    ///         time (spec §6.4, §9.4). A burn-lock goes to `bi.rd.redemption` only, and nothing else ever does (AC-05.1).
     function onDelegateLock(address sender, bytes32 lockId, address delegate, PreparedTransaction calldata prepared)
         external
         fromNoto(prepared)
     {
-        if (!_locks.delegate(lockId, sender, delegate)) _requireOpen(sender);
+        bool toOwner = _locks.delegate(lockId, sender, delegate);
+        if (!toOwner && (_burnLocks[lockId] != (delegate == redemptionDelegate))) revert InvalidDelegate();
+        if (!toOwner) _requireOpen(sender);
         _submit(prepared, NOTO_DELEGATE_LOCK);
     }
 
     /// @notice After the delegate spent or cancelled a lock on Besu: updates the mirror, if the outcome is the prepared
-    ///         spend or the return to the owner (spec §4.7 rule 7).
+    ///         spend or the return to the owner (spec §4.7 rule 7). A burn reduces the supply by what nobody received.
     function handleDelegateUnlock(address sender, bytes32 lockId, UnlockRecipient[] calldata recipients, bytes calldata)
         external
     {
         if (msg.sender != notary) revert Unauthorized();
         if (!active) revert NotActive();
         _releaseIncoming(lockId);
+        uint256 locked = _locks.locks[lockId].amount;
         _locks.settle(balanceOf, lockId, sender, recipients);
+        uint256 received;
+        for (uint256 i; i < recipients.length; i++) {
+            received += recipients[i].amount;
+        }
+        totalSupply -= locked - received;
+        delete _burnLocks[lockId];
     }
 
     /// @dev Drops a lock's prepared spend from its recipients' committed incoming settlements.

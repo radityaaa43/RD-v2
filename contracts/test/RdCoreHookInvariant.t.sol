@@ -10,6 +10,8 @@ import {RdCoreHookBase} from "./RdCoreHookBase.sol";
 contract RdCoreHookHandler is Test {
     bytes4 constant NOTO_MINT = bytes4(keccak256("mint(bytes32,bytes32[],bytes,bytes)"));
     bytes4 constant NOTO_TRANSFER = bytes4(keccak256("transfer(bytes32,bytes32[],bytes32[],bytes,bytes)"));
+    bytes4 constant NOTO_CREATE_LOCK = bytes4(keccak256("createLock(bytes,bytes32,bytes32,bytes)"));
+    bytes4 constant NOTO_DELEGATE_LOCK = bytes4(keccak256("delegateLock(bytes32,bytes,address,bytes)"));
 
     RdCoreHook hook;
     address notary;
@@ -98,6 +100,21 @@ contract RdCoreHookHandler is Test {
         hook.voidConversionReference(key);
         sumOpenReferences -= amount;
         spentKeys.push(key);
+    }
+
+    /// An RD Redemption run to its end: burn-lock, delegate to `bi.rd.redemption`, then the burn or the cancel.
+    function redeem(uint256 walletSeed, uint256 amount, bool cancel) external {
+        address wallet = wallets[walletSeed % wallets.length];
+        if (hook.balanceOf(wallet) == 0) return;
+        amount = bound(amount, 1, hook.balanceOf(wallet));
+        bytes32 lockId = keccak256(abi.encode("burn", keyCount++));
+        vm.startPrank(notary);
+        hook.onCreateBurnLock(wallet, lockId, wallet, amount, "", _prepared(NOTO_CREATE_LOCK));
+        hook.onDelegateLock(wallet, lockId, hook.redemptionDelegate(), _prepared(NOTO_DELEGATE_LOCK));
+        INotoHooks.UnlockRecipient[] memory recipients = new INotoHooks.UnlockRecipient[](cancel ? 1 : 0);
+        if (cancel) recipients[0] = INotoHooks.UnlockRecipient(wallet, amount);
+        hook.handleDelegateUnlock(hook.redemptionDelegate(), lockId, recipients, "");
+        vm.stopPrank();
     }
 
     function transfer(uint256 fromSeed, uint256 toSeed, uint256 amount, bool forged) external {
