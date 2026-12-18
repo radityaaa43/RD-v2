@@ -64,6 +64,8 @@ contract DfabiCoreHook is INotoHooks {
         address custodian;
         /// `bi.policy.admin`: private policy, Tranche approval and the lifecycle status.
         address policyAdmin;
+        /// `bi.coupon.servicer`: registers Coupon Events and records Entitlement payments from approved terms; nothing else.
+        address couponServicer;
         address registry;
         address guard;
         /// The lease guard (spec §9.6), checked before the Noto call of every new operation.
@@ -94,6 +96,7 @@ contract DfabiCoreHook is INotoHooks {
     address public immutable minter;
     address public immutable custodian;
     address public immutable policyAdmin;
+    address public immutable couponServicer;
     /// @notice The deployment identity: binds Noto and activates, orchestrated by BI's deployment saga.
     address public immutable deployer;
     address public immutable registry;
@@ -134,7 +137,7 @@ contract DfabiCoreHook is INotoHooks {
         ) {
             revert InvalidConfiguration();
         }
-        address[5] memory ids = [msg.sender, c.notary, c.minter, c.custodian, c.policyAdmin];
+        address[6] memory ids = [msg.sender, c.notary, c.minter, c.custodian, c.policyAdmin, c.couponServicer];
         for (uint256 i; i < ids.length; i++) {
             if (ids[i] == address(0)) revert InvalidConfiguration();
             for (uint256 j = i + 1; j < ids.length; j++) {
@@ -145,6 +148,7 @@ contract DfabiCoreHook is INotoHooks {
         minter = c.minter;
         custodian = c.custodian;
         policyAdmin = c.policyAdmin;
+        couponServicer = c.couponServicer;
         deployer = msg.sender;
         registry = c.registry;
         guard = c.guard;
@@ -162,6 +166,11 @@ contract DfabiCoreHook is INotoHooks {
 
     modifier onlyPolicyAdmin() {
         if (msg.sender != policyAdmin) revert Unauthorized();
+        _;
+    }
+
+    modifier onlyCouponServicer() {
+        if (msg.sender != couponServicer) revert Unauthorized();
         _;
     }
 
@@ -289,7 +298,7 @@ contract DfabiCoreHook is INotoHooks {
         _setStatus(to);
     }
 
-    // ---- Coupon Events (`bi.policy.admin`; coupon-bearing modules only, spec §5.9) ----
+    // ---- Coupon Events (`bi.coupon.servicer`; coupon-bearing modules only, spec §5.9) ----
 
     /// @notice Registers a Coupon Event's batch version in the Fixed Coupon Module, which checks the commitment against
     ///         the Entitlement list. Not before activation, nor once the Series is `RETIRED` or `COMPROMISED`. A module
@@ -297,7 +306,7 @@ contract DfabiCoreHook is INotoHooks {
     function registerCouponEvent(
         ICouponModule.CouponEvent calldata ev,
         ICouponModule.Entitlement[] calldata entitlements
-    ) external onlyPolicyAdmin {
+    ) external onlyCouponServicer {
         if (status == AssetRegistry.Status.DEPLOYED) {
             revert NotActive();
         }
@@ -310,7 +319,7 @@ contract DfabiCoreHook is INotoHooks {
 
     /// @notice Records, once, that an Entitlement was paid by its RD Treasury transfer. A payment that settled stays
     ///         recordable on a `COMPROMISED` Series, so payment history is never lost; nothing is recorded once `RETIRED`.
-    function recordEntitlementPayment(bytes32 eventId, bytes32 entitlementId) external onlyPolicyAdmin {
+    function recordEntitlementPayment(bytes32 eventId, bytes32 entitlementId) external onlyCouponServicer {
         if (status == AssetRegistry.Status.DEPLOYED) revert NotActive();
         if (status == AssetRegistry.Status.RETIRED) revert StatusForbids();
         ICouponModule(address(module)).recordEntitlementPayment(eventId, entitlementId);
@@ -532,7 +541,8 @@ contract DfabiCoreHook is INotoHooks {
 
     /// @dev The hook's Signing Identities never hold DFABI (spec §2.3); `bi.custodian` is a Wallet, not one of them.
     function _isSigningIdentity(address account) internal view returns (bool) {
-        return account == notary || account == minter || account == policyAdmin || account == deployer;
+        return account == notary || account == minter || account == policyAdmin || account == couponServicer
+            || account == deployer;
     }
 
     /// @dev A new operation: the lease guard first, then the Noto call, in one transition.

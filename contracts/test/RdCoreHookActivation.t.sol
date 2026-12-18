@@ -6,18 +6,19 @@ import {RdCoreHook} from "../src/RdCoreHook.sol";
 import {RdCoreHookBase} from "./RdCoreHookBase.sol";
 
 contract RdCoreHookActivationTest is RdCoreHookBase {
-    /// Deployer, notary, minter, conversion registrar, policy admin and redemption delegate are six distinct Signing
-    /// Identities.
+    /// Deployer, notary, minter, conversion registrar, policy admin, redemption delegate and coupon servicer are seven
+    /// distinct Signing Identities.
     function test_everySigningIdentityIsDistinct() public {
-        address[6] memory ids = [deployer, notary, minter, conversionRegistrar, policyAdmin, redemptionDelegate];
+        address[7] memory ids =
+            [deployer, notary, minter, conversionRegistrar, policyAdmin, redemptionDelegate, couponServicer];
         for (uint256 i; i < ids.length; i++) {
             for (uint256 j; j < ids.length; j++) {
                 if (i == j) continue;
-                address[6] memory cfg = ids;
+                address[7] memory cfg = ids;
                 cfg[j] = cfg[i];
                 vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
                 vm.prank(cfg[0]);
-                new RdCoreHook(cfg[1], cfg[2], cfg[3], cfg[4], cfg[5], address(registry), address(lease), RD);
+                new RdCoreHook(cfg[1], cfg[2], cfg[3], cfg[4], cfg[5], cfg[6], address(registry), address(lease), RD);
             }
         }
     }
@@ -31,6 +32,7 @@ contract RdCoreHookActivationTest is RdCoreHookBase {
             conversionRegistrar,
             policyAdmin,
             redemptionDelegate,
+            couponServicer,
             address(registry),
             address(lease),
             RD
@@ -42,25 +44,70 @@ contract RdCoreHookActivationTest is RdCoreHookBase {
             conversionRegistrar,
             policyAdmin,
             redemptionDelegate,
+            couponServicer,
             address(registry),
             address(lease),
             RD
         );
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
         new RdCoreHook(
-            notary, minter, address(0), policyAdmin, redemptionDelegate, address(registry), address(lease), RD
+            notary,
+            minter,
+            address(0),
+            policyAdmin,
+            redemptionDelegate,
+            couponServicer,
+            address(registry),
+            address(lease),
+            RD
         );
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
         new RdCoreHook(
-            notary, minter, conversionRegistrar, address(0), redemptionDelegate, address(registry), address(lease), RD
+            notary,
+            minter,
+            conversionRegistrar,
+            address(0),
+            redemptionDelegate,
+            couponServicer,
+            address(registry),
+            address(lease),
+            RD
         );
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
         new RdCoreHook(
-            notary, minter, conversionRegistrar, policyAdmin, address(0), address(registry), address(lease), RD
+            notary,
+            minter,
+            conversionRegistrar,
+            policyAdmin,
+            address(0),
+            couponServicer,
+            address(registry),
+            address(lease),
+            RD
         );
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
         new RdCoreHook(
-            notary, minter, conversionRegistrar, policyAdmin, redemptionDelegate, address(registry), address(0), RD
+            notary,
+            minter,
+            conversionRegistrar,
+            policyAdmin,
+            redemptionDelegate,
+            address(0),
+            address(registry),
+            address(lease),
+            RD
+        );
+        vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
+        new RdCoreHook(
+            notary,
+            minter,
+            conversionRegistrar,
+            policyAdmin,
+            redemptionDelegate,
+            couponServicer,
+            address(registry),
+            address(0),
+            RD
         );
         vm.stopPrank();
     }

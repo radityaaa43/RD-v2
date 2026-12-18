@@ -49,7 +49,7 @@ contract RdCoreHookCouponTest is RdCoreHookBase {
     }
 
     function _authorize(ICouponModule.Entitlement[] memory list, bytes32 commitment) internal {
-        vm.prank(policyAdmin);
+        vm.prank(couponServicer);
         hook.authorizeCouponPayments(EVENT, SALT, commitment, list);
     }
 
@@ -142,6 +142,31 @@ contract RdCoreHookCouponTest is RdCoreHookBase {
     }
 
     /// The vector of apps/backend/test/commitments.test.ts (`couponPaymentKey`).
+    /// `bi.coupon.servicer` alone registers Payment Authorizations; `bi.policy.admin` no longer can, and the servicer can do
+    /// nothing else in the RD hook: no policy, no funding reference, no mint, no balance of its own.
+    function test_onlyTheCouponServicerAuthorizesCouponPaymentsAndNothingElse() public {
+        _fund();
+        address[4] memory others = [policyAdmin, conversionRegistrar, minter, notary];
+        for (uint256 i; i < others.length; i++) {
+            vm.prank(others[i]);
+            vm.expectRevert(RdCoreHook.Unauthorized.selector);
+            hook.authorizeCouponPayments(EVENT, SALT, COMMITMENT, _batch());
+        }
+        vm.startPrank(couponServicer);
+        vm.expectRevert(RdCoreHook.Unauthorized.selector);
+        hook.setEligible(1, bri, true);
+        vm.expectRevert(RdCoreHook.Unauthorized.selector);
+        hook.registerCouponFundingReference(
+            bytes32(uint256(7)), bytes32(uint256(8)), treasury, TOTAL, bytes32(uint256(9))
+        );
+        vm.stopPrank();
+        vm.prank(conversionRegistrar);
+        vm.expectRevert(RdCoreHook.InvalidReference.selector);
+        hook.registerConversionReference(
+            bytes32(uint256(10)), RdCoreHook.ConversionType.ISSUANCE, couponServicer, TOTAL, bytes32(uint256(11))
+        );
+    }
+
     function test_thePaymentKeyIsTheBackendsVector() public view {
         assertEq(
             hook.couponPaymentKey(BRI_ENTITLEMENT, SALT),

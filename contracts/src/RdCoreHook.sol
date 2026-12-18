@@ -150,6 +150,9 @@ contract RdCoreHook is INotoHooks {
     /// @notice `bi.rd.redemption`: the only delegate of an RD Redemption burn-lock (AC-05.1). It burns or cancels the lock
     ///         on Besu and never owns RD.
     address public immutable redemptionDelegate;
+    /// @notice `bi.coupon.servicer` (spec §4.3): registers coupon Payment Authorizations from approved terms, and nothing
+    ///         else; it never holds RD. The `COUPON` transfers themselves are the Treasury Wallet's, under its authorizations.
+    address public immutable couponServicer;
     /// @notice The deployment identity: binds Noto and activates, orchestrated by BI's deployment saga.
     address public immutable deployer;
     address public immutable registry;
@@ -206,12 +209,14 @@ contract RdCoreHook is INotoHooks {
         address conversionRegistrar_,
         address policyAdmin_,
         address redemptionDelegate_,
+        address couponServicer_,
         address registry_,
         address leaseGuard_,
         bytes32 instanceId_
     ) {
         if (registry_ == address(0) || leaseGuard_ == address(0)) revert InvalidConfiguration();
-        address[6] memory ids = [msg.sender, notary_, minter_, conversionRegistrar_, policyAdmin_, redemptionDelegate_];
+        address[7] memory ids =
+            [msg.sender, notary_, minter_, conversionRegistrar_, policyAdmin_, redemptionDelegate_, couponServicer_];
         for (uint256 i; i < ids.length; i++) {
             if (ids[i] == address(0)) revert InvalidConfiguration();
             for (uint256 j = i + 1; j < ids.length; j++) {
@@ -223,6 +228,7 @@ contract RdCoreHook is INotoHooks {
         conversionRegistrar = conversionRegistrar_;
         policyAdmin = policyAdmin_;
         redemptionDelegate = redemptionDelegate_;
+        couponServicer = couponServicer_;
         deployer = msg.sender;
         registry = registry_;
         leaseGuard = leaseGuard_;
@@ -405,16 +411,16 @@ contract RdCoreHook is INotoHooks {
         return keccak256(abi.encode(PaymentType.COUPON, entitlementId, salt));
     }
 
-    /// @notice Registers the Payment Authorizations of a funded Coupon Event (spec §5.9 step 7), by `bi.policy.admin`
-    ///         behind BI's maker-checker of the Entitlements. The list must produce `commitment`, the `EntitlementBatch`
-    ///         commitment registered in the Series' Fixed Coupon Module, and sum to exactly the funded total.
+    /// @notice Registers the Payment Authorizations of a funded Coupon Event (spec §5.9 step 7), by `bi.coupon.servicer`
+    ///         from approved terms. The list must produce `commitment`, the `EntitlementBatch` commitment registered in the
+    ///         Series' Fixed Coupon Module, and sum to exactly the funded total.
     function authorizeCouponPayments(
         bytes32 eventId,
         bytes32 salt,
         bytes32 commitment,
         ICouponModule.Entitlement[] calldata entitlements
     ) external onlyActive {
-        if (msg.sender != policyAdmin) revert Unauthorized();
+        if (msg.sender != couponServicer) revert Unauthorized();
         CouponFunding storage f = _couponFundings[eventId];
         if (f.amount == 0) revert NotFunded();
         if (f.commitment != bytes32(0)) revert AlreadyAuthorized();
@@ -571,7 +577,7 @@ contract RdCoreHook is INotoHooks {
     ///      which is checked at registration.
     function _isSigningIdentity(address account) internal view returns (bool) {
         return account == notary || account == minter || account == conversionRegistrar || account == policyAdmin
-            || account == redemptionDelegate || account == deployer;
+            || account == redemptionDelegate || account == couponServicer || account == deployer;
     }
 
     /// @dev Passes the prepared Noto call on, only if it is the call this hook path expects.
