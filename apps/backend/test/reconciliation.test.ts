@@ -236,6 +236,27 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     expect((await nextRun()).findings).toEqual([]);
   });
 
+  it('holds a mirror difference as UNKNOWN when canonical Noto moved between its two reads, as a DvP leg settling mid-run does', async () => {
+    const after = new Date().toISOString();
+    let release = () => {};
+    await new Promise<void>((reached) => (holdMirror = { reached, release: new Promise((r) => (release = r)) }));
+    // The held run has read canonical Noto; now RD moves between two Wallets, on Noto and in the mirror together.
+    const [from, to, amount] = [ledger.addressOf('bri', 'bri.rd.settlement'), ledger.addressOf('bi', 'bi.rd.treasury'), 100000000n];
+    const [balances, mirror] = [ledger.balances.get(noto)!, ledger.hooks.get(hook)!.mirror];
+    for (const book of [balances, mirror]) {
+      book.set(from, book.get(from)! - amount);
+      book.set(to, (book.get(to) ?? 0n) + amount);
+    }
+    holdMirror = undefined;
+    release();
+
+    const recent = async () => (await bi.stack.app.inject({ method: 'GET', url: '/v1/reconciliation/runs?limit=100', cookies: supervisor.cookies })).json().items as Run[];
+    const held = (await until(recent, (rs) => rs.some((r) => r.startedAt > after && r.findings.length > 0))).find((r) => r.startedAt > after && r.findings.length > 0)!;
+    expect(held.findings).toEqual([expect.objectContaining({ scope: 'RD_MIRROR', class: 'UNKNOWN', incidentId: null })]);
+    expect((await pause()).paused).toBe(false);
+    expect((await nextRun()).findings).toEqual([]);
+  });
+
   it('lets a BI Policy Administrator set the pause; it blocks new RD Issuance and is lifted only under maker-checker (AC-13.1)', async () => {
     const byOperator = await bi.stack.app.inject({ method: 'POST', url: '/v1/rd/conversion-pause', ...biOperator, payload: { reason: 'Supply check' } });
     expect(byOperator.statusCode).toBe(403);

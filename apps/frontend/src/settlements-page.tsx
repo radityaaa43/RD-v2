@@ -293,23 +293,11 @@ function HoldingBalances() {
   );
 }
 
-/** BI: the Treasury Wallet's RD, and per Series the issuer inventory in the Custodian Wallet beside circulating supply. */
+/** BI: per Series the issuer inventory in the Custodian Wallet beside circulating supply. The Treasury Wallet is on Asset servicing. */
 function IssuerBalances() {
-  const treasury = usePoll<{ wallet: string; balance: string }>('/v1/rd/balance');
   const dfabi = usePoll<DfabiBalance[]>('/v1/dfabi/balances');
   return (
     <>
-      <section className="kpi" aria-live="polite">
-        <p className="kpi-label">Treasury Wallet</p>
-        {treasury.problem ? (
-          <ProblemNotice problem={treasury.problem} />
-        ) : !treasury.data ? (
-          <div className="skeleton" />
-        ) : (
-          <p className="kpi-value">{formatRupiah(treasury.data.balance)}</p>
-        )}
-        <p className="helper">RD received from Primary Awards, read from the ledger</p>
-      </section>
       <section className="card" aria-live="polite">
         <h2>DFABI by Series</h2>
         {dfabi.problem ? (

@@ -15,8 +15,8 @@ import {TransferLocks} from "./TransferLocks.sol";
 ///      the only external calls are the prepared Noto call (Noto address and expected selector), the lease guard's check
 ///      before it on every new operation (§9.6) and the registry's activation; no upstream `NotoLocks` is used. The
 ///      transfer-lock path of a DvP leg (spec §5.0) and the RD Redemption burn-lock (spec §5.4: `createBurnLock`,
-///      delegated only to `bi.rd.redemption`) are open; direct burn, mint-lock, prepared burn of a plain lock and direct
-///      unlock paths are refused.
+///      delegated only to `bi.rd.redemption`) are open, and so is a burn under a Primary Award proceeds sweep
+///      authorization (spec §5.11); mint-lock, prepared burn of a plain lock and direct unlock paths are refused.
 contract RdCoreHook is INotoHooks {
     using TransferLocks for TransferLocks.Book;
 
@@ -74,6 +74,14 @@ contract RdCoreHook is INotoHooks {
         ISSUANCE,
         REDEMPTION,
         COUPON_FUNDING
+    }
+
+    /// @notice The `ISSUANCE_PROCEEDS_SWEEP` Payment Authorization (spec §4.3, §5.11): `treasury` burns exactly `amount`
+    ///         of its own RD, once, consumed in the same Pente transition as the Noto burn (T19-A).
+    struct ProceedsSweepAuthorization {
+        address treasury;
+        uint256 amount;
+        AuthorizationStatus status;
     }
 
     /// @notice A Coupon Event's funding: minted once to the Treasury Wallet and reserved for the event until paid out.
@@ -187,6 +195,8 @@ contract RdCoreHook is INotoHooks {
 
     /// @dev Keyed by the commitment the mint carries as its Noto `data`; the plaintext reference never goes on-ledger.
     mapping(bytes32 key => ConversionReference) internal _references;
+    /// @dev Keyed by the commitment of the sweep's Conversion Reference, which the Noto burn carries as its `data`.
+    mapping(bytes32 key => ProceedsSweepAuthorization) internal _sweeps;
 
     /// @dev The Coupon Event each funding reference funds; set only by `registerCouponFundingReference`.
     mapping(bytes32 key => bytes32 eventId) internal _fundingEvents;
@@ -473,6 +483,24 @@ contract RdCoreHook is INotoHooks {
         _references[key].status = ReferenceStatus.VOIDED;
     }
 
+    function proceedsSweepAuthorization(bytes32 key) external view returns (ProceedsSweepAuthorization memory) {
+        return _sweeps[key];
+    }
+
+    /// @notice Authorizes one proceeds sweep: the Treasury Wallet burns exactly `amount`, in whole sen, once per key.
+    ///         `bi.rd.conversion.registrar` records it after BI's maker-checker approved the sweep; the Treasury Wallet
+    ///         never authorizes itself.
+    function authorizeProceedsSweep(bytes32 key, address wallet, uint256 amount)
+        external
+        onlyActive
+        onlyConversionRegistrar
+    {
+        if (wallet != treasury || amount == 0) revert InvalidAuthorization();
+        if (amount % SEN != 0) revert NotWholeSen();
+        if (_sweeps[key].status != AuthorizationStatus.NONE) revert AlreadyAuthorized();
+        _sweeps[key] = ProceedsSweepAuthorization(wallet, amount, AuthorizationStatus.AUTHORIZED);
+    }
+
     /// @notice Registers one single-use `REDEMPTION` Payment Authorization of Redemption Event `eventId` (spec §5.10), from
     ///         `bi.policy.admin`; an id is registered only once. Coupons are authorized by `authorizeCouponPayments`.
     ///         Not a policy change: `policyVersion` does not move.
@@ -641,12 +669,32 @@ contract RdCoreHook is INotoHooks {
         emit PenteExternalCall(leaseGuard, abi.encodeCall(LeaseGuard.check, (noto, _locks.delegated)));
     }
 
-    function onBurn(address, address, uint256, bytes calldata, PreparedTransaction calldata prepared)
-        external
-        view
-        fromNoto(prepared)
-    {
-        revert Unsupported();
+    /// @notice The Primary Award proceeds sweep (spec §5.11): a Wallet burns its own RD only under a proceeds sweep
+    ///         authorization for exactly that Wallet and amount, consumed in this transition, and never RD reserved for a
+    ///         Coupon Event (AC-12.2). A new conversion: not while conversions are paused, unpaused, on an open market,
+    ///         unfrozen.
+    function onBurn(
+        address sender,
+        address from,
+        uint256 amount,
+        bytes calldata data,
+        PreparedTransaction calldata prepared
+    ) external fromNoto(prepared) {
+        if (sender != from) revert Unauthorized();
+        if (data.length != 32) revert InvalidAuthorization();
+        // casting to bytes32 is safe because data is exactly 32 bytes
+        // forge-lint: disable-next-line(unsafe-typecast)
+        ProceedsSweepAuthorization storage auth = _sweeps[bytes32(data)];
+        if (auth.status != AuthorizationStatus.AUTHORIZED || auth.treasury != from || auth.amount != amount) {
+            revert InvalidAuthorization();
+        }
+        if (conversionPaused) revert ConversionPaused();
+        _requireOpen(from);
+        _checkMinimumBalance(from, amount);
+        auth.status = AuthorizationStatus.CONSUMED;
+        balanceOf[from] -= amount;
+        totalSupply -= amount;
+        _submitNew(prepared, NOTO_TRANSFER);
     }
 
     /// @notice A Wallet locks only its own RD, never more than its unlocked balance, unpaused, on an open market, eligible,

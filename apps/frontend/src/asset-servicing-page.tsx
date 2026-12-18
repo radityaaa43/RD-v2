@@ -6,9 +6,12 @@
 // (Checkpoint block, commitment, registration, funding, Coupon Payments) appears on the Coupon Event's detail.
 // Redemption: a BI Operator takes a Series' snapshot at its trading cutoff; a BI Approver, then for SBN the Issuer
 // Representative, approve; BI funds it once. Each holder bank's Operator redeems its own holding; BI pays from Maturity.
+// BI also sees each Tranche's Primary Award proceeds sweep (spec §5.11): a BI Operator proposes it once every Award is
+// terminal and the unsold inventory is burned, a BI Approver, never the maker, approves it, and Mock RTGS credits the
+// issuer's account only once the Treasury Wallet's burn is final.
 import { useState, type FormEvent } from 'react';
-import { send, usePoll, type AssetInstance, type CouponEvent, type CouponScheduleEntry, type Instruction, type Page, type Problem, type Redemption, type RedemptionEvent, type Session } from './api.ts';
-import { canRequestCouponOverride, decidesInstruction, redeems, redemptionEventActions } from './dfabi-actions.ts';
+import { send, usePoll, type AssetInstance, type CouponEvent, type CouponScheduleEntry, type Instruction, type InventoryBurn, type MintAuthorization, type Page, type PrimaryAward, type Problem, type ProceedsSweep, type Redemption, type RedemptionEvent, type Session } from './api.ts';
+import { canProposeSweep, canRequestCouponOverride, decidesInstruction, decidesSweep, redeems, redemptionEventActions } from './dfabi-actions.ts';
 import { formatNominal, formatRupiah } from './format.ts';
 import { Bank, businessTime, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, useOrganizationNames } from './ui.tsx';
 
@@ -39,6 +42,7 @@ function CouponEvents({ session, isBank, focus }: { session: Session; isBank: bo
   return (
     <>
       {!isBank && <TreasuryWallet />}
+      {!isBank && <ProceedsSweeps session={session} />}
       {!isBank && <CouponSchedule />}
       <section className="card" aria-live="polite">
         <h2>Coupon Events</h2>
@@ -566,6 +570,112 @@ function Redemptions({ session, isBank }: { session: Session; isBank: boolean })
                 </td>
               </tr>
             ))}
+          </tbody>
+        </table>
+      )}
+      {problem && <ProblemNotice problem={problem} />}
+    </section>
+  );
+}
+
+const issuers: Record<ProceedsSweep['issuerAccount'], string> = { 'bi.monetary-operations': 'BI Monetary Operations', 'government.rkun': 'Government (RKUN)' };
+
+/** Where a sweep stands: waiting, burned, credited. */
+function sweepState(w?: ProceedsSweep) {
+  if (!w) return '—';
+  if (w.status === 'APPROVED') return w.failure ? `Waiting: ${w.failure}` : 'Burning from the Treasury Wallet';
+  if (w.status === 'CREDIT_PENDING') return `Burned in block ${w.burned!.blockNumber}; credit pending${w.failure ? `: ${w.failure}` : ''}`;
+  if (w.status === 'SWEPT')
+    return (
+      <>
+        Burned, <span className="mono" title={w.burned!.transactionHash}>{middleTruncate(w.burned!.transactionHash)}</span> in block {w.burned!.blockNumber}; credited
+      </>
+    );
+  return '—';
+}
+
+/** BI: each distributed Tranche's proceeds sweep out of the Treasury Wallet (spec §5.11, navigation decision 2026-12-18). */
+function ProceedsSweeps({ session }: { session: Session }) {
+  const mints = usePoll<MintAuthorization[]>('/v1/mint-authorizations');
+  const awards = usePoll<PrimaryAward[]>('/v1/primary-awards');
+  const burns = usePoll<InventoryBurn[]>('/v1/inventory-burns');
+  const sweeps = usePoll<ProceedsSweep[]>('/v1/proceeds-sweeps');
+  const [problem, setProblem] = useState<Problem>();
+  const [busy, setBusy] = useState(false);
+  const failed = mints.problem ?? awards.problem ?? burns.problem ?? sweeps.problem;
+  const minted = mints.data?.filter((m) => m.status === 'APPROVED' && m.minted);
+
+  const act = async (path: string) => {
+    setBusy(true);
+    const result = await send('POST', path, undefined, session.csrfToken);
+    setBusy(false);
+    setProblem(result.problem);
+    sweeps.reload();
+  };
+
+  return (
+    <section className="card" aria-live="polite">
+      <h2>Proceeds sweeps</h2>
+      {failed ? (
+        <ProblemNotice problem={failed} />
+      ) : !minted || !awards.data || !burns.data || !sweeps.data ? (
+        <div className="skeleton" />
+      ) : minted.length === 0 ? (
+        <Empty line="No distributed Tranche yet" helper="Once a Tranche's Awards are terminal and its unsold inventory is burned, a BI Operator proposes sweeping its proceeds to the issuer." />
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Tranche</th>
+              <th scope="col" className="num">Proceeds</th>
+              <th scope="col">Issuer account</th>
+              <th scope="col">Status</th>
+              <th scope="col">Ledger and Mock RTGS</th>
+              <th scope="col">
+                <span className="visually-hidden">Decision</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {minted.map((m) => {
+              const own = sweeps.data!.filter((w) => w.trancheId === m.trancheId);
+              const latest = own[0]; // newest first, as the backend lists them
+              const tranchesAwards = awards.data!.filter((w) => w.trancheReference === m.trancheReference);
+              return (
+                <tr key={m.id}>
+                  <td>{m.trancheReference}</td>
+                  <td className="num">{latest ? formatRupiah(latest.amount) : '—'}</td>
+                  <td>{latest ? issuers[latest.issuerAccount] : '—'}</td>
+                  <td>{latest ? <StatusPill status={latest.status} /> : '—'}</td>
+                  <td>{sweepState(latest)}</td>
+                  <td className="num">
+                    {canProposeSweep(
+                      m,
+                      tranchesAwards,
+                      burns.data!.filter((b) => b.trancheId === m.trancheId),
+                      own,
+                      session.user,
+                    ) && (
+                      <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/tranches/${m.trancheId}/proceeds-sweeps`)}>
+                        Propose proceeds sweep
+                      </button>
+                    )}
+                    {latest && decidesSweep(latest, session.user) ? (
+                      <>
+                        <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/proceeds-sweeps/${latest.id}/reject`)}>
+                          Reject
+                        </button>
+                        <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/proceeds-sweeps/${latest.id}/approve`)}>
+                          Approve sweep
+                        </button>
+                      </>
+                    ) : (
+                      latest?.status === 'PENDING_APPROVAL' && <span className="helper">Awaiting a BI Approver</span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       )}

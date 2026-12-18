@@ -14,6 +14,8 @@ import {
   decidesInstruction,
   decidesInventoryBurn,
   decidesMint,
+  decidesSweep,
+  canProposeSweep,
   decidesTranche,
   redeems,
   redemptionEventActions,
@@ -226,4 +228,32 @@ test("only a Bank Operator redeems its bank's open Redemption", () => {
   assert.equal(redeems({ status: 'OPEN' }, bankOperator), true);
   assert.equal(redeems({ status: 'DELEGATED' }, bankOperator), false);
   assert.equal(redeems({ status: 'OPEN' }, { id: 'viewer', roles: ['bank.viewer'] }), false);
+});
+
+test('a BI Operator proposes the proceeds sweep once every Award is terminal, an Award settled and the unsold inventory is burned', () => {
+  const minted = { status: 'APPROVED', amount: '3000000000', minted: { transactionHash: '0x1', blockNumber: 1 } };
+  const awards = [
+    { status: 'SETTLED', nominal: '1000000000' },
+    { status: 'CANCELLED', nominal: '2000000000' },
+  ];
+  const burned = [{ status: 'APPROVED', amount: '2000000000', burned: { transactionHash: '0x2', blockNumber: 2 } }];
+  assert.equal(canProposeSweep(minted, awards, burned, [], operator), true);
+  assert.equal(canProposeSweep(minted, awards, burned, [{ status: 'REJECTED' }], operator), true);
+  assert.equal(canProposeSweep(minted, awards, burned, [{ status: 'PENDING_APPROVAL' }], operator), false);
+  assert.equal(canProposeSweep(minted, awards, burned, [], approver), false);
+  // Unsold inventory not burned yet, or its burn not final.
+  assert.equal(canProposeSweep(minted, awards, [], [], operator), false);
+  assert.equal(canProposeSweep(minted, awards, [{ status: 'APPROVED', amount: '2000000000', burned: null }], [], operator), false);
+  // Everything sold: nothing to burn.
+  assert.equal(canProposeSweep({ ...minted, amount: '1000000000' }, [awards[0]!], [], [], operator), true);
+  // An Award not terminal, or no Award settled.
+  assert.equal(canProposeSweep(minted, [awards[0]!, { status: 'CANCELLING', nominal: '2000000000' }], burned, [], operator), false);
+  assert.equal(canProposeSweep({ ...minted, amount: '2000000000' }, [awards[1]!], burned, [], operator), false);
+});
+
+test('a BI Approver decides a pending proceeds sweep, never its maker', () => {
+  assert.equal(decidesSweep({ status: 'PENDING_APPROVAL', makerId: operator.id }, approver), true);
+  assert.equal(decidesSweep({ status: 'PENDING_APPROVAL', makerId: approver.id }, approver), false);
+  assert.equal(decidesSweep({ status: 'APPROVED', makerId: operator.id }, approver), false);
+  assert.equal(decidesSweep({ status: 'PENDING_APPROVAL', makerId: 'x' }, operator), false);
 });

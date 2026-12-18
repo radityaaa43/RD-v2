@@ -47,6 +47,7 @@ const statusTone: Record<string, string> = {
   ACTIVE: 'success',
   ISSUED: 'success',
   REDEEMED: 'success',
+  SWEPT: 'success',
   REJECTED: 'danger',
   SETTLED: 'success',
   FAILED: 'danger',

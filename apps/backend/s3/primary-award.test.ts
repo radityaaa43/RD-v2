@@ -83,6 +83,9 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
   let briOperator: Session;
   let briApprover: Session;
   let rdNoto: string;
+  /** The Tranches whose Awards settled, for their proceeds sweep: SRBI and SBN. */
+  const distributed: { tranche: { id: string }; award: { settlementAmount: string }; issuerAccount: string }[] = [];
+  let cancelledTranche: { id: string } | undefined;
   const evidence: Record<string, unknown> = {};
 
   const post = (url: string, session: Session, payload?: object) => biStack.stack.app.inject({ method: 'POST', url, ...session, payload });
@@ -284,6 +287,7 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
     );
     const award = await settlesOnTheDevnet('srbi', series);
     expect((await biGet('/v1/rd/balance')).balance).toBe(award.settlementAmount);
+    distributed.push({ tranche: series.tranche, award, issuerAccount: 'bi.monetary-operations' });
   }, minutes(40));
 
   test('an SBN Award (Fixed Coupon Module) settles the same way', async () => {
@@ -295,6 +299,7 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
     );
     const award = await settlesOnTheDevnet('sbn', series);
     expect(BigInt((await biGet('/v1/rd/balance')).balance) - before).toBe(BigInt(award.settlementAmount));
+    distributed.push({ tranche: series.tranche, award, issuerAccount: 'government.rkun' });
   }, minutes(40));
 
   test("T16-B at S3: with only BI's DFABI leg delegated Bank BRI's Operator cancels; the atom is cancelled, each Recovery Engine returns its own lock, and BI burns the unsold inventory by maker-checker (spec §5.6, AC-07.3)", async () => {
@@ -368,5 +373,51 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
       expect(await outsider.notoSupply(rdNoto)).toEqual({ total: '0', balances: {} });
     }
     evidence.t16b = { award, held: { atom: held!.atom, dfabiLockId: held!.dfabiLockId, rdLockId: held!.rdLockId }, atBi, atBri, burn };
+    cancelledTranche = series.tranche;
   }, minutes(45));
+
+  test('AC-12.2 at S3: per distributed Tranche, the RD its settled Award paid is burned from bi.rd.treasury under ISSUANCE_PROCEEDS_SWEEP to finality, then credited to the issuer (SRBI: BI Monetary Operations, SBN: Government); T = S + I_p + R_p (AC-03.4)', async () => {
+    expect(distributed).toHaveLength(2);
+    const rtgsAdapter = mockRtgsAdapter(`http://127.0.0.1:${(rtgs.app.server.address() as AddressInfo).port}`, rtgsToken);
+    const t = async () => BigInt((await rtgsAdapter.accounts()).find((a) => a.id === 'bi.rd.technical')!.balance);
+    const supply = async () => BigInt((await biPaladin.notoSupply(rdNoto)).total);
+    const treasury = async () => BigInt((await biGet('/v1/rd/balance')).balance);
+    // Nothing pending: T = S before the sweeps.
+    expect(await t()).toBe(await supply());
+
+    // A Tranche whose only Award was cancelled has no proceeds.
+    expect((await post(`/v1/tranches/${cancelledTranche!.id}/proceeds-sweeps`, operator)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:nothing-to-sweep' });
+
+    const swept = [];
+    for (const { tranche, award, issuerAccount } of distributed) {
+      const before = await treasury();
+      const issuerBefore = BigInt((await rtgsAdapter.accounts()).find((a) => a.id === issuerAccount)!.balance);
+      const proposed = await post(`/v1/tranches/${tranche.id}/proceeds-sweeps`, operator);
+      expect(proposed.statusCode).toBe(201);
+      expect(proposed.json()).toMatchObject({ amount: award.settlementAmount, issuerAccount, status: 'PENDING_APPROVAL' });
+      expect((await post(`/v1/proceeds-sweeps/${proposed.json().id}/approve`, approver)).statusCode).toBe(200);
+      const [sweep] = await until(
+        async () => ((await biGet('/v1/proceeds-sweeps')) as { id: string; status: string; failure: string | null }[]).filter((w) => w.id === proposed.json().id),
+        (w) => w[0]?.status === 'SWEPT',
+        minutes(5),
+      );
+      const done = sweep as unknown as { conversionReference: string; trancheReference: string; amount: string; burned: { transactionHash: string; blockNumber: number }; credit: { confirmationId: string } };
+      // Burn first, on Besu: the Noto Transfer of the burn spends Treasury states and creates none for the burned amount.
+      const transfer = (await biPaladin.notoTransfers(rdNoto, done.burned.blockNumber)).find((x) => x.transactionHash === done.burned.transactionHash);
+      expect(transfer).toBeDefined();
+      expect(await treasury()).toBe(before - BigInt(award.settlementAmount));
+      // Credit second, exactly once under the Conversion Reference.
+      expect(await rtgsAdapter.find('credit', done.conversionReference)).toMatchObject({ account: issuerAccount, amount: award.settlementAmount, confirmationId: done.credit.confirmationId });
+      expect(BigInt((await rtgsAdapter.accounts()).find((a) => a.id === issuerAccount)!.balance)).toBe(issuerBefore + BigInt(award.settlementAmount));
+      // Single use (T19-A): the consumed authorization never burns again, whatever the key.
+      const commitment = (await biStack.stack.pool.query<{ commitment: string }>('SELECT commitment FROM proceeds_sweep WHERE id = $1', [proposed.json().id])).rows[0]!.commitment;
+      await expect(biPaladin.burnNoto(`${run}/sweep-again/${done.trancheReference}`, rdNoto, 'bi.rd.treasury', done.amount, commitment)).rejects.toThrow();
+      swept.push(done);
+    }
+    // AC-03.4: with no conversion pending, T = S after the sweeps; the Treasury holds no Award proceeds any more.
+    expect(await t()).toBe(await supply());
+    expect(await treasury()).toBe(0n);
+    for (const outsider of outsiders) expect(await outsider.notoSupply(rdNoto)).toEqual({ total: '0', balances: {} });
+    evidence.proceedsSweeps = swept;
+  }, minutes(20));
 });
