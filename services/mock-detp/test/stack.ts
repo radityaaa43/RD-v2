@@ -11,9 +11,9 @@ export const apiToken = 'test-detp-token';
 /** Mock D-ETP's own clock, which decides the bid window; a test moves it past the window's end. */
 export const detpClock = { offsetMs: 0, now: () => new Date(Date.now() + detpClock.offsetMs) };
 
-/** Mock D-ETP on its own fresh database. */
+/** Mock D-ETP on its own fresh database; the run drops it after every test (mock-rtgs/test/databases.ts). */
 export async function startMockDetp() {
-  const database = `test_detp_${randomUUID().replaceAll('-', '')}`;
+  const database = `${process.env.TEST_DATABASE_PREFIX}detp_${randomUUID().replaceAll('-', '')}`;
   const admin = new pg.Client({ connectionString: serverUrl });
   await admin.connect();
   await admin.query(`CREATE DATABASE ${database}`);
@@ -31,10 +31,6 @@ export async function startMockDetp() {
     async stop() {
       await app.close();
       await pool.end();
-      const admin = new pg.Client({ connectionString: serverUrl });
-      await admin.connect();
-      await admin.query(`DROP DATABASE ${database}`);
-      await admin.end();
     },
   };
 }

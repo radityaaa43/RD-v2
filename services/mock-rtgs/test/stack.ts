@@ -8,9 +8,9 @@ const serverUrl = process.env.TEST_DATABASE_URL ?? 'postgres://postgres:postgres
 
 export const apiToken = 'test-rtgs-token';
 
-/** Mock RTGS on its own fresh database with the seeded accounts. */
+/** Mock RTGS on its own fresh database with the seeded accounts; the run drops it after every test (databases.ts). */
 export async function startMockRtgs() {
-  const database = `test_rtgs_${randomUUID().replaceAll('-', '')}`;
+  const database = `${process.env.TEST_DATABASE_PREFIX}rtgs_${randomUUID().replaceAll('-', '')}`;
   const admin = new pg.Client({ connectionString: serverUrl });
   await admin.connect();
   await admin.query(`CREATE DATABASE ${database}`);
@@ -28,10 +28,6 @@ export async function startMockRtgs() {
     async stop() {
       await app.close();
       await pool.end();
-      const admin = new pg.Client({ connectionString: serverUrl });
-      await admin.connect();
-      await admin.query(`DROP DATABASE ${database}`);
-      await admin.end();
     },
   };
 }
