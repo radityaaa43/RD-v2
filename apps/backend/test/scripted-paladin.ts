@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { keccak256 } from 'ethers';
 import type {
+  Atom,
   HookGroup,
   LedgerReceipt,
   NodeHealth,
@@ -71,7 +72,7 @@ interface Module {
 }
 
 /** The `VERSION` of each exported module artifact the double can deploy. */
-const moduleVersions: Record<string, string> = { DiscountModule: 'discount-module/1.0.0' };
+const moduleVersions: Record<string, string> = { DiscountModule: 'discount-module/1.0.0', FixedCouponModule: 'fixed-coupon-module/1.0.0' };
 
 interface Registry {
   registrar: string;
@@ -114,6 +115,29 @@ export class ScriptedLedger {
   readonly baseline = { implementation: this.implementation, codeHash: hash('noto-implementation-code') };
   /** Every `setPaused` a hook accepted. The RD core hook has none yet (#83), so it refuses the call. */
   readonly paused = new Set<string>();
+  /**
+   * Noto locks by lockId (owners and spenders are addresses). The spender is the Noto's notary until the owner delegates
+   * the prepared lock; a spend pays the prepared recipients, a cancel returns the amount to the owner.
+   */
+  readonly locks = new Map<string, { noto: string; owner: string; amount: bigint; spender: string; recipients?: { to: string; amount: bigint }[]; active: boolean }>();
+  /** RestrictedAtoms by address (executors and cancellers are addresses). */
+  readonly atoms = new Map<string, Omit<Atom, 'address' | 'commitment'>>();
+  /** Locks whose release by an atom fails (LegReleaseFailed): the atom's transaction still succeeds. */
+  readonly failingReleases = new Set<string>();
+
+  /** Gives an owner Noto balance outside any hook, for lock tests. */
+  fund(noto: string, owner: string, amount: bigint) {
+    const balances = this.balances.get(noto) ?? new Map<string, bigint>();
+    this.balances.set(noto, balances);
+    balances.set(owner, (balances.get(owner) ?? 0n) + amount);
+  }
+
+  /** Spends (pays the prepared recipients) or cancels (returns to the owner) an active lock. */
+  unlock(lockId: string, how: 'spend' | 'cancel') {
+    const lock = this.locks.get(lockId)!;
+    lock.active = false;
+    for (const { to, amount } of how === 'spend' ? lock.recipients! : [{ to: lock.owner, amount: lock.amount }]) this.fund(lock.noto, to, amount);
+  }
 
   /** A mint on Noto that bypasses the hook (T7 c): canonical Noto supply grows, the hook's mirror does not. */
   bypassMint(noto: string, owner: string, amount: bigint) {
@@ -201,6 +225,13 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
   };
   const refuse = (error: string): never => {
     throw new Error(`reverted: ${error}`);
+  };
+  /** RestrictedAtom._release: skips a lock the atom is not the spender of; a failing release leaves the lock as it was. */
+  const release = (atomAddress: string, index: number) => {
+    const { lockId } = ledger.atoms.get(atomAddress)!.releases[index]!;
+    const lock = ledger.locks.get(lockId);
+    if (!lock?.active || lock.spender !== atomAddress || ledger.failingReleases.has(lockId)) return;
+    ledger.unlock(lockId, 'cancel');
   };
 
   return {
@@ -509,17 +540,106 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       return receipt && { status: 'success', receipt };
     },
 
-    // The lock lifecycle and atoms run at S3 only (#87); a ticket that needs them at S1 scripts them here.
-    lockNoto: notScripted,
-    prepareUnlock: notScripted,
-    delegateLock: notScripted,
-    spendLock: notScripted,
-    notoLock: notScripted,
+    // The Noto lock lifecycle (spec §5.0) and RestrictedAtom (§4.5), with the rules the Recovery Engine depends on.
+    lockNoto: (key, noto, owner, amount) =>
+      write('lockNoto', key, (receipt) => {
+        const balances = ledger.balances.get(noto) ?? new Map<string, bigint>();
+        if ((balances.get(resolve(owner)) ?? 0n) < BigInt(amount)) refuse('insufficient funds');
+        balances.set(resolve(owner), balances.get(resolve(owner))! - BigInt(amount));
+        const lockId = hash(`lock/${key}`);
+        ledger.locks.set(lockId, { noto, owner: resolve(owner), amount: BigInt(amount), spender: ledger.notos.get(noto)?.notary ?? address(`notary/${noto}`), active: true });
+        return { lockId, receipt };
+      }),
+
+    prepareUnlock: (key, noto, owner, lockId, recipients) =>
+      write('prepareUnlock', key, (receipt) => {
+        const lock = ledger.locks.get(lockId);
+        if (!lock?.active || lock.noto !== noto) refuse('LockNotActive');
+        if (lock!.owner !== resolve(owner)) refuse('NotLockOwner');
+        if (lock!.spender !== (ledger.notos.get(noto)?.notary ?? address(`notary/${noto}`))) refuse('LockDelegated');
+        if (recipients.reduce((sum, r) => sum + BigInt(r.amount), 0n) !== lock!.amount) refuse('AmountMismatch');
+        lock!.recipients = recipients.map((r) => ({ to: resolve(r.to), amount: BigInt(r.amount) }));
+        return { noto, lockId, spendCall: `spend:${lockId}`, cancelCall: `cancel:${lockId}`, spendOutputs: [hash(`out/${key}`)], receipt };
+      }),
+
+    delegateLock: (key, noto, owner, lockId, delegate) =>
+      write('delegateLock', key, (receipt) => {
+        const lock = ledger.locks.get(lockId);
+        if (!lock?.active || lock.noto !== noto) refuse('LockNotActive');
+        if (lock!.owner !== resolve(owner)) refuse('NotLockOwner');
+        if (!lock!.recipients) refuse('LockNotPrepared');
+        if (lock!.spender !== (ledger.notos.get(noto)?.notary ?? address(`notary/${noto}`))) refuse('LockDelegated');
+        lock!.spender = delegate.toLowerCase();
+        return receipt;
+      }),
+
+    spendLock: (key, delegate, _noto, call) =>
+      write('spendLock', key, (receipt) => {
+        const [how, lockId] = call.split(':') as ['spend' | 'cancel', string];
+        const lock = ledger.locks.get(lockId);
+        if (!lock?.active) refuse('LockNotActive');
+        if (lock!.spender !== resolve(delegate)) refuse('NotLockSpender');
+        ledger.unlock(lockId, how);
+        return receipt;
+      }),
+
+    async notoLock(_noto, lockId) {
+      up();
+      const lock = ledger.locks.get(lockId);
+      return lock?.active ? { active: true, spender: lock.spender, prepared: !!lock.recipients } : { active: false };
+    },
+
     notoStates: notScripted,
-    createAtom: notScripted,
-    atom: notScripted,
-    executeAtom: notScripted,
-    cancelAtom: notScripted,
+
+    createAtom: (key, _factory, _from, settlement, legs, executors, cancellers) =>
+      write('createAtom', key, (receipt) => {
+        const atom = address(`atom/${key}`);
+        ledger.atoms.set(atom, {
+          status: 'PENDING',
+          legs: legs.map((l) => ({ noto: l.noto, lockId: l.lockId, call: l.spendCall, outputs: l.spendOutputs })),
+          releases: legs.map((l) => ({ noto: l.noto, lockId: l.lockId, call: l.cancelCall })),
+          executors: executors.map((e) => e.toLowerCase()),
+          cancellers: cancellers.map((c) => c.toLowerCase()),
+        });
+        void settlement;
+        return { atom, receipt };
+      }),
+
+    async atom(addressOf) {
+      up();
+      const atom = ledger.atoms.get(addressOf) ?? refuse('no atom');
+      return { address: addressOf, commitment: hash(`commitment/${addressOf}`), ...structuredClone(atom) };
+    },
+
+    executeAtom: (key, atomAddress, executor) =>
+      write('executeAtom', key, (receipt) => {
+        const atom = ledger.atoms.get(atomAddress) ?? refuse('no atom');
+        if (atom.status !== 'PENDING') refuse('AtomNotPending');
+        if (!atom.executors.includes(resolve(executor))) refuse('NotExecutor');
+        if (atom.legs.some((l) => ledger.locks.get(l.lockId)?.spender !== atomAddress || !ledger.locks.get(l.lockId)?.active)) refuse('NotLockSpender');
+        for (const l of atom.legs) ledger.unlock(l.lockId, 'spend');
+        atom.status = 'EXECUTED';
+        return receipt;
+      }),
+
+    cancelAtom: (key, atomAddress, canceller) =>
+      write('cancelAtom', key, (receipt) => {
+        const atom = ledger.atoms.get(atomAddress) ?? refuse('no atom');
+        if (atom.status !== 'PENDING') refuse('AtomNotPending');
+        if (!atom.cancellers.includes(resolve(canceller))) refuse('NotCanceller');
+        atom.status = 'CANCELLED';
+        atom.releases.forEach((_r, i) => release(atomAddress, i));
+        return receipt;
+      }),
+
+    retryRelease: (key, atomAddress, canceller, index) =>
+      write('retryRelease', key, (receipt) => {
+        const atom = ledger.atoms.get(atomAddress) ?? refuse('no atom');
+        if (atom.status !== 'CANCELLED') refuse('AtomNotCancelled');
+        if (!atom.cancellers.includes(resolve(canceller))) refuse('NotCanceller');
+        release(atomAddress, index);
+        return receipt;
+      }),
   };
 }
 

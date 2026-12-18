@@ -48,3 +48,34 @@ export function conversionReferenceCommitment(chainId: number, p: ConversionRefe
     salt: p.salt,
   });
 }
+
+const entitlementBatchTypes = {
+  EntitlementBatch: [
+    { name: 'schemaVersion', type: 'uint16' },
+    { name: 'eventId', type: 'bytes32' },
+    { name: 'entitlements', type: 'Entitlement[]' },
+    { name: 'salt', type: 'bytes32' },
+  ],
+  Entitlement: [
+    { name: 'entitlementId', type: 'bytes32' },
+    { name: 'beneficiary', type: 'address' },
+    { name: 'amount', type: 'uint256' },
+  ],
+};
+
+export interface Entitlement {
+  entitlementId: string;
+  /** The beneficiary's RD Settlement Wallet address. */
+  beneficiary: string;
+  /** Raw ledger units. */
+  amount: string;
+}
+
+/**
+ * The `EntitlementBatch` commitment of one Coupon Event (spec §5.9 step 5): the Entitlement list sorted by Entitlement id,
+ * with the `eventId`. The Fixed Coupon Module recomputes it from the same list before it registers the batch.
+ */
+export function entitlementBatchCommitment(chainId: number, p: { eventId: string; entitlements: Entitlement[]; salt: string }): string {
+  const entitlements = [...p.entitlements].sort((a, b) => (BigInt(a.entitlementId) < BigInt(b.entitlementId) ? -1 : 1));
+  return TypedDataEncoder.hash(domain(chainId, 'EntitlementBatch'), entitlementBatchTypes, { schemaVersion: 1, eventId: p.eventId, entitlements, salt: p.salt });
+}

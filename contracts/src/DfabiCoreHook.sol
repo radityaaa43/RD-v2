@@ -4,6 +4,7 @@ pragma solidity ^0.8.28;
 import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
 import {AssetRegistry} from "./AssetRegistry.sol";
 import {IContractModule} from "./IContractModule.sol";
+import {ICouponModule} from "./ICouponModule.sol";
 import {SettlementDeadlineGuard} from "./SettlementDeadlineGuard.sol";
 import {TransferLocks} from "./TransferLocks.sol";
 
@@ -72,6 +73,10 @@ contract DfabiCoreHook is INotoHooks {
     event Activated();
     event PolicyInitialized(uint256 policyVersion);
     event StatusChanged(AssetRegistry.Status from, AssetRegistry.Status to);
+    event CouponEventRegistered(
+        bytes32 indexed eventId, uint32 batchVersion, uint64 checkpoint, bytes32 termsReference, bytes32 commitment
+    );
+    event EntitlementPaymentRecorded(bytes32 indexed eventId, bytes32 indexed entitlementId);
     /// @notice Policy changes (spec §6.2): each carries the `policyVersion` it created and, for a flag, the old and new
     ///         value. The hook emits them, never the module (ADR-0020).
     event TrancheApproved(uint256 policyVersion, bytes32 trancheReference, uint256 cap);
@@ -271,6 +276,34 @@ contract DfabiCoreHook is INotoHooks {
             revert InvalidStatus();
         }
         _setStatus(to);
+    }
+
+    // ---- Coupon Events (`bi.policy.admin`; coupon-bearing modules only, spec §5.9) ----
+
+    /// @notice Registers a Coupon Event's batch version in the Fixed Coupon Module, which checks the commitment against
+    ///         the Entitlement list. Not before activation, nor once the Series is `RETIRED` or `COMPROMISED`. A module
+    ///         without Coupon Events (the Discount Module) has no such function, so the call reverts.
+    function registerCouponEvent(
+        ICouponModule.CouponEvent calldata ev,
+        ICouponModule.Entitlement[] calldata entitlements
+    ) external onlyPolicyAdmin {
+        if (status == AssetRegistry.Status.DEPLOYED) {
+            revert NotActive();
+        }
+        if (status == AssetRegistry.Status.RETIRED || status == AssetRegistry.Status.COMPROMISED) {
+            revert StatusForbids();
+        }
+        ICouponModule(address(module)).registerCouponEvent(ev, entitlements);
+        emit CouponEventRegistered(ev.eventId, ev.batchVersion, ev.checkpoint, ev.termsReference, ev.commitment);
+    }
+
+    /// @notice Records, once, that an Entitlement was paid by its RD Treasury transfer. A payment that settled stays
+    ///         recordable on a `COMPROMISED` Series, so payment history is never lost; nothing is recorded once `RETIRED`.
+    function recordEntitlementPayment(bytes32 eventId, bytes32 entitlementId) external onlyPolicyAdmin {
+        if (status == AssetRegistry.Status.DEPLOYED) revert NotActive();
+        if (status == AssetRegistry.Status.RETIRED) revert StatusForbids();
+        ICouponModule(address(module)).recordEntitlementPayment(eventId, entitlementId);
+        emit EntitlementPaymentRecorded(eventId, entitlementId);
     }
 
     // ---- Noto entry points ----

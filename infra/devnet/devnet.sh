@@ -344,6 +344,8 @@ smoke() {
     OPERATOR_CHART=$OPERATOR_CHART BESU_IMAGE=$BESU_IMAGE POSTGRES_IMAGE=$POSTGRES_IMAGE KUBO_IMAGE=$KUBO_IMAGE pnpm --filter @rd-v2/backend test:s3
 }
 
+# Sourced (infra/s4/s4.sh), it only defines the baseline and the helpers above.
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
 case "${1:-}" in
   up) up ;;
   down) down ;;
