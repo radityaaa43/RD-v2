@@ -141,6 +141,7 @@ contract RdCoreHookPolicyTest is RdCoreHookBase {
     }
 
     function test_aCancelledSpendIsNoLongerCommittedIncoming() public {
+        _makeEligible(bca);
         _issue(bri, 5 * RP_1M);
         _lock("dvp", bri, RP_1M);
         _prepare("dvp", bri, mandiri, RP_1M);
