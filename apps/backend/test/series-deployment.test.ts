@@ -408,7 +408,7 @@ describe('an SBN Series deploys with the Fixed Coupon Module after the BI Approv
     expect(active).toMatchObject({ status: 'ACTIVE', failure: null, seriesCode: 'SBN-SIM-001' });
     instanceId = active.instanceId;
     const hook = env.ledger.hooks.get(active.hook)!;
-    expect(hook).toMatchObject({ kind: 'dfabi', notary: await env.paladin.resolveSigningIdentity('sbn-sim-001.notary'), active: true });
+    expect(hook).toMatchObject({ kind: 'dfabi', notary: await env.paladin.resolveSigningIdentity(`sbn-sim-001.${active.id}.notary`), active: true });
     // Denomination Rp1.000.000 at ledger scale 4.
     expect(hook.denomination).toBe('10000000000');
     expect(env.ledger.modules.get(hook.module!)).toMatchObject({ version: 'fixed-coupon-module/1.0.0', hook: active.hook });
