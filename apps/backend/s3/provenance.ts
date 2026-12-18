@@ -16,6 +16,18 @@ type Scd = {
 };
 type Pod = { metadata: { name: string }; status: { containerStatuses: { name: string; imageID: string }[] } };
 
+/**
+ * Runtime bytecode at the latest block. While other S3 tests write blocks, Besu has answered `eth_getCode` with `null`
+ * for a contract it holds; that is retried. ponytail: 10 tries 300ms apart, then the null stands and the test fails.
+ */
+async function codeAt(address: string): Promise<string> {
+  for (let attempt = 1; ; attempt++) {
+    const code = await besu<string | null>('eth_getCode', [address, 'latest']);
+    if (code !== null || attempt === 10) return code as string;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}
+
 /** Solidity compiler metadata at the end of runtime bytecode: the metadata hash commits to every source file's hash. */
 export function compilerMetadata(code: string): { solc: string; metadataHash: string } | undefined {
   const length = parseInt(code.slice(-4), 16);
@@ -48,7 +60,7 @@ export async function provenanceRecord() {
   const contracts = await Promise.all(
     scds.map(async ({ metadata, spec, status }) => {
       const [code, receipt] = await Promise.all([
-        besu<string>('eth_getCode', [status.contractAddress, 'latest']),
+        codeAt(status.contractAddress),
         besu<{ status: string; blockNumber: string; blockHash: string }>('eth_getTransactionReceipt', [status.transactionHash]),
       ]);
       return {
@@ -74,7 +86,7 @@ export async function provenanceRecord() {
     contracts.filter((c) => c.name.endsWith('-proxy')).map(async (c) => {
       const slot = await besu<string>('eth_getStorageAt', [c.deployment.address, IMPLEMENTATION_SLOT, 'latest']);
       const implementation = `0x${slot.slice(-40)}`;
-      const code = await besu<string>('eth_getCode', [implementation, 'latest']);
+      const code = await codeAt(implementation);
       return {
         name: c.name,
         proxy: c.deployment.address,
@@ -123,8 +135,8 @@ async function proxyRecord(chain: Chain, address: string) {
   const slot = await besu<string>('eth_getStorageAt', [address, IMPLEMENTATION_SLOT, 'latest']);
   const implementation = `0x${slot.slice(-40)}`;
   const [proxyCode, implementationCode] = await Promise.all([
-    besu<string>('eth_getCode', [address, 'latest']),
-    besu<string>('eth_getCode', [implementation, 'latest']),
+    codeAt(address),
+    codeAt(implementation),
   ]);
   return {
     deployment: { ...chain, address: address.toLowerCase(), transaction: first.transactionHash, block: { number: Number(first.blockNumber), hash: first.blockHash } },
@@ -164,7 +176,7 @@ async function assetBindings(chain: Chain) {
         hash: string;
         block: { number: number; hash: string };
       }[];
-      const registryCode = await besu<string>('eth_getCode', [e.address, 'latest']);
+      const registryCode = await codeAt(e.address);
       bindings.push({
         instanceId,
         seriesCode: r.seriesCode,

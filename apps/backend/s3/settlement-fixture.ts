@@ -120,6 +120,7 @@ export async function deploySettlementFixture(bi: PaladinClient, bri: PaladinCli
       instanceId: keccakText(`${runId}/SRBI`),
       module,
       denomination: DENOMINATION.toString(),
+      cumulativeCap: SRBI_MINTED.toString(),
     };
     const hook: string = await group.deploy({ ...dfabiHook, from: deployer, inputs: { c } }).waitForDeploy(WAIT_MS);
     await done(group.sendTransaction({ from: deployer, to: module, methodAbi: fn(discountModule.abi, 'bindHook'), data: { hook_: hook } }), 'bindHook');
@@ -139,7 +140,7 @@ export async function deploySettlementFixture(bi: PaladinClient, bri: PaladinCli
 
   // SRBI minted to the custodian against an approved Tranche; the custodian and Bank BRI's holding Wallet eligible.
   const tranche = keccakText(`${runId}/SRBI/T1`);
-  await srbiPolicy('approveTranche', { trancheReference: tranche, cap: SRBI_MINTED.toString(), cumulativeCap: SRBI_MINTED.toString() });
+  await srbiPolicy('approveTranche', { trancheReference: tranche, cap: SRBI_MINTED.toString() });
   await srbiPolicy('authorizeMint', { trancheReference: tranche, amount: SRBI_MINTED.toString() });
   await srbiPolicy('setEligible', { wallet: wallets.custodian, eligible_: true });
   await srbiPolicy('setEligible', { wallet: wallets.briHolding, eligible_: true });
