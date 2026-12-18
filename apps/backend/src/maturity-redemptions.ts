@@ -381,6 +381,11 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
     const [series, rd] = [await biSeries(pool, { instanceId: r.instance_id }), await rdInstance(pool)];
     if (!series || !rd) return wait(r, 'the Series or RD has no active Asset Instance');
     if (r.status === 'OPEN') {
+      if (r.authorization_status === 'RESERVED') {
+        // The hook's handleDelegateUnlock follows a cancelled atom in its own transaction: record RELEASED once it lands.
+        const { status } = await paladin.paymentAuthorization(rd.group, rd.hook, r.entitlement_id);
+        if (status !== 'RESERVED') await pool.query('UPDATE redemption SET authorization_status = $2, updated_at = now() WHERE entitlement_id = $1', [r.entitlement_id, status]);
+      }
       if (!r.offer || r.offer.attemptNumber <= r.attempt_number) return false; // waits for the bank to redeem
       // A new attempt only once the last ended, and only with the authorization usable again (never a RESERVED one).
       const last = await engine.find(operationType, r.reference);

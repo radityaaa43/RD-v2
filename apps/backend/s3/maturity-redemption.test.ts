@@ -25,7 +25,6 @@ const DENOMINATION = 10_000_000_000n; // Rp1,000,000 at ledger scale 4: the SBN 
 const [BRI_HELD, MANDIRI_HELD, MINTED] = [4n * DENOMINATION, 2n * DENOMINATION, 10n * DENOMINATION];
 const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
 const rdTerms = { tokenName: 'Rupiah Digital', symbol: 'RD', currency: 'IDR', ledgerScale: 4, mockRtgsConversionAccount: 'bi.rd.technical', businessCalendar: 'IDJA-2026-v1' };
-const notMatured = keccakText('NotMatured()').slice(0, 10);
 const bank = (id: string, name: string): OrganizationConfig => ({
   id,
   name,
@@ -243,7 +242,7 @@ describe('Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank
     expect(await biPaladin.atom(atBi.atom!)).toMatchObject({ status: 'PENDING', guard: { kind: 'REDEMPTION' } });
     // T23 at S3: executed before the registry's maturity date, the atom reverts in the settlement guard.
     const attempt = (await biStack.stack.pool.query<{ attempt_number: number }>("SELECT attempt_number FROM settlement_attempt WHERE operation_type = 'dfabi.redemption' AND business_reference = $1 ORDER BY attempt_number DESC LIMIT 1", [atBi.reference])).rows[0]!;
-    await expect(biPaladin.executeAtom(`${run}/redemption/early`, atBi.atom!, `bi.atom.${atBi.reference}-${attempt.attempt_number}`)).rejects.toThrow(notMatured);
+    await expect(biPaladin.executeAtom(`${run}/redemption/early`, atBi.atom!, `bi.atom.${atBi.reference}-${attempt.attempt_number}`)).rejects.toThrow(/NotMatured\(\)/);
     expect(await briPaladin.notoBalance(sbn.noto, 'bri.dfabi.holding')).toBe('0');
 
     // T22: D_redemption passes before Maturity; each side's Recovery Engine returns its own lock through the atom.
