@@ -371,8 +371,8 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
   }
 
   /** Before the deadline; then the grace period; then recovery, which the grace period only delays (spec §9.3). */
-  function phase(a: Attempt): 'execution' | 'grace' | 'recovery' {
-    const t = now().getTime();
+  function phase(a: Attempt, at = now()): 'execution' | 'grace' | 'recovery' {
+    const t = at.getTime();
     const deadline = a.deadline.getTime();
     return t < deadline ? 'execution' : t < deadline + a.policy.recoveryGracePeriodMs ? 'grace' : 'recovery';
   }
@@ -517,13 +517,15 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
 
   /** Every handler's forward steps, then automatic recovery of each open attempt with locks or an atom past its grace period. */
   async function tick() {
+    // Recovery takes only what the handlers already saw in recovery, so each flow records its RECOVERY_PENDING first.
+    const started = now();
     for (const handler of handlers) {
       await handler.run().catch((err) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown', operationType: handler.operationType }, 'Settlement run failed'));
     }
     if (!paladin) return;
     const { rows } = await pool.query<AttemptRow>(`SELECT * FROM settlement_attempt WHERE status IN ('PENDING', 'UNKNOWN') AND (atom IS NOT NULL OR locks <> '[]') ORDER BY created_at`);
     for (const a of rows.map(toAttempt)) {
-      if (phase(a) !== 'recovery') continue;
+      if (phase(a, started) !== 'recovery') continue;
       try {
         await recoverNow(a.id);
       } catch (err) {
