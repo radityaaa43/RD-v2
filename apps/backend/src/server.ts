@@ -49,14 +49,12 @@ async function startMessaging() {
   const peer = await buildPeerApp(messaging, { logLevel: config.logLevel });
   await peer.app.listen({ host: '0.0.0.0', port });
   // Peer trust changes (rotation, revocation) are approved out of band (spec §8.8), then applied by replacing the peer
-  // file and sending SIGHUP: the backend takes the file as already approved.
+  // file and sending SIGHUP: the backend takes the file as already approved, and audits the reload and each change.
   process.on('SIGHUP', () => {
-    try {
-      peer.reloadPeers(readPeers());
-      peer.app.log.info('peer directory reloaded');
-    } catch (err) {
-      peer.app.log.error({ errorCategory: (err as Error).name }, 'peer directory reload failed; the previous one stays');
-    }
+    void (async () => peer.reloadPeers(readPeers()))().then(
+      () => peer.app.log.info('peer directory reloaded'),
+      (err: Error) => peer.app.log.error({ errorCategory: err.name }, 'peer directory reload failed; the previous one stays'),
+    );
   });
   const stop = pollLoop(
     async () => {

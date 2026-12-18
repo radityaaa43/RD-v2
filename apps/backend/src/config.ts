@@ -6,9 +6,6 @@ export type Role = 'bi' | 'bank';
 /** Bank Indonesia's Organization id: the one BI of the sandbox, the source of the Business Calendar. */
 export const biOrganizationId = 'bi';
 
-/** The sandbox's banks (GLOSSARY.md), for validating input that names one; Business Messages go to the peer directory's Organizations. */
-export const bankOrganizationIds = ['bri', 'mandiri', 'bca'];
-
 /** A ledger account for one business function, bound to the Signing Identity that signs for it (spec §2.3). */
 export interface Wallet {
   id: string;

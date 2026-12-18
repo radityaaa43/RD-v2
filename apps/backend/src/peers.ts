@@ -8,6 +8,8 @@ import { publicKeyFromBase64url } from './business-message.ts';
  */
 export interface Peer {
   organizationId: string;
+  /** The name people see, from the approved configuration; the id when the entry names none. */
+  name: string;
   /** Base URL of the peer's listener for Business Messages, https://host:port. */
   url: string;
   certificates: { pem: string; fingerprint: string; revokedAt: Date | null }[];
@@ -36,7 +38,7 @@ function date(value: unknown, what: string): Date {
   return d;
 }
 
-/** Parses peer configuration: an array of { organizationId, url, tlsCertificates: [{ pem, revokedAt? }], signingKeys: [...] }. */
+/** Parses peer configuration: an array of { organizationId, name?, url, tlsCertificates: [{ pem, revokedAt? }], signingKeys: [...] }. */
 export function parsePeers(raw: unknown): Peer[] {
   if (!Array.isArray(raw)) throw new Error('Peer configuration must be a list of peers');
   const fingerprints = new Set<string>();
@@ -66,8 +68,39 @@ export function parsePeers(raw: unknown): Peer[] {
         revokedAt: k.revokedAt == null ? null : date(k.revokedAt, `revokedAt of ${k.keyId}`),
       };
     });
-    return { organizationId, url: p.url.replace(/\/$/, ''), certificates, signingKeys };
+    const name = typeof p.name === 'string' && p.name ? p.name : organizationId;
+    return { organizationId, name, url: p.url.replace(/\/$/, ''), certificates, signingKeys };
   });
+}
+
+/**
+ * The trust changes from one peer configuration to the next, each one audit event (spec §8.8): a peer added or removed, a
+ * certificate pinned, revoked or removed, a signing key added, revoked or removed.
+ */
+export function peerTrustChanges(before: Peer[], after: Peer[]): { action: string; target: string }[] {
+  const changes: { action: string; target: string }[] = [];
+  const time = (d: Date | null) => d?.getTime() ?? null;
+  for (const peer of after) {
+    const old = before.find((p) => p.organizationId === peer.organizationId);
+    const at = `peer ${peer.organizationId}`;
+    if (!old) {
+      changes.push({ action: 'add-peer', target: at });
+      continue;
+    }
+    const compare = <T extends { revokedAt: Date | null }>(kind: string, noun: string, was: T[], now: T[], id: (x: T) => string, added: string) => {
+      const change = (action: string, item: T) => changes.push({ action, target: `${at} ${kind} ${id(item)}` });
+      for (const item of now) {
+        const prior = was.find((w) => id(w) === id(item));
+        if (!prior) change(added, item);
+        else if (item.revokedAt && time(item.revokedAt) !== time(prior.revokedAt)) change(`revoke-peer-${noun}`, item);
+      }
+      for (const item of was) if (!now.some((n) => id(n) === id(item))) change(`remove-peer-${noun}`, item);
+    };
+    compare('certificate', 'certificate', old.certificates, peer.certificates, (c) => c.fingerprint, 'pin-peer-certificate');
+    compare('key', 'signing-key', old.signingKeys, peer.signingKeys, (k) => k.keyId, 'add-peer-signing-key');
+  }
+  for (const old of before) if (!after.some((p) => p.organizationId === old.organizationId)) changes.push({ action: 'remove-peer', target: `peer ${old.organizationId}` });
+  return changes;
 }
 
 export function createPeerDirectory(raw: unknown): PeerDirectory {

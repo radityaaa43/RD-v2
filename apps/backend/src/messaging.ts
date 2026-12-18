@@ -12,7 +12,7 @@ import { receiveConversionRequest, receiveConversionResult, receiveConversionSta
 import { receiveInstanceCompromised } from './integrity.ts';
 import { fingerprint, isEnvelope, payloadProblem, signEnvelope, verifyEnvelope, type Envelope } from './business-message.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
-import type { Peer, PeerDirectory } from './peers.ts';
+import { peerTrustChanges, type Peer, type PeerDirectory } from './peers.ts';
 import { errorResponses, Problem, registerProblemHandlers } from './problem.ts';
 
 /** What this Organization's Business Message service needs (spec §3.3). */
@@ -194,10 +194,24 @@ export async function buildPeerApp(m: Messaging, { logLevel = 'info', logStream 
 
   return {
     app,
-    /** Applies a newly approved peer configuration to requests and to new TLS handshakes. */
-    reloadPeers(raw: unknown) {
-      peers.replace(raw);
+    /**
+     * Applies a newly approved peer configuration to requests and to new TLS handshakes, then audits the reload and each
+     * trust change it makes. A configuration that does not parse is refused, audited, and changes nothing.
+     */
+    async reloadPeers(raw: unknown) {
+      const correlation = { id: randomUUID(), user: null };
+      const before = peers.organizationIds().map((id) => peers.get(id)!);
+      try {
+        peers.replace(raw);
+      } catch (err) {
+        await audit(pool, correlation, 'reload-peers', 'refused', 'peer directory');
+        throw err;
+      }
       app.server.setSecureContext({ key: m.tls.key, cert: m.tls.cert, ca: peers.trustedCertificates(m.now()) });
+      const after = peers.organizationIds().map((id) => peers.get(id)!);
+      // One statement each, so the audit log keeps their order.
+      await audit(pool, correlation, 'reload-peers', 'allowed', 'peer directory');
+      for (const { action, target } of peerTrustChanges(before, after)) await audit(pool, correlation, action, 'allowed', target);
     },
   };
 }

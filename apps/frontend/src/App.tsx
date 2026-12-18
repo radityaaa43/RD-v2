@@ -381,7 +381,11 @@ function SeriesTable() {
   );
 }
 
-const bankNames: Record<string, string> = { bri: 'Bank BRI', mandiri: 'Bank Mandiri', bca: 'Bank BCA' };
+/** Organization names from the approved configuration (the backend's peer directory), never a list kept here. */
+function useOrganizationNames(): Record<string, string> {
+  const { data } = usePoll<{ id: string; name: string }[]>('/v1/organizations');
+  return Object.fromEntries((data ?? []).map((o) => [o.id, o.name]));
+}
 
 /**
  * RD Issuance (spec §5.2). A bank: its RD balance, read from the ledger by its backend; a request form for the Bank
@@ -393,6 +397,7 @@ function ConversionsPage({ organization, session }: { organization: Organization
   const [cursors, setCursors] = useState<string[]>([]);
   const cursor = cursors.at(-1);
   const conversions = usePoll<Page<Conversion>>(`/v1/conversions?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+  const organizationNames = useOrganizationNames();
 
   return (
     <>
@@ -434,7 +439,7 @@ function ConversionsPage({ organization, session }: { organization: Organization
                     {!isBank && (
                       <td>
                         <span className={`mark mark-bank mark-${c.organizationId}`}>{bankMarkLetters[c.organizationId] ?? '?'}</span>{' '}
-                        {bankNames[c.organizationId] ?? c.organizationId}
+                        {organizationNames[c.organizationId] ?? c.organizationId}
                       </td>
                     )}
                     <td className="mono" title={c.conversionReference ?? undefined}>
@@ -599,11 +604,11 @@ const scopeNames: Record<ReconciliationRun['findings'][number]['scope'], string>
   RD_MIRROR: 'Hook mirror against Noto',
 };
 const triggerNames: Record<ReconciliationRun['trigger'], string> = { RESTART: 'Backend start', INTERVAL: 'Interval' };
-const organizationNames: Record<string, string> = { bi: 'Bank Indonesia', ...bankNames };
 
 /** RD supply reconciliation (spec §5.4, §9.5) and the conversion pause, BI only. */
 function ReconciliationPage({ session }: { session: Session }) {
   const runs = usePoll<Page<ReconciliationRun>>('/v1/reconciliation/runs?limit=20');
+  const organizationNames = useOrganizationNames();
   const findings = runs.data?.items.flatMap((r) => r.findings.map((f, i) => ({ ...f, key: `${r.id}/${i}`, at: r.startedAt }))) ?? [];
 
   return (
