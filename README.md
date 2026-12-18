@@ -76,7 +76,24 @@ pnpm devnet:up && pnpm devnet:smoke   # see infra/devnet/README.md; pnpm devnet:
 
 Business Messages between Organizations (spec §7.2, ADR-0019) arrive on a second listener, `PEER_PORT`, over mTLS. Each
 Organization pins every peer's certificates and signing keys in its own peer directory (`PEERS_CONFIG`, a JSON list read
-by `apps/backend/src/peers.ts`); there is no shared CA. After you edit the file to rotate or revoke a certificate or key,
-send the backend `SIGHUP` to reload it. The listener also needs `TLS_KEY_FILE`, `TLS_CERT_FILE`,
+by `apps/backend/src/peers.ts`); there is no shared CA. The listener also needs `TLS_KEY_FILE`, `TLS_CERT_FILE`,
 `MESSAGE_SIGNING_KEY_FILE` (an Ed25519 PKCS#8 PEM, never a ledger Signing Identity) and `MESSAGE_SIGNING_KEY_ID`. The
 envelope schema, message type schemas and cross-Organization test vectors are in `packages/business-messages`.
+
+Peer trust changes (a new, rotated or revoked certificate or signing key) are approved out of band, by the Organizations'
+own change control, before they reach a backend (spec §8.8): the backend takes the peer file it is given as approved. To
+apply an approved change, replace the file and send the backend `SIGHUP`; it reloads the directory and keeps the previous
+one if the new file does not parse.
+
+The local BI and Bank BRI stacks exchange Business Messages on the Compose network `peering`. `pnpm stack:up` first runs
+`infra/local/generate-peers.ts`, which makes each of them a self-signed certificate, an Ed25519 signing key and a peer file
+pinning the other, in `infra/local/peers/` (gitignored; kept between runs; local development keys only). To see a
+registered message type travel: at BI (http://localhost:8080) propose a Business Calendar change as `bi.operator` and approve it as
+`bi.approver`; Bank BRI (:8081) then holds the version, and BI's version shows `bri` among the banks that acknowledged it.
+A Business Message the recipient refused for good (`400`, `409` or `422`) stays in the outbox as failed; an Operator resends
+it with `POST /v1/outbox-messages/{messageId}/resend` once the cause is fixed. Any other answer, or none, is retried with
+backoff, after asking the recipient whether it already holds the message.
+
+BI's deployment saga verifies every new Noto against the approved Noto implementation from the platform baseline (spec §3.6):
+`NOTO_IMPLEMENTATION` (its address) and `NOTO_IMPLEMENTATION_CODEHASH` (keccak256 of its runtime bytecode), read through
+BI's own Besu node at `BESU_URL`.

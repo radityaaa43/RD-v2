@@ -6,7 +6,9 @@ import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import { readFileSync } from 'node:fs';
 import { validateBdt } from './bdt.ts';
+import type { BesuAdapter } from './besu.ts';
 import { addBusinessDays, versionInEffect, type CalendarVersion } from './business-calendar.ts';
+import type { NotoBaseline } from './config.ts';
 import { fetchVerified, pinVerified, type IpfsAdapter } from './ipfs.ts';
 import type { HookGroup, HookKind, LedgerReceipt, PaladinAdapter, RegistryMetadata } from './paladin.ts';
 import { Problem } from './problem.ts';
@@ -38,6 +40,27 @@ const contractArtifact = (name: string) =>
 const coreHookArtifact = contractArtifact('RdCoreHook');
 /** Module version on the registry: the contract and its artifact hash, so the binding is traceable (spec §4.2). */
 export const coreHookModuleVersion = `RdCoreHook@${keccak256(coreHookArtifact.bytecode)}`;
+
+/** The name people see for each saga step (spec §5.1), RD's and a Series'; the API serves it with each step. */
+export const stepNames: Record<string, string> = {
+  'pin-terms-manifest': 'Pin the Terms Manifest',
+  'verify-terms-documents': 'Verify the BDT document and Terms Manifest',
+  'resolve-signing-identities': 'Resolve Signing Identities',
+  'create-hook-group': 'Create the hook group',
+  'deploy-module': 'Deploy the Contract Module',
+  'deploy-core-hook': 'Deploy the core hook',
+  'bind-module': 'Bind the Contract Module to the hook',
+  'deploy-noto': 'Deploy Noto',
+  'verify-noto': 'Verify Noto',
+  'bind-noto': 'Bind Noto to the hook',
+  'initialize-policy': 'Initialize policy',
+  'register-instance': 'Register in AssetRegistry',
+  'set-registry-metadata': 'Set the registry metadata',
+  activate: 'Activate',
+};
+
+/** The name of the step a run stopped at, from the failure it recorded (`<step>: <reason>`). */
+export const stoppedAt = (failure: string | null) => (failure ? (stepNames[failure.split(':')[0]!] ?? null) : null);
 
 /** First policy version; #83 extends initializePolicy with the RD policy parameters. */
 const firstPolicyVersion = 1;
@@ -132,6 +155,7 @@ interface StepResult {
 export interface DeploymentsOptions {
   pool: pg.Pool;
   paladin?: PaladinAdapter;
+  besu?: BesuAdapter;
   ipfs?: IpfsAdapter;
   registry?: string;
   /** The public settlement guard every DFABI hook calls; a Series does not deploy without it. */
@@ -140,22 +164,26 @@ export interface DeploymentsOptions {
   custodian: string;
   /** The Business Calendar versions BI holds (calendar.ts `heldVersions`), passed in so this module stays off the messaging import graph. */
   calendars: () => Promise<CalendarVersion[]>;
+  /** The approved Noto implementation every new Noto is verified against (spec §3.6, §5.1 step 8); nothing deploys without it. */
+  notoBaseline?: NotoBaseline;
   log: FastifyBaseLogger;
 }
 
 export type Deployments = ReturnType<typeof deployments>;
 
-export function deployments({ pool, paladin, ipfs, registry, guard, custodian, calendars, log }: DeploymentsOptions) {
+export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline, guard, custodian, calendars, log }: DeploymentsOptions) {
   /** Runs the saga on one instance until it is ACTIVE; resumes from the first step without a record. */
   async function run(id: string): Promise<void> {
-    if (!paladin || !ipfs || !registry) throw new Problem(409, 'deployment-unconfigured', 'Deployment needs Paladin, IPFS and an AssetRegistry');
+    if (!paladin || !besu || !ipfs || !registry || !notoBaseline) {
+      throw new Problem(409, 'deployment-unconfigured', 'Deployment needs Paladin, Besu, IPFS, an AssetRegistry and the approved Noto baseline');
+    }
     const client = await pool.connect();
     try {
       // One run per instance at a time, across every backend replica.
       const { rows: lock } = await client.query<{ ok: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AS ok', [`deployment:${id}`]);
       if (!lock[0]!.ok) throw new Problem(409, 'deployment-running', 'A deployment of this Asset Instance is already running');
       try {
-        await runLocked(client, id, paladin, ipfs, registry);
+        await runLocked(client, id, { paladin, besu, ipfs, registry, notoBaseline });
       } finally {
         await client.query('SELECT pg_advisory_unlock(hashtext($1))', [`deployment:${id}`]);
       }
@@ -164,7 +192,7 @@ export function deployments({ pool, paladin, ipfs, registry, guard, custodian, c
     }
   }
 
-  async function runLocked(db: pg.PoolClient, id: string, paladin: PaladinAdapter, ipfs: IpfsAdapter, registry: string) {
+  async function runLocked(db: pg.PoolClient, id: string, { paladin, besu, ipfs, registry, notoBaseline }: Required<Pick<DeploymentsOptions, 'paladin' | 'besu' | 'ipfs' | 'registry' | 'notoBaseline'>>) {
     const { rows } = await db.query<InstanceRow>(
       `UPDATE asset_instance SET status = CASE WHEN status = 'APPROVED' THEN 'DEPLOYING' ELSE status END, failure = NULL, updated_at = now()
         WHERE id = $1 AND status IN ('APPROVED', 'DEPLOYING', 'DEPLOYED') RETURNING *`,
@@ -218,15 +246,18 @@ export function deployments({ pool, paladin, ipfs, registry, guard, custodian, c
     const verifyNoto: Step = [
       'verify-noto',
       async () => {
-        const noto = await paladin.inspectNoto(contract('deploy-noto'), done.get('deploy-noto')!.receipt!.transactionHash);
+        const noto = await paladin.inspectNoto(contract('deploy-noto'));
         const expected = { ...token, notary: group().address.toLowerCase() };
         const actual = { name: noto.name, symbol: noto.symbol, notary: noto.notary.toLowerCase() };
         if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('Noto configuration differs from the deployment');
-        if (noto.implementation.toLowerCase() !== noto.baselineImplementation.toLowerCase()) {
-          throw new Error('Noto implementation is not the baseline implementation');
+        // The implementation from the proxy's ERC-1967 slot and its bytecode hash, against the approved baseline from
+        // configuration, never against what the Noto factory itself calls its default (spec §3.6, §4.8).
+        const proxy = await besu.inspectProxy(contract('deploy-noto'), done.get('deploy-noto')!.receipt!.blockNumber);
+        const [implementation, codeHash] = [proxy.implementation, proxy.codeHash.toLowerCase()];
+        if (implementation !== notoBaseline.implementation.toLowerCase() || codeHash !== notoBaseline.codeHash.toLowerCase()) {
+          throw new Error('Noto implementation is not the approved baseline');
         }
-        // The bytecode hash check needs Besu RPC, which the backend does not use: T12-B's integrity monitor adds it.
-        return { reference: contract('deploy-noto'), verification: { ...actual, implementation: noto.implementation } };
+        return { reference: contract('deploy-noto'), verification: { ...actual, implementation, codeHash } };
       },
     ];
     const bindNoto: Step = [
@@ -467,7 +498,8 @@ export function deployments({ pool, paladin, ipfs, registry, guard, custodian, c
 
     /**
      * Abandons a deployment that never reached the registry, so it stays inactive and unregistered (AC-02.4). The
-     * ledger is asked too: a registration whose reply was lost is on the ledger before it is in a step record.
+     * ledger is asked too: a registration whose reply was lost is on the ledger before it is in a step record, and one
+     * the node still holds under its idempotency key, not failed, may land after the abandonment.
      */
     async abandon(id: string) {
       const client = await pool.connect();
@@ -478,7 +510,12 @@ export function deployments({ pool, paladin, ipfs, registry, guard, custodian, c
           const { rows } = await client.query<InstanceRow>('SELECT * FROM asset_instance WHERE id = $1', [id]);
           const instance = rows[0];
           if (!instance) throw new Problem(404, 'asset-instance-not-found', 'Asset Instance not found');
-          const registered = paladin && registry ? (await paladin.registryEntry(registry, instance.instance_id)).status !== 'NONE' : false;
+          // A registration on the ledger, or one still pending there, may yet make the instance DEPLOYED.
+          const registered =
+            paladin && registry
+              ? (await paladin.registryEntry(registry, instance.instance_id)).status !== 'NONE' ||
+                ['pending', 'success'].includes((await paladin.transaction(`asset-instance/${instance.id}/register-instance`))?.status ?? '')
+              : false;
           if (!['APPROVED', 'DEPLOYING'].includes(instance.status) || registered) {
             throw new Problem(409, 'not-abandonable', 'Only a deployment not yet registered can be abandoned');
           }

@@ -59,9 +59,10 @@ contract SettlementDeadlineGuard {
     }
 
     /// @notice The FoP check, from the DFABI hook in the same Besu transaction as the Noto transfer. The hook cannot
-    ///         enforce a trade deadline, which would come from untrusted transfer data.
+    ///         enforce a trade deadline, which would come from untrusted transfer data. An unregistered or
+    ///         `COMPROMISED` Series is refused, as for an atom.
     function checkTransfer(bytes32 seriesInstance) external view {
-        AssetRegistry.Metadata memory series = registry.instance(seriesInstance).metadata;
+        AssetRegistry.Metadata memory series = _live(seriesInstance);
         _beforeCutoff(series);
         if (block.timestamp >= series.freezeWindowStart && block.timestamp < series.freezeWindowEnd) {
             revert InsideFreezeWindow();

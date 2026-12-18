@@ -5,8 +5,9 @@ import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { validateBdt } from './bdt.ts';
 import { fetchVerified, type IpfsAdapter } from './ipfs.ts';
-import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import type { PaladinAdapter } from './paladin.ts';
+import { pollLoop } from './poll.ts';
 import { errorResponses, Problem, problemResponse } from './problem.ts';
 
 /** Every tenth poll is a reconciliation: events again from the first block, and the state of every known instance. */
@@ -14,7 +15,6 @@ const reconcileEvery = 10;
 
 export function registryListener({ pool, paladin, registry, pollMs, log }: { pool: pg.Pool; paladin: PaladinAdapter; registry: string; pollMs: number; log: FastifyBaseLogger }) {
   let polls = 0;
-  let running = false;
 
   async function sync() {
     const reconcile = polls++ % reconcileEvery === 0;
@@ -47,24 +47,12 @@ export function registryListener({ pool, paladin, registry, pollMs, log }: { poo
     );
   }
 
-  const poll = async () => {
-    if (running) return;
-    running = true;
-    try {
-      await sync();
-    } catch (err) {
-      log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'registry sync failed');
-    } finally {
-      running = false;
-    }
-  };
-  let timer: NodeJS.Timeout | undefined;
+  let stop = () => {};
   return {
     start() {
-      void poll();
-      timer = setInterval(poll, pollMs);
+      stop = pollLoop(sync, pollMs, (err) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'registry sync failed'));
     },
-    stop: () => clearInterval(timer),
+    stop: () => stop(),
   };
 }
 
@@ -166,19 +154,12 @@ export async function registryRoutes(app: FastifyInstance, { pool, ipfs }: { poo
       },
     },
     async (request) => {
-      const { limit, cursor } = request.query;
-      const after = cursor ? decodeCursor(cursor, 2) : null;
-      const { rows } = await pool
-        .query<RegistryRow>(
-          `SELECT *, discovered_at::text AS discovered_at_key FROM registry_instance
+      return keysetPage<RegistryRow>(
+        pool,
+        request.query,
+        `SELECT *, discovered_at::text AS discovered_at_key FROM registry_instance
             WHERE $1::timestamptz IS NULL OR (discovered_at, instance_id) > ($1::timestamptz, $2)
             ORDER BY discovered_at, instance_id LIMIT $3`,
-          [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
-        )
-        .catch(rethrowInvalidCursor(after));
-      return toPage(
-        rows,
-        limit,
         (r) => ({
           instanceId: r.instance_id,
           seriesCode: r.series_code,

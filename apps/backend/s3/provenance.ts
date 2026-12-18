@@ -3,7 +3,8 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { ethers } from 'ethers';
-import { besu, kubectl } from './devnet.ts';
+import { paladinAdapter } from '../src/paladin.ts';
+import { besu, kubectl, nodeOf, paladinOf } from './devnet.ts';
 import { COMPILER_SETTINGS, UPSTREAM_SOURCE, compileUpstreamNoto, sha256 } from './upstream-noto.ts';
 
 export const IMPLEMENTATION_SLOT = '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc'; // ERC-1967
@@ -14,6 +15,18 @@ type Scd = {
   status: { contractAddress: string; transactionHash: string; transactionStatus: string };
 };
 type Pod = { metadata: { name: string }; status: { containerStatuses: { name: string; imageID: string }[] } };
+
+/**
+ * Runtime bytecode at the latest block. While other S3 tests write blocks, Besu has answered `eth_getCode` with `null`
+ * for a contract it holds; that is retried. ponytail: 10 tries 300ms apart, then the null stands and the test fails.
+ */
+async function codeAt(address: string): Promise<string> {
+  for (let attempt = 1; ; attempt++) {
+    const code = await besu<string | null>('eth_getCode', [address, 'latest']);
+    if (code !== null || attempt === 10) return code as string;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}
 
 /** Solidity compiler metadata at the end of runtime bytecode: the metadata hash commits to every source file's hash. */
 export function compilerMetadata(code: string): { solc: string; metadataHash: string } | undefined {
@@ -47,7 +60,7 @@ export async function provenanceRecord() {
   const contracts = await Promise.all(
     scds.map(async ({ metadata, spec, status }) => {
       const [code, receipt] = await Promise.all([
-        besu<string>('eth_getCode', [status.contractAddress, 'latest']),
+        codeAt(status.contractAddress),
         besu<{ status: string; blockNumber: string; blockHash: string }>('eth_getTransactionReceipt', [status.transactionHash]),
       ]);
       return {
@@ -73,7 +86,7 @@ export async function provenanceRecord() {
     contracts.filter((c) => c.name.endsWith('-proxy')).map(async (c) => {
       const slot = await besu<string>('eth_getStorageAt', [c.deployment.address, IMPLEMENTATION_SLOT, 'latest']);
       const implementation = `0x${slot.slice(-40)}`;
-      const code = await besu<string>('eth_getCode', [implementation, 'latest']);
+      const code = await codeAt(implementation);
       return {
         name: c.name,
         proxy: c.deployment.address,
@@ -109,8 +122,84 @@ export async function provenanceRecord() {
     },
     contracts,
     proxies,
-    // No Asset Instance is deployed on the devnet yet; each one adds its binding here (spec §3.7, asset binding).
-    assetBindings: [] as unknown[],
+    assetBindings: await assetBindings(chain),
   };
+}
+
+const assetRegistry = JSON.parse(readFileSync(new URL('../contracts/AssetRegistry.json', import.meta.url), 'utf8')) as { abi: unknown[] };
+const instanceRegisteredTopic = ethers.id('InstanceRegistered(bytes32,string,address,address,address)');
+type Chain = { chainId: number; genesisHash: string };
+type Log = { transactionHash: string; blockNumber: string; blockHash: string };
+
+/** A contract a factory created behind an ERC-1967 proxy: its creation logs its first `Upgraded` event. */
+async function proxyRecord(chain: Chain, address: string) {
+  const [first] = await besu<Log[]>('eth_getLogs', [{ address, fromBlock: '0x0', toBlock: 'latest' }]);
+  if (!first) throw new Error(`no creation log for ${address}`);
+  const slot = await besu<string>('eth_getStorageAt', [address, IMPLEMENTATION_SLOT, 'latest']);
+  const implementation = `0x${slot.slice(-40)}`;
+  const [proxyCode, implementationCode] = await Promise.all([
+    codeAt(address),
+    codeAt(implementation),
+  ]);
+  return {
+    deployment: { ...chain, address: address.toLowerCase(), transaction: first.transactionHash, block: { number: Number(first.blockNumber), hash: first.blockHash } },
+    runtimeBytecodeHash: ethers.keccak256(proxyCode),
+    implementation,
+    implementationBytecodeHash: implementationCode === '0x' ? null : ethers.keccak256(implementationCode),
+  };
+}
+
+/**
+ * Every RD Asset Instance the deployment saga registered on an AssetRegistry of this chain (the S3 deployment test
+ * deploys one registry per run): its binding (spec §3.7) and the contracts behind it. The hook lives inside the BI-only Pente group, so it has no
+ * Besu bytecode: it is bound by address, group and module version. ponytail: needs a registration from an earlier or
+ * concurrent S3 run; on a brand-new devnet run deployment.test.ts once first.
+ */
+async function assetBindings(chain: Chain) {
+  const bi = paladinOf('bi');
+  const registry = paladinAdapter(nodeOf('bi').paladinUrl);
+  const events = (await bi.bidx.queryIndexedEvents({
+    eq: [{ field: 'signature', value: instanceRegisteredTopic }],
+    sort: ['blockNumber', 'logIndex'],
+    limit: 1000,
+  })) as { transactionHash: string; blockNumber: number }[];
+  const bindings = [];
+  for (const { transactionHash, blockNumber } of events) {
+    const decoded = (await bi.bidx.decodeTransactionEvents(transactionHash, assetRegistry.abi as never, '')) as {
+      address: string;
+      soliditySignature?: string;
+      data?: { instanceId?: string };
+    }[];
+    for (const e of decoded.filter((d) => d.soliditySignature?.startsWith('event InstanceRegistered') && d.data?.instanceId)) {
+      const instanceId = e.data!.instanceId!.startsWith('0x') ? e.data!.instanceId! : `0x${e.data!.instanceId}`;
+      const { status, registration: r } = await registry.registryEntry(e.address, instanceId);
+      // Only what the RD deployment saga deployed; other S3 tests register placeholder bindings on their own registries.
+      if (!r.moduleVersion.startsWith('RdCoreHook@')) continue;
+      const [deployedBy] = (await bi.bidx.queryIndexedTransactions({ eq: [{ field: 'contractAddress', value: e.address }], limit: 1 })) as {
+        hash: string;
+        block: { number: number; hash: string };
+      }[];
+      const registryCode = await codeAt(e.address);
+      bindings.push({
+        instanceId,
+        seriesCode: r.seriesCode,
+        status,
+        termsVersion: r.termsVersion,
+        termsManifestCid: r.termsManifestCid,
+        moduleVersion: r.moduleVersion,
+        registry: {
+          // Runtime bytecode from the chain: a registry an earlier run deployed may predate the current artifact.
+          source: 'contracts/src/AssetRegistry.sol',
+          runtimeBytecodeHash: ethers.keccak256(registryCode),
+          deployment: { ...chain, address: e.address.toLowerCase(), transaction: deployedBy?.hash, block: deployedBy?.block },
+        },
+        registration: { transaction: transactionHash, block: blockNumber },
+        group: await proxyRecord(chain, r.group),
+        noto: await proxyRecord(chain, r.noto),
+        hook: { address: r.hook.toLowerCase(), group: r.group.toLowerCase(), moduleVersion: r.moduleVersion },
+      });
+    }
+  }
+  return bindings;
 }
 export type ProvenanceRecord = Awaited<ReturnType<typeof provenanceRecord>>;

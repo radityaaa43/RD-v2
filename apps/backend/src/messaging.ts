@@ -1,18 +1,19 @@
 import { randomUUID, type KeyObject } from 'node:crypto';
 import { request as httpsRequest } from 'node:https';
 import type { TLSSocket } from 'node:tls';
-import Fastify from 'fastify';
+import Fastify, { type FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { loggerOptions } from './app.ts';
 import { receiveAuctionAnnouncement, receiveAuctionBid, receiveBidResult } from './auctions.ts';
-import { audit } from './audit.ts';
+import { biOrganizationId } from './config.ts';
+import { audit, refuse } from './audit.ts';
 import { calendarPeerRoutes, receiveCalendarAcknowledgement, receiveCalendarVersion } from './calendar.ts';
 import { receiveConversionRequest, receiveConversionResult, receiveConversionStatus } from './conversions.ts';
 import { receiveInstanceCompromised } from './integrity.ts';
 import { fingerprint, isEnvelope, payloadProblem, signEnvelope, verifyEnvelope, type Envelope } from './business-message.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
 import type { Peer, PeerDirectory } from './peers.ts';
-import { Problem, registerProblemHandlers } from './problem.ts';
+import { errorResponses, Problem, registerProblemHandlers } from './problem.ts';
 
 /** What this Organization's Business Message service needs (spec §3.3). */
 export interface Messaging {
@@ -189,7 +190,7 @@ export async function buildPeerApp(m: Messaging, { logLevel = 'info', logStream 
   );
 
   // BI serves Business Calendar versions to the banks, which fetch one they do not hold (spec §7.9).
-  if (organizationId === 'bi') await app.register(calendarPeerRoutes, { pool });
+  if (organizationId === biOrganizationId) await app.register(calendarPeerRoutes, { pool });
 
   return {
     app,
@@ -201,11 +202,15 @@ export async function buildPeerApp(m: Messaging, { logLevel = 'info', logStream 
   };
 }
 
+/** A failing handler is retried on this many runs, then raises an incident and waits for an operator (spec §7.4). */
+const handlerAttempts = 5;
+
 /** Runs the business logic of accepted messages, each in one transaction with its Business Processed status. */
 export async function processInbox(m: Messaging): Promise<number> {
   const { pool } = m;
   const { rows: due } = await pool.query<{ sender_organization_id: string; message_id: string }>(
-    'SELECT sender_organization_id, message_id FROM inbox_message WHERE business_processed_at IS NULL ORDER BY accepted_at LIMIT 50',
+    `SELECT sender_organization_id, message_id FROM inbox_message WHERE business_processed_at IS NULL AND handler_exhausted_at IS NULL
+      ORDER BY accepted_at LIMIT 50`,
   );
   let processed = 0;
   for (const { sender_organization_id: sender, message_id: messageId } of due) {
@@ -227,13 +232,27 @@ export async function processInbox(m: Messaging): Promise<number> {
       await client.query('COMMIT');
     } catch (err) {
       await client.query('ROLLBACK');
-      // ponytail: retried on every run without limit; add an attempt count and an incident alert when a handler can fail for good.
       console.error(JSON.stringify({ event: 'inbox-handler-failed', errorCategory: (err as Error).name }));
+      await recordHandlerFailure(pool, sender, messageId);
     } finally {
       client.release();
     }
   }
   return processed;
+}
+
+/** Counts a failed handler run; the last allowed one stops the retries and raises an incident: an audit event and an error log. */
+async function recordHandlerFailure(pool: pg.Pool, sender: string, messageId: string) {
+  const { rows } = await pool.query<{ exhausted: boolean; correlation_id: string }>(
+    `UPDATE inbox_message SET handler_attempts = handler_attempts + 1,
+            handler_exhausted_at = CASE WHEN handler_attempts + 1 >= $3 THEN now() END
+      WHERE sender_organization_id = $1 AND message_id = $2
+      RETURNING handler_exhausted_at IS NOT NULL AS exhausted, correlation_id`,
+    [sender, messageId, handlerAttempts],
+  );
+  if (!rows[0]?.exhausted) return;
+  await audit(pool, { id: rows[0].correlation_id, user: null }, 'business-message-handler-exhausted', 'refused', `${sender} ${messageId}`);
+  console.error(JSON.stringify({ event: 'inbox-handler-exhausted', alert: 'incident', senderOrganizationId: sender, messageId }));
 }
 
 /** Records that the ledger transaction resulting from a message reached finality (spec §5.0, §7.8). */
@@ -294,87 +313,119 @@ export async function peerGet(m: Messaging, organizationId: string, path: string
   return { status, body: text ? JSON.parse(text) : null };
 }
 
-/** POSTs one envelope to a peer. */
-async function post(peer: Peer, m: Messaging, envelope: Envelope): Promise<Outcome> {
-  let status: number;
-  let body: string;
+/** The answers that refuse a message for good; every other answer, and no answer, is a delay (spec §7.2). */
+const finalRefusals = new Set([400, 409, 422]);
+
+/** The error category of a peer's answer: its Problem type, else the HTTP status. */
+function errorOf(status: number, body: string) {
   try {
-    ({ status, text: body } = await peerRequest(peer, m, 'POST', '/v1/messages', envelope));
+    return (JSON.parse(body) as { type?: string }).type ?? `http-${status}`;
+  } catch {
+    return `http-${status}`;
+  }
+}
+
+/** Sends one outbox message. A retry first asks the peer for the message's status, and stops if the peer already holds it (spec §7.3). */
+async function send(peer: Peer, m: Messaging, row: OutboxRow, now: Date): Promise<Outcome> {
+  try {
+    if (row.attempts > 0) {
+      const known = await peerRequest(peer, m, 'GET', `/v1/messages/${row.message_id}`);
+      if (known.status === 200) return { result: 'delivered' };
+      if (known.status !== 404) return { result: 'retry', error: errorOf(known.status, known.text) };
+    }
+    const envelope = signEnvelope(
+      {
+        messageId: row.message_id,
+        messageType: row.message_type,
+        senderOrganizationId: m.organizationId,
+        recipientOrganizationId: row.recipient_organization_id,
+        correlationId: row.correlation_id,
+        timestamp: now.toISOString(),
+        schemaVersion: row.schema_version,
+        payload: row.payload,
+        keyId: m.signingKeyId,
+        signatureProfile: 'ed25519-jcs-v1',
+      },
+      m.signingKey,
+    );
+    const { status, text } = await peerRequest(peer, m, 'POST', '/v1/messages', envelope);
+    if (status === 202) return { result: 'delivered' };
+    return { result: finalRefusals.has(status) ? 'failed' : 'retry', error: errorOf(status, text) };
   } catch (err) {
     return { result: 'retry', error: (err as NodeJS.ErrnoException).code ?? (err as Error).message };
   }
-  if (status === 202) return { result: 'delivered' };
-  let error = `http-${status}`;
-  try {
-    error = JSON.parse(body).type ?? error;
-  } catch {
-    // not Problem Details; keep the status
-  }
-  // A refusal is final; anything else (5xx, 408, 429) may pass on a later attempt.
-  return { result: status >= 400 && status < 500 && status !== 408 && status !== 429 ? 'failed' : 'retry', error };
 }
 
+/** How long a claimed message is hidden from other runs: longer than a status query and a send at their timeouts. */
+const claimMs = 60_000;
+
 /**
- * Sends every due outbox message. Each attempt is signed afresh with the current timestamp and signing key, keeping the
- * messageId, correlationId and payload, so a retry after the timestamp window is accepted, and is a duplicate if an earlier
- * attempt already arrived. A timeout is never a definitive failure: it is retried with backoff.
+ * Sends due outbox messages, up to 20. Each is claimed in its own short statement, so no database transaction stays open
+ * across a network send. Each attempt is signed afresh with the current timestamp and signing key, keeping the messageId,
+ * correlationId and payload, so a retry after the timestamp window is accepted. A timeout is never a definitive failure:
+ * it is retried with backoff.
  */
 export async function deliverOutbox(m: Messaging) {
   const outcome = { delivered: [] as string[], failed: [] as string[], retrying: [] as string[] };
-  const client = await m.pool.connect();
-  try {
-    await client.query('BEGIN');
+  for (let i = 0; i < 20; i++) {
     const now = m.now();
-    const { rows } = await client.query<OutboxRow>(
-      `SELECT * FROM outbox_message WHERE delivered_at IS NULL AND failed_at IS NULL AND next_attempt_at <= $1
-        ORDER BY next_attempt_at LIMIT 20 FOR UPDATE SKIP LOCKED`,
-      [now],
+    // Due by the clock or by the database's now(), whichever is later: a message enqueued with the database default is
+    // due at once, even within the millisecond the clock truncates.
+    const { rows } = await m.pool.query<OutboxRow>(
+      `UPDATE outbox_message SET next_attempt_at = $2 WHERE message_id = (
+         SELECT message_id FROM outbox_message WHERE delivered_at IS NULL AND failed_at IS NULL AND next_attempt_at <= greatest($1, now())
+          ORDER BY next_attempt_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+       RETURNING *`,
+      [now, new Date(now.getTime() + claimMs)],
     );
-    for (const row of rows) {
-      const peer = m.peers.get(row.recipient_organization_id);
-      const sent: Outcome = peer
-        ? await post(
-            peer,
-            m,
-            signEnvelope(
-              {
-                messageId: row.message_id,
-                messageType: row.message_type,
-                senderOrganizationId: m.organizationId,
-                recipientOrganizationId: row.recipient_organization_id,
-                correlationId: row.correlation_id,
-                timestamp: now.toISOString(),
-                schemaVersion: row.schema_version,
-                payload: row.payload,
-                keyId: m.signingKeyId,
-                signatureProfile: 'ed25519-jcs-v1',
-              },
-              m.signingKey,
-            ),
-          )
-        : { result: 'retry', error: 'unknown-peer' };
-      if (sent.result === 'delivered') {
-        await client.query('UPDATE outbox_message SET attempts = attempts + 1, delivered_at = $2, last_error = NULL WHERE message_id = $1', [row.message_id, now]);
-        outcome.delivered.push(row.message_id);
-      } else if (sent.result === 'failed') {
-        await client.query('UPDATE outbox_message SET attempts = attempts + 1, failed_at = $2, last_error = $3 WHERE message_id = $1', [row.message_id, now, sent.error]);
-        outcome.failed.push(row.message_id);
-      } else {
-        const backoffMs = Math.min(2 ** row.attempts, 300) * 1000;
-        await client.query('UPDATE outbox_message SET attempts = attempts + 1, next_attempt_at = $2, last_error = $3 WHERE message_id = $1', [
-          row.message_id,
-          new Date(now.getTime() + backoffMs),
-          sent.error,
-        ]);
-        outcome.retrying.push(row.message_id);
-      }
+    const row = rows[0];
+    if (!row) break;
+    const peer = m.peers.get(row.recipient_organization_id);
+    const sent: Outcome = peer ? await send(peer, m, row, now) : { result: 'retry', error: 'unknown-peer' };
+    if (sent.result === 'delivered') {
+      await m.pool.query('UPDATE outbox_message SET attempts = attempts + 1, delivered_at = $2, last_error = NULL WHERE message_id = $1', [row.message_id, now]);
+      outcome.delivered.push(row.message_id);
+    } else if (sent.result === 'failed') {
+      await m.pool.query('UPDATE outbox_message SET attempts = attempts + 1, failed_at = $2, last_error = $3 WHERE message_id = $1', [row.message_id, now, sent.error]);
+      outcome.failed.push(row.message_id);
+    } else {
+      const backoffMs = Math.min(2 ** row.attempts, 300) * 1000;
+      await m.pool.query('UPDATE outbox_message SET attempts = attempts + 1, next_attempt_at = $2, last_error = $3 WHERE message_id = $1', [
+        row.message_id,
+        new Date(now.getTime() + backoffMs),
+        sent.error,
+      ]);
+      outcome.retrying.push(row.message_id);
     }
-    await client.query('COMMIT');
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
   }
   return outcome;
+}
+
+/** An operator puts a message the recipient refused back in the outbox, once whatever made it refuse is fixed. */
+export async function outboxRoutes(app: FastifyInstance, { pool }: { pool: pg.Pool }) {
+  app.post<{ Params: { messageId: string } }>(
+    '/v1/outbox-messages/:messageId/resend',
+    {
+      config: { access: ['bi.operator', 'bank.operator'] },
+      schema: {
+        summary: 'Resend a Business Message the recipient refused (Operator)',
+        params: { type: 'object', required: ['messageId'], properties: { messageId: { type: 'string', format: 'uuid' } } },
+        response: { 204: { type: 'null', description: 'Back in the outbox, due now' }, ...errorResponses },
+      },
+    },
+    async (request, reply) => {
+      const { messageId } = request.params;
+      const { rowCount } = await pool.query(
+        'UPDATE outbox_message SET failed_at = NULL, next_attempt_at = now() WHERE message_id = $1 AND failed_at IS NOT NULL',
+        [messageId],
+      );
+      if (!rowCount) {
+        const { rowCount: known } = await pool.query('SELECT 1 FROM outbox_message WHERE message_id = $1', [messageId]);
+        if (!known) throw new Problem(404, 'message-not-found', 'Message not found');
+        await refuse(pool, request, 'resend-business-message', messageId, new Problem(409, 'not-failed', 'Only a refused message is resent'));
+      }
+      await audit(pool, request, 'resend-business-message', 'allowed', messageId);
+      return reply.code(204).send();
+    },
+  );
 }

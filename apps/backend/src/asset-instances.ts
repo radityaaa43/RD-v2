@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { id as keccakText } from 'ethers';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
-import { audit } from './audit.ts';
-import type { Deployments } from './deployments.ts';
-import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { audit, refuse } from './audit.ts';
+import { stepNames, stoppedAt, type Deployments } from './deployments.ts';
+import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 
 const statuses = ['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'DEPLOYING', 'DEPLOYED', 'ACTIVE', 'ABANDONED', 'COMPROMISED'] as const;
@@ -26,10 +26,11 @@ const rdTermsSchema = {
 
 const stepSchema = {
   type: 'object',
-  required: ['position', 'step', 'deploymentReference', 'transactionId', 'receipt', 'contractAddress', 'verification', 'completedAt'],
+  required: ['position', 'step', 'name', 'deploymentReference', 'transactionId', 'receipt', 'contractAddress', 'verification', 'completedAt'],
   properties: {
     position: { type: 'integer' },
     step: { type: 'string' },
+    name: { type: 'string', description: 'The step as people read it' },
     deploymentReference: { type: 'string' },
     transactionId: { type: ['string', 'null'] },
     receipt: {
@@ -45,7 +46,7 @@ const stepSchema = {
 const instanceSchema = {
   type: 'object',
   required: [
-    'id', 'instanceId', 'seriesCode', 'seriesId', 'termsVersion', 'terms', 'status', 'makerId', 'checkerId', 'termsManifestCid', 'group', 'module', 'hook', 'noto', 'failure', 'createdAt',
+    'id', 'instanceId', 'seriesCode', 'seriesId', 'termsVersion', 'terms', 'status', 'makerId', 'checkerId', 'termsManifestCid', 'group', 'module', 'hook', 'noto', 'failure', 'stoppedAt', 'createdAt',
   ],
   properties: {
     id: { type: 'string', format: 'uuid' },
@@ -63,6 +64,7 @@ const instanceSchema = {
     hook: { type: ['string', 'null'] },
     noto: { type: ['string', 'null'] },
     failure: { type: ['string', 'null'], description: 'Why the last deployment run stopped' },
+    stoppedAt: { type: ['string', 'null'], description: 'The name of the step the last deployment run stopped at' },
     createdAt: { type: 'string', format: 'date-time' },
     steps: { type: 'array', items: stepSchema },
   },
@@ -115,12 +117,14 @@ const toInstance = (r: InstanceRow) => ({
   hook: r.hook_address,
   noto: r.noto_address,
   failure: r.failure,
+  stoppedAt: stoppedAt(r.failure),
   createdAt: r.created_at.toISOString(),
 });
 
 const toStep = (s: StepRow) => ({
   position: s.position,
   step: s.step,
+  name: stepNames[s.step] ?? s.step,
   deploymentReference: s.deployment_reference,
   transactionId: s.transaction_id,
   receipt: s.receipt,
@@ -143,16 +147,13 @@ export async function assetInstanceRoutes(app: FastifyInstance, { pool, deployme
     if (!rows[0]) throw new Problem(404, 'asset-instance-not-found', 'Asset Instance not found');
     return rows[0];
   };
-  const refuse = async (request: FastifyRequest, action: string, target: string, problem: Problem): Promise<never> => {
-    await audit(pool, request, action, 'refused', target);
-    throw problem;
-  };
-  /** Moves an instance from one status to the next; 409 when it is no longer in the status the action needs. */
-  const transition = async (id: string, from: string, to: string, extra = '', params: unknown[] = []) => {
+  /** Moves an instance from one status to the next, recording its checker if given; 409 when it is no longer in the status the action needs. */
+  const transition = async (id: string, from: string, to: string, checkerId: string | null = null) => {
     const { rows } = await pool
       .query<InstanceRow>(
-        `UPDATE asset_instance SET status = $3, updated_at = now() ${extra} WHERE id = $1 AND status = $2 RETURNING ${columns}`,
-        [id, from, to, ...params],
+        `UPDATE asset_instance SET status = $3, checker_id = coalesce($4, checker_id), updated_at = now()
+          WHERE id = $1 AND status = $2 RETURNING ${columns}`,
+        [id, from, to, checkerId],
       )
       .catch((err: { code?: string }) => {
         if (err.code === '23505') throw new Problem(409, 'series-has-live-instance', 'This Series already has a live Asset Instance');
@@ -190,7 +191,7 @@ export async function assetInstanceRoutes(app: FastifyInstance, { pool, deployme
           [seriesId],
         );
         if (!inForce[0]) {
-          await refuse(request, 'create-asset-instance', `series ${seriesId}`, new Problem(409, 'series-not-approved', 'Only a Series with approved terms deploys'));
+          await refuse(pool, request, 'create-asset-instance', `series ${seriesId}`, new Problem(409, 'series-not-approved', 'Only a Series with approved terms deploys'));
         }
         instance = { seriesCode: series[0].series_code, terms: inForce[0]!.terms, seriesId, termsVersion: inForce[0]!.version };
       } else {
@@ -213,17 +214,15 @@ export async function assetInstanceRoutes(app: FastifyInstance, { pool, deployme
       schema: { summary: 'List Asset Instances', querystring: pageQuerySchema, response: { 200: pageSchema(instanceSchema), ...errors } },
     },
     async (request) => {
-      const { limit, cursor } = request.query;
-      const after = cursor ? decodeCursor(cursor, 2) : null;
-      const { rows } = await pool
-        .query<InstanceRow>(
-          `SELECT ${columns} FROM asset_instance
+      return keysetPage<InstanceRow>(
+        pool,
+        request.query,
+        `SELECT ${columns} FROM asset_instance
             WHERE $1::timestamptz IS NULL OR (created_at, id) > ($1::timestamptz, $2::uuid)
             ORDER BY created_at, id LIMIT $3`,
-          [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
-        )
-        .catch(rethrowInvalidCursor(after));
-      return toPage(rows, limit, toInstance, (r) => [r.created_at_key, r.id]);
+        toInstance,
+        (r) => [r.created_at_key, r.id],
+      );
     },
   );
 
@@ -247,7 +246,7 @@ export async function assetInstanceRoutes(app: FastifyInstance, { pool, deployme
       const instance = await find(request.params.id);
       const target = `asset-instance ${instance.id}`;
       if (instance.maker_id !== request.user!.id) {
-        await refuse(request, 'submit-asset-instance', target, new Problem(403, 'not-maker', 'Only the maker submits a draft'));
+        await refuse(pool, request, 'submit-asset-instance', target, new Problem(403, 'not-maker', 'Only the maker submits a draft'));
       }
       const submitted = await transition(instance.id, 'DRAFT', 'PENDING_APPROVAL');
       await audit(pool, request, 'submit-asset-instance', 'allowed', target);
@@ -265,12 +264,30 @@ export async function assetInstanceRoutes(app: FastifyInstance, { pool, deployme
       const instance = await find(request.params.id);
       const target = `asset-instance ${instance.id}`;
       if (instance.maker_id === request.user!.id) {
-        await refuse(request, 'approve-asset-instance', target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+        await refuse(pool, request, 'approve-asset-instance', target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
       }
-      const approved = await transition(instance.id, 'PENDING_APPROVAL', 'APPROVED', ', checker_id = $4', [request.user!.id]);
+      const approved = await transition(instance.id, 'PENDING_APPROVAL', 'APPROVED', request.user!.id);
       await audit(pool, request, 'approve-asset-instance', 'allowed', target);
       deployments.start(instance.id);
       return toInstance(approved);
+    },
+  );
+
+  app.post<{ Params: { id: string } }>(
+    '/v1/asset-instances/:id/reject',
+    {
+      config: { access: ['bi.approver'], module: 'product-series' },
+      schema: { summary: 'Reject a submission back to its maker as a draft (BI Approver, never the maker)', params: idParams, response: { 200: instanceSchema, ...errors } },
+    },
+    async (request) => {
+      const instance = await find(request.params.id);
+      const target = `asset-instance ${instance.id}`;
+      if (instance.maker_id === request.user!.id) {
+        await refuse(pool, request, 'reject-asset-instance', target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+      }
+      const rejected = await transition(instance.id, 'PENDING_APPROVAL', 'DRAFT');
+      await audit(pool, request, 'reject-asset-instance', 'allowed', target);
+      return toInstance(rejected);
     },
   );
 
@@ -284,10 +301,10 @@ export async function assetInstanceRoutes(app: FastifyInstance, { pool, deployme
       const instance = await find(request.params.id);
       const target = `asset-instance ${instance.id}`;
       if (instance.status === 'ACTIVE') {
-        await refuse(request, 'deploy-asset-instance', target, new Problem(409, 'group-activated', 'Nothing is deployed into an activated hook group'));
+        await refuse(pool, request, 'deploy-asset-instance', target, new Problem(409, 'group-activated', 'Nothing is deployed into an activated hook group'));
       }
       if (!['APPROVED', 'DEPLOYING', 'DEPLOYED'].includes(instance.status)) {
-        await refuse(request, 'deploy-asset-instance', target, new Problem(409, 'not-deployable', 'Only an approved Asset Instance deploys'));
+        await refuse(pool, request, 'deploy-asset-instance', target, new Problem(409, 'not-deployable', 'Only an approved Asset Instance deploys'));
       }
       await audit(pool, request, 'deploy-asset-instance', 'allowed', target);
       deployments.start(instance.id);
@@ -303,7 +320,7 @@ export async function assetInstanceRoutes(app: FastifyInstance, { pool, deployme
       try {
         await deployments.abandon(request.params.id);
       } catch (err) {
-        if (err instanceof Problem && err.status === 409) await refuse(request, 'abandon-asset-instance', target, err);
+        if (err instanceof Problem && err.status === 409) await refuse(pool, request, 'abandon-asset-instance', target, err);
         throw err;
       }
       await audit(pool, request, 'abandon-asset-instance', 'allowed', target);

@@ -5,7 +5,7 @@ import { buildApp } from '../src/app.ts';
 import { call, clock, credentials, peerEntry, signed, startPeerStack } from './peer-stack.ts';
 import { scriptedBesu } from './scripted-besu.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
-import { scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
+import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
 
 const rdTerms = {
@@ -33,16 +33,17 @@ async function world() {
   const swarm = new Map<string, Uint8Array>();
   const script: PaladinScript = { node: 'bi', blockHeight: 1, submitted: [] };
   const paladin = scriptedPaladin(script, ledger);
-  const registry = (await paladin.deployAssetRegistry('bootstrap-registry', 'bi.asset.registrar')).contractAddress!;
+  const registry = deployScriptedRegistry(script, ledger, 'bi.asset.registrar');
   const briBesu = { down: false };
-  const configured = { assetRegistryAddress: registry, registryPollMs: 20, integrityPollMs: 20 };
+  const configured = { assetRegistryAddress: registry, registryPollMs: 20, integrityPollMs: 20, notoBaseline: ledger.baseline };
   const biCreds = credentials('bi');
   const briCreds = credentials('bri');
   const [bi, bri] = await Promise.all([
     startPeerStack('bi', biCreds, { paladin, ipfs: scriptedIpfs(swarm), besu: scriptedBesu(ledger) }, configured),
     startPeerStack('bank', briCreds, { paladin: scriptedPaladin({ node: 'bri', blockHeight: 1 }, ledger), besu: scriptedBesu(ledger, briBesu) }, configured),
   ]);
-  bi.reloadPeers([peerEntry(briCreds, bri.url)]);
+  // Bank Mandiri and Bank BCA are in BI's peer directory but not running: their messages stay retrying.
+  bi.reloadPeers([peerEntry(briCreds, bri.url), peerEntry(credentials('mandiri'), 'https://127.0.0.1:1'), peerEntry(credentials('bca'), 'https://127.0.0.1:1')]);
   bri.reloadPeers([peerEntry(biCreds, bi.url)]);
   const [operator, approver, briOperator, briApprover] = await Promise.all([
     bi.stack.signIn('bi.operator'),

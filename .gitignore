@@ -5,3 +5,4 @@ node_modules/
 dist/
 .playwright-mcp/
 apps/backend/s3/evidence/
+infra/local/peers/

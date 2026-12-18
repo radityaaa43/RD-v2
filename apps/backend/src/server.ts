@@ -10,6 +10,7 @@ import { mockDetpAdapter } from './mock-detp.ts';
 import { mockRtgsAdapter } from './mock-rtgs.ts';
 import { paladinAdapter } from './paladin.ts';
 import { createPeerDirectory } from './peers.ts';
+import { pollLoop } from './poll.ts';
 import { seedUsers } from './users.ts';
 
 const config = loadConfig(process.env);
@@ -21,9 +22,11 @@ if (config.seedPassword) await seedUsers(pool, config.organization.role, config.
 const mockRtgs = config.organization.role === 'bi' && config.mockRtgs ? mockRtgsAdapter(config.mockRtgs.url, config.mockRtgs.token) : undefined;
 const mockDetp = config.organization.role === 'bi' && config.mockDetp ? mockDetpAdapter(config.mockDetp.url, config.mockDetp.token) : undefined;
 const paladin = config.paladinUrl ? paladinAdapter(config.paladinUrl) : undefined;
-const ipfs = config.ipfsUrl ? ipfsAdapter(config.ipfsUrl) : undefined;
 const besu = config.besuUrl ? besuAdapter(config.besuUrl) : undefined;
-const app = await buildApp({ config, pool, paladin, ipfs, besu, mockRtgs, mockDetp });
+const ipfs = config.ipfsUrl ? ipfsAdapter(config.ipfsUrl) : undefined;
+const readPeers = () => JSON.parse(readFileSync(config.messaging!.peersFile, 'utf8'));
+const peers = config.messaging ? createPeerDirectory(readPeers()) : undefined;
+const app = await buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mockDetp, peers });
 await app.listen({ host: '0.0.0.0', port: config.port });
 // Not awaited: an unresponsive node must not hold up start or the signal handlers below.
 if (paladin) void paladin.health().then((health) => app.log.info({ paladin: health }, 'Paladin node'));
@@ -40,13 +43,13 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 
 /** The Business Message listener on mTLS, the outbox sender and the inbox processor, when PEER_PORT is set. */
 async function startMessaging() {
-  if (!config.messaging) return async () => {};
-  const { peersFile, port, ...keys } = config.messaging;
-  const readPeers = () => JSON.parse(readFileSync(peersFile, 'utf8'));
-  const messaging = { organizationId: config.organization.id, pool, peers: createPeerDirectory(readPeers()), ...keys, now: () => new Date(), mockDetp };
+  if (!config.messaging || !peers) return async () => {};
+  const { port, tls, signingKeyId, signingKey } = config.messaging;
+  const messaging = { organizationId: config.organization.id, pool, peers, tls, signingKeyId, signingKey, now: () => new Date(), mockDetp };
   const peer = await buildPeerApp(messaging, { logLevel: config.logLevel });
   await peer.app.listen({ host: '0.0.0.0', port });
-  // Peer trust changes (rotation, revocation) are applied by editing the peer file and sending SIGHUP.
+  // Peer trust changes (rotation, revocation) are approved out of band (spec §8.8), then applied by replacing the peer
+  // file and sending SIGHUP: the backend takes the file as already approved.
   process.on('SIGHUP', () => {
     try {
       peer.reloadPeers(readPeers());
@@ -55,21 +58,16 @@ async function startMessaging() {
       peer.app.log.error({ errorCategory: (err as Error).name }, 'peer directory reload failed; the previous one stays');
     }
   });
-  let running = false;
-  const timer = setInterval(async () => {
-    if (running) return;
-    running = true;
-    try {
+  const stop = pollLoop(
+    async () => {
       await processInbox(messaging);
       await deliverOutbox(messaging);
-    } catch (err) {
-      peer.app.log.error({ errorCategory: (err as Error).name }, 'Business Message run failed');
-    } finally {
-      running = false;
-    }
-  }, 2000);
+    },
+    2000,
+    (err) => peer.app.log.error({ errorCategory: (err as Error).name }, 'Business Message run failed'),
+  );
   return async () => {
-    clearInterval(timer);
+    stop();
     await peer.app.close();
   };
 }

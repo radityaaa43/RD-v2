@@ -68,7 +68,7 @@ describe('Noto lock lifecycle and per-atom Signing Identities between BI and Ban
       seriesInstance: f.srbi.instanceId,
       rdInstance: f.rd.instanceId,
       deadline: now + deadlineSeconds,
-      commitment: `0x${'ab'.repeat(32)}`,
+      tradeCommitment: `0x${'ab'.repeat(32)}`,
     }, legs, [ids.bi, ids.bri], [ids.bi, ids.bri]);
     return { atom, names, ids, deadline: now + deadlineSeconds };
   }

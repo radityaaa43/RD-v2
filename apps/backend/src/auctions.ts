@@ -7,8 +7,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { audit } from './audit.ts';
 import type { Envelope } from './business-message.ts';
-import { banks } from './calendar.ts';
-import type { OrganizationConfig } from './config.ts';
+import { bankOrganizationIds, type OrganizationConfig } from './config.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
 import { MockDetpRefusal, type AwardInput, type MockDetpAdapter } from './mock-detp.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
@@ -159,7 +158,7 @@ export async function auctionRoutes(app: FastifyInstance, { pool, organization, 
             windowEnd: auctionFields.windowEnd,
             method: auctionFields.method,
             quote: auctionFields.quote,
-            participants: { type: 'array', minItems: 1, uniqueItems: true, items: { type: 'string', enum: banks }, description: 'The eligible banks' },
+            participants: { type: 'array', minItems: 1, uniqueItems: true, items: { type: 'string', enum: bankOrganizationIds }, description: 'The eligible banks' },
           },
         },
         response: { 201: auctionSchema, ...errors, 422: problemResponse, 502: problemResponse },

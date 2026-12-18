@@ -9,7 +9,8 @@ import { apiToken, detpClock, startMockDetp } from '../../../services/mock-detp/
 import { until } from './issuance-stacks.ts';
 import { call, credentials, peerEntry, signed, startPeerStack } from './peer-stack.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
-import { scriptedPaladin, ScriptedLedger } from './scripted-paladin.ts';
+import { scriptedBesu } from './scripted-besu.ts';
+import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
 
 type PeerStack = Awaited<ReturnType<typeof startPeerStack>>;
@@ -40,13 +41,19 @@ let unapprovedTranche: { id: string };
 beforeAll(async () => {
   creds = { bi: credentials('bi'), bri: credentials('bri'), mandiri: credentials('mandiri'), bca: credentials('bca') };
   const ledger = new ScriptedLedger();
-  const paladin = scriptedPaladin({ node: 'bi', blockHeight: 1, submitted: [] }, ledger);
-  const registry = (await paladin.deployAssetRegistry('bootstrap-registry', 'bi.asset.registrar')).contractAddress!;
+  const script = { node: 'bi', blockHeight: 1, submitted: [] };
+  const paladin = scriptedPaladin(script, ledger);
+  const registry = deployScriptedRegistry(script, ledger, 'bi.asset.registrar');
   detp = await startMockDetp();
   await detp.app.listen({ host: '127.0.0.1', port: 0 });
   const mockDetp = mockDetpAdapter(`http://127.0.0.1:${(detp.app.server.address() as AddressInfo).port}`, apiToken);
   const [b, bri, mandiri, bca] = await Promise.all([
-    startPeerStack('bi', creds.bi, { paladin, ipfs: scriptedIpfs(), mockDetp }, { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 20 }),
+    startPeerStack(
+      'bi',
+      creds.bi,
+      { paladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockDetp },
+      { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 20, notoBaseline: ledger.baseline },
+    ),
     startPeerStack('bank', creds.bri),
     startPeerStack('bank', creds.mandiri, {}, { organization: bank('mandiri', 'Bank Mandiri') }),
     startPeerStack('bank', creds.bca, {}, { organization: bank('bca', 'Bank BCA') }),

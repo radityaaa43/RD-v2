@@ -3,6 +3,12 @@ import { readFileSync } from 'node:fs';
 
 export type Role = 'bi' | 'bank';
 
+/** Bank Indonesia's Organization id: the one BI of the sandbox, the source of the Business Calendar. */
+export const biOrganizationId = 'bi';
+
+/** The sandbox's banks (GLOSSARY.md), for validating input that names one; Business Messages go to the peer directory's Organizations. */
+export const bankOrganizationIds = ['bri', 'mandiri', 'bca'];
+
 /** A ledger account for one business function, bound to the Signing Identity that signs for it (spec §2.3). */
 export interface Wallet {
   id: string;
@@ -29,6 +35,8 @@ export interface Config {
   paladinUrl?: string;
   /** HTTP RPC URL of this Organization's own node of the private IPFS swarm (spec §2.10). */
   ipfsUrl?: string;
+  /** The approved Noto implementation the deployment saga verifies every new Noto against (spec §3.6, §5.1 step 8). */
+  notoBaseline?: NotoBaseline;
   /** JSON-RPC URL of this Organization's own Besu node, read for the ERC-1967 slot and bytecode (spec §8.7); never sent to. */
   besuUrl?: string;
   /** How often every Noto proxy's implementation is checked; it is also checked on start. */
@@ -53,6 +61,12 @@ export interface Config {
   mockDetp?: { url: string; token: string };
   /** The listener and keys for Business Messages with other Organizations (spec §7.2); absent when PEER_PORT is unset. */
   messaging?: MessagingConfig;
+}
+
+/** The approved Noto implementation from the platform baseline: its address and the keccak256 of its runtime bytecode. */
+export interface NotoBaseline {
+  implementation: string;
+  codeHash: string;
 }
 
 export interface MessagingConfig {
@@ -124,6 +138,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     paladinUrl: env.PALADIN_URL || undefined,
     ipfsUrl: env.IPFS_URL || undefined,
     besuUrl: env.BESU_URL || undefined,
+    notoBaseline: env.NOTO_IMPLEMENTATION
+      ? { implementation: env.NOTO_IMPLEMENTATION, codeHash: required('NOTO_IMPLEMENTATION_CODEHASH') }
+      : undefined,
     assetRegistryAddress: env.ASSET_REGISTRY_ADDRESS || undefined,
     settlementGuardAddress: env.SETTLEMENT_GUARD_ADDRESS || undefined,
     dltPlatformIdentifier: env.DLT_PLATFORM_IDENTIFIER || undefined,
