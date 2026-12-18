@@ -514,7 +514,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
           ...mismatches.map((f) => `${f.scope}:${f.scope === 'RD_SUPPLY' ? f.detail.difference : BigInt(f.detail.canonical as string) - BigInt(f.detail.mirror as string)}`),
         ].join('|');
         const raised = await db.query<{ id: string }>(
-          `INSERT INTO incident (kind, key, detail) VALUES ('rd-supply-mismatch', $1, $2) ON CONFLICT (kind, key) DO NOTHING RETURNING id`,
+          `INSERT INTO incident (kind, key, detail) VALUES ('rd-supply-mismatch', $1, $2) ON CONFLICT (kind, key) WHERE status <> 'RESOLVED' DO NOTHING RETURNING id`,
           [key, { findings: mismatches }],
         );
         if (raised.rows[0]) {
@@ -522,7 +522,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
           await db.query('INSERT INTO conversion_pause (paused, reason, incident_id) VALUES (true, $1, $2)', ['Unexplained RD supply difference', incidentId]);
           log.error({ alert: 'rd-supply-mismatch', incidentId }, 'Unexplained RD supply difference: incident raised, RD conversions paused');
         } else {
-          incidentId = (await db.query<{ id: string }>(`SELECT id FROM incident WHERE kind = 'rd-supply-mismatch' AND key = $1`, [key])).rows[0]!.id;
+          incidentId = (await db.query<{ id: string }>(`SELECT id FROM incident WHERE kind = 'rd-supply-mismatch' AND key = $1 AND status <> 'RESOLVED'`, [key])).rows[0]!.id;
         }
       }
       if (findings.some((f) => f.class === 'OVERDUE')) log.warn({ alert: 'rd-conversion-overdue' }, 'An RD conversion is past the conversion settlement time limit');
@@ -537,8 +537,8 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
             const lift = (await db.query<{ id: string }>('SELECT id FROM dfabi_pause WHERE series_code = $1 AND paused = false ORDER BY created_at DESC LIMIT 1', [f.subject])).rows[0];
             key = `since:${lift?.id ?? 'start'}|${key}`;
           }
-          const raised = await db.query<{ id: string }>(`INSERT INTO incident (kind, key, detail) VALUES ($1, $2, $3) ON CONFLICT (kind, key) DO NOTHING RETURNING id`, [kind, key, { finding: f }]);
-          incident = raised.rows[0]?.id ?? (await db.query<{ id: string }>(`SELECT id FROM incident WHERE kind = $1 AND key = $2`, [kind, key])).rows[0]!.id;
+          const raised = await db.query<{ id: string }>(`INSERT INTO incident (kind, key, detail) VALUES ($1, $2, $3) ON CONFLICT (kind, key) WHERE status <> 'RESOLVED' DO NOTHING RETURNING id`, [kind, key, { finding: f }]);
+          incident = raised.rows[0]?.id ?? (await db.query<{ id: string }>(`SELECT id FROM incident WHERE kind = $1 AND key = $2 AND status <> 'RESOLVED'`, [kind, key])).rows[0]!.id;
           if (raised.rows[0] && f.scope === 'DFABI_MIRROR' && !evidence(f)) {
             await db.query('INSERT INTO dfabi_pause (series_code, paused, reason, incident_id) VALUES ($1, true, $2, $3)', [f.subject, 'Unexplained mirror difference', incident]);
           }

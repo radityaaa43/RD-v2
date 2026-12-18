@@ -17,6 +17,11 @@ CREATE INDEX manual_recovery_running ON manual_recovery (created_at) WHERE outco
 -- Opened when raised; investigated and resolved only by an approved Instruction, each step recorded in incident_event.
 ALTER TABLE incident ADD COLUMN status text NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'INVESTIGATING', 'RESOLVED'));
 
+-- The same difference stays one incident only until it is resolved: a recurrence after that is a new incident (and, where
+-- the scope pauses, a new pause). A resolved incident is never reused.
+ALTER TABLE incident DROP CONSTRAINT incident_kind_key_key;
+CREATE UNIQUE INDEX incident_unresolved ON incident (kind, key) WHERE status <> 'RESOLVED';
+
 CREATE TABLE incident_event (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   incident_id uuid NOT NULL REFERENCES incident,

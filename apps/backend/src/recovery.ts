@@ -349,7 +349,7 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
   async function escalate(a: Attempt, reason: string, db: Db = pool) {
     const { rowCount } = await db.query('UPDATE settlement_attempt SET escalated_at = $2, updated_at = now() WHERE id = $1 AND escalated_at IS NULL', [a.id, now()]);
     if (!rowCount) return false;
-    await db.query(`INSERT INTO incident (kind, key, detail) VALUES ('settlement-attempt-escalated', $1, $2) ON CONFLICT (kind, key) DO NOTHING`, [
+    await db.query(`INSERT INTO incident (kind, key, detail) VALUES ('settlement-attempt-escalated', $1, $2) ON CONFLICT (kind, key) WHERE status <> 'RESOLVED' DO NOTHING`, [
       a.id,
       { operationType: a.operationType, businessReference: a.businessReference, attemptNumber: a.attemptNumber, reason },
     ]);

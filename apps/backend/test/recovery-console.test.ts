@@ -1,11 +1,16 @@
 // The Recovery Console (#106, spec §9.8, §9.2, §6.5, FR-14, AC-14.2, ADR-0013, ADR-0024) at S1: Bank BRI's backend on its
 // own database and a scripted Paladin node. Every manual action is an Instruction a maker submits and a different checker
 // approves; the Recovery Engine then acts from canonical state with the attempt's own Signing Identities only.
+import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
+import { mockRtgsAdapter } from '../src/mock-rtgs.ts';
 import type { PaladinAdapter } from '../src/paladin.ts';
 import { recoveryEngine } from '../src/recovery.ts';
-import { until } from './issuance-stacks.ts';
-import { scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
+import { leaseGuardAddress, until } from './issuance-stacks.ts';
+import { scriptedBesu } from './scripted-besu.ts';
+import { scriptedIpfs } from './scripted-ipfs.ts';
+import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
 
 const rd = `0x${'d1'.repeat(20)}`;
@@ -200,5 +205,115 @@ describe('Recovery Console (BI): an incident that raised a pause', { timeout: 30
     expect((await approve(resolved.json().id)).statusCode).toBe(200);
     const incidents = (await stack.app.inject({ method: 'GET', url: '/v1/incidents?limit=100', cookies: policyAdmin.cookies })).json().items as { id: string; status: string }[];
     expect(incidents.find((i) => i.id === incidentId)).toMatchObject({ status: 'RESOLVED' });
+  });
+});
+
+describe('Recovery Console (BI): a difference that recurs after its incident was resolved (C5)', { timeout: 30_000 }, () => {
+  const ledger = new ScriptedLedger();
+  let rtgs: Awaited<ReturnType<typeof startMockRtgs>>;
+  let stack: Awaited<ReturnType<typeof startStack>>;
+  let operator: Session;
+  let approver: Session;
+  let policyAdmin: Session;
+  let supervisor: Session;
+  let noto: string;
+
+  beforeAll(async () => {
+    const registry = deployScriptedRegistry({ node: 'bi', blockHeight: 1 }, ledger, 'bi.asset.registrar');
+    rtgs = await startMockRtgs();
+    await rtgs.app.listen({ host: '127.0.0.1', port: 0 });
+    const mockRtgs = mockRtgsAdapter(`http://127.0.0.1:${(rtgs.app.server.address() as AddressInfo).port}`, apiToken);
+    stack = await startStack(
+      'bi',
+      { paladin: scriptedPaladin({ node: 'bi', blockHeight: 1 }, ledger), besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs },
+      // A settled attempt with an open lock is a MISMATCH at once, not UNKNOWN for the conversion settlement time limit.
+      { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20, reconciliationIntervalMs: 50, conversionSettlementLimitMs: 1, notoBaseline: ledger.baseline, leaseGuardAddress },
+    );
+    await stack.app.ready();
+    [operator, approver, policyAdmin, supervisor] = await Promise.all([stack.signIn('bi.operator'), stack.signIn('bi.approver'), stack.signIn('bi.policy-admin'), stack.signIn('bi.supervisor')]);
+    const rdTerms = { tokenName: 'Rupiah Digital', symbol: 'RD', currency: 'IDR', ledgerScale: 4, mockRtgsConversionAccount: 'bi.rd.technical', businessCalendar: 'IDJA-2026-v1' };
+    const { id } = (await stack.app.inject({ method: 'POST', url: '/v1/asset-instances', ...operator, payload: { terms: rdTerms } })).json();
+    await stack.app.inject({ method: 'POST', url: `/v1/asset-instances/${id}/submit`, ...operator });
+    await stack.app.inject({ method: 'POST', url: `/v1/asset-instances/${id}/approve`, ...approver });
+    ({ noto } = await until(async () => (await stack.app.inject({ method: 'GET', url: `/v1/asset-instances/${id}`, cookies: operator.cookies })).json(), (i) => i.status === 'ACTIVE'));
+  });
+  afterAll(async () => {
+    await stack?.stop();
+    await rtgs?.stop();
+  });
+
+  interface Finding {
+    scope: string;
+    subject: string | null;
+    class: string;
+    incidentId: string | null;
+  }
+  const runs = async () => (await stack.app.inject({ method: 'GET', url: '/v1/reconciliation/runs?limit=5', cookies: supervisor.cookies })).json().items as { id: string; failure: string | null; findings: Finding[] }[];
+  /** A run recorded after now that satisfies `done`. */
+  const nextRun = async (done: (findings: Finding[]) => boolean) => {
+    const before = new Set((await runs()).map((r) => r.id));
+    const fresh = (rs: Awaited<ReturnType<typeof runs>>) => rs.find((r) => !before.has(r.id) && !r.failure && done(r.findings));
+    return fresh(await until(runs, (rs) => !!fresh(rs)))!.findings;
+  };
+  const incidents = async () => (await stack.app.inject({ method: 'GET', url: '/v1/incidents?limit=100', cookies: supervisor.cookies })).json().items as { id: string; status: string }[];
+  const submit = (operation: string, payload: object, session: Session = operator) => stack.app.inject({ method: 'POST', url: '/v1/instructions', ...session, payload: { operation, payload } });
+  const approve = async (made: { statusCode: number; json(): { id: string } }) => {
+    expect(made.statusCode).toBe(201);
+    expect((await stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...approver })).statusCode).toBe(200);
+  };
+  const resolve = async (incidentId: string) => {
+    await approve(await submit('incident.update', { incidentId, status: 'INVESTIGATING', note: 'looked into it' }));
+    await approve(await submit('incident.update', { incidentId, status: 'RESOLVED', note: 'the difference is gone' }));
+  };
+  const pause = async () => (await stack.app.inject({ method: 'GET', url: '/v1/rd/conversion-pause', cookies: supervisor.cookies })).json() as { paused: boolean; incidentId: string | null };
+
+  it('raises a new incident and the conversion pause again when the same RD difference recurs; the resolved one stays closed', async () => {
+    const owner = ledger.addressOf('bri', 'bri.rd.settlement');
+    const bypassed = 70_000_000n;
+    const supplyMismatch = (fs: Finding[]) => fs.find((f) => f.scope === 'RD_SUPPLY' && f.class === 'MISMATCH');
+    ledger.bypassMint(noto, owner, bypassed);
+    const first = supplyMismatch(await nextRun((fs) => !!supplyMismatch(fs)))!.incidentId!;
+    expect(await until(pause, (p) => p.paused)).toMatchObject({ incidentId: first });
+
+    // The difference goes away, the pause is lifted under maker-checker, and the incident is resolved.
+    ledger.balances.get(noto)!.set(owner, ledger.balances.get(noto)!.get(owner)! - bypassed);
+    await nextRun((fs) => !fs.some((f) => f.class === 'MISMATCH'));
+    await approve(await submit('rd.conversion-pause.lift', { reason: 'explained', incidentId: first }, policyAdmin));
+    await resolve(first);
+
+    // The same difference again: a new incident that pauses, never the resolved one.
+    ledger.bypassMint(noto, owner, bypassed);
+    const second = supplyMismatch(await nextRun((fs) => !!supplyMismatch(fs)))!.incidentId!;
+    expect(second).not.toBe(first);
+    expect(await until(pause, (p) => p.paused)).toMatchObject({ incidentId: second });
+    const all = await incidents();
+    expect(all.find((i) => i.id === first)).toMatchObject({ status: 'RESOLVED' });
+    expect(all.find((i) => i.id === second)).toMatchObject({ status: 'OPEN' });
+
+    // Leave the ledger clean for the next test.
+    ledger.balances.get(noto)!.set(owner, ledger.balances.get(noto)!.get(owner)! - bypassed);
+  });
+
+  it('raises a new incident when a Settlement Attempt difference recurs after its incident was resolved; the resolved one stays closed', async () => {
+    const fixture = recoveryEngine({ pool: stack.pool, log: stack.app.log });
+    const a = await fixture.open({ operationType: 'test.flow', businessReference: 'recurring', parties: ['bi'], signingIdentities: ['bi.rd.treasury'], deadline: new Date() });
+    const lockId = `0x${'cd'.repeat(32)}`;
+    ledger.locks.set(lockId, { noto, owner: ledger.addressOf('bi', 'bi.rd.treasury'), amount: 1000n, spender: ledger.addressOf('bi', 'bi.rd.treasury'), recipients: [], active: true });
+    await fixture.track(a, { lock: { noto, lockId, owner: 'bi.rd.treasury', amount: '1000' } });
+    await fixture.mark(a, 'SETTLED'); // settled, yet its lock is still open on the ledger
+    const attemptMismatch = (fs: Finding[]) => fs.find((f) => f.scope === 'SETTLEMENT_ATTEMPT' && f.subject === a.id && f.class === 'MISMATCH');
+
+    const first = attemptMismatch(await nextRun((fs) => !!attemptMismatch(fs)))!.incidentId!;
+    ledger.locks.get(lockId)!.active = false;
+    await nextRun((fs) => !fs.some((f) => f.subject === a.id));
+    await resolve(first);
+
+    ledger.locks.get(lockId)!.active = true; // the very same difference again
+    const second = attemptMismatch(await nextRun((fs) => !!attemptMismatch(fs)))!.incidentId!;
+    expect(second).not.toBe(first);
+    const all = await incidents();
+    expect(all.find((i) => i.id === first)).toMatchObject({ status: 'RESOLVED' });
+    expect(all.find((i) => i.id === second)).toMatchObject({ status: 'OPEN' });
+    ledger.locks.get(lockId)!.active = false;
   });
 });
