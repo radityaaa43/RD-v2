@@ -6,6 +6,7 @@ import { loadConfig } from './config.ts';
 import { migrate } from './db.ts';
 import { ipfsAdapter } from './ipfs.ts';
 import { buildPeerApp, deliverOutbox, processInbox } from './messaging.ts';
+import { mockDetpAdapter } from './mock-detp.ts';
 import { mockRtgsAdapter } from './mock-rtgs.ts';
 import { paladinAdapter } from './paladin.ts';
 import { createPeerDirectory } from './peers.ts';
@@ -17,14 +18,15 @@ const pool = new pg.Pool({ connectionString: config.databaseUrl });
 await migrate(pool);
 if (config.seedPassword) await seedUsers(pool, config.organization.role, config.seedPassword);
 
-// Mock RTGS is BI's alone: a bank backend never builds the adapter, whatever its environment says.
+// Mock RTGS and Mock D-ETP are BI's alone: a bank backend never builds their adapters, whatever its environment says.
 const mockRtgs = config.organization.role === 'bi' && config.mockRtgs ? mockRtgsAdapter(config.mockRtgs.url, config.mockRtgs.token) : undefined;
+const mockDetp = config.organization.role === 'bi' && config.mockDetp ? mockDetpAdapter(config.mockDetp.url, config.mockDetp.token) : undefined;
 const paladin = config.paladinUrl ? paladinAdapter(config.paladinUrl) : undefined;
 const besu = config.besuUrl ? besuAdapter(config.besuUrl) : undefined;
 const ipfs = config.ipfsUrl ? ipfsAdapter(config.ipfsUrl) : undefined;
 const readPeers = () => JSON.parse(readFileSync(config.messaging!.peersFile, 'utf8'));
 const peers = config.messaging ? createPeerDirectory(readPeers()) : undefined;
-const app = await buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, peers });
+const app = await buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mockDetp, peers });
 await app.listen({ host: '0.0.0.0', port: config.port });
 // Not awaited: an unresponsive node must not hold up start or the signal handlers below.
 if (paladin) void paladin.health().then((health) => app.log.info({ paladin: health }, 'Paladin node'));
@@ -43,7 +45,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 async function startMessaging() {
   if (!config.messaging || !peers) return async () => {};
   const { port, tls, signingKeyId, signingKey } = config.messaging;
-  const messaging = { organizationId: config.organization.id, pool, peers, tls, signingKeyId, signingKey, now: () => new Date() };
+  const messaging = { organizationId: config.organization.id, pool, peers, tls, signingKeyId, signingKey, now: () => new Date(), mockDetp };
   const peer = await buildPeerApp(messaging, { logLevel: config.logLevel });
   await peer.app.listen({ host: '0.0.0.0', port });
   // Peer trust changes (rotation, revocation) are approved out of band (spec §8.8), then applied by replacing the peer

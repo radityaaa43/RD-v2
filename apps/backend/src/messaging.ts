@@ -4,12 +4,14 @@ import type { TLSSocket } from 'node:tls';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { loggerOptions } from './app.ts';
+import { receiveAuctionAnnouncement, receiveAuctionBid, receiveBidResult } from './auctions.ts';
 import { biOrganizationId } from './config.ts';
 import { audit, refuse } from './audit.ts';
 import { calendarPeerRoutes, receiveCalendarAcknowledgement, receiveCalendarVersion } from './calendar.ts';
 import { receiveConversionRequest, receiveConversionResult, receiveConversionStatus } from './conversions.ts';
 import { receiveInstanceCompromised } from './integrity.ts';
 import { fingerprint, isEnvelope, payloadProblem, signEnvelope, verifyEnvelope, type Envelope } from './business-message.ts';
+import type { MockDetpAdapter } from './mock-detp.ts';
 import type { Peer, PeerDirectory } from './peers.ts';
 import { errorResponses, Problem, registerProblemHandlers } from './problem.ts';
 
@@ -24,6 +26,8 @@ export interface Messaging {
   /** This Organization's mTLS certificate and key, PEM; one pair serves the listener and the outbox. */
   tls: { key: string; cert: string };
   now: () => Date;
+  /** BI's way to Mock D-ETP, for the bids banks send; absent on a bank. */
+  mockDetp?: MockDetpAdapter;
 }
 
 declare module 'fastify' {
@@ -83,7 +87,7 @@ export async function enqueueMessage(db: pg.Pool | pg.PoolClient, m: NewMessage)
 }
 
 /** Business logic per message type, run in the transaction that records Business Processed. */
-const handlers: Record<string, (db: pg.PoolClient, e: Envelope) => Promise<void>> = {
+const handlers: Record<string, (db: pg.PoolClient, e: Envelope, m: Messaging) => Promise<void>> = {
   'test.ping': async (db, e) => {
     if (e.payload.replyTo) return;
     // The result travels back as a separate Business Message (spec §7.8).
@@ -102,6 +106,9 @@ const handlers: Record<string, (db: pg.PoolClient, e: Envelope) => Promise<void>
   'conversion.result': (db, e) => receiveConversionResult(db, e),
   'conversion.status': (db, e) => receiveConversionStatus(db, e),
   'instance.compromised': (db, e) => receiveInstanceCompromised(db, e),
+  'auction.announcement': (db, e) => receiveAuctionAnnouncement(db, e),
+  'auction.bid': (db, e, m) => receiveAuctionBid(db, e, m),
+  'auction.bid.result': (db, e) => receiveBidResult(db, e),
 };
 
 /** The listener other Organizations' backends deliver Business Messages to: mTLS with per-peer pinned certificates. */
@@ -199,7 +206,8 @@ export async function buildPeerApp(m: Messaging, { logLevel = 'info', logStream 
 const handlerAttempts = 5;
 
 /** Runs the business logic of accepted messages, each in one transaction with its Business Processed status. */
-export async function processInbox({ pool }: Messaging): Promise<number> {
+export async function processInbox(m: Messaging): Promise<number> {
+  const { pool } = m;
   const { rows: due } = await pool.query<{ sender_organization_id: string; message_id: string }>(
     `SELECT sender_organization_id, message_id FROM inbox_message WHERE business_processed_at IS NULL AND handler_exhausted_at IS NULL
       ORDER BY accepted_at LIMIT 50`,
@@ -217,7 +225,7 @@ export async function processInbox({ pool }: Messaging): Promise<number> {
       if (rows[0]) {
         const handler = handlers[rows[0].message_type];
         if (!handler) throw new Error(`no handler for ${rows[0].message_type}`);
-        await handler(client, rows[0].envelope);
+        await handler(client, rows[0].envelope, m);
         await client.query('UPDATE inbox_message SET business_processed_at = now() WHERE sender_organization_id = $1 AND message_id = $2', [sender, messageId]);
         processed++;
       }
