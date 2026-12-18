@@ -512,12 +512,13 @@ export async function withConversionLock(pool: pg.Pool, id: string, work: () => 
   }
 }
 
-export async function transaction(pool: pg.Pool, work: (db: pg.PoolClient) => Promise<void>) {
+export async function transaction<T>(pool: pg.Pool, work: (db: pg.PoolClient) => Promise<T>): Promise<T> {
   const db = await pool.connect();
   try {
     await db.query('BEGIN');
-    await work(db);
+    const result = await work(db);
     await db.query('COMMIT');
+    return result;
   } catch (err) {
     await db.query('ROLLBACK');
     throw err;
