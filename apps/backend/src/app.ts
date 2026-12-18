@@ -27,6 +27,7 @@ import { reconciliation, reconciliationRoutes } from './reconciliation.ts';
 import { redemptionRoutes, redemptions } from './redemptions.ts';
 import { recoveryEngine } from './recovery.ts';
 import { startupBarrier, startupBarrierRoutes } from './startup-barrier.ts';
+import { supervisionRoutes } from './supervision.ts';
 import { registryListener, registryRoutes } from './registry.ts';
 import { seriesRoutes } from './series.ts';
 import { trancheRoutes } from './tranches.ts';
@@ -238,6 +239,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   });
   app.addHook('onReady', async () => awarding.start());
   app.register(primaryAwardRoutes, { pool, paladin, organization: config.organization });
+  app.register(supervisionRoutes, { pool, paladin, organization: config.organization, peers });
   app.register(calendarChangeRoutes, { pool, now, peers });
   app.register(calendarVersionRoutes, {
     pool,
