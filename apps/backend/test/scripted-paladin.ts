@@ -155,6 +155,8 @@ export class ScriptedLedger {
   readonly failingReleases = new Set<string>();
   /** Each lease guard's lease (spec §9.6): until when, in seconds, and who renewed it last. */
   readonly leases = new Map<string, { validUntil: number; keeper: string }>();
+  /** Besu time for the settlement guard; tests move it with their clock. */
+  now = () => Date.now();
 
   /** Gives an owner Noto balance outside any hook, for lock tests. */
   fund(noto: string, owner: string, amount: bigint) {
@@ -849,6 +851,9 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         const atom = ledger.atoms.get(atomAddress) ?? refuse('no atom');
         if (atom.status !== 'PENDING') refuse('AtomNotPending');
         if (!atom.executors.includes(resolve(executor))) refuse('NotExecutor');
+        // The settlement guard, operation 0: no execution at or past the deadline (Besu time).
+        const deadline = ledger.atomSettlements.get(atomAddress)?.deadline;
+        if (deadline && ledger.now() / 1000 >= deadline) refuse('DeadlinePassed');
         if (atom.legs.some((l) => ledger.locks.get(l.lockId)?.spender !== atomAddress || !ledger.locks.get(l.lockId)?.active)) refuse('NotLockSpender');
         for (const l of atom.legs) ledger.unlock(l.lockId, 'spend');
         atom.status = 'EXECUTED';

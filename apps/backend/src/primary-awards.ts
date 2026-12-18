@@ -12,8 +12,13 @@
 //   identities execute and cancel), verifies it and sends its address (award.atom). Each party verifies the atom on its
 //   own node, then delegates its own lock (DELEGATING). Once both delegations are on the ledger (DELEGATED), BI executes
 //   (EXECUTING). The atom final on Besu is LEDGER_SETTLED; SETTLED once each side reads the legs' canonical state.
+// - BI holds an Award until its settlement date (WIB); D_trade runs from when settlement starts.
 // - Past D_trade nothing goes forward; past its grace period each side's Recovery Engine returns its own lock (cancelling
-//   the atom if any leg was delegated) and the Award ends CANCELLED. Nothing locked: the bank refuses (FAILED).
+//   the atom if any leg was delegated) and the Award ends CANCELLED.
+// - The bank may refuse (its checks fail) or its Operator cancel (T16-B) before the atom is final: it sends award.refused
+//   and the Award is CANCELLING on both sides, each Recovery Engine returning its own locks at once by canonical state.
+//   An Award ends CANCELLED (FAILED: refused before the bank settled anything) only once every lock of either leg is
+//   released, and never once its atom is final (AC-07.3): a final atom settles it whatever was asked.
 import { randomBytes } from 'node:crypto';
 import { hexlify, id as keccakText } from 'ethers';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
@@ -29,6 +34,7 @@ import { dfabiSigningIdentities, rdInstance } from './deployments.ts';
 import { enqueueMessage, markSettlementFinalized, type Messaging } from './messaging.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
 import type { HookGroup, PaladinAdapter, PreparedLock } from './paladin.ts';
+import { audit, refuse } from './audit.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 import type { Attempt, RecoveryEngine } from './recovery.ts';
 
@@ -52,6 +58,9 @@ const finalStatuses: AwardStatus[] = ['SETTLED', 'CANCELLED', 'FAILED'];
 const finalList = finalStatuses.map((s) => `'${s}'`).join(', ');
 /** Before the atom is final: what recovery may still end without a settlement. */
 const recoverable: AwardStatus[] = ['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'EXECUTING'];
+/** What a refusal or a cancellation may still stop: never once the atom is final (LEDGER_SETTLED). */
+const cancellable: AwardStatus[] = ['AWARDED', ...recoverable, 'RECOVERY_PENDING'];
+const cancellableList = cancellable.map((s) => `'${s}'`).join(', ');
 
 const operationType = 'dfabi.primary-award';
 /** The default atom deadline D_trade (spec §6.2). */
@@ -84,6 +93,8 @@ interface AwardRow {
   bank_executor: string | null;
   atom: string | null;
   failure: string | null;
+  /** While CANCELLING: the status the Award ends in once every lock of it is released. */
+  ending: 'CANCELLED' | 'FAILED' | null;
   finality: { atom: string; transactionHash: string; blockNumber: number } | null;
   message_id: string | null;
   created_at: Date;
@@ -97,15 +108,44 @@ const atomRef = (a: Attempt) => `${a.businessReference}-${a.attemptNumber}`;
 const keyOf = (a: Attempt, step: string) => a.idempotencyKeys[step] ?? `${operationType}/${a.businessReference}/${a.attemptNumber}/${step}`;
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-/** Moves an Award to its next status, recording it in its history; progress clears the last failure. */
+/**
+ * Moves an Award to its next status, recording it in its history; progress clears the last failure. An ended Award never
+ * moves again, and a CANCELLING one only to its end or to the settlement of an atom that went final anyway.
+ */
 async function advance(db: pg.Pool | pg.PoolClient, ref: string, status: AwardStatus, set: Record<string, unknown> = {}) {
   const assignments = Object.keys(set).map((column, i) => `, ${column} = $${i + 3}`);
   await db.query(
     `UPDATE primary_award SET status = $2, history = history || jsonb_build_array(jsonb_build_object('status', $2::text, 'at', now())),
             failure = NULL, updated_at = now()${assignments.join('')}
-      WHERE award_reference = $1`,
+      WHERE award_reference = $1 AND status NOT IN (${finalList})
+        AND (status <> 'CANCELLING' OR $2 IN ('CANCELLED', 'FAILED', 'LEDGER_SETTLED'))`,
     [ref, status, ...Object.values(set)],
   );
+}
+
+/**
+ * Stops an Award that has not settled (spec §5.6 CANCELLING): it ends as `ending` once every lock of it is released.
+ * Returns whether it was stopped; a final atom, or an Award already ended, is never stopped.
+ */
+async function cancelling(db: pg.Pool | pg.PoolClient, ref: string, ending: 'CANCELLED' | 'FAILED', reason: string, organizationId?: string) {
+  const { rowCount } = await db.query(
+    `UPDATE primary_award SET status = 'CANCELLING', history = history || jsonb_build_array(jsonb_build_object('status', 'CANCELLING', 'at', now())),
+            ending = $2, failure = $3, updated_at = now()
+      WHERE award_reference = $1 AND status IN (${cancellableList}) AND ($4::text IS NULL OR organization_id = $4)`,
+    [ref, ending, reason.slice(0, 500), organizationId ?? null],
+  );
+  return !!rowCount;
+}
+
+/** award.refused from the winning bank to BI: BI then recovers its DFABI leg at once, never waiting for D_trade. */
+async function refusal(db: pg.Pool | pg.PoolClient, ref: string, reason: string) {
+  await enqueueMessage(db, {
+    messageType: 'award.refused',
+    recipientOrganizationId: biOrganizationId,
+    correlationId: ref,
+    schemaVersion: 1,
+    payload: { awardReference: ref, reason: reason.slice(0, 500) },
+  });
 }
 
 /** The Award commitment (spec §2.8), the trade commitment its atom binds: the same on both sides. */
@@ -146,12 +186,14 @@ export async function receiveAwardNotification(db: pg.PoolClient, e: Envelope, m
     dfabiLock: { lockId: string; spendOutputs: string[] };
   };
   const calendar = await checkCalendarVersion(m, { calendarVersion: n.calendarVersion, businessDate: n.settlementDate });
-  const status: AwardStatus = calendar === 'valid' ? 'NOTIFIED' : 'FAILED';
-  await db.query(
+  // A calendar version it cannot match: the bank refuses before locking anything, and ends FAILED once BI's leg is back.
+  const refused = calendar === 'valid' ? null : `The Award names Business Calendar version ${n.calendarVersion}, not the one in effect on ${n.settlementDate}`;
+  const status: AwardStatus = refused ? 'CANCELLING' : 'NOTIFIED';
+  const { rowCount } = await db.query(
     `INSERT INTO primary_award (award_reference, organization_id, auction_id, bid_id, series_code, series_instance, rd_instance, tranche_reference,
-       nominal, price, settlement_amount, settlement_date, calendar_version, deadline, salt, commitment, status, history, dfabi_lock, failure, message_id)
+       nominal, price, settlement_amount, settlement_date, calendar_version, deadline, salt, commitment, status, history, dfabi_lock, failure, message_id, ending)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, to_timestamp($14), $15, $16, $17,
-       jsonb_build_array(jsonb_build_object('status', $17::text, 'at', now())), $18, $19, $20)
+       jsonb_build_array(jsonb_build_object('status', $17::text, 'at', now())), $18, $19, $20, $21)
      ON CONFLICT (award_reference) DO NOTHING`,
     [
       n.awardReference,
@@ -172,10 +214,12 @@ export async function receiveAwardNotification(db: pg.PoolClient, e: Envelope, m
       n.commitment,
       status,
       n.dfabiLock,
-      calendar === 'valid' ? null : `The Award names Business Calendar version ${n.calendarVersion}, not the one in effect on ${n.settlementDate}`,
+      refused,
       e.messageId,
+      refused ? 'FAILED' : null,
     ],
   );
+  if (rowCount && refused) await refusal(db, n.awardReference, refused);
 }
 
 /** award.prepared on BI: the winning bank's prepared RD leg and per-atom identity, for its own NOTIFIED Award only. */
@@ -188,6 +232,15 @@ export async function receiveAwardPrepared(db: pg.PoolClient, e: Envelope) {
     [p.awardReference, e.senderOrganizationId, { lockId: p.lockId.toLowerCase(), spendCall: p.spendCall, cancelCall: p.cancelCall, spendOutputs: p.spendOutputs }, p.executor.toLowerCase(), e.messageId],
   );
   if (!rowCount) console.error(JSON.stringify({ alert: 'award-prepared-unmatched', senderOrganizationId: e.senderOrganizationId }));
+}
+
+/** award.refused on BI: the winning bank refused or cancelled its own Award; BI stops it and recovers its leg. */
+export async function receiveAwardRefused(db: pg.PoolClient, e: Envelope) {
+  const r = e.payload as { awardReference: string; reason: string };
+  if (await cancelling(db, r.awardReference, 'CANCELLED', `Bank ${e.senderOrganizationId} refused the Award: ${r.reason}`, e.senderOrganizationId)) return;
+  // Already stopping or ended (its atom cancelled or final first): nothing more to do.
+  const { rowCount } = await db.query('SELECT 1 FROM primary_award WHERE award_reference = $1 AND organization_id = $2', [r.awardReference, e.senderOrganizationId]);
+  if (!rowCount) console.error(JSON.stringify({ alert: 'award-refused-unmatched', senderOrganizationId: e.senderOrganizationId }));
 }
 
 /** award.atom on the winning bank: the atom to verify, taken once; the bank's own check decides whether it delegates. */
@@ -251,8 +304,37 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
     return false;
   }
 
-  /** Ends an Award that never settled: CANCELLED (nothing left locked) or FAILED (nothing was ever locked). */
+  /** The Award's Series and RD Noto as this Organization knows them: its own Asset Instances on BI, AssetRegistry on a bank. */
+  async function notos(w: AwardRow) {
+    const [series, rd] = bi ? [await biSeriesInstance(pool, w.series_code), await rdInstance(pool)] : [await registered(pool, w.series_code), await registered(pool, 'RD')];
+    return { series: series?.noto, rd: rd?.noto };
+  }
+
+  /**
+   * What still keeps the Award from ending without a settlement, read from canonical state (AC-07.3): its atom final, or a
+   * lock of either leg still active. Both legs count, the other party's too: its lock state is public on Noto.
+   */
+  async function unreleased(w: AwardRow) {
+    if (w.atom && (await paladin!.atom(w.atom)).status === 'EXECUTED') return true;
+    const { series, rd } = await notos(w);
+    const attempt = await engine.find(operationType, w.award_reference);
+    const locks = new Map((attempt?.locks ?? []).map((l) => [l.lockId, l.noto]));
+    if (w.dfabi_lock && series) locks.set(w.dfabi_lock.lockId, series);
+    if (w.rd_lock && rd) locks.set(w.rd_lock.lockId, rd);
+    for (const [lockId, noto] of locks) if ((await paladin!.notoLock(noto, lockId)).active) return true;
+    return false;
+  }
+
+  /**
+   * Ends an Award that never settled: CANCELLED, or FAILED when this side was refused before it settled anything. Never
+   * while a lock of it is unreleased, nor once its atom is final (AC-07.3): until then it stays CANCELLING.
+   */
   async function end(w: AwardRow, status: 'CANCELLED' | 'FAILED', reason: string, attempt?: Attempt) {
+    // Blocked: it stays CANCELLING with its reason, and is ended by a later pass once canonical state allows.
+    if (await unreleased(w)) {
+      if (w.status !== 'CANCELLING') await cancelling(pool, w.award_reference, status, reason);
+      return false;
+    }
     await transaction(pool, async (db) => {
       const { rowCount } = await db.query(`SELECT 1 FROM primary_award WHERE award_reference = $1 AND status NOT IN (${finalList}) FOR UPDATE`, [w.award_reference]);
       if (!rowCount) return;
@@ -287,6 +369,29 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
       await engine.mark(attempt, 'SETTLED', { atom: w.atom, status: 'EXECUTED' }, db);
     });
     return true;
+  }
+
+  /**
+   * CANCELLING (spec §5.6): the Recovery Engine returns this Organization's locks by canonical state now, unless the
+   * attempt is in its recovery grace period, which only delays recovery; the Award ends once every lock is released.
+   */
+  async function stopStep(w: AwardRow, paladin: PaladinAdapter) {
+    let attempt = await engine.find(operationType, w.award_reference);
+    if (attempt && w.atom && (await paladin.atom(w.atom)).status === 'EXECUTED') return ledgerSettled(w, attempt);
+    if (attempt && (attempt.status === 'PENDING' || attempt.status === 'UNKNOWN') && (attempt.locks.length || attempt.atom) && engine.phase(attempt) !== 'grace') {
+      await engine.recover(attempt.id);
+      attempt = await engine.get(attempt.id);
+    }
+    return end(w, w.ending ?? 'CANCELLED', w.failure ?? 'Cancelled', attempt);
+  }
+
+  /** The atom on the ledger: final settles the Award whatever its status; cancelled by a party stops it. */
+  async function atomOutcome(w: AwardRow, attempt: Attempt, paladin: PaladinAdapter) {
+    if (!w.atom || w.status === 'LEDGER_SETTLED') return undefined;
+    const { status } = await paladin.atom(w.atom);
+    if (status === 'EXECUTED') return ledgerSettled(w, attempt);
+    if (status === 'CANCELLED' && w.status !== 'RECOVERY_PENDING') return cancelling(pool, w.award_reference, 'CANCELLED', 'The atom was cancelled before it executed');
+    return undefined;
   }
 
   // ---- BI ----
@@ -379,6 +484,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
     const series = await biSeriesInstance(pool, w.series_code);
     const rd = await rdInstance(pool);
     if (!series || !rd) return wait(w, 'the Series or RD has no active Asset Instance');
+    if (w.status === 'CANCELLING') return stopStep(w, paladin);
     if (w.status === 'AWARDED' && !(await engine.find(operationType, w.award_reference))) {
       // Held until its settlement date (spec §5.6); D_trade then runs from when settlement starts.
       if (wibDate(now()) < w.settlement_date) return wait(w, `held until the settlement date ${w.settlement_date}`);
@@ -388,14 +494,20 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
     const attempt = await openAttempt(w);
     const biAtom = atomSigningIdentity(biOrganizationId, atomRef(attempt));
 
-    if (w.atom && w.status !== 'LEDGER_SETTLED' && (await paladin.atom(w.atom)).status === 'EXECUTED') return ledgerSettled(w, attempt);
+    const outcome = await atomOutcome(w, attempt, paladin);
+    if (outcome !== undefined) return outcome;
     if (recoverable.includes(w.status) && engine.phase(attempt) === 'recovery') {
       await advance(pool, w.award_reference, 'RECOVERY_PENDING');
       return false;
     }
 
     if (w.status === 'AWARDED') {
-      if (!engine.executable(attempt)) return end(w, 'CANCELLED', 'Past D_trade before anything was locked', attempt);
+      if (!engine.executable(attempt)) {
+        if (!attempt.locks.length) return end(w, 'CANCELLED', 'Past D_trade before anything was locked', attempt);
+        // Locked, not prepared yet: recovery returns the lock through the matching Noto path after the grace period.
+        if (engine.phase(attempt) === 'recovery') await advance(pool, w.award_reference, 'RECOVERY_PENDING');
+        return wait(w, 'past D_trade with the DFABI leg locked; recovery returns it');
+      }
       if (!w.calendar_version) return wait(w, 'BI holds no Business Calendar version in effect on the settlement date');
       const holdingName = `${w.organization_id}.dfabi.holding@${w.organization_id}`;
       const eligible = await engine.submit(attempt, 'eligibility', async (key) =>
@@ -554,25 +666,39 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
   async function bankStep(w: AwardRow, paladin: PaladinAdapter): Promise<boolean> {
     const [series, rd] = [await registered(pool, w.series_code), await registered(pool, 'RD')];
     if (!series || !rd) return wait(w, 'the Series or RD is not active in AssetRegistry');
+    if (w.status === 'CANCELLING') return stopStep(w, paladin);
 
     if (w.status === 'NOTIFIED') {
+      if (wibDate(now()) < w.settlement_date) return wait(w, `held until the settlement date ${w.settlement_date}`);
       const problems = await validate(w, paladin);
-      if (problems.length) return end(w, 'FAILED', `The bank refused the Award before locking anything: ${problems.join('; ')}`);
+      if (problems.length) {
+        // Refused before locking anything: BI is told, so it recovers its leg now; FAILED once that leg is back.
+        const reason = `The bank refused the Award before locking anything: ${problems.join('; ')}`;
+        await transaction(pool, async (db) => {
+          if (await cancelling(db, w.award_reference, 'FAILED', reason)) await refusal(db, w.award_reference, reason);
+        });
+        return true;
+      }
       await advance(pool, w.award_reference, 'PREPARING');
       return true;
     }
 
     const attempt = await openAttempt(w);
     const bankAtom = atomSigningIdentity(organization.id, atomRef(attempt));
-    if (w.atom && w.status !== 'LEDGER_SETTLED' && (await paladin.atom(w.atom)).status === 'EXECUTED') return ledgerSettled(w, attempt);
+    /** The bank's own locks: the attempt also tracks BI's DFABI leg, which only BI recovers. */
+    const ownLocks = attempt.locks.filter((l) => l.owner === rdSigner);
+    const outcome = await atomOutcome(w, attempt, paladin);
+    if (outcome !== undefined) return outcome;
     if (recoverable.includes(w.status) && engine.phase(attempt) === 'recovery') {
-      if (!attempt.locks.length) return end(w, 'CANCELLED', 'Past D_trade before anything was locked', attempt);
+      if (!ownLocks.length) return end(w, 'CANCELLED', 'Past D_trade before anything was locked', attempt);
       await advance(pool, w.award_reference, 'RECOVERY_PENDING');
       return false;
     }
 
     if (w.status === 'PREPARING') {
-      if (!engine.executable(attempt) && !attempt.locks.length) return end(w, 'CANCELLED', 'Past D_trade before anything was locked', attempt);
+      if (!engine.executable(attempt) && !ownLocks.length) return end(w, 'CANCELLED', 'Past D_trade before anything was locked', attempt);
+      // BI's prepared DFABI leg, public on Noto: delegated to the atom, a bank canceller of the atom releases it (T16-B).
+      await engine.track(attempt, { lock: { noto: series.noto, lockId: w.dfabi_lock!.lockId, owner: `bi.custodian@${biOrganizationId}`, amount: nominalRaw(w) } });
       let locked: { lockId: string } | undefined;
       const lock = await engine.submit(attempt, 'lock', async (key) => (locked = await paladin.lockNoto(key, rd.noto, rdSigner!, w.settlement_amount)).receipt);
       if (lock.status === 'pending') return wait(w, `the RD lock's outcome is unknown: ${lock.reason ?? 'submitted, not confirmed'}`);
@@ -780,6 +906,33 @@ export async function primaryAwardRoutes(app: FastifyInstance, { pool, paladin, 
       });
     },
   );
+
+  if (organization.role === 'bank') {
+    app.post<{ Params: { awardReference: string } }>(
+      '/v1/primary-awards/:awardReference/cancel',
+      {
+        config: { access: ['bank.operator'] },
+        schema: {
+          summary: 'Cancel a Primary Award before its atom is final (T16-B): BI is told, and each side recovers its own lock',
+          params: { type: 'object', required: ['awardReference'], properties: { awardReference: { type: 'string', maxLength: 100 } } },
+          response: { 202: { type: 'object', required: ['awardReference', 'status'], properties: { awardReference: { type: 'string' }, status: { type: 'string' } } }, ...errors },
+        },
+      },
+      async (request, reply) => {
+        const ref = request.params.awardReference;
+        const target = `primary-award ${ref}`;
+        const reason = 'Cancelled by a Bank Operator';
+        const stopped = await transaction(pool, async (db) => {
+          if (!(await cancelling(db, ref, 'CANCELLED', reason, organization.id))) return false;
+          await refusal(db, ref, reason);
+          await audit(db, request, 'cancel-primary-award', 'allowed', target);
+          return true;
+        });
+        if (!stopped) await refuse(pool, request, 'cancel-primary-award', target, new Problem(409, 'award-not-cancellable', 'Only a Primary Award whose atom is not final can be cancelled'));
+        return reply.code(202).send({ awardReference: ref, status: 'CANCELLING' });
+      },
+    );
+  }
 
   app.get(
     '/v1/dfabi/balances',

@@ -27,6 +27,7 @@ interface PrimaryAward {
   status: string;
   history: { status: string }[];
   atom: string | null;
+  dfabiLockId: string | null;
   failure: string | null;
   attempt: { status: string; locks: { lockId: string }[] } | null;
 }
@@ -261,7 +262,7 @@ describe('BI holds a Primary Award until its settlement date (spec §5.6)', () =
     for (let i = 0; i < 5; i++) await exchange();
     const still = (await awardsAt('bi')).find((w) => w.awardReference === award.awardReference)!;
     expect(still).toMatchObject({ status: 'AWARDED', attempt: null });
-    expect(held.failure).toMatch(new RegExp(`settlement date ${tomorrow}`));
+    expect(held!.failure).toMatch(new RegExp(`settlement date ${tomorrow}`));
     expect((await awardsAt('bri')).find((w) => w.awardReference === award.awardReference)).toBeUndefined();
     expect(s.ledger.balances.get(series.noto)?.get(s.ledger.addressOf('bi', 'bi.custodian'))).toBe(BigInt(award.nominal) * unitsPerRupiah);
 
@@ -269,5 +270,176 @@ describe('BI holds a Primary Award until its settlement date (spec §5.6)', () =
     clock.offsetMs = Date.parse(`${tomorrow}T09:00:00+07:00`) - Date.now();
     const done = await settle(award.awardReference, (status) => status === 'SETTLED');
     expect(new Date((done.bi as unknown as { deadline: string }).deadline).getTime()).toBeGreaterThan(Date.parse(`${tomorrow}T09:00:00+07:00`));
+  }, 60_000);
+});
+
+describe('Primary Award recovery by lock state (spec §5.6, §9.3, AC-07.3, T16-B)', () => {
+  const raw = (nominal: string) => BigInt(nominal) * unitsPerRupiah;
+  const custodianHolds = (noto: string) => s.ledger.balances.get(noto)?.get(s.ledger.addressOf('bi', 'bi.custodian')) ?? 0n;
+  const briRd = () => s.ledger.balances.get(s.noto)?.get(s.ledger.addressOf('bri', 'bri.rd.settlement')) ?? 0n;
+  const at = async (side: 'bi' | 'bri', ref: string) => (await awardsAt(side)).find((w) => w.awardReference === ref);
+  const cancel = (ref: string, session = s.briOperator) => s.bri.stack.app.inject({ method: 'POST', url: `/v1/primary-awards/${ref}/cancel`, ...session });
+  /** Exchanges messages until `done` holds for both sides' views of the Award. */
+  async function reach(ref: string, done: (bi?: PrimaryAward, bri?: PrimaryAward) => boolean) {
+    for (let i = 0; i < 400; i++) {
+      await exchange();
+      const [bi, bri] = [await at('bi', ref), await at('bri', ref)];
+      if (done(bi, bri)) return { bi: bi!, bri: bri! };
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    throw new Error(`never reached: ${JSON.stringify({ bi: await at('bi', ref), bri: await at('bri', ref) })}`);
+  }
+  const ended = ['SETTLED', 'CANCELLED', 'FAILED'];
+  const statuses = (w: PrimaryAward) => w.history.map((h) => h.status);
+
+  afterEach(() => {
+    s.biScript.queue = undefined;
+    s.briScript.queue = undefined;
+    s.briScript.down = false;
+    s.ledger.flush();
+    s.ledger.now = () => Date.now();
+  });
+
+  it('not locked / prepared, not delegated: a bank refusal reaches BI, which recovers its leg at once; neither side ends while that lock is active', async () => {
+    const series = await deployedSeries(4);
+    const award = await awarded(series.tranche, '1000000000');
+    const rdBefore = briRd();
+    await authorizeMint(series.tranche);
+    const notified = await until(async () => at('bi', award.awardReference), (w) => w?.status === 'NOTIFIED');
+    // The prepared DFABI output does not pay the Award Nominal: the bank refuses before it locks anything.
+    s.ledger.states.get(s.ledger.locks.get(notified!.dfabiLockId!)!.outputs![0]!)!.amount = 1n;
+    s.biScript.queue = 'delegateLock'; // BI's recovery (§9.4: delegate to itself) waits in its node's queue
+
+    const stopped = await reach(award.awardReference, (bi, bri) => bi?.status === 'CANCELLING' && bri?.status === 'CANCELLING');
+    expect(stopped.bri.failure).toMatch(/refused the Award before locking anything/);
+    expect(stopped.bi.failure).toMatch(/Bank bri refused the Award/);
+    for (let i = 0; i < 5; i++) await exchange();
+    expect((await at('bri', award.awardReference))!.status).toBe('CANCELLING');
+    expect((await at('bi', award.awardReference))!.status).toBe('CANCELLING');
+    expect(s.ledger.locks.get(notified!.dfabiLockId!)!.active).toBe(true);
+
+    s.biScript.queue = undefined;
+    s.ledger.flush();
+    const done = await reach(award.awardReference, (bi, bri) => ended.includes(bi?.status ?? '') && ended.includes(bri?.status ?? ''));
+    expect(done.bi.status).toBe('CANCELLED');
+    expect(done.bri.status).toBe('FAILED');
+    expect(statuses(done.bri)).toEqual(['NOTIFIED', 'CANCELLING', 'FAILED']);
+    expect(statuses(done.bi)).toEqual(['AWARDED', 'NOTIFIED', 'CANCELLING', 'CANCELLED']);
+    expect(s.ledger.locks.get(notified!.dfabiLockId!)!.active).toBe(false);
+    expect(custodianHolds(series.noto)).toBe(raw(award.nominal));
+    expect(briRd()).toBe(rdBefore);
+    expect(clock.offsetMs).toBe(hour); // well before D_trade: nobody waited for it
+  }, 60_000);
+
+  it('one leg delegated (T16-B): the bank cancels the atom, which releases its delegated leg, and the Recovery Engine recovers the other', async () => {
+    const series = await deployedSeries(5);
+    const award = await awarded(series.tranche, '1000000000');
+    const rdBefore = briRd();
+    s.biScript.queue = 'delegateLock'; // BI's delegation never lands before the cancellation
+    await authorizeMint(series.tranche);
+    const delegated = await reach(award.awardReference, (_bi, bri) => s.ledger.queued.size > 0 && !!bri?.atom && !!bri.attempt && s.ledger.locks.get(bri.attempt.locks.find((l) => s.ledger.locks.get(l.lockId)?.owner === s.ledger.addressOf('bri', 'bri.rd.settlement'))?.lockId ?? '')?.spender === bri.atom);
+    expect(delegated.bri.status).toBe('DELEGATING');
+
+    expect((await cancel(award.awardReference)).statusCode).toBe(202);
+    const cancelled = await until(async () => s.ledger.atoms.get(delegated.bri.atom!)!.status, (status) => status === 'CANCELLED');
+    expect(cancelled).toBe('CANCELLED');
+    // BI's leg is still prepared and undelegated: the bank's Award does not end while it is locked.
+    for (let i = 0; i < 3; i++) await exchange();
+    expect((await at('bri', award.awardReference))!.status).toBe('CANCELLING');
+
+    // BI's delegation lands late, to the cancelled atom: its Recovery Engine retries the release.
+    s.biScript.queue = undefined;
+    s.ledger.flush();
+    const done = await reach(award.awardReference, (bi, bri) => ended.includes(bi?.status ?? '') && ended.includes(bri?.status ?? ''));
+    expect(done.bi.status).toBe('CANCELLED');
+    expect(done.bri.status).toBe('CANCELLED');
+    expect(statuses(done.bri)).toContain('CANCELLING');
+    const recovered = (w: PrimaryAward) => Object.keys((w.attempt as unknown as { transactions: object }).transactions);
+    expect(recovered(done.bri)).toContain('recover/cancel-atom');
+    // Either canceller of the atom may retry the release of the late-delegated leg (spec §9.3, "release failed").
+    expect([...recovered(done.bi), ...recovered(done.bri)]).toContainEqual(expect.stringMatching(/^recover\/retry-release\//));
+    expect(custodianHolds(series.noto)).toBe(raw(award.nominal));
+    expect(briRd()).toBe(rdBefore);
+  }, 60_000);
+
+  it('both legs delegated: the bank cancels the atom, which returns both legs; BI ends once its execution is refused', async () => {
+    const series = await deployedSeries(6);
+    const award = await awarded(series.tranche, '1000000000');
+    const rdBefore = briRd();
+    s.biScript.queue = 'executeAtom';
+    await authorizeMint(series.tranche);
+    const delegated = await reach(award.awardReference, (bi, bri) => bi?.status === 'EXECUTING' && bri?.status === 'DELEGATED' && s.ledger.queued.size > 0);
+
+    expect((await cancel(award.awardReference)).statusCode).toBe(202);
+    const bank = await reach(award.awardReference, (_bi, bri) => bri?.status === 'CANCELLED');
+    expect(s.ledger.atoms.get(delegated.bi.atom!)!.status).toBe('CANCELLED');
+    expect(briRd()).toBe(rdBefore);
+    expect(statuses(bank.bri)).toEqual(['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'CANCELLING', 'CANCELLED']);
+
+    s.biScript.queue = undefined;
+    s.ledger.flush(); // BI's execution lands after the cancellation: reverted
+    const done = await reach(award.awardReference, (bi) => ended.includes(bi?.status ?? ''));
+    expect(done.bi.status).toBe('CANCELLED');
+    expect(custodianHolds(series.noto)).toBe(raw(award.nominal));
+  }, 60_000);
+
+  it('atom expired: past D_trade its execution is refused, and recovery cancels it', async () => {
+    const series = await deployedSeries(7);
+    const award = await awarded(series.tranche, '1000000000');
+    const rdBefore = briRd();
+    s.biScript.queue = 'executeAtom';
+    await authorizeMint(series.tranche);
+    const delegated = await reach(award.awardReference, (bi, bri) => bi?.status === 'EXECUTING' && bri?.status === 'DELEGATED' && s.ledger.queued.size > 0);
+
+    // Besu time passes D_trade: the queued execution reaches the ledger and the settlement guard refuses it.
+    s.ledger.now = () => clock.now().getTime() + hour + 10 * 60_000;
+    s.biScript.queue = undefined;
+    s.ledger.flush();
+    expect([...s.ledger.failures.values()]).toContain('reverted: DeadlinePassed');
+    clock.offsetMs += hour + 10 * 60_000; // the backends follow, past the grace period
+    const done = await reach(award.awardReference, (bi, bri) => ended.includes(bi?.status ?? '') && ended.includes(bri?.status ?? ''));
+    expect(done.bi.status).toBe('CANCELLED');
+    expect(done.bri.status).toBe('CANCELLED');
+    expect(s.ledger.atoms.get(delegated.bi.atom!)!.status).toBe('CANCELLED');
+    expect(custodianHolds(series.noto)).toBe(raw(award.nominal));
+    expect(briRd()).toBe(rdBefore);
+  }, 60_000);
+
+  it('atom final: a cancellation that comes too late never ends the Award CANCELLED or FAILED; it settles', async () => {
+    const series = await deployedSeries(8);
+    const award = await awarded(series.tranche, '1000000000');
+    s.biScript.queue = 'executeAtom';
+    await authorizeMint(series.tranche);
+    await reach(award.awardReference, (bi, bri) => bi?.status === 'EXECUTING' && bri?.status === 'DELEGATED' && s.ledger.queued.size > 0);
+    // The atom executes while Bank BRI's node is unreachable; its Operator cancels before the bank has seen it.
+    s.briScript.down = true;
+    s.biScript.queue = undefined;
+    s.ledger.flush();
+    expect((await cancel(award.awardReference)).statusCode).toBe(202);
+    s.briScript.down = false;
+    const done = await reach(award.awardReference, (bi, bri) => bi?.status === 'SETTLED' && bri?.status === 'SETTLED');
+    expect(statuses(done.bri)).toEqual(['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'CANCELLING', 'LEDGER_SETTLED', 'SETTLED']);
+    // Once final, there is nothing left to cancel.
+    expect((await cancel(award.awardReference)).statusCode).toBe(409);
+  }, 60_000);
+
+  it('locked, not prepared: past D_trade recovery prepares the lock back to its owner and returns it', async () => {
+    const series = await deployedSeries(9);
+    const award = await awarded(series.tranche, '1000000000');
+    s.biScript.queue = 'prepareUnlock';
+    await authorizeMint(series.tranche);
+    await until(async () => at('bi', award.awardReference), (w) => w?.attempt?.locks.length === 1);
+    // The queued prepare then reverts: the bank's DFABI Holding Wallet is no longer eligible.
+    [...s.ledger.hooks.values()].find((h) => h.noto === series.noto)!.eligible.delete(s.ledger.addressOf('bri', 'bri.dfabi.holding'));
+    s.biScript.queue = undefined;
+    s.ledger.flush();
+    clock.offsetMs += hour + 10 * 60_000;
+    const done = await until(async () => at('bi', award.awardReference), (w) => ended.includes(w?.status ?? ''));
+    expect(done!.status).toBe('CANCELLED');
+    // Never notified: the Award went from AWARDED (through RECOVERY_PENDING, if a pass saw it first) to CANCELLED.
+    expect(statuses(done!)).not.toContain('NOTIFIED');
+    expect(Object.keys((done!.attempt as unknown as { transactions: object }).transactions).some((k) => k.startsWith('recover/prepare/'))).toBe(true);
+    expect(custodianHolds(series.noto)).toBe(raw(award.nominal));
+    expect(await at('bri', award.awardReference)).toBeUndefined(); // never notified
   }, 60_000);
 });
