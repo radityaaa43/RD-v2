@@ -199,8 +199,8 @@ describe('Secondary FoP between Bank BRI and Bank Mandiri on their own devnet no
       const { bri } = await agreeAndSettle(1n, ['SETTLED', 'FAILED', 'EXPIRED']);
       expect(bri).toMatchObject({ status: 'FAILED' });
       expect(bri!.history.map((h) => h.status)).toEqual(['PROPOSED', 'ACCEPTED', 'TRANSFER_PENDING', 'FAILED']);
-      // Paladin reports the guard's custom error by selector: TradingCutoffPassed() is 0x33d29c8c.
-      expect(bri!.failure).toContain(keccakText('TradingCutoffPassed()').slice(0, 10));
+      // Paladin reports the guard's custom error by selector, TradingCutoffPassed() is 0x33d29c8c; the failure names it (#97).
+      expect(bri!.failure).toContain(`${keccakText('TradingCutoffPassed()').slice(0, 10)} (TradingCutoffPassed)`);
       expect(await holding(mandiriPaladin, 'mandiri')).toBe(2n * DENOMINATION);
       evidence.cutoff = bri;
     } finally {
@@ -214,7 +214,7 @@ describe('Secondary FoP between Bank BRI and Bank Mandiri on their own devnet no
     try {
       const { bri } = await agreeAndSettle(1n, ['SETTLED', 'FAILED', 'EXPIRED']);
       expect(bri).toMatchObject({ status: 'FAILED' });
-      expect(bri!.failure).toContain(keccakText('InsideFreezeWindow()').slice(0, 10));
+      expect(bri!.failure).toContain(`${keccakText('InsideFreezeWindow()').slice(0, 10)} (InsideFreezeWindow)`);
       expect(await holding(mandiriPaladin, 'mandiri')).toBe(2n * DENOMINATION);
       evidence.freeze = bri;
     } finally {

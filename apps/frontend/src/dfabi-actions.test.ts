@@ -160,6 +160,28 @@ test("the buyer's Bank Operator accepts or rejects a proposal's current version 
   for (const status of ['TRANSFER_PENDING', 'LEDGER_SETTLED', 'SETTLED', 'EXPIRED', 'FAILED']) assert.deepEqual(tradeActions(trade('SELL', status), bankOperator, now), []);
 });
 
+test('either bank cancels a DvP until it settles; a FoP trade has nothing to cancel', () => {
+  const bankOperator = { id: 'bank-operator', roles: ['bank.operator'] };
+  const now = new Date('2027-01-08T03:00:00Z');
+  const dvp = (side: 'SELL' | 'BUY', status: string) => ({ side, status, deadline: '2027-01-08T04:00:00Z', settlementMode: 'DVP' });
+  assert.deepEqual(tradeActions(dvp('SELL', 'ACCEPTED'), bankOperator, now), ['revise', 'cancel']);
+  for (const status of ['PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'EXECUTING', 'RECOVERY_PENDING']) {
+    assert.deepEqual(tradeActions(dvp('SELL', status), bankOperator, now), ['cancel']);
+    assert.deepEqual(tradeActions(dvp('BUY', status), bankOperator, now), ['cancel']);
+  }
+  for (const status of ['CANCELLING', 'LEDGER_SETTLED', 'SETTLED', 'CANCELLED', 'EXPIRED', 'FAILED']) assert.deepEqual(tradeActions(dvp('BUY', status), bankOperator, now), []);
+  assert.deepEqual(tradeActions({ side: 'BUY', status: 'ACCEPTED', deadline: '2027-01-08T04:00:00Z', settlementMode: 'FOP' }, bankOperator, now), []);
+  assert.deepEqual(tradeActions(dvp('BUY', 'PREPARED'), { id: 'viewer', roles: ['bank.viewer'] }, now), []);
+});
+
+test('a BI Approver decides DFABI market status and eligibility changes, never its own', () => {
+  const biApprover = { id: 'bi-approver', roles: ['bi.approver'] };
+  for (const operation of ['dfabi.market-status', 'dfabi.eligibility']) {
+    assert.equal(decidesInstruction({ operation, status: 'pending', makerId: 'policy-admin' }, biApprover), true);
+    assert.equal(decidesInstruction({ operation, status: 'pending', makerId: biApprover.id }, biApprover), false);
+  }
+});
+
 test('a Bank Approver decides Trade Proposals, Acceptances and Rejections, never its own', () => {
   const bankApprover = { id: 'bank-approver', roles: ['bank.approver'] };
   for (const operation of ['trade.proposal', 'trade.acceptance', 'trade.rejection']) {

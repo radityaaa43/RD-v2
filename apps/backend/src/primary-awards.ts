@@ -34,6 +34,7 @@ import { dfabiSigningIdentities, rdInstance } from './deployments.ts';
 import { enqueueMessage, markSettlementFinalized, type Messaging } from './messaging.ts';
 import { priceFromYield, settlementAmount } from '@rd-v2/convention';
 import type { Convention, MockDetpAdapter, PricingMethod } from './mock-detp.ts';
+import type { BesuAdapter } from './besu.ts';
 import type { HookGroup, PaladinAdapter, PreparedLock } from './paladin.ts';
 import { audit, refuse } from './audit.ts';
 import { burnInventory } from './inventory-burns.ts';
@@ -107,6 +108,7 @@ interface AwardRow {
   rd_lock: Leg | null;
   bank_executor: string | null;
   atom: string | null;
+  atom_transaction: string | null;
   failure: string | null;
   /** While CANCELLING: the status the Award ends in once every lock of it is released. */
   ending: 'CANCELLED' | 'FAILED' | null;
@@ -264,8 +266,12 @@ export async function receiveAwardAtom(db: pg.PoolClient, e: Envelope) {
     console.error(JSON.stringify({ alert: 'award-atom-not-from-bi', senderOrganizationId: e.senderOrganizationId }));
     return;
   }
-  const a = e.payload as { awardReference: string; atom: string };
-  await db.query(`UPDATE primary_award SET atom = $2, updated_at = now() WHERE award_reference = $1 AND status = 'PREPARED' AND atom IS NULL`, [a.awardReference, a.atom.toLowerCase()]);
+  const a = e.payload as { awardReference: string; atom: string; transactionHash: string };
+  await db.query(`UPDATE primary_award SET atom = $2, atom_transaction = $3, updated_at = now() WHERE award_reference = $1 AND status = 'PREPARED' AND atom IS NULL`, [
+    a.awardReference,
+    a.atom.toLowerCase(),
+    a.transactionHash,
+  ]);
 }
 
 export interface PrimaryAwardsOptions {
@@ -276,10 +282,12 @@ export interface PrimaryAwardsOptions {
   paladin?: PaladinAdapter;
   /** BI only. */
   mockDetp?: MockDetpAdapter;
-  /** BI only: the RestrictedAtomFactory. */
+  /** The RestrictedAtomFactory: BI creates the atom with it, and both parties check it deployed the atom. */
   factory?: string;
-  /** The settlement guard every atom must call first; a bank checks it when configured. */
+  /** The settlement guard every atom must call first; both parties check it. */
   guard?: string;
+  /** This Organization's Besu node, where a party reads the atom's code before it delegates. */
+  besu?: BesuAdapter;
   atomDeadlineMs?: number;
   now?: () => Date;
   /** BI's startup barrier (spec §9.6): the mint, locks and delegations are new operations, held until READY. */
@@ -335,7 +343,7 @@ export async function trancheDistribution(pool: pg.Pool, paladin: PaladinAdapter
 }
 
 /** The `dfabi.primary-award` handler of this Organization's Recovery Engine: BI's side or a bank's, by its role. */
-export function primaryAwards({ pool, engine, organization, chainId, paladin, mockDetp, factory, guard, atomDeadlineMs = defaultAtomDeadlineMs, now = () => new Date(), barrier, log }: PrimaryAwardsOptions) {
+export function primaryAwards({ pool, engine, organization, chainId, paladin, besu, mockDetp, factory, guard, atomDeadlineMs = defaultAtomDeadlineMs, now = () => new Date(), barrier, log }: PrimaryAwardsOptions) {
   const bi = organization.role === 'bi';
   const wallet = (fn: string) => organization.wallets.find((w) => w.function === fn)?.signingIdentity;
   const custodian = wallet('custodian');
@@ -642,23 +650,31 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
       const dfabiLeg = { ...w.dfabi_lock!, noto: series.noto } as Leg;
       const rdLeg = { ...w.rd_lock!, noto: rd.noto };
       const settlement = { kind: 'PRIMARY' as const, seriesInstance: w.series_instance, rdInstance: w.rd_instance, deadline: deadlineSeconds(w), tradeCommitment: w.commitment };
-      let created: string | undefined;
-      const create = (key: string) => paladin.createAtom(key, factory, biAtom, settlement, [dfabiLeg, rdLeg], parties, parties);
-      const sent = await engine.submit(attempt, 'atom', async (key) => {
-        const r = await create(key);
-        created = r.atom;
+      let created: { atom: string; transactionHash: string } | undefined;
+      const create = async (key: string) => {
+        const r = await paladin.createAtom(key, factory, biAtom, settlement, [dfabiLeg, rdLeg], parties, parties);
+        created = { atom: r.atom, transactionHash: r.receipt.transactionHash };
         return r.receipt;
-      });
+      };
+      const sent = await engine.submit(attempt, 'atom', create);
       if (sent.status === 'pending') return wait(w, `the atom's outcome is unknown: ${sent.reason ?? 'submitted, not confirmed'}`);
       if (sent.status === 'failed') return wait(w, `the atom was refused: ${sent.failure}; recovery returns the legs after D_trade`);
-      created ??= (await create(keyOf(attempt, 'atom'))).atom;
-      await engine.track(attempt, { atom: { address: created, canceller: biAtom } });
+      if (!created) await create(keyOf(attempt, 'atom'));
+      const { atom, transactionHash } = created!;
+      await engine.track(attempt, { atom: { address: atom, canceller: biAtom } });
       const treasuryAddress = await paladin.resolveSigningIdentity(treasury!);
-      const problems = await verifyAtom(paladin, created, { receive: [{ noto: rd.noto, owner: treasuryAddress, amount: w.settlement_amount }], give: [dfabiLeg], identity: biExecutor, settlement });
+      const problems = await verifyAtom(paladin, besu, atom, {
+        receive: [{ noto: rd.noto, owner: treasuryAddress, amount: w.settlement_amount }],
+        give: [dfabiLeg],
+        identity: biExecutor,
+        factory,
+        deployment: transactionHash,
+        settlement: { ...settlement, guard },
+      });
       if (problems.length) return wait(w, `BI does not delegate: ${problems.join('; ')}`);
       await transaction(pool, async (db) => {
-        await advance(db, w.award_reference, 'DELEGATING', { atom: created });
-        await enqueueMessage(db, { messageType: 'award.atom', recipientOrganizationId: w.organization_id, correlationId: w.award_reference, schemaVersion: 1, payload: { awardReference: w.award_reference, atom: created! } });
+        await advance(db, w.award_reference, 'DELEGATING', { atom, atom_transaction: transactionHash });
+        await enqueueMessage(db, { messageType: 'award.atom', recipientOrganizationId: w.organization_id, correlationId: w.award_reference, schemaVersion: 1, payload: { awardReference: w.award_reference, atom, transactionHash } });
       });
       return true;
     }
@@ -808,10 +824,12 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
       if (!w.atom) return false; // waits for BI's atom
       if (!engine.executable(attempt)) return wait(w, 'past D_trade; the bank does not delegate, recovery returns its lock');
       const holdingAddress = await paladin.resolveSigningIdentity(holding!);
-      const problems = await verifyAtom(paladin, w.atom, {
+      const problems = await verifyAtom(paladin, besu, w.atom, {
         receive: [{ noto: series.noto, owner: holdingAddress, amount: nominalRaw(w) }],
         give: [w.rd_lock!],
         identity: w.bank_executor!,
+        factory,
+        deployment: w.atom_transaction!,
         settlement: { kind: 'PRIMARY', seriesInstance: w.series_instance, rdInstance: w.rd_instance, deadline: deadlineSeconds(w), tradeCommitment: w.commitment, guard },
       });
       if (problems.length) return wait(w, `the bank does not delegate: ${problems.join('; ')}`);

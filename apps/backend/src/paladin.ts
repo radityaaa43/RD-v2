@@ -383,6 +383,8 @@ export interface PaladinAdapter {
     executors: string[],
     cancellers: string[],
   ): Promise<{ atom: string; receipt: LedgerReceipt }>;
+  /** The atoms `factory`'s `AtomDeployed` events in one transaction name: how a party proves the factory deployed an atom. */
+  atomsDeployed(factory: string, transactionHash: string): Promise<string[]>;
   atom(address: string): Promise<Atom>;
   executeAtom(key: string, atom: string, executor: string): Promise<LedgerReceipt>;
   cancelAtom(key: string, atom: string, canceller: string): Promise<LedgerReceipt>;
@@ -423,6 +425,21 @@ const fragment = (abi: JsonFragment[], name: string) => {
   if (!found) throw new Error(`no ${name} in ABI`);
   return found;
 };
+
+/** SettlementDeadlineGuard's errors (spec §4.6): not in an exported artifact, the guard is deployed by the S3 fixture and CI. */
+const guardErrors = ['InstanceNotRegistered(bytes32)', 'InstanceCompromised(bytes32)', 'DeadlinePassed()', 'TradingCutoffPassed()', 'InsideFreezeWindow()', 'NotMatured()'];
+/** Error name by selector, for every error of our contracts a settlement can revert with. */
+const errorNames = new Map(
+  [...guardErrors, ...[coreHook, dfabiHook, atomFactory, restrictedAtom, leaseGuard].flatMap((a) => new Interface(a.abi).fragments.filter((f) => f.type === 'error').map((f) => f.format('sighash')))].map(
+    (signature) => [eventTopic(signature).slice(0, 10), signature.slice(0, signature.indexOf('('))],
+  ),
+);
+
+/**
+ * A failure text with each raw error selector named: Paladin reports a revert it has no ABI for as
+ * `PD012221: No error ABI available to decode 0x33d29c8c`, which becomes `… 0x33d29c8c (TradingCutoffPassed)`.
+ */
+export const namedReverts = (failure: string) => failure.replace(/0x[0-9a-fA-F]{8}\b(?! \()/g, (selector) => (errorNames.has(selector.toLowerCase()) ? `${selector} (${errorNames.get(selector.toLowerCase())})` : selector));
 
 // Upstream v1.0.1-rc.2 public ABI the adapter reads: Noto's configuration.
 const notoBuildConfig = { type: 'function', name: 'buildConfig', stateMutability: 'view', inputs: [{ name: 'data', type: 'bytes' }], outputs: [{ name: '', type: 'bytes' }] };
@@ -522,7 +539,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
       const id = existing?.id ?? (await send());
       const receipt = (await client.pollForReceipt(id, receiptWaitMs, true)) as Receipt | undefined;
       if (!receipt) throw new Error(`no receipt within ${receiptWaitMs / 1000}s`);
-      if (!receipt.success) throw new Error(`reverted: ${receipt.failureMessage}`);
+      if (!receipt.success) throw new Error(`reverted: ${namedReverts(receipt.failureMessage ?? '')}`);
       return { id, receipt };
     } catch (err) {
       // eslint-disable-next-line preserve-caught-error -- the cause is an SDK error, a shape that stays inside the adapter
@@ -537,6 +554,13 @@ export function paladinAdapter(url: string): PaladinAdapter {
   });
   const callPublic = async (to: string, abi: JsonFragment, data: Record<string, unknown>) =>
     firstOutput(await client.ptx.call({ type: TransactionType.PUBLIC, abi: [abi] as SdkAbi, function: abi.name, from: caller, to, data }));
+  const atomsDeployed = async (factory: string, transactionHash: string) => {
+    const events = (await client.bidx.decodeTransactionEvents(transactionHash, [fragment(atomFactory.abi, 'AtomDeployed')] as SdkAbi, '')) as {
+      address: string;
+      data?: { addr?: string };
+    }[];
+    return events.filter((e) => e.address.toLowerCase() === factory.toLowerCase() && e.data?.addr).map((e) => lower(e.data!.addr!));
+  };
   const sendPublic = (key: string, from: string, to: string, abi: JsonFragment, data: Record<string, unknown>) =>
     submit(key, () => client.ptx.sendTransaction({ idempotencyKey: key, type: TransactionType.PUBLIC, abi: [abi] as SdkAbi, function: abi.name, from, to, data }));
   const sendNoto = (key: string, noto: string, from: string, fn: string, data: Record<string, unknown>) =>
@@ -763,7 +787,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
         if (!existing) return null;
         const receipt = (await client.ptx.getTransactionReceipt(existing.id)) as Receipt | null;
         if (!receipt) return { status: 'pending' };
-        return receipt.success ? { status: 'success', receipt: ledgerReceipt(existing.id, receipt) } : { status: 'failed', failure: receipt.failureMessage ?? 'reverted' };
+        return receipt.success ? { status: 'success', receipt: ledgerReceipt(existing.id, receipt) } : { status: 'failed', failure: namedReverts(receipt.failureMessage ?? 'reverted') };
       } catch (err) {
         // eslint-disable-next-line preserve-caught-error -- the cause is an SDK error, a shape that stays inside the adapter
         throw new Error(`${key}: ${problemOf(err)}`);
@@ -1052,7 +1076,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
       if (!existing) return undefined;
       const receipt = (await client.ptx.getTransactionReceipt(existing.id)) as Receipt | null;
       if (!receipt) return { status: 'pending' };
-      return receipt.success ? { status: 'success', receipt: ledgerReceipt(existing.id, receipt) } : { status: 'failed', failure: receipt.failureMessage ?? 'reverted' };
+      return receipt.success ? { status: 'success', receipt: ledgerReceipt(existing.id, receipt) } : { status: 'failed', failure: namedReverts(receipt.failureMessage ?? 'reverted') };
     },
 
     async lockNoto(key, noto, owner, amount) {
@@ -1126,14 +1150,12 @@ export function paladinAdapter(url: string): PaladinAdapter {
         executors,
         cancellers,
       });
-      const events = (await client.bidx.decodeTransactionEvents(receipt.transactionHash, [fragment(atomFactory.abi, 'AtomDeployed')] as SdkAbi, '')) as {
-        address: string;
-        data?: { addr?: string };
-      }[];
-      const deployed = events.find((e) => e.address.toLowerCase() === factory.toLowerCase() && e.data?.addr);
+      const [deployed] = await atomsDeployed(factory, receipt.transactionHash);
       if (!deployed) throw new Error(`${key}: no AtomDeployed event`);
-      return { atom: lower(deployed.data!.addr), receipt: ledgerReceipt(id, receipt) };
+      return { atom: deployed, receipt: ledgerReceipt(id, receipt) };
     },
+
+    atomsDeployed,
 
     async atom(address) {
       const read = (name: string) => callPublic(address, fragment(restrictedAtom.abi, name), {});
@@ -1192,5 +1214,6 @@ export function paladinAdapter(url: string): PaladinAdapter {
 /** The node's JSON-RPC error message, or the transport failure; never the SDK's error object, which carries request details. */
 function problemOf(err: unknown): string {
   const rpc = (err as { response?: { data?: { error?: { message?: string } } } }).response?.data?.error?.message;
-  return rpc ?? (err instanceof Error ? err.message : String(err));
+  // A write the node refuses at submission (v1.0.1-rc.2 estimates first) names its revert here, not in a receipt.
+  return namedReverts(rpc ?? (err instanceof Error ? err.message : String(err)));
 }

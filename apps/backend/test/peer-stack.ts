@@ -65,6 +65,7 @@ export async function startPeerStack(role: 'bi' | 'bank', creds: Credentials, op
     now: clock.now,
     chainId: stack.config.chainId,
     mockDetp: options.mockDetp,
+    ipfs: options.ipfs,
   };
   const peer = await buildPeerApp(messaging, { logLevel: 'silent' });
   await peer.app.listen({ host: '127.0.0.1', port: 0 });

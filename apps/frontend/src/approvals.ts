@@ -55,6 +55,7 @@ interface PendingInstruction {
     open?: boolean;
     wallet?: string;
     frozen?: boolean;
+    organizationId?: string;
     eligible?: boolean;
   };
   status: string;
@@ -88,6 +89,8 @@ const instructionKinds: Record<string, { view?: View; subject: (p: PendingInstru
   'trade.proposal': { view: 'secondary', subject: (p) => `${p.seriesCode} · Nominal ${formatNominal(p.nominal ?? '0')}` },
   'trade.acceptance': { view: 'secondary', subject: (p) => `Version ${p.version}` },
   'trade.rejection': { view: 'secondary', subject: (p) => `Version ${p.version}` },
+  'dfabi.market-status': { view: 'policy', subject: (p) => `${p.seriesCode} · ${p.open ? 'open the market' : 'close the market'}` },
+  'dfabi.eligibility': { view: 'policy', subject: (p) => `${p.seriesCode} · ${p.organizationId} DFABI Holding Wallet ${p.eligible ? 'eligible' : 'not eligible'}` },
   'rd.conversion-pause.lift': { view: 'reconciliation', subject: (p) => p.reason ?? '' },
   // The BI Approver cannot open Policies & limits: the subject names the whole change.
   'rd.policy.change': { view: 'approvals', subject: policyChange },

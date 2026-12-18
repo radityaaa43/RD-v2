@@ -13,8 +13,6 @@ import type { Session } from './stack.ts';
 import { approvedRdPolicyChange } from './rd-policy-change.ts';
 
 const minute = 60_000;
-const factory = '0x00000000000000000000000000000000000000f1';
-const guard = '0x00000000000000000000000000000000000000a1';
 const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
 /** Rupiah as raw ledger units (ADR-0003). */
 const raw = (rupiah: number) => BigInt(rupiah) * 10_000n;
@@ -135,7 +133,7 @@ async function series(preset: 'SBN' | 'SRBI', n: number, holdings: { custodian: 
 
 beforeAll(async () => {
   const config = { atomDeadlineMs: 30 * minute, recoveryGracePeriodMs: 1000 };
-  s = await startIssuanceStacks((a) => a, config, { ...config, settlementGuardAddress: guard, atomFactoryAddress: factory });
+  s = await startIssuanceStacks((a) => a, config, config);
   await s.bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   issuer = await s.bi.stack.signIn('bi.issuer-rep');
   const policyAdmin = await s.bi.stack.signIn('bi.policy-admin');

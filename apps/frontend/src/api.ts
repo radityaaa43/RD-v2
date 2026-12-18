@@ -331,12 +331,16 @@ export interface SecondaryTrade {
   seller: string;
   buyer: string;
   seriesCode: string;
-  settlementMode: 'FOP';
+  settlementMode: 'FOP' | 'DVP';
   /** Whole rupiah. */
   nominal: string;
+  /** DvP: percent of Nominal, four decimals; accrued interest and Settlement Amount in raw ledger units (spec §5.8). */
+  cleanPrice: string | null;
+  accruedInterest: string | null;
+  settlementAmount: string | null;
   settlementDate: string;
   calendarVersion: number;
-  /** The FoP trade deadline. */
+  /** The trade deadline: FoP's, or DvP's D_trade. */
   deadline: string;
   commitment: string;
   status: string;
@@ -344,6 +348,10 @@ export interface SecondaryTrade {
   acceptance: { version: number; commitment: string } | null;
   failure: string | null;
   ledger: LedgerEvidence | null;
+  /** DvP: the two locks and the RestrictedAtom that spends both. */
+  dfabiLockId: string | null;
+  rdLockId: string | null;
+  atom: string | null;
   attempt: { status: string } | null;
 }
 

@@ -134,6 +134,8 @@ export const instructionCheckers: Record<string, string> = {
   'trade.proposal': 'bank.approver',
   'trade.acceptance': 'bank.approver',
   'trade.rejection': 'bank.approver',
+  'dfabi.market-status': 'bi.approver',
+  'dfabi.eligibility': 'bi.approver',
   'rd.conversion-pause.lift': 'bi.approver',
   'rd.policy.change': 'bi.approver',
   'rd.issuance.void': 'bi.approver',
@@ -150,6 +152,8 @@ export const operationNames: Record<string, string> = {
   'trade.proposal': 'Trade Proposal',
   'trade.acceptance': 'Trade Acceptance',
   'trade.rejection': 'Trade rejection',
+  'dfabi.market-status': 'DFABI market status',
+  'dfabi.eligibility': 'DFABI DvP eligibility',
   'rd.conversion-pause.lift': 'Lift of the conversion pause',
   'rd.policy.change': 'RD policy change',
   'rd.issuance.void': 'Void of an RD Issuance',
@@ -157,16 +161,22 @@ export const operationNames: Record<string, string> = {
   'coupon-event.retry': 'Release of a held Coupon Event',
 };
 
-export type TradeAction = 'accept' | 'reject' | 'revise';
+export type TradeAction = 'accept' | 'reject' | 'revise' | 'cancel';
+
+/** DvP (spec §5.8): what either bank may still cancel; the atom is cancelled and every lock returns to its owner. */
+const cancellableDvp = ['ACCEPTED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'EXECUTING', 'RECOVERY_PENDING'];
 
 /**
  * What a Bank Operator may start on a secondary trade (spec §5.8): as buyer, accept or reject the proposal's current version
  * before its deadline; as seller, propose a new version until the transfer exists. A Bank Approver then decides it.
  */
-export function tradeActions(trade: { side: 'SELL' | 'BUY'; status: string; deadline: string }, user: User, now: Date): TradeAction[] {
+export function tradeActions(trade: { side: 'SELL' | 'BUY'; status: string; deadline: string; settlementMode?: string }, user: User, now: Date): TradeAction[] {
   if (!user.roles.includes('bank.operator')) return [];
-  if (trade.side === 'BUY') return trade.status === 'PROPOSED' && new Date(trade.deadline) > now ? ['accept', 'reject'] : [];
-  return ['PROPOSED', 'ACCEPTED', 'REJECTED'].includes(trade.status) ? ['revise'] : [];
+  const actions: TradeAction[] = [];
+  if (trade.side === 'BUY' && trade.status === 'PROPOSED' && new Date(trade.deadline) > now) actions.push('accept', 'reject');
+  if (trade.side === 'SELL' && ['PROPOSED', 'ACCEPTED', 'REJECTED'].includes(trade.status)) actions.push('revise');
+  if (trade.settlementMode === 'DVP' && cancellableDvp.includes(trade.status)) actions.push('cancel');
+  return actions;
 }
 
 export function decidesInstruction(instruction: { operation: string; status: string; makerId: string }, user: User): boolean {

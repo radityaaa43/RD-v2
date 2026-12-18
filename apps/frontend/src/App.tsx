@@ -26,6 +26,7 @@ import {
   type Session,
   type TermsManifest,
 } from './api.ts';
+import { DfabiPolicySection } from './dfabi-policy-section.tsx';
 import { ApprovalsPage } from './approvals-page.tsx';
 import { pendingApprovals, type View } from './approvals.ts';
 import { decidesInstruction, operationNames } from './dfabi-actions.ts';
@@ -1362,7 +1363,9 @@ function describeChange(names: Record<string, string>, change: RdPolicyVersion['
 
 /** RD policy (spec §6.2 to §6.4): the BI Policy Administrator changes it without redeploy; BI Supervisor reads it. */
 function PolicyPage({ session }: { session: Session }) {
-  const policy = usePoll<RdPolicy>('/v1/rd/policy');
+  // A BI Approver comes here only to decide DFABI policy changes; the RD policy is the Policy Administrator's and Supervisor's.
+  const readsRd = session.user.roles.some((r) => r === 'bi.policy-admin' || r === 'bi.supervisor');
+  const policy = usePoll<RdPolicy>(readsRd ? '/v1/rd/policy' : null);
   const names = useOrganizationNames();
   const canChange = session.user.roles.includes('bi.policy-admin');
   const [problem, setProblem] = useState<Problem>();
@@ -1381,6 +1384,15 @@ function PolicyPage({ session }: { session: Session }) {
     setHistoryReloads((n) => n + 1);
     return !result.problem;
   };
+
+  if (!readsRd) {
+    return (
+      <>
+        <PageHeader crumb="Governance" title="Policies & limits" />
+        <DfabiPolicySection session={session} />
+      </>
+    );
+  }
 
   return (
     <>
@@ -1484,6 +1496,7 @@ function PolicyPage({ session }: { session: Session }) {
             {problem && <ProblemNotice problem={problem} />}
           </section>
           <PolicyHistory key={historyReloads} />
+          <DfabiPolicySection session={session} />
         </>
       )}
     </>

@@ -135,8 +135,9 @@ describe('Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank
         { paladin: biPaladin, besu, ipfs: ipfsAdapter(nodeOf('bi').ipfsUrl), mockRtgs: mockRtgsAdapter(rtgsUrl, rtgsToken) },
         { ...config, atomFactoryAddress: factory, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/redemption/lease-guard`, leaseForTheRun) },
       ),
-      startPeerStack('bank', briCreds, { paladin: briPaladin }, config),
-      startPeerStack('bank', mandiriCreds, { paladin: mandiriPaladin }, { ...config, organization: bank('mandiri', 'Bank Mandiri') }),
+      // Each bank reads the atom's code on its own Besu node and checks the factory deployed it (spec §5.0).
+      startPeerStack('bank', briCreds, { paladin: briPaladin, besu: besuAdapter(nodeOf('bri').besuUrl) }, { ...config, atomFactoryAddress: factory }),
+      startPeerStack('bank', mandiriCreds, { paladin: mandiriPaladin, besu: besuAdapter(nodeOf('mandiri').besuUrl) }, { ...config, atomFactoryAddress: factory, organization: bank('mandiri', 'Bank Mandiri') }),
     ]);
     await biStack.reloadPeers([peerEntry(briCreds, briStack.url), peerEntry(mandiriCreds, mandiriStack.url), peerEntry(bcaCreds, 'https://127.0.0.1:1')]);
     await briStack.reloadPeers([peerEntry(biCreds, biStack.url)]);

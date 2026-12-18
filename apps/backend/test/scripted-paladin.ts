@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { hexlify, Interface, keccak256, toUtf8Bytes, toUtf8String } from 'ethers';
-import { atomCommitment } from '../src/atoms.ts';
+import { atomCommitment, restrictedAtomCodeHash } from '../src/atoms.ts';
 import { couponPaymentKey, entitlementBatchCommitment, type Entitlement } from '../src/commitments.ts';
 import type {
   Atom,
@@ -191,6 +191,8 @@ export class ScriptedLedger {
   readonly atoms = new Map<string, Omit<Atom, 'address' | 'commitment' | 'guard'>>();
   /** What each atom's settlement guard checks, as BI created it, with the trade commitment the atom binds. */
   readonly atomSettlements = new Map<string, AtomSettlement & { createdAt: number }>();
+  /** Each atom-creating transaction's `AtomDeployed` event: the emitting factory and the atom. */
+  readonly atomDeployments = new Map<string, { factory: string; atom: string }>();
   /** Locks whose release by an atom fails (LegReleaseFailed): the atom's transaction still succeeds. */
   readonly failingReleases = new Set<string>();
   /** Each lease guard's lease (spec §9.6): until when, in seconds, and who renewed it last. */
@@ -249,6 +251,9 @@ export class ScriptedLedger {
 }
 
 const address = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex').slice(0, 40)}`;
+/** The settlement guard and RestrictedAtomFactory of the scripted ledger: what an S1 stack configures. */
+export const scriptedGuard = '0x00000000000000000000000000000000000000a1';
+export const scriptedFactory = '0x00000000000000000000000000000000000000fa';
 const noMetadata: RegistryMetadata = { tradingCutoff: 0, maturityDate: 0, freezeWindowStart: 0, freezeWindowEnd: 0, paused: false };
 const hash = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex')}`;
 const zero = `0x${'0'.repeat(64)}`;
@@ -271,6 +276,23 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
   };
 
   /** Runs a ledger write once per key; the interrupt fires before or after it reaches the ledger. */
+  /** An atom as its getters read: the guard call first, then the legs; its commitment as the factory derived it. */
+  const atomView = (addressOf: string): Atom => {
+    const atom = ledger.atoms.get(addressOf) ?? refuse('no atom');
+    const { tradeCommitment, createdAt, ...checked } = ledger.atomSettlements.get(addressOf) ?? {
+      kind: 'PRIMARY',
+      seriesInstance: hash('none'),
+      rdInstance: hash('none'),
+      deadline: 0,
+      tradeCommitment: hash('none'),
+      createdAt: 0,
+    };
+    const word = (v: string) => v || hash('none'); // a test that names no settlement
+    const call = guardCheck.encodeFunctionData('checkAtom', [['PRIMARY', 'SECONDARY', 'REDEMPTION'].indexOf(checked.kind), word(checked.seriesInstance), word(checked.rdInstance), checked.deadline, createdAt]);
+    const view = { ...structuredClone(atom), guard: { ...checked, address: scriptedGuard, call, createdAt } };
+    return { address: addressOf, commitment: atomCommitment(word(tradeCommitment), view), ...view };
+  };
+
   async function write<T>(method: keyof PaladinAdapter, key: string, apply: (receipt: LedgerReceipt) => T): Promise<T> {
     up();
     let interrupt = script.interrupt?.method === method ? script.interrupt : undefined;
@@ -504,6 +526,10 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (!hook.policyVersion) refuse('PolicyNotInitialized');
           if (args[1]) hook.eligible.add(args[0] as string);
           else hook.eligible.delete(args[0] as string);
+        } else if (hook.kind === 'dfabi' && method === 'setMarketOpen') {
+          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
+          if (!hook.policyVersion) refuse('PolicyNotInitialized');
+          hook.marketOpen = args[0] as boolean;
         } else if (method === 'approveTranche') {
           if (hook.kind !== 'dfabi') refuse('no such method');
           if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
@@ -939,6 +965,8 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         const hook = [...ledger.hooks.values()].find((h) => h.noto === noto);
         // Both core hooks (#87, #93): a lock starts a new settlement, so only an eligible Wallet locks.
         if (hook && !hook.eligible.has(resolve(owner))) refuse('NotEligible');
+        // The DFABI core hook (#97): a bank's DvP leg needs the Series' market open; the custodian's Primary Award leg does not.
+        if (hook?.kind === 'dfabi' && resolve(owner) !== hook.custodian && !hook.marketOpen) refuse('MarketClosed');
         const balances = ledger.balances.get(noto) ?? new Map<string, bigint>();
         if ((balances.get(resolve(owner)) ?? 0n) < BigInt(amount)) refuse('insufficient funds');
         balances.set(resolve(owner), balances.get(resolve(owner))! - BigInt(amount));
@@ -1056,7 +1084,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       });
     },
 
-    createAtom: (key, _factory, _from, settlement, legs, executors, cancellers) =>
+    createAtom: (key, factory, _from, settlement, legs, executors, cancellers) =>
       write('createAtom', key, (receipt) => {
         const atom = address(`atom/${key}`);
         ledger.atoms.set(atom, {
@@ -1067,24 +1095,20 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           cancellers: cancellers.map((c) => c.toLowerCase()),
         });
         ledger.atomSettlements.set(atom, { ...settlement, createdAt: receipt.blockNumber });
+        ledger.atomDeployments.set(receipt.transactionHash, { factory: factory.toLowerCase(), atom });
+        ledger.code.set(atom, restrictedAtomCodeHash(atomView(atom).commitment));
         return { atom, receipt };
       }),
 
+    async atomsDeployed(factory, transactionHash) {
+      up();
+      const deployed = ledger.atomDeployments.get(transactionHash);
+      return deployed && deployed.factory === factory.toLowerCase() ? [deployed.atom] : [];
+    },
+
     async atom(addressOf) {
       up();
-      const atom = ledger.atoms.get(addressOf) ?? refuse('no atom');
-      const { tradeCommitment, createdAt, ...checked } = ledger.atomSettlements.get(addressOf) ?? {
-        kind: 'PRIMARY',
-        seriesInstance: hash('none'),
-        rdInstance: hash('none'),
-        deadline: 0,
-        tradeCommitment: hash('none'),
-        createdAt: 0,
-      };
-      const word = (v: string) => v || hash('none'); // a test that names no settlement
-      const call = guardCheck.encodeFunctionData('checkAtom', [['PRIMARY', 'SECONDARY', 'REDEMPTION'].indexOf(checked.kind), word(checked.seriesInstance), word(checked.rdInstance), checked.deadline, createdAt]);
-      const view = { ...structuredClone(atom), guard: { ...checked, address: address('settlement-guard'), call, createdAt } };
-      return { address: addressOf, commitment: atomCommitment(word(tradeCommitment), view), ...view };
+      return atomView(addressOf);
     },
 
     executeAtom: (key, atomAddress, executor) =>
@@ -1103,6 +1127,16 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (!entry?.metadata.maturityDate || ledger.now() / 1000 < entry.metadata.maturityDate) refuse('NotMatured');
         }
         if (atom.legs.some((l) => ledger.locks.get(l.lockId)?.spender !== atomAddress || !ledger.locks.get(l.lockId)?.active)) refuse('NotLockSpender');
+        // A secondary atom's guard (spec §4.6, #97) also refuses past the Series' trading cutoff and inside a freeze window.
+        if (settlement?.kind === 'SECONDARY') {
+          const besuNow = ledger.now() / 1000;
+          const entry = [...ledger.registries.values()].flatMap((r) => [...r.entries]).find(([id]) => id.toLowerCase() === settlement.seriesInstance.toLowerCase())?.[1];
+          if (entry) {
+            const { tradingCutoff, freezeWindowStart, freezeWindowEnd } = entry.metadata;
+            if (tradingCutoff !== 0 && besuNow >= tradingCutoff) refuse('TradingCutoffPassed');
+            if (freezeWindowStart !== 0 && besuNow >= freezeWindowStart && besuNow < freezeWindowEnd) refuse('InsideFreezeWindow');
+          }
+        }
         for (const l of atom.legs) ledger.unlock(l.lockId, 'spend');
         atom.status = 'EXECUTED';
         return receipt;

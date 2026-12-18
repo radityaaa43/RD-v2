@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { audit, refuse } from './audit.ts';
 import type { OrganizationConfig } from './config.ts';
+import type { IpfsAdapter } from './ipfs.ts';
 import type { PeerDirectory } from './peers.ts';
 import { assertOperable } from './integrity.ts';
 import { operations, resolveSigner, type Operation, type OperationName } from './operations.ts';
@@ -64,7 +65,14 @@ const idParams = { type: 'object', required: ['id'], properties: { id: { type: '
 /** Generic maker-checker for every business instruction (spec §6.5). */
 export async function instructionRoutes(
   app: FastifyInstance,
-  { pool, organization, chainId, peers, now = () => new Date() }: { pool: pg.Pool; organization: OrganizationConfig; chainId: number; peers?: PeerDirectory; now?: () => Date },
+  {
+    pool,
+    organization,
+    chainId,
+    peers,
+    ipfs,
+    now = () => new Date(),
+  }: { pool: pg.Pool; organization: OrganizationConfig; chainId: number; peers?: PeerDirectory; ipfs?: IpfsAdapter; now?: () => Date },
 ) {
   const holdsOne = (request: FastifyRequest, roles: readonly BusinessRole[]) => roles.some((r) => request.user!.roles.includes(r));
 
@@ -101,7 +109,7 @@ export async function instructionRoutes(
       }
       const op: Operation = operations[operation];
       if (op.seriesCode) await assertOperable(pool, op.seriesCode).catch((problem: Problem) => refuse(pool, request, 'submit-instruction', operation, problem));
-      await op.check?.(pool, payload, organization, now(), peers).catch((err: unknown) => (err instanceof Problem ? refuse(pool, request, 'submit-instruction', operation, err) : Promise.reject(err)));
+      await op.check?.(pool, payload, organization, now(), peers, ipfs).catch((err: unknown) => (err instanceof Problem ? refuse(pool, request, 'submit-instruction', operation, err) : Promise.reject(err)));
       const { rows } = await pool.query<InstructionRow>(
         `INSERT INTO instruction (operation, payload, maker_id) VALUES ($1, $2, $3) RETURNING ${columns}`,
         [operation, payload, request.user!.id],
@@ -180,7 +188,7 @@ export async function instructionRoutes(
             [instruction.id, decision === 'approve' ? 'approved' : 'rejected', request.user!.id, signer?.from ?? null, signer?.method ?? null],
           );
           if (!rows[0]) throw new Problem(409, 'instruction-decided', 'Instruction already decided');
-          if (decision === 'approve') await operation.approved?.(client, { ...rows[0], checker_id: request.user!.id }, organization, chainId, now());
+          if (decision === 'approve') await operation.approved?.(client, { ...rows[0], checker_id: request.user!.id }, organization, chainId, now(), ipfs);
           await audit(client, request, action, 'allowed', target);
           await client.query('COMMIT');
           return toInstruction(rows[0]);

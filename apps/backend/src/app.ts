@@ -24,6 +24,7 @@ import { primaryAwardRoutes, primaryAwards } from './primary-awards.ts';
 import { couponEventRoutes, couponEventScheduler } from './coupon-events.ts';
 import { couponPayments } from './coupon-payments.ts';
 import { defaultConversionTimeLimitMs } from './conversions.ts';
+import { dfabiPolicy, dfabiPolicyRoutes } from './dfabi-policy.ts';
 import { maturityRedemptionRoutes, maturityRedemptions } from './maturity-redemptions.ts';
 import { productRoutes } from './products.ts';
 import { pollLoop } from './poll.ts';
@@ -141,7 +142,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   app.register(productRoutes, { pool });
   app.register(seriesRoutes, { pool, ipfs, dltPlatformIdentifier: config.dltPlatformIdentifier ?? 'besu-qbft:1337' });
   app.register(userRoutes, { pool, role: config.organization.role });
-  app.register(instructionRoutes, { pool, organization: config.organization, chainId: config.chainId, peers, now });
+  app.register(instructionRoutes, { pool, organization: config.organization, chainId: config.chainId, peers, ipfs, now });
   app.register(auditRoutes, { pool });
   app.register(outboxRoutes, { pool });
   app.register(registryRoutes, { pool, ipfs });
@@ -284,6 +285,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     organization: config.organization,
     chainId: config.chainId,
     paladin,
+    besu,
     mockDetp,
     factory: config.atomFactoryAddress,
     guard: config.settlementGuardAddress,
@@ -294,10 +296,27 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   });
   app.addHook('onReady', async () => awarding.start());
   app.register(primaryAwardRoutes, { pool, paladin, organization: config.organization });
-  // Secondary FoP (spec §5.7): agreed bank to bank, the seller transfers; BI only sees what reaches the ledger.
+  // Secondary FoP and DvP (spec §5.7, §5.8): agreed bank to bank, the seller transfers or creates the atom; BI only sees
+  // what reaches the ledger, and changes DFABI market status and DvP eligibility through its Policy Administrator.
   if (config.organization.role === 'bank') {
-    const trading = secondaryTrades({ pool, engine, organization: config.organization, chainId: config.chainId, paladin, now, log: app.log });
+    const trading = secondaryTrades({
+      pool,
+      engine,
+      organization: config.organization,
+      chainId: config.chainId,
+      paladin,
+      besu,
+      factory: config.atomFactoryAddress,
+      guard: config.settlementGuardAddress,
+      now,
+      log: app.log,
+    });
     app.addHook('onReady', async () => trading.start());
+  }
+  if (config.organization.role === 'bi') {
+    const policing = dfabiPolicy({ pool, engine, paladin, log: app.log });
+    app.addHook('onReady', async () => policing.start());
+    app.register(dfabiPolicyRoutes, { pool });
   }
   app.register(secondaryTradeRoutes, { pool, organization: config.organization });
   // Coupon Events (spec §5.9): BI's scheduler takes, registers and pays them (below); each bank reads its own.
@@ -309,6 +328,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     organization: config.organization,
     chainId: config.chainId,
     paladin,
+    besu,
     mockRtgs,
     factory: config.atomFactoryAddress,
     guard: config.settlementGuardAddress,

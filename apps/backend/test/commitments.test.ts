@@ -131,9 +131,12 @@ describe('TradeProposal commitment (spec §5.8): what a Trade Acceptance binds',
     seller: 'bri',
     buyer: 'mandiri',
     seriesInstance: k('SRBI-001/1'),
-    settlementMode: 'FOP',
+    rdInstance: k('RD/1'),
+    settlementMode: 'DVP',
     nominal: '20000000000000',
-    settlementAmount: '0',
+    cleanPrice: '985000',
+    accruedInterest: '0',
+    settlementAmount: '19700000000000',
     settlementDate: '2027-01-08',
     deadline: 1799999999,
     calendarVersion: 1,
@@ -149,18 +152,23 @@ describe('TradeProposal commitment (spec §5.8): what a Trade Acceptance binds',
     );
     const structHash = keccak256(
       abi.encode(
-        ['bytes32', 'uint16', 'bytes32', 'uint32', 'bytes32', 'bytes32', 'bytes32', 'bytes32', 'uint256', 'uint256', 'bytes32', 'uint64', 'uint32', 'bytes32'],
+        ['bytes32', 'uint16', 'bytes32', 'uint32', 'bytes32', 'bytes32', 'bytes32', 'bytes32', 'bytes32', 'uint256', 'uint256', 'uint256', 'uint256', 'bytes32', 'uint64', 'uint32', 'bytes32'],
         [
-          k('TradeProposal(uint16 schemaVersion,string tradeId,uint32 version,string seller,string buyer,bytes32 seriesInstance,string settlementMode,uint256 nominal,uint256 settlementAmount,string settlementDate,uint64 deadline,uint32 calendarVersion,bytes32 salt)'),
+          k(
+            'TradeProposal(uint16 schemaVersion,string tradeId,uint32 version,string seller,string buyer,bytes32 seriesInstance,bytes32 rdInstance,string settlementMode,uint256 nominal,uint256 cleanPrice,uint256 accruedInterest,uint256 settlementAmount,string settlementDate,uint64 deadline,uint32 calendarVersion,bytes32 salt)',
+          ),
           1,
           k(proposal.tradeId),
           2,
           k('bri'),
           k('mandiri'),
           proposal.seriesInstance,
-          k('FOP'),
+          proposal.rdInstance,
+          k('DVP'),
           20000000000000n,
+          985000n,
           0n,
+          19700000000000n,
           k('2027-01-08'),
           1799999999n,
           1,
@@ -171,9 +179,19 @@ describe('TradeProposal commitment (spec §5.8): what a Trade Acceptance binds',
     expect(tradeCommitment(1337, proposal)).toBe(keccak256(concat(['0x1901', domainSeparator, structHash])));
   });
 
-  it('changes with the version, the Nominal, the deadline or the calendar version: a new version is never covered by an earlier acceptance', () => {
+  it('changes with the version, the Nominal, the price, the amounts, the deadline or the calendar version: a new version is never covered by an earlier acceptance', () => {
     const base = tradeCommitment(1337, proposal);
-    for (const change of [{ version: 3 }, { nominal: '30000000000000' }, { deadline: 1800000000 }, { calendarVersion: 2 }, { buyer: 'bca' }]) {
+    for (const change of [
+      { version: 3 },
+      { nominal: '30000000000000' },
+      { cleanPrice: '985001' },
+      { accruedInterest: '100' },
+      { settlementAmount: '19700000000100' },
+      { rdInstance: k('RD/2') },
+      { deadline: 1800000000 },
+      { calendarVersion: 2 },
+      { buyer: 'bca' },
+    ]) {
       expect(tradeCommitment(1337, { ...proposal, ...change })).not.toBe(base);
     }
   });

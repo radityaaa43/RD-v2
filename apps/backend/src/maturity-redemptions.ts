@@ -102,6 +102,7 @@ interface RedemptionRow {
   rd_lock: Leg | null;
   bank_executor: string | null;
   atom: string | null;
+  atom_transaction: string | null;
   finality: object | null;
   failure: string | null;
   created_at: Date;
@@ -162,12 +163,11 @@ export async function receiveRedemptionAtom(db: pg.PoolClient, e: Envelope) {
     console.error(JSON.stringify({ alert: 'redemption-atom-not-from-bi', senderOrganizationId: e.senderOrganizationId }));
     return;
   }
-  const a = e.payload as { entitlementId: string; attemptNumber: number; atom: string };
-  await db.query(`UPDATE redemption SET atom = $3, updated_at = now() WHERE entitlement_id = $1 AND attempt_number = $2 AND status = 'PREPARED' AND atom IS NULL`, [
-    a.entitlementId,
-    a.attemptNumber,
-    a.atom.toLowerCase(),
-  ]);
+  const a = e.payload as { entitlementId: string; attemptNumber: number; atom: string; transactionHash: string };
+  await db.query(
+    `UPDATE redemption SET atom = $3, atom_transaction = $4, updated_at = now() WHERE entitlement_id = $1 AND attempt_number = $2 AND status = 'PREPARED' AND atom IS NULL`,
+    [a.entitlementId, a.attemptNumber, a.atom.toLowerCase(), a.transactionHash],
+  );
 }
 
 interface SeriesRow {
@@ -203,10 +203,12 @@ export interface MaturityRedemptionsOptions {
   paladin?: PaladinAdapter;
   /** BI only. */
   mockRtgs?: MockRtgsAdapter;
-  /** BI only: the RestrictedAtomFactory. */
+  /** The RestrictedAtomFactory: BI creates the atom with it, and both parties check it deployed the atom. */
   factory?: string;
-  /** The settlement guard every atom must call first; a bank checks it when configured. */
+  /** The settlement guard every atom must call first; both parties check it. */
   guard?: string;
+  /** This Organization's Besu node, where a party reads the atom's code before it delegates. */
+  besu?: BesuAdapter;
   /** AssetRegistry: BI reads a Series' Maturity there before it executes. */
   registry?: string;
   atomDeadlineMs?: number;
@@ -217,7 +219,7 @@ export interface MaturityRedemptionsOptions {
 }
 
 /** The `dfabi.redemption` handler of this Organization's Recovery Engine: BI's side or a bank's, by its role. */
-export function maturityRedemptions({ pool, engine, organization, chainId, paladin, mockRtgs, factory, guard, registry, atomDeadlineMs = defaultAtomDeadlineMs, now = () => new Date(), barrier, log }: MaturityRedemptionsOptions) {
+export function maturityRedemptions({ pool, engine, organization, chainId, paladin, besu, mockRtgs, factory, guard, registry, atomDeadlineMs = defaultAtomDeadlineMs, now = () => new Date(), barrier, log }: MaturityRedemptionsOptions) {
   const bi = organization.role === 'bi';
   const wallet = (fn: string) => organization.wallets.find((w) => w.function === fn)?.signingIdentity;
   const treasury = wallet('rd.treasury');
@@ -443,26 +445,27 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
       const parties = [biExecutor, r.bank_executor!];
       const burnLeg = { ...r.dfabi_lock!, spendOutputs: [] };
       const rdLeg = r.rd_lock as PreparedLock;
-      let created: string | undefined;
-      const create = (key: string) => paladin.createAtom(key, factory, biAtom, settlement, [burnLeg, rdLeg], parties, parties);
-      const sent = await engine.submit(attempt, 'atom', async (key) => {
-        const c = await create(key);
-        created = c.atom;
+      let created: { atom: string; transactionHash: string } | undefined;
+      const create = async (key: string) => {
+        const c = await paladin.createAtom(key, factory, biAtom, settlement, [burnLeg, rdLeg], parties, parties);
+        created = { atom: c.atom, transactionHash: c.receipt.transactionHash };
         return c.receipt;
-      });
+      };
+      const sent = await engine.submit(attempt, 'atom', create);
       if (sent.status !== 'success') return wait(r, `the atom is not created: ${sent.status === 'failed' ? sent.failure : 'submitted, not confirmed'}; recovery returns the legs after D_redemption`);
-      created ??= (await create(keyOf(attempt, 'atom'))).atom;
-      await engine.track(attempt, { atom: { address: created, canceller: biAtom } });
-      const problems = await verifyAtom(paladin, created, { receive: [], give: [rdLeg], identity: biExecutor, settlement });
+      if (!created) await create(keyOf(attempt, 'atom'));
+      const { atom, transactionHash } = created!;
+      await engine.track(attempt, { atom: { address: atom, canceller: biAtom } });
+      const problems = await verifyAtom(paladin, besu, atom, { receive: [], give: [rdLeg], identity: biExecutor, factory, deployment: transactionHash, settlement: { ...settlement, guard } });
       if (problems.length) return wait(r, `BI does not delegate: ${problems.join('; ')}`);
       await transaction(pool, async (db) => {
-        await advance(db, r.entitlement_id, 'DELEGATING', { atom: created });
+        await advance(db, r.entitlement_id, 'DELEGATING', { atom, atom_transaction: transactionHash });
         await enqueueMessage(db, {
           messageType: 'redemption.atom',
           recipientOrganizationId: r.organization_id,
           correlationId: r.reference,
           schemaVersion: 1,
-          payload: { entitlementId: r.entitlement_id, attemptNumber: r.attempt_number, atom: created! },
+          payload: { entitlementId: r.entitlement_id, attemptNumber: r.attempt_number, atom, transactionHash },
         });
       });
       return true;
@@ -576,10 +579,12 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
     if (r.status === 'PREPARED') {
       if (!r.atom) return false; // waits for BI's atom
       if (!engine.executable(attempt)) return wait(r, 'past D_redemption; the bank does not delegate, recovery returns its lock');
-      const problems = await verifyAtom(paladin, r.atom, {
+      const problems = await verifyAtom(paladin, besu, r.atom, {
         receive: [{ noto: rdNoto, owner: (await paladin.resolveSigningIdentity(wallet('rd.settlement')!)).toLowerCase(), amount: r.amount }],
         give: [r.dfabi_lock!],
         identity: r.bank_executor!,
+        factory,
+        deployment: r.atom_transaction!,
         settlement: { kind: 'REDEMPTION', seriesInstance: r.instance_id, rdInstance: r.rd_instance, deadline: seconds(r.deadline!), tradeCommitment: redemptionCommitment(r.entitlement_id, r.attempt_number), guard },
       });
       if (problems.length) return wait(r, `the bank does not delegate: ${problems.join('; ')}`);

@@ -56,7 +56,7 @@ const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
     {
       label: 'Governance',
       items: [
-        { view: 'policy', label: 'Policies & limits', roles: ['bi.policy-admin', 'bi.supervisor'], modules: ['rd-policy'] },
+        { view: 'policy', label: 'Policies & limits', roles: ['bi.policy-admin', 'bi.supervisor', 'bi.approver'], modules: ['rd-policy'] },
         // What BI sees as notary: the BI Supervisor alone (spec §8.4, AC-15.1).
         { view: 'supervision', label: 'Supervision', roles: ['bi.supervisor'] },
       ],

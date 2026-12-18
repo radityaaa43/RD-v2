@@ -14,8 +14,6 @@ import type { Session } from './stack.ts';
 import { approvedRdPolicyChange } from './rd-policy-change.ts';
 
 const hour = 3_600_000;
-const factory = '0x00000000000000000000000000000000000000f1';
-const guard = '0x00000000000000000000000000000000000000a1';
 const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
 const unitsPerRupiah = 10_000n;
 const forward = ['AWARDED', 'NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'EXECUTING', 'LEDGER_SETTLED', 'SETTLED'];
@@ -47,7 +45,7 @@ beforeAll(async () => {
   const mockDetp = mockDetpAdapter(`http://127.0.0.1:${(detp.app.server.address() as AddressInfo).port}`, apiToken);
   // While `creditsFail` is set, Mock RTGS cannot be reached for a credit: nothing is booked.
   const rtgs = (a: MockRtgsAdapter): MockRtgsAdapter => ({ ...a, move: (r) => (creditsFail && r.type === 'credit' ? Promise.reject(new Error('Mock RTGS unreachable (scripted)')) : a.move(r)) });
-  s = await startIssuanceStacks(rtgs, { atomDeadlineMs: hour }, { settlementGuardAddress: guard, atomFactoryAddress: factory, atomDeadlineMs: hour, reconciliationIntervalMs: 300 }, { mockDetp });
+  s = await startIssuanceStacks(rtgs, { atomDeadlineMs: hour }, { atomDeadlineMs: hour, reconciliationIntervalMs: 300 }, { mockDetp });
   await s.bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   policyAdmin = await s.bi.stack.signIn('bi.policy-admin');
   briViewer = await s.bri.stack.signIn('bank.viewer');
@@ -259,13 +257,16 @@ describe('the bank delegates only after verifying the atom (AC-07.2, T15)', () =
     expect(prepared.bri.status).toBe('PREPARED');
     const forged = '0x00000000000000000000000000000000000000fe';
     s.ledger.atoms.set(forged, { status: 'PENDING', legs: [], releases: [], executors: [], cancellers: [] });
-    const res = await call(s.bri.url, s.biCreds, 'POST', '/v1/messages', signed(s.biCreds, 'bri', { messageType: 'award.atom', payload: { awardReference: award.awardReference, atom: forged } }));
+    const res = await call(s.bri.url, s.biCreds, 'POST', '/v1/messages', signed(s.biCreds, 'bri', { messageType: 'award.atom', payload: { awardReference: award.awardReference, atom: forged, transactionHash: `0x${'ab'.repeat(32)}` } }));
     expect(res.status).toBe(202);
     await s.bri.process();
 
     const refused = await until(async () => (await awardsAt('bri')).find((w) => w.awardReference === award.awardReference)!, (w) => !!w.failure);
     expect(refused).toMatchObject({ status: 'PREPARED', atom: forged });
-    expect(refused.failure).toMatch(/cannot execute/);
+    expect(refused.failure).toMatch(/no leg spends lock/);
+    // A contract the factory never deployed is refused whatever its getters say (spec §5.0).
+    expect(refused.failure).toMatch(/the atom factory did not deploy this address/);
+    expect(refused.failure).toMatch(/the code at this address is not RestrictedAtom/);
     const rdLock = s.ledger.locks.get(refused.attempt!.locks[0]!.lockId)!;
     expect(rdLock.spender).not.toBe(forged);
 

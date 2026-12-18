@@ -1,9 +1,11 @@
 import type pg from 'pg';
 import { bidPayload, checkBid, submitBid } from './auctions.ts';
 import type { OrganizationConfig } from './config.ts';
+import type { IpfsAdapter } from './ipfs.ts';
 import { requestIssuance, startCompensation } from './conversions.ts';
 import { couponEventRetry } from './coupon-payments.ts';
-import { rdSigningIdentities } from './deployments.ts';
+import { dfabiSigningIdentities, rdSigningIdentities } from './deployments.ts';
+import { approveDfabiPolicyChange, checkDfabiPolicyChange, eligibilityPayload, marketStatusPayload, type DfabiPolicyChange } from './dfabi-policy.ts';
 import type { PeerDirectory } from './peers.ts';
 import { approveRdPolicyChange, changeSchema, checkRdPolicyChange, type RdPolicyChange } from './rd-policy.ts';
 import { checkPauseLift, liftConversionPause, type PauseLift } from './reconciliation.ts';
@@ -32,7 +34,7 @@ export interface Operation {
   /** JSON Schema of the instruction payload; it never carries a Signing Identity. */
   payload: object;
   /** Refuses, with a Problem, an instruction that cannot be carried out now; runs on submission. */
-  check?: (db: pg.Pool, payload: object, organization: OrganizationConfig, now: Date, peers?: PeerDirectory) => Promise<unknown>;
+  check?: (db: pg.Pool, payload: object, organization: OrganizationConfig, now: Date, peers?: PeerDirectory, ipfs?: IpfsAdapter) => Promise<unknown>;
   /** Runs in the approval's transaction: an approval with no business effect, or an effect without approval, never commits. */
   approved?: (
     db: pg.PoolClient,
@@ -40,6 +42,7 @@ export interface Operation {
     organization: OrganizationConfig,
     chainId: number,
     now: Date,
+    ipfs?: IpfsAdapter,
   ) => Promise<void>;
 }
 
@@ -122,8 +125,8 @@ export const operations = {
     check: (db, payload) => checkBid(db, payload),
     approved: (db, instruction) => submitBid(db, instruction),
   },
-  // Secondary FoP (spec §5.7, §5.8): the seller's Trade Proposal, one version, sent on approval to the buyer only. Its
-  // DFABI Holding Wallet signs the transfer once the buyer accepts. The buyer's Trade Acceptance or Rejection answers one
+  // Secondary FoP and DvP (spec §5.7, §5.8): the seller's Trade Proposal, one version, sent on approval to the buyer only. Its
+  // DFABI Holding Wallet signs the transfer (FoP) or the DFABI lock (DvP) once the buyer accepts. The buyer's Trade Acceptance or Rejection answers one
   // version; both travel as signed Business Messages, off the ledger.
   'trade.proposal': {
     makers: ['bank.operator'],
@@ -132,8 +135,8 @@ export const operations = {
     method: 'transfer',
     payload: proposalPayload,
     // Arrow functions: secondary-trades.ts reaches this module through messaging.ts, so its exports are read at call time.
-    check: (db, payload, organization, now) => checkProposal(db, payload as ProposalPayload, organization, now),
-    approved: (db, instruction, organization, chainId, now) => approveProposal(db, instruction, organization, chainId, now),
+    check: (db, payload, organization, now, _peers, ipfs) => checkProposal(db, payload as ProposalPayload, organization, now, ipfs),
+    approved: (db, instruction, organization, chainId, now, ipfs) => approveProposal(db, instruction, organization, chainId, now, ipfs),
   },
   'trade.acceptance': {
     makers: ['bank.operator'],
@@ -184,6 +187,26 @@ export const operations = {
     payload: changeSchema,
     check: (db, payload, organization, _now, peers) => checkRdPolicyChange(db, payload as RdPolicyChange, organization.id, peers),
     approved: (db, instruction) => approveRdPolicyChange(db, instruction),
+  },
+  // DFABI market status and DvP eligibility (spec §6.1, decisions item 3): a BI Policy Administrator makes the change, a BI
+  // Approver checks it; `bi.policy.admin` then applies it to the Series' DFABI core hook (src/dfabi-policy.ts).
+  'dfabi.market-status': {
+    makers: ['bi.policy-admin'],
+    checkers: ['bi.approver'],
+    signingIdentity: dfabiSigningIdentities.policyAdmin,
+    method: 'setMarketOpen',
+    payload: marketStatusPayload,
+    check: (db, payload) => checkDfabiPolicyChange(db, { ...payload, change: 'market' } as DfabiPolicyChange),
+    approved: (db, instruction) => approveDfabiPolicyChange(db, instruction, 'market'),
+  },
+  'dfabi.eligibility': {
+    makers: ['bi.policy-admin'],
+    checkers: ['bi.approver'],
+    signingIdentity: dfabiSigningIdentities.policyAdmin,
+    method: 'setEligible',
+    payload: eligibilityPayload,
+    check: (db, payload) => checkDfabiPolicyChange(db, { ...payload, change: 'eligibility' } as DfabiPolicyChange),
+    approved: (db, instruction) => approveDfabiPolicyChange(db, instruction, 'eligibility'),
   },
   // Releasing a held coupon (spec §5.9, control by exception): an anomaly holds a Coupon Event's snapshot, funding or a
   // payment and never pays it; a BI Operator makes the override, a BI Approver checks it. It signs nothing itself: the

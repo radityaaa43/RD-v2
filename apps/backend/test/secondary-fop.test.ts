@@ -3,7 +3,7 @@
 // that enforces the DFABI core hook and the public settlement guard. The banks agree the trade by signed Business Messages
 // BI never sees; the seller's backend then makes one plain Noto transfer between the two DFABI Holding Wallets.
 import { randomBytes, randomUUID } from 'node:crypto';
-import { hexlify } from 'ethers';
+import { hexlify, ZeroHash } from 'ethers';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { OrganizationConfig } from '../src/config.ts';
 import { notoDataCommitment, tradeCommitment } from '../src/commitments.ts';
@@ -63,7 +63,7 @@ const held = (org: string) => s.ledger.balances.get(series.noto)?.get(holding(or
 const registryEntry = () => [...s.ledger.registries.values()][0]!.entries.get(series.instanceId)!;
 
 beforeAll(async () => {
-  s = await startIssuanceStacks(undefined, {}, { settlementGuardAddress: '0x00000000000000000000000000000000000000a1' });
+  s = await startIssuanceStacks(undefined, {}, {});
   // BI's Business Calendar version 1; Bank BRI holds it as BI distributed it (spec §7.9), Bank Mandiri fetches it when needed.
   for (const pool of [s.bi.stack.pool, s.bri.stack.pool]) await pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   [mandiri, bca] = await Promise.all([
@@ -242,15 +242,19 @@ async function proposalPayload(calendarVersion = 1) {
     buyer: 'mandiri',
     seriesCode: series.seriesCode,
     seriesInstance: series.instanceId.toLowerCase(),
+    rdInstance: ZeroHash,
     settlementMode: 'FOP',
     nominal: BN.toString(),
+    cleanPrice: '0',
+    accruedInterest: '0',
+    settlementAmount: '0',
     settlementDate: '2027-01-08',
     calendarVersion,
     deadline: Math.floor(Date.now() / 1000) + 3600,
     salt: hexlify(randomBytes(32)),
     commitment: '',
   };
-  payload.commitment = tradeCommitment(1337, { ...payload, nominal: (BN * unitsPerRupiah).toString(), settlementAmount: '0' });
+  payload.commitment = tradeCommitment(1337, { ...payload, nominal: (BN * unitsPerRupiah).toString() });
   return { payload };
 }
 

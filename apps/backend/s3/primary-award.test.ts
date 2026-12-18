@@ -106,7 +106,7 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
     detp = await startMockDetp();
     await detp.app.listen({ host: '127.0.0.1', port: 0 });
     const url = (app: { server: { address(): unknown } }) => `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
-    const polling = { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 2000, ledgerPollMs: 1000 };
+    const polling = { assetRegistryAddress: registry, settlementGuardAddress: guard, atomFactoryAddress: factory, registryPollMs: 2000, ledgerPollMs: 1000 };
     [biStack, briStack] = await Promise.all([
       startPeerStack(
         'bi',
@@ -118,9 +118,9 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
           mockRtgs: mockRtgsAdapter(url(rtgs.app), rtgsToken),
           mockDetp: mockDetpAdapter(url(detp.app), detpToken),
         },
-        { ...polling, atomFactoryAddress: factory, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/award/lease-guard`, leaseForTheRun) },
+        { ...polling, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/award/lease-guard`, leaseForTheRun) },
       ),
-      startPeerStack('bank', briCreds, { paladin: briPaladin }, polling),
+      startPeerStack('bank', briCreds, { paladin: briPaladin, besu: besuAdapter(bri.besuUrl) }, polling),
     ]);
     await biStack.reloadPeers([peerEntry(briCreds, briStack.url)]);
     await briStack.reloadPeers([peerEntry(biCreds, biStack.url)]);

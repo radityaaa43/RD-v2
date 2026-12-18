@@ -55,6 +55,8 @@ test('Policies & limits needs the rd-policy module and a role that reads the pol
     ['Governance', ['Policies & limits']],
   ]);
   assert.deepEqual(labels(sidebar(withPolicy, ['bi.operator'])).at(-1), ['Operations', ['Settlements', 'Reconciliation']]);
+  // The BI Approver decides DFABI market status and eligibility changes there (#97).
+  assert.deepEqual(labels(sidebar(withPolicy, ['bi.approver'])).at(-1), ['Governance', ['Policies & limits']]);
 });
 
 test('a BI module the backend reports disabled is not offered', () => {
