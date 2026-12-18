@@ -14,7 +14,7 @@ BANKS=bri pnpm devnet:up   # smaller devnet: BI and Bank BRI only; BANKS lists t
 Host ports and genesis validators are fixed when the cluster is created. To add a bank, run `pnpm devnet:down` first; `up` refuses
 a running devnet that lacks one of the requested nodes.
 
-Requires kind, kubectl, helm, Node, Docker and Foundry (`forge` builds the S3 contract fixtures). You also need a `docker login ghcr.io` that can pull the private Paladin fork image. Only that login goes into the cluster, as the pull secret `ghcr-pull`.
+Requires kind, kubectl, helm, Node, Docker and Foundry (`forge` builds the S3 contract fixtures). Every image is public: no registry login.
 
 ## What runs
 
@@ -22,10 +22,10 @@ All of it runs in namespace `rd-v2-devnet` of the kind cluster `rd-v2-devnet`. O
 
 | Baseline item | Value |
 |---|---|
-| Paladin image | `ghcr.io/radityaaa43/paladin@sha256:3c8681149cfa37eb6d4e9312e61a704dbd2c179901f01d2b3ae17713c2711c77` (fork `89e34e2c8`) |
-| operator | chart `paladin-operator` 1.0.0, image `lfdecentralizedtrust/paladin-operator:v1.0.0@sha256:e778ee81…` |
-| SDK | `@lfdecentralizedtrust/paladin-sdk` 1.0.0, exact, in `apps/backend` |
-| contracts | the smart contract deployments of operator chart 1.0.0 |
+| Paladin image | official release v1.0.1-rc.2, unmodified (a pre-release, ADR-0015): `lfdecentralizedtrust/paladin:v1.0.1-rc.2@sha256:bf3c7bf9…` (built from `LFDT-Paladin/paladin@67b3c0cf3`) |
+| operator | chart and CRDs `paladin-operator` 1.0.1-rc.2, image `lfdecentralizedtrust/paladin-operator:v1.0.1-rc.2@sha256:d23f40c2…` |
+| SDK | `@lfdecentralizedtrust/paladin-sdk` 1.0.1-rc.2, exact, in `apps/backend` |
+| contracts | the smart contract deployments of operator chart 1.0.1-rc.2 |
 | Besu | `hyperledger/besu:25.8.0` by digest; QBFT, chain id 1337 |
 | runtime configuration | the `sequencerManager` block of spec §10.1 on every node; `devnet:smoke` checks it in the configuration the operator generated |
 

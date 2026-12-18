@@ -432,7 +432,11 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
 
   // ---- BI ----
 
-  /** Mints each approved mint authorization's total to the custodian, once per Tranche Reference; final on its Noto Transfer. */
+  /**
+   * Mints each approved mint authorization's total to the custodian, once per Tranche Reference (the hook refuses a second
+   * mint); final on its Noto Transfer. The write is keyed by the mint authorization, not the Tranche Reference: another
+   * deployment on the same node numbers its Tranches the same way, and the node would answer its old mint.
+   */
   async function mint(paladin: PaladinAdapter) {
     if (barrier && !barrier.open()) return; // held: nothing is sent before BI's mirror is reconciled
     const { rows } = await pool.query<{ id: string; amount: string; tranche_reference: string; series_code: string }>(
@@ -446,7 +450,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
       const custodianAddress = await paladin.resolveSigningIdentity(custodian!);
       await paladin.sendToHook(`dfabi-eligibility/${series.instanceId}/custodian`, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setEligible', [custodianAddress, true]);
       const receipt = await paladin.mintNoto(
-        `dfabi-mint/${m.tranche_reference}`,
+        `dfabi-mint/${m.id}`,
         series.noto,
         dfabiSigningIdentities.minter,
         custodian!,
