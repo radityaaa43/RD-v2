@@ -68,6 +68,14 @@ contract DfabiCoreHook is INotoHooks {
     event Activated();
     event PolicyInitialized(uint256 policyVersion);
     event StatusChanged(AssetRegistry.Status from, AssetRegistry.Status to);
+    /// @notice Policy changes (spec §6.2): each carries the `policyVersion` it created and, for a flag, the old and new
+    ///         value. The hook emits them, never the module (ADR-0020).
+    event TrancheApproved(uint256 policyVersion, bytes32 trancheReference, uint256 cap);
+    event MintAuthorized(uint256 policyVersion, bytes32 trancheReference, uint256 amount);
+    event EligibilityChanged(uint256 policyVersion, address wallet, bool from, bool to);
+    event FreezeChanged(uint256 policyVersion, address wallet, bool from, bool to);
+    event PauseChanged(uint256 policyVersion, bool from, bool to);
+    event MarketStatusChanged(uint256 policyVersion, bool from, bool to);
 
     address public immutable notary;
     address public immutable minter;
@@ -143,6 +151,15 @@ contract DfabiCoreHook is INotoHooks {
         _;
     }
 
+    /// @dev A policy change applies prospectively under the next `policyVersion`; none before initialization, which
+    ///      would open activation.
+    modifier policyChange() {
+        if (msg.sender != policyAdmin) revert Unauthorized();
+        if (policyVersion == 0) revert PolicyNotInitialized();
+        policyVersion++;
+        _;
+    }
+
     /// @dev Every Noto entry point: from the notary, once activated, for the bound Noto only.
     modifier fromNoto(PreparedTransaction calldata prepared) {
         if (msg.sender != notary) revert Unauthorized();
@@ -196,30 +213,36 @@ contract DfabiCoreHook is INotoHooks {
 
     /// @notice Approves a Tranche under its Tranche Reference with its cap, fixed once approved, within the
     ///         cumulative Series cap fixed at deployment.
-    function approveTranche(bytes32 trancheReference, uint256 cap) external onlyPolicyAdmin {
+    function approveTranche(bytes32 trancheReference, uint256 cap) external policyChange {
         _checkDenomination(cap);
         module.approveTranche(trancheReference, cap, cumulativeCap);
+        emit TrancheApproved(policyVersion, trancheReference, cap);
     }
 
     /// @notice Authorizes, once, the amount `bi.dfabi.minter` may mint for a Tranche: the total approved Award Nominal.
-    function authorizeMint(bytes32 trancheReference, uint256 amount) external onlyPolicyAdmin {
+    function authorizeMint(bytes32 trancheReference, uint256 amount) external policyChange {
         _checkDenomination(amount);
         module.authorizeMint(trancheReference, amount);
+        emit MintAuthorized(policyVersion, trancheReference, amount);
     }
 
-    function setEligible(address wallet, bool eligible_) external onlyPolicyAdmin {
+    function setEligible(address wallet, bool eligible_) external policyChange {
+        emit EligibilityChanged(policyVersion, wallet, eligible[wallet], eligible_);
         eligible[wallet] = eligible_;
     }
 
-    function setFrozen(address wallet, bool frozen_) external onlyPolicyAdmin {
+    function setFrozen(address wallet, bool frozen_) external policyChange {
+        emit FreezeChanged(policyVersion, wallet, frozen[wallet], frozen_);
         frozen[wallet] = frozen_;
     }
 
-    function setPaused(bool paused_) external onlyPolicyAdmin {
+    function setPaused(bool paused_) external policyChange {
+        emit PauseChanged(policyVersion, paused, paused_);
         paused = paused_;
     }
 
-    function setMarketOpen(bool open) external onlyPolicyAdmin {
+    function setMarketOpen(bool open) external policyChange {
+        emit MarketStatusChanged(policyVersion, marketOpen, open);
         marketOpen = open;
     }
 
