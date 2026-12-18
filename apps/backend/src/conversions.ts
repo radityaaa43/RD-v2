@@ -24,13 +24,14 @@ import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { ledgerListener, notoTransfersListener } from './ledger-events.ts';
 import { enqueueMessage, markSettlementFinalized, type Messaging } from './messaging.ts';
 import { MockRtgsRefusal, type Confirmation, type MockRtgsAdapter } from './mock-rtgs.ts';
-import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import type { LedgerReceipt, NotoTransfer, PaladinAdapter } from './paladin.ts';
 import { currentRdPolicy, issuanceRefusal } from './rd-policy.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 import { conversionsLock, currentPause } from './reconciliation.ts';
 import { attemptStatuses, type Attempt, type AttemptStatus, type RecoveryEngine } from './recovery.ts';
 import { redemptionActions, redemptionStatuses, type RedemptionStatus } from './redemptions.ts';
+import { transaction } from './db.ts';
 
 const statuses = [
   'ISSUANCE_REQUESTED',
@@ -160,7 +161,12 @@ export async function receiveConversionRequest(db: pg.PoolClient, e: Envelope, m
     `SELECT ${columns} FROM conversion WHERE organization_id = $1 AND conversion_type = $2 AND request_id = $3`,
     [e.senderOrganizationId, request.conversionType, request.requestId],
   );
-  if (known[0]!.wallet === request.wallet && known[0]!.amount === request.amount) return; // the same request: no new effect
+  if (known[0]!.wallet === request.wallet && known[0]!.amount === request.amount) {
+    // The same request: no new effect. An issuance's duplicate is answered with its Conversion Reference (#79); a
+    // redemption's reference goes out only with BI's acceptance, which tells the bank to lock.
+    if (request.conversionType === 'ISSUANCE') await enqueueMessage(db, statusOf(known[0]!, 'ACCEPTED'));
+    return;
+  }
   await enqueueMessage(db, {
     ...resultOf(
       { request_id: request.requestId, wallet: request.wallet, amount: request.amount, conversion_type: request.conversionType },
@@ -183,19 +189,21 @@ export const statusOf = (
 });
 
 /**
- * conversion.status on a bank. OVERDUE only marks the escalation; VOIDED moves a conversion without an outcome. Either may
- * arrive after the outcome, which it never overrides.
+ * conversion.status on a bank. ACCEPTED carries only the Conversion Reference; OVERDUE only marks the escalation; VOIDED
+ * moves a conversion without an outcome. Any may arrive after the outcome, which it never overrides.
  */
 export async function receiveConversionStatus(db: pg.PoolClient, e: Envelope) {
   if (e.senderOrganizationId !== 'bi') {
     console.error(JSON.stringify({ alert: 'conversion-status-not-from-bi', senderOrganizationId: e.senderOrganizationId }));
     return;
   }
-  const n = e.payload as { requestId: string; wallet: string; amount: string; conversionReference: string; status: 'OVERDUE' | 'VOIDED' };
+  const n = e.payload as { requestId: string; wallet: string; amount: string; conversionReference: string; status: 'ACCEPTED' | 'OVERDUE' | 'VOIDED' };
   const change =
-    n.status === 'OVERDUE'
-      ? 'overdue_at = coalesce(overdue_at, now())'
-      : `status = 'VOIDED', history = history || jsonb_build_array(jsonb_build_object('status', 'VOIDED', 'at', now()))`;
+    n.status === 'ACCEPTED'
+      ? 'overdue_at = overdue_at' // the reference alone (#79): a duplicate request's answer
+      : n.status === 'OVERDUE'
+        ? 'overdue_at = coalesce(overdue_at, now())'
+        : `status = 'VOIDED', history = history || jsonb_build_array(jsonb_build_object('status', 'VOIDED', 'at', now()))`;
   await db.query(
     `UPDATE conversion SET ${change}, reference = $4, updated_at = now()
       WHERE conversion_type = 'ISSUANCE' AND request_id = $1 AND wallet = $2 AND amount = $3 AND status NOT IN (${finalList})`,
@@ -251,7 +259,7 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
         pollMs,
         log,
         source: async () => {
-          const rd = await rdInstance(pool);
+          const rd = await rdInstance(pool, { orCompromised: true });
           return rd ? { listener: notoTransfersListener(rd.noto), startBlock: rd.notoBlock, read: (from) => paladin.notoTransfers(rd.noto, from) } : null;
         },
       })
@@ -335,7 +343,8 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
       return true;
     }
 
-    const rd = await rdInstance(pool);
+    // A COMPROMISED instance refuses the registration and mint itself; its void and reversal stay open (spec §5.11).
+    const rd = await rdInstance(pool, { orCompromised: true });
     if (!rd) throw new Error('RD has no active Asset Instance');
 
     if (c.status === 'FUNDED') {
@@ -402,7 +411,11 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
 
     // MINT_PENDING. A timeout is never a failure (spec §9.1): the node is asked about the mint's key before anything is
     // sent, so a pending or reverted mint is never submitted again, and never under another key.
-    const mint = await engine.submit(attempt, 'mint', (key) => paladin.mintNoto(key, rd.noto, ids.minter, walletOnLedger(c), c.amount, c.commitment!), { newOperation: true });
+    // The conversion pause blocks new issuance only: a debited issuance's mint waits for the lift, never fails (spec §5.4).
+    const mint = await engine.submit(attempt, 'mint', (key) => paladin.mintNoto(key, rd.noto, ids.minter, walletOnLedger(c), c.amount, c.commitment!), {
+      newOperation: true,
+      holdWhile: async () => ((await currentPause(pool))?.paused ? 'the conversion pause' : undefined),
+    });
     if (mint.status === 'pending') {
       if (mint.held) return wait(c, `the mint is ${mint.reason}`);
       return wait(c, mint.reason ? `the mint's outcome is unknown: ${mint.reason}` : 'the mint is submitted but not confirmed; waiting for canonical state');
@@ -509,21 +522,6 @@ export async function withConversionLock(pool: pg.Pool, id: string, work: () => 
     }
   } finally {
     client.release();
-  }
-}
-
-export async function transaction<T>(pool: pg.Pool, work: (db: pg.PoolClient) => Promise<T>): Promise<T> {
-  const db = await pool.connect();
-  try {
-    await db.query('BEGIN');
-    const result = await work(db);
-    await db.query('COMMIT');
-    return result;
-  } catch (err) {
-    await db.query('ROLLBACK');
-    throw err;
-  } finally {
-    db.release();
   }
 }
 
@@ -689,21 +687,19 @@ export async function conversionRoutes(app: FastifyInstance, { pool, paladin, or
       schema: { summary: 'RD conversions, oldest first', querystring: pageQuerySchema, response: { 200: pageSchema(conversionSchema), ...errors } },
     },
     async (request) => {
-      const { limit, cursor } = request.query;
-      const after = cursor ? decodeCursor(cursor, 2) : null;
-      const { rows } = await pool
-        .query<ConversionRow & { attempt: AttemptJson | null }>(
-          `SELECT c.*, c.amount::text AS amount, c.created_at::text AS created_at_key, to_jsonb(a) AS attempt
-             FROM conversion c
-             LEFT JOIN settlement_attempt a
-               ON a.operation_type = CASE c.conversion_type WHEN 'ISSUANCE' THEN '${operationType}' ELSE 'rd.redemption' END
-              AND a.business_reference = c.reference AND a.attempt_number = 1
-            WHERE $1::timestamptz IS NULL OR (c.created_at, c.id) > ($1::timestamptz, $2::uuid)
-            ORDER BY c.created_at, c.id LIMIT $3`,
-          [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
-        )
-        .catch(rethrowInvalidCursor(after));
-      return toPage(rows, limit, (r) => toConversion(r, organization.role), (r) => [r.created_at_key, r.id]);
+      return keysetPage<ConversionRow & { attempt: AttemptJson | null; created_at_key: string }>(
+        pool,
+        request.query,
+        `SELECT c.*, c.amount::text AS amount, c.created_at::text AS created_at_key, to_jsonb(a) AS attempt
+           FROM conversion c
+           LEFT JOIN settlement_attempt a
+             ON a.operation_type = CASE c.conversion_type WHEN 'ISSUANCE' THEN '${operationType}' ELSE 'rd.redemption' END
+            AND a.business_reference = c.reference AND a.attempt_number = 1
+          WHERE $1::timestamptz IS NULL OR (c.created_at, c.id) > ($1::timestamptz, $2::uuid)
+          ORDER BY c.created_at, c.id LIMIT $3`,
+        (r) => toConversion(r, organization.role),
+        (r) => [r.created_at_key, r.id],
+      );
     },
   );
 

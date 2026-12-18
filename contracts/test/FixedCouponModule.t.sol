@@ -31,7 +31,7 @@ contract FixedCouponModuleTest is DfabiCoreHookBase {
     FixedCouponModule coupons;
 
     function _newModule() internal override returns (TrancheModule) {
-        coupons = new FixedCouponModule();
+        coupons = new FixedCouponModule(1337);
         return coupons;
     }
 
@@ -43,6 +43,14 @@ contract FixedCouponModuleTest is DfabiCoreHookBase {
     function setUp() public override {
         super.setUp();
         _deployActive();
+    }
+
+    /// Checkpoint 2 (servicing #1): the commitment domain takes its chain id from configuration (spec §2.8 `CHAIN_ID`),
+    /// set at construction; the backend hashes with the same configured value.
+    function test_theCommitmentDomainUsesTheConfiguredChainId() public {
+        assertEq(coupons.entitlementBatchCommitment(EVENT, _batch(), SALT), COMMITMENT);
+        FixedCouponModule elsewhere = new FixedCouponModule(31337);
+        assertTrue(elsewhere.entitlementBatchCommitment(EVENT, _batch(), SALT) != COMMITMENT);
     }
 
     function _batch() internal pure returns (ICouponModule.Entitlement[] memory list) {
@@ -327,7 +335,7 @@ contract DiscountSeriesHasNoCouponEventsTest is DfabiCoreHookBase {
 /// Nothing is registered before activation.
 contract CouponEventBeforeActivationTest is DfabiCoreHookBase {
     function _newModule() internal override returns (TrancheModule) {
-        return new FixedCouponModule();
+        return new FixedCouponModule(1337);
     }
 
     function test_noCouponEventBeforeActivation() public {

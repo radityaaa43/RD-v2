@@ -1,6 +1,6 @@
 // The Approvals queue (DESIGN.md sidebar): every pending maker-checker decision the signed-in User may take, across
 // modules, read from each module's own list. The rules are the ones the record pages offer; the backend still decides.
-import { decidesAwards, decidesInstruction, decidesInventoryBurn, decidesMint, decidesSweep, decidesTranche, redemptionEventActions, seriesActions, type User } from './dfabi-actions.ts';
+import { operationNames, decidesAwards, decidesInstruction, decidesInventoryBurn, decidesMint, decidesSweep, decidesTranche, redemptionEventActions, seriesActions, type User } from './dfabi-actions.ts';
 import { instanceActions } from './asset-instance-actions.ts';
 import { formatDate, formatNominal, formatRupiah } from './format.ts';
 
@@ -42,28 +42,58 @@ interface Page<T> {
 interface PendingInstruction {
   id: string;
   operation: string;
-  payload: { amount?: string; reason?: string; nominal?: string; price?: string; yield?: string; seriesCode?: string; version?: number };
+  payload: {
+    amount?: string;
+    reason?: string;
+    nominal?: string;
+    price?: string;
+    yield?: string;
+    seriesCode?: string;
+    version?: number;
+    change?: string;
+    paused?: boolean;
+    open?: boolean;
+    wallet?: string;
+    frozen?: boolean;
+    eligible?: boolean;
+  };
   status: string;
   makerId: string;
   createdAt: string;
 }
 
-const instructionKinds: Record<string, { what: string; view?: View; subject: (p: PendingInstruction['payload']) => string }> = {
-  'rd.transfer': { what: 'RD transfer', view: 'transfers', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
-  'rd.issuance': { what: 'RD Issuance request', view: 'conversions', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
-  'rd.redemption': { what: 'RD Redemption request', view: 'conversions', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
+function policyChange(p: PendingInstruction['payload']) {
+  switch (p.change) {
+    case 'limits':
+      return 'New Garuda limits';
+    case 'pause':
+      return p.paused ? 'Pause RD' : 'Lift the RD pause';
+    case 'market':
+      return p.open ? 'Open the market' : 'Close the market';
+    case 'freeze':
+      return `${p.frozen ? 'Freeze' : 'Unfreeze'} Wallet ${p.wallet}`;
+    default:
+      return `${p.eligible ? 'Make' : 'Stop'} Wallet ${p.wallet} ${p.eligible ? 'eligible' : 'being eligible'} for RD transfers`;
+  }
+}
+
+const instructionKinds: Record<string, { view?: View; subject: (p: PendingInstruction['payload']) => string }> = {
+  'rd.transfer': { view: 'transfers', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
+  'rd.issuance': { view: 'conversions', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
+  'rd.redemption': { view: 'conversions', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
   'auction.bid': {
-    what: 'Auction bid',
     view: 'auctions',
     subject: (p) => `Nominal ${formatNominal(p.nominal ?? '0')} at ${p.price ? `price ${p.price}%` : `yield ${p.yield}%`}`,
   },
-  'trade.proposal': { what: 'Trade Proposal', view: 'secondary', subject: (p) => `${p.seriesCode} · Nominal ${formatNominal(p.nominal ?? '0')}` },
-  'trade.acceptance': { what: 'Trade Acceptance', view: 'secondary', subject: (p) => `Version ${p.version}` },
-  'trade.rejection': { what: 'Trade Rejection', view: 'secondary', subject: (p) => `Version ${p.version}` },
-  'rd.conversion-pause.lift': { what: 'Lift of the conversion pause', view: 'reconciliation', subject: (p) => p.reason ?? '' },
-  'rd.issuance.void': { what: 'Void of an RD Issuance', view: 'conversions', subject: () => 'Compensation step' },
-  'rd.issuance.reversal': { what: 'Reversal of an RD Issuance', view: 'conversions', subject: () => 'Compensation step' },
-  'coupon-event.retry': { what: 'Release of a held Coupon Event', view: 'asset-servicing', subject: () => 'Manual payment override' },
+  'trade.proposal': { view: 'secondary', subject: (p) => `${p.seriesCode} · Nominal ${formatNominal(p.nominal ?? '0')}` },
+  'trade.acceptance': { view: 'secondary', subject: (p) => `Version ${p.version}` },
+  'trade.rejection': { view: 'secondary', subject: (p) => `Version ${p.version}` },
+  'rd.conversion-pause.lift': { view: 'reconciliation', subject: (p) => p.reason ?? '' },
+  // The BI Approver cannot open Policies & limits: the subject names the whole change.
+  'rd.policy.change': { view: 'approvals', subject: policyChange },
+  'rd.issuance.void': { view: 'conversions', subject: () => 'Compensation step' },
+  'rd.issuance.reversal': { view: 'conversions', subject: () => 'Compensation step' },
+  'coupon-event.retry': { view: 'asset-servicing', subject: () => 'Manual payment override' },
 };
 
 /** Every item of a paged list. ponytail: walks every page on each poll; a sandbox holds few records, add a status filter if not. */
@@ -91,7 +121,7 @@ export async function pendingApprovals(get: Get, organization: { role: 'bi' | 'b
           .filter((i) => decidesInstruction(i, user))
           .map((i) => {
             const kind = instructionKinds[i.operation]!;
-            return { key: `instruction/${i.id}`, what: kind.what, subject: kind.subject(i.payload), requestedAt: i.createdAt, view: kind.view ?? 'dashboard' };
+            return { key: `instruction/${i.id}`, what: operationNames[i.operation]!, subject: kind.subject(i.payload), requestedAt: i.createdAt, view: kind.view ?? 'dashboard' };
           }),
       ),
     );

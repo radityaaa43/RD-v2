@@ -10,6 +10,7 @@ import { reconciliation } from '../src/reconciliation.ts';
 import { clock } from './peer-stack.ts';
 import { scriptedPaladin } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
+import { approvedRdPolicyChange } from './rd-policy-change.ts';
 
 const minute = 60_000;
 const factory = '0x00000000000000000000000000000000000000f1';
@@ -140,8 +141,7 @@ beforeAll(async () => {
   const policyAdmin = await s.bi.stack.signIn('bi.policy-admin');
   // BI's RD policy lets the Treasury Wallet pay BRI's RD Settlement Wallet.
   for (const [organizationId, wallet] of [['bri', 'bri.rd.settlement'], ['bi', 'bi.rd.treasury']]) {
-    const res = await biPost('/v1/rd/policy/changes', policyAdmin, { change: 'eligibility', organizationId, wallet, eligible: true });
-    expect(res.statusCode).toBe(201);
+    expect(await approvedRdPolicyChange(s.bi.stack.app, policyAdmin, s.biApprover, { change: 'eligibility', organizationId, wallet, eligible: true })).not.toBeNull();
   }
   s.ledger.now = () => clock.now().getTime();
 }, 60_000);

@@ -9,7 +9,8 @@
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import type { HookGroup, PaladinAdapter } from './paladin.ts';
-import { errorResponses as errors } from './problem.ts';
+import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
+import { pollLoop } from './poll.ts';
 
 export const barrierStates = ['RECONCILIATION_PENDING', 'EVENT_CATCH_UP', 'STATE_RECONCILIATION', 'READY'] as const;
 export type BarrierState = (typeof barrierStates)[number];
@@ -27,7 +28,7 @@ export interface StartupBarrierOptions {
   pollMs: number;
   renewMs?: number;
   validMs?: number;
-  /** Runs an RD reconciliation now and says whether it is clean; absent when this backend cannot reconcile RD supply. */
+  /** Runs a reconciliation now and says whether it is clean; absent when this backend cannot reconcile, which is never clean. */
   reconcile?: () => Promise<boolean>;
   log: FastifyBaseLogger;
 }
@@ -49,13 +50,18 @@ async function activeInstances(pool: pg.Pool): Promise<Instance[]> {
   return rows.map((r) => ({ instanceId: r.instance_id, group: { id: r.group_id, address: r.group_address }, hook: r.hook_address, noto: r.noto_address }));
 }
 
-/** Whether the latest RD reconciliation run read the ledger and found no unexplained mismatch; no run yet found none. */
-async function reconciliationClean(pool: pg.Pool) {
+/**
+ * Whether the latest reconciliation run (RD and DFABI distribution) read the ledger, found no unexplained mismatch, and
+ * started within the last `withinMs`: a stalled reconciler is not clean, and neither is no run at all.
+ */
+async function reconciliationClean(pool: pg.Pool, withinMs: number) {
   const { rows } = await pool.query<{ clean: boolean }>(
-    `SELECT r.failure IS NULL AND NOT EXISTS (SELECT 1 FROM reconciliation_finding f WHERE f.run_id = r.id AND f.class = 'MISMATCH') AS clean
+    `SELECT r.failure IS NULL AND r.started_at > $1
+            AND NOT EXISTS (SELECT 1 FROM reconciliation_finding f WHERE f.run_id = r.id AND f.class = 'MISMATCH') AS clean
        FROM reconciliation_run r ORDER BY r.started_at DESC, r.id DESC LIMIT 1`,
+    [new Date(Date.now() - withinMs)],
   );
-  return rows[0]?.clean ?? true;
+  return rows[0]?.clean ?? false;
 }
 
 export function startupBarrier({ pool, paladin, leaseGuard, pollMs, renewMs = defaultLeaseRenewMs, validMs = defaultLeaseValidMs, reconcile, log }: StartupBarrierOptions) {
@@ -93,7 +99,7 @@ export function startupBarrier({ pool, paladin, leaseGuard, pollMs, renewMs = de
   }
 
   async function renew() {
-    if (Date.now() - renewedAt < renewMs || !(await reconciliationClean(pool))) return;
+    if (Date.now() - renewedAt < renewMs || !(await reconciliationClean(pool, validMs))) return;
     const receipt = await paladin.renewLease(`lease/${leaseGuard}/${Date.now()}`, leaseGuard, leaseKeeper, Math.round(validMs / 1000));
     renewedAt = Date.now();
     const validUntil = await paladin.leaseValidUntil(leaseGuard);
@@ -116,40 +122,31 @@ export function startupBarrier({ pool, paladin, leaseGuard, pollMs, renewMs = de
     }
     if (state === 'STATE_RECONCILIATION') {
       const differing = await differingMirrors(await activeInstances(pool));
-      if (differing.length > 0 || (reconcile && !(await reconcile()))) return;
+      if (differing.length > 0 || !reconcile || !(await reconcile())) return; // no reconciler is not clean
       await enter('READY');
     }
     await renew();
   }
 
-  let timer: NodeJS.Timeout | undefined;
-  let running: Promise<void> | undefined;
+  let stop: (() => Promise<void>) | undefined;
   return {
     state: () => state ?? 'RECONCILIATION_PENDING',
     /** Whether new operations may be submitted. */
     open: () => state === 'READY',
     start() {
-      const run = () => {
-        running ??= tick()
-          .catch((err) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'Startup barrier step failed; it is retried'))
-          .finally(() => (running = undefined));
-      };
-      run();
-      timer = setInterval(run, pollMs);
+      stop = pollLoop(tick, pollMs, (err) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'Startup barrier step failed; it is retried'));
     },
-    async stop() {
-      clearInterval(timer);
-      await running;
-    },
+    stop: async () => stop?.(),
   };
 }
 
 export type StartupBarrier = ReturnType<typeof startupBarrier>;
 
-const viewers = ['bi.operator', 'bi.approver', 'bi.supervisor', 'bi.policy-admin'] as const;
+/** BI's operations and supervision; neither policy administration nor approvals need it. */
+const viewers = ['bi.operator', 'bi.supervisor'] as const;
 
-/** The startup barrier and the lease, for BI's operators. BI only. */
-export async function startupBarrierRoutes(app: FastifyInstance, { pool, barrier }: { pool: pg.Pool; barrier: StartupBarrier }) {
+/** The startup barrier and the lease, for BI's operators. BI only; 503 while no lease guard is configured. */
+export async function startupBarrierRoutes(app: FastifyInstance, { pool, barrier }: { pool: pg.Pool; barrier?: StartupBarrier }) {
   app.get(
     '/v1/startup-barrier',
     {
@@ -182,16 +179,19 @@ export async function startupBarrierRoutes(app: FastifyInstance, { pool, barrier
             },
           },
           ...errors,
+          503: problemResponse,
         },
       },
     },
     async () => {
+      if (!barrier) throw new Problem(503, 'lease-guard-unconfigured', 'This backend runs without a lease guard (LEASE_GUARD=off)');
       const { rows } = await pool.query<{ state: BarrierState; created_at: Date; detail: Record<string, unknown> }>(
         'SELECT * FROM (SELECT state, detail, created_at, id FROM startup_barrier_transition ORDER BY id DESC LIMIT 50) t ORDER BY id',
       );
       const lease = (await pool.query<{ valid_until: Date; renewed_at: Date }>('SELECT valid_until, renewed_at FROM lease_renewal ORDER BY id DESC LIMIT 1')).rows[0];
       return {
-        state: barrier.state(),
+        // The last saved transition, not the in-memory state: the two would differ between a save and its publication.
+        state: rows.at(-1)?.state ?? 'RECONCILIATION_PENDING',
         transitions: rows.map((r) => ({ state: r.state, at: r.created_at.toISOString(), detail: r.detail })),
         lease: { validUntil: lease?.valid_until.toISOString() ?? null, renewedAt: lease?.renewed_at.toISOString() ?? null },
       };

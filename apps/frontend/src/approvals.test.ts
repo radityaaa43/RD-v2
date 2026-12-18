@@ -21,6 +21,7 @@ const biData: Record<string, unknown> = {
   '/v1/instructions?limit=100&cursor=next': page([
     { id: 'i3', operation: 'rd.conversion-pause.lift', payload: { reason: 'Incident closed' }, status: 'pending', makerId: 'policy-admin', createdAt: '2026-12-18T05:00:00Z' },
     { id: 'i4', operation: 'coupon-event.retry', payload: { couponEventId: 'c1' }, status: 'pending', makerId: 'operator', createdAt: '2026-12-18T09:00:00Z' },
+    { id: 'i5', operation: 'rd.policy.change', payload: { change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: true }, status: 'pending', makerId: 'policy-admin', createdAt: '2026-12-18T10:00:00Z' },
   ]),
   '/v1/series?limit=100': page([
     { id: 's1', seriesCode: 'SRBI-001', status: 'PENDING_APPROVAL', termsVersion: 1, terms: { name: 'SRBI 001' } },
@@ -85,11 +86,13 @@ test('a BI Approver sees every pending decision across modules, oldest first, ea
       ['Release of a held Coupon Event', 'asset-servicing', undefined],
       ['Inventory burn', 'auctions', undefined],
       ['Redemption Entitlements', 'asset-servicing', 'r1'],
+      ['RD policy change', 'approvals', undefined],
       ['Proceeds sweep', 'asset-servicing', undefined],
     ],
   );
   assert.equal(queue.find((a) => a.what === 'Proceeds sweep')?.subject, 'SRBI-001-T1 · Rp 982.500.000');
   assert.equal(queue.find((a) => a.what === 'Redemption Entitlements')?.subject, 'SBN-SIM-001 Redemption · Rp 4.000.000.000');
+  assert.equal(queue.find((a) => a.what === 'RD policy change')?.subject, 'Freeze Wallet bri.rd.settlement');
   assert.equal(queue.find((a) => a.what === 'Inventory burn')?.subject, 'SRBI-001-T1 · unsold Nominal Rp 2.000.000.000');
   assert.equal(queue.find((a) => a.what === 'Mint authorization')?.subject, 'SRBI-002-T1 · Nominal Rp 3.000.000.000');
   assert.equal(queue.find((a) => a.what === 'Tranche')?.subject, 'SRBI-002-T1 · cap Rp 5.000.000.000');
@@ -142,9 +145,9 @@ test("a Bank Approver sees its bank's pending Instructions with what they ask", 
     queue.map((a) => [a.what, a.subject, a.view]),
     [
       ['Auction bid', 'Nominal Rp 1.000.000.000 at price 98.5%', 'auctions'],
-      ['RD Issuance request', 'Rp 100.000', 'conversions'],
+      ['RD Issuance', 'Rp 100.000', 'conversions'],
       ['RD transfer', 'Rp 250', 'transfers'],
-      ['RD Redemption request', 'Rp 500', 'conversions'],
+      ['RD Redemption', 'Rp 500', 'conversions'],
     ],
   );
 });

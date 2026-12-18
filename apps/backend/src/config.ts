@@ -158,6 +158,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const organization = parseOrganizationConfig(JSON.parse(readFileSync(required('ORGANIZATION_CONFIG'), 'utf8')));
   const chainId = required('CHAIN_ID');
   if (!/^[1-9][0-9]{0,15}$/.test(chainId)) throw new Error('CHAIN_ID must be a positive integer');
+  // BI's backend fails closed around an outage (spec §9.6): with a Paladin node it needs its lease guard, unless turned off on purpose.
+  if (organization.role === 'bi' && env.PALADIN_URL && !env.LEASE_GUARD_ADDRESS && env.LEASE_GUARD !== 'off') {
+    throw new Error('Missing required configuration LEASE_GUARD_ADDRESS (set LEASE_GUARD=off to run BI without the lease guard)');
+  }
   return {
     organization,
     databaseUrl: required('DATABASE_URL'),

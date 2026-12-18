@@ -9,7 +9,7 @@ import { audit } from './audit.ts';
 import { bdtFor, type BdtTerms } from './bdt.ts';
 import { wibDate } from './business-calendar.ts';
 import { pinVerified, type IpfsAdapter } from './ipfs.ts';
-import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 import type { ProductRow } from './products.ts';
 
@@ -318,25 +318,19 @@ export async function seriesRoutes(
       schema: { summary: 'List Series', querystring: pageQuerySchema, response: { 200: pageSchema(seriesSchema), ...errors } },
     },
     async (request) => {
-      const { limit, cursor } = request.query;
-      const after = cursor ? decodeCursor(cursor, 2) : null;
-      const { rows } = await pool
-        .query<SeriesRow>(
-          `SELECT s.*, s.created_at::text AS created_at_key, p.name AS product_name FROM series s JOIN product p ON p.id = s.product_id
-            WHERE $1::timestamptz IS NULL OR (s.created_at, s.id) > ($1::timestamptz, $2::uuid)
-            ORDER BY s.created_at, s.id LIMIT $3`,
-          [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
-        )
-        .catch(rethrowInvalidCursor(after));
-      const versions = (
-        await pool.query<VersionRow>('SELECT * FROM series_terms WHERE series_id = ANY($1) ORDER BY version', [rows.map((r) => r.id)])
-      ).rows;
-      return toPage(
-        rows,
-        limit,
-        (s) => toSeries(s, versions.filter((v) => v.series_id === s.id)),
+      const page = await keysetPage<SeriesRow, SeriesRow>(
+        pool,
+        request.query,
+        `SELECT s.*, s.created_at::text AS created_at_key, p.name AS product_name FROM series s JOIN product p ON p.id = s.product_id
+          WHERE $1::timestamptz IS NULL OR (s.created_at, s.id) > ($1::timestamptz, $2::uuid)
+          ORDER BY s.created_at, s.id LIMIT $3`,
+        (s) => s,
         (s) => [s.created_at_key, s.id],
       );
+      const versions = (
+        await pool.query<VersionRow>('SELECT * FROM series_terms WHERE series_id = ANY($1) ORDER BY version', [page.items.map((r) => r.id)])
+      ).rows;
+      return { ...page, items: page.items.map((s) => toSeries(s, versions.filter((v) => v.series_id === s.id))) };
     },
   );
 

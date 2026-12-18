@@ -22,11 +22,14 @@ export function useOrganizationNames(): Record<string, string> {
   return Object.fromEntries((data ?? []).map((o) => [o.id, o.name]));
 }
 
+/** An Organization's name, never its identifier: an id outside the peer directory reads "Unknown Organization". */
+export const organizationName = (names: Record<string, string>, id: string) => names[id] ?? (Object.keys(names).length ? 'Unknown Organization' : '…');
+
 /** A bank as its mark and name (DESIGN.md §4, Tables: counterparty). */
 export function Bank({ id, names }: { id: string; names: Record<string, string> }) {
   return (
     <>
-      <span className={`mark mark-bank mark-${id}`}>{bankMarkLetters[id] ?? '?'}</span> {names[id] ?? id}
+      <span className={`mark mark-bank mark-${id}`}>{bankMarkLetters[id] ?? '?'}</span> {organizationName(names, id)}
     </>
   );
 }

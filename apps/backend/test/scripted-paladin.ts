@@ -185,6 +185,8 @@ export class ScriptedLedger {
   callbacksFail = false;
   /** While set, a delegate's burn of a burn-lock reverts: the burn cannot land, the lock stays. */
   burnsRevert = false;
+  /** While set, the lease guard's ledger barrier reverts an RD mint (spec §9.6): a delegated lock's callback is unapplied. */
+  ledgerBarrierClosed = false;
   /** RestrictedAtoms by address (executors and cancellers are addresses). */
   readonly atoms = new Map<string, Omit<Atom, 'address' | 'commitment' | 'guard'>>();
   /** What each atom's settlement guard checks, as BI created it, with the trade commitment the atom binds. */
@@ -480,7 +482,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
             hook.limits = { ...(args[1] as RdLimits) };
             hook.marketOpen = true;
           }
-        } else if (hook.kind === 'rd' && (method === 'setLimits' || method === 'setPaused' || method === 'setMarketOpen' || method === 'setFrozen' || method === 'setEligible')) {
+        } else if (hook.kind === 'rd' && (method === 'setLimits' || method === 'setPaused' || method === 'setMarketOpen' || method === 'setFrozen' || method === 'setEligible' || method === 'setConversionPaused')) {
           if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
           if (!hook.policyVersion) refuse('PolicyNotInitialized');
           if (args[0] !== hook.policyVersion! + 1) refuse('StalePolicyVersion');
@@ -489,6 +491,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
             if (l.minimumBalance !== '0' && l.maximumBalance !== '0' && BigInt(l.minimumBalance) > BigInt(l.maximumBalance)) refuse('InvalidConfiguration');
             hook.limits = { ...l };
           } else if (method === 'setPaused') hook.paused = args[1] as boolean;
+          else if (method === 'setConversionPaused') hook.conversionPaused = args[1] as boolean;
           else if (method === 'setMarketOpen') hook.marketOpen = args[1] as boolean;
           else if (method === 'setEligible') {
             if (args[2]) hook.eligible.add(args[1] as string);
@@ -599,9 +602,6 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (BigInt(amount) % 100n !== 0n) refuse('NotWholeSen');
           if (hook.sweeps.has(key)) refuse('AlreadyAuthorized');
           hook.sweeps.set(key, { treasury: wallet.toLowerCase(), amount: BigInt(amount), status: 'AUTHORIZED' });
-        } else if (method === 'setConversionPaused') {
-          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
-          hook.conversionPaused = args[0] as boolean;
         } else if (method === 'voidConversionReference') {
           if (!hook.active) refuse('NotActive');
           if (resolve(from) !== hook.conversionRegistrar) refuse('Unauthorized');
@@ -753,6 +753,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         if (!hook.marketOpen) refuse('MarketClosed');
         if (hook.frozen.has(resolve(to))) refuse('WalletFrozen');
         if (hook.conversionPaused) refuse('ConversionPaused');
+        if (ledger.ledgerBarrierClosed) refuse(`UnprocessedUnlock(${hash('delegated-lock')})`);
         const reference = hook.references.get(data);
         if (reference?.status !== 'REGISTERED') refuse('InvalidReference');
         if (reference!.wallet !== resolve(to) || reference!.amount !== amount) refuse('ReferenceMismatch');
@@ -1019,6 +1020,10 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         const hook = rdHookOf(noto);
         const to = delegate.toLowerCase();
         if (hook && to !== lock!.owner && !!lock!.burn !== (to === hook.redemptionDelegate)) refuse('InvalidDelegate');
+        // Every core hook (checkpoint 2): the owner delegates to itself only a lock prepared back to it (spec §9.4).
+        const prepared = lock!.recipients ?? [];
+        const returning = prepared.length === 1 && prepared[0]!.to === lock!.owner && prepared[0]!.amount === lock!.amount;
+        if (to === lock!.owner && !returning) refuse('NotRecovery');
         lock!.spender = to;
         return receipt;
       }),

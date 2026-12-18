@@ -126,14 +126,15 @@ contract RdCoreHookProceedsSweepTest is RdCoreHookBase {
 
     function test_theConversionPauseAndTheTokenPauseHoldTheSweep() public {
         _authorize(conversionRegistrar, SWEEP, treasury, PROCEEDS);
+        uint256 next = hook.policyVersion() + 1;
         vm.prank(policyAdmin);
-        hook.setConversionPaused(true);
+        hook.setConversionPaused(next, true);
         vm.expectRevert(RdCoreHook.ConversionPaused.selector);
         _sweep(treasury, PROCEEDS);
         vm.prank(policyAdmin);
-        hook.setConversionPaused(false);
+        hook.setConversionPaused(++next, false);
 
-        uint256 next = hook.policyVersion() + 1;
+        ++next;
         vm.prank(policyAdmin);
         hook.setPaused(next, true);
         vm.expectRevert(RdCoreHook.TokenPaused.selector);

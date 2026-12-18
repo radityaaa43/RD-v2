@@ -27,7 +27,7 @@ import { addBusinessDays, versionInEffect } from './business-calendar.ts';
 import { checkCalendarVersion, heldVersions } from './calendar.ts';
 import { entitlementBatchCommitment } from './commitments.ts';
 import { biOrganizationId } from './config.ts';
-import { transaction } from './conversions.ts';
+import { transaction } from './db.ts';
 import { dfabiSigningIdentities } from './deployments.ts';
 import { couponPaymentStatuses } from './coupon-payments.ts';
 import { couponEntitlements } from './entitlements.ts';
@@ -346,7 +346,14 @@ export function couponEventScheduler({
     }
 
     const { entitlements, total } = couponEntitlements(
-      { issueDate: s.terms.issueDate, firstCouponDate: s.terms.firstCouponDate!, maturityDate: s.terms.maturityDate, couponRate: s.terms.couponRate! },
+      {
+        issueDate: s.terms.issueDate,
+        firstCouponDate: s.terms.firstCouponDate!,
+        maturityDate: s.terms.maturityDate,
+        couponRate: s.terms.couponRate!,
+        couponFrequency: s.configuration.couponFrequency!,
+        couponRounding: s.configuration.couponRounding!,
+      },
       couponDate,
       snapshot.holdings.map((h) => ({ organizationId: h.organizationId, nominal: String(BigInt(h.unlocked) + BigInt(h.locked)) })),
     );

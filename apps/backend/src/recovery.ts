@@ -6,10 +6,23 @@
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { Atom, LedgerReceipt, PaladinAdapter } from './paladin.ts';
+import { pollLoop } from './poll.ts';
+import { tryLocked } from './db.ts';
 
 export const attemptStatuses = ['PENDING', 'UNKNOWN', 'SETTLED', 'FAILED', 'CANCELLED'] as const;
 export type AttemptStatus = (typeof attemptStatuses)[number];
 const endStatuses: readonly AttemptStatus[] = ['SETTLED', 'FAILED', 'CANCELLED'];
+
+/**
+ * Reverts that mean "not yet", never a failure, by name or selector: the ledger barrier (`LeaseGuard.UnprocessedUnlock`,
+ * spec §9.6), which only a mirror-dependent operation meets, and the RD conversion pause (`ConversionPaused`), which blocks
+ * new RD Issuance and Redemption but never ends one already under way (spec §5.4).
+ */
+const notYet: [RegExp, string][] = [
+  [/UnprocessedUnlock|5d3f8023/i, 'the ledger barrier'],
+  [/ConversionPaused|8be54e1c/i, 'the conversion pause'],
+];
+const notYetOf = (failure: string) => notYet.find(([revert]) => revert.test(failure))?.[1];
 
 /** The default recovery grace period (spec §6.2): 5 minutes; it triggers recovery and never extends execution rights. */
 export const defaultRecoveryGracePeriodMs = 5 * 60_000;
@@ -90,6 +103,7 @@ export type Submission =
  */
 export type LockView =
   | { active: false; byDelegate?: boolean }
+  /** `prepared`: prepared back to its owner by this engine's recovery (the only spend the owner may take back, §9.4). */
   | { active: true; prepared: boolean; delegate: 'none' | 'atom' | 'owner' | 'named' };
 
 export interface CanonicalState {
@@ -136,7 +150,7 @@ export function decide(s: CanonicalState): RecoveryAction {
     }
     if (!lock.active || !ours) continue;
     if (lock.delegate === 'owner') return { kind: 'cancel-lock', lock: i };
-    if (!lock.prepared) return { kind: 'prepare', lock: i }; // the matching Noto path: prepare back to the owner, then §9.4
+    if (!lock.prepared) return { kind: 'prepare', lock: i }; // prepare back to the owner (never prepared, or prepared to another), then §9.4
     return { kind: 'delegate-to-owner', lock: i }; // §9.4: the owner delegates to itself, then runs the cancelCall
   }
   // Another Organization's undelegated lock is recovered by its owner only (spec §9.9); nobody gains a forced transfer.
@@ -275,7 +289,15 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
    * `newOperation`: the step starts a mirror-dependent operation (a mint, a transfer, a lock), which the startup barrier
    * holds until READY.
    */
-  async function submit(a: Attempt, step: string, send: (key: string) => Promise<LedgerReceipt>, { newOperation = false } = {}): Promise<Submission> {
+  /**
+   * `holdWhile`: asked only when nothing was sent under the step's key; a reason it gives holds the step unsent.
+   */
+  async function submit(
+    a: Attempt,
+    step: string,
+    send: (key: string) => Promise<LedgerReceipt>,
+    { newOperation = false, holdWhile }: { newOperation?: boolean; holdWhile?: () => Promise<string | undefined> } = {},
+  ): Promise<Submission> {
     const key = keyOf(a, step);
     if (!a.idempotencyKeys[step]) {
       await pool.query('UPDATE settlement_attempt SET idempotency_keys = idempotency_keys || jsonb_build_object($2::text, $3::text) WHERE id = $1', [a.id, step, key]);
@@ -286,15 +308,19 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
       await mark(a, 'UNKNOWN');
       return { status: 'pending' };
     }
-    if (known?.status === 'failed') return known;
+    if (known?.status === 'failed') return notYetOf(known.failure) ? heldNotYet(a, step, key, known.failure) : known;
     if (!known && newOperation && barrier && !barrier.open()) return { status: 'pending', reason: `held by the startup barrier (${barrier.state()})`, held: true };
+    const hold = !known && holdWhile ? await holdWhile() : undefined;
+    if (hold) return { status: 'pending', reason: `held by ${hold}`, held: true };
     let receipt = known?.receipt;
     if (!receipt) {
       try {
         receipt = await send(key);
       } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        if (notYetOf(reason)) return heldNotYet(a, step, key, reason);
         await mark(a, 'UNKNOWN');
-        return { status: 'pending', reason: err instanceof Error ? err.message : String(err) };
+        return { status: 'pending', reason };
       }
     }
     const { transactionId, transactionHash, blockNumber } = receipt;
@@ -305,6 +331,18 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
       [a.id, step, { transactionId, transactionHash, blockNumber }],
     );
     return { status: 'success', receipt, fresh: !known };
+  }
+
+  /**
+   * A "not yet" revert: the step is held, and its next try goes under a new key, since the reverted key would only replay
+   * the revert. The attempt's own deadline, not the barrier or pause, ends it.
+   */
+  async function heldNotYet(a: Attempt, step: string, key: string, failure: string): Promise<Submission> {
+    const retry = /^(.*)\/retry-(\d+)$/.exec(key);
+    const next = retry ? `${retry[1]}/retry-${Number(retry[2]) + 1}` : `${key}/retry-1`;
+    await pool.query('UPDATE settlement_attempt SET idempotency_keys = idempotency_keys || jsonb_build_object($2::text, $3::text) WHERE id = $1', [a.id, step, next]);
+    a.idempotencyKeys[step] = next;
+    return { status: 'pending', reason: `held by ${notYetOf(failure)} (${failure.slice(0, 200)})`, held: true };
   }
 
   /** Escalates once (spec §9.2): an incident and an alert. Returns whether this call escalated it. */
@@ -362,7 +400,10 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
               : l.delegate && on.spender === (await resolved(l.delegate))
                 ? 'named'
                 : 'none';
-        return { ours, delegateOurs, lock: { active: true, prepared: on.prepared, delegate } as const };
+        // The owner delegates to itself only a lock prepared back to it (spec §9.4): a spend prepared to someone else is
+        // prepared back first, so `prepared` here means this engine's own return landed.
+        const prepared = on.prepared && !!a.transactions[`recover/prepare/${l.lockId}`];
+        return { ours, delegateOurs, lock: { active: true, prepared, delegate } as const };
       }),
     );
     const mayCancelAtom = !!a.atom && a.signingIdentities.includes(a.atom.canceller);
@@ -452,17 +493,7 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
 
   /** Runs `work` holding the attempt's advisory lock; skips it when another run holds it. */
   async function exclusively(id: string, work: () => Promise<RecoveryOutcome>) {
-    const client = await pool.connect();
-    try {
-      if (!(await client.query<{ ok: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AS ok', [`attempt:${id}`])).rows[0]!.ok) return undefined;
-      try {
-        return await work();
-      } finally {
-        await client.query('SELECT pg_advisory_unlock(hashtext($1))', [`attempt:${id}`]);
-      }
-    } finally {
-      client.release();
-    }
+    return tryLocked(pool, `attempt:${id}`, work, () => undefined);
   }
 
   /** Every handler's forward steps, then automatic recovery of each open attempt with locks or an atom past its grace period. */
@@ -483,8 +514,7 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
     }
   }
 
-  let timer: NodeJS.Timeout | undefined;
-  let running: Promise<void> | undefined;
+  let stopPolling: (() => Promise<void>) | undefined;
   return {
     open,
     next,
@@ -501,15 +531,10 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
       handlers.push(handler);
     },
     start() {
-      timer = setInterval(() => {
-        running ??= tick().finally(() => (running = undefined));
-      }, pollMs);
+      stopPolling = pollLoop(tick, pollMs, (err) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'Settlement run failed'));
     },
     /** Stops polling and waits for the run in progress. */
-    async stop() {
-      clearInterval(timer);
-      await running;
-    },
+    stop: async () => stopPolling?.(),
   };
 }
 

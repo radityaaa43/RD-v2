@@ -26,7 +26,8 @@ import { couponPayments } from './coupon-payments.ts';
 import { defaultConversionTimeLimitMs } from './conversions.ts';
 import { maturityRedemptionRoutes, maturityRedemptions } from './maturity-redemptions.ts';
 import { productRoutes } from './products.ts';
-import { rdPolicyRoutes } from './rd-policy.ts';
+import { pollLoop } from './poll.ts';
+import { applyRdPolicy, rdPolicyRoutes } from './rd-policy.ts';
 import { reconciliation, reconciliationRoutes } from './reconciliation.ts';
 import { redemptionRoutes, redemptions } from './redemptions.ts';
 import { recoveryEngine } from './recovery.ts';
@@ -140,7 +141,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   app.register(productRoutes, { pool });
   app.register(seriesRoutes, { pool, ipfs, dltPlatformIdentifier: config.dltPlatformIdentifier ?? 'besu-qbft:1337' });
   app.register(userRoutes, { pool, role: config.organization.role });
-  app.register(instructionRoutes, { pool, organization: config.organization, chainId: config.chainId, now });
+  app.register(instructionRoutes, { pool, organization: config.organization, chainId: config.chainId, peers, now });
   app.register(auditRoutes, { pool });
   app.register(outboxRoutes, { pool });
   app.register(registryRoutes, { pool, ipfs });
@@ -152,7 +153,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   if (besu) {
     const registry = config.assetRegistryAddress;
     const bi = config.organization.role === 'bi' && paladin && registry ? { paladin, registry, peers } : undefined;
-    const monitor = integrityMonitor({ pool, besu, pollMs: config.integrityPollMs ?? 15_000, log: app.log, bi });
+    const monitor = integrityMonitor({ pool, besu, pollMs: config.integrityPollMs ?? 15_000, log: app.log, bi, baseline: config.notoBaseline });
     app.addHook('onReady', async () => monitor.start());
     app.addHook('onClose', async () => monitor.stop());
   }
@@ -167,12 +168,12 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
           pollMs: config.ledgerPollMs ?? 2000,
           renewMs: config.leaseRenewMs,
           validMs: config.leaseValidMs,
-          reconcile: () => reconcile?.() ?? Promise.resolve(true),
+          reconcile: () => reconcile?.() ?? Promise.resolve(false), // no reconciler is never clean
           log: app.log,
         })
       : undefined;
+  if (config.organization.role === 'bi') app.register(startupBarrierRoutes, { pool, barrier });
   if (barrier) {
-    app.register(startupBarrierRoutes, { pool, barrier });
     app.addHook('onReady', async () => barrier.start());
     app.addHook('onClose', async () => barrier.stop());
   }
@@ -193,12 +194,21 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       guard: config.settlementGuardAddress,
       leaseGuard: config.leaseGuardAddress,
       custodian,
+      chainId: config.chainId,
       treasury,
       calendars: () => heldVersions(pool),
       log: app.log,
     });
     app.register(assetInstanceRoutes, { pool, deployments });
-    app.register(rdPolicyRoutes, { pool, paladin, organizationId: config.organization.id, peers });
+    app.register(rdPolicyRoutes, { pool });
+    if (paladin) {
+      // An approved rd.policy.change, or one whose reply was lost, reaches the hook; retried until it lands or is refused.
+      let stopPolicy: (() => void) | undefined;
+      app.addHook('onReady', async () => {
+        stopPolicy = pollLoop(() => applyRdPolicy(pool, paladin), config.ledgerPollMs ?? 2000, () => app.log.warn({ errorCategory: 'rd-policy-not-applied' }, 'An RD policy change did not reach the hook; it is retried'));
+      });
+      app.addHook('onClose', async () => stopPolicy?.());
+    }
     app.register(trancheRoutes, { pool, paladin, mockDetp });
     app.register(inventoryBurnRoutes, { pool, paladin, custodian: config.organization.wallets.find((w) => w.function === 'custodian')!.signingIdentity });
     // Primary Award proceeds sweep (spec §5.11): per Tranche, from the Treasury Wallet to the issuer.

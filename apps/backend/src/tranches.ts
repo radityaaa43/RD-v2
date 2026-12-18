@@ -7,7 +7,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { audit } from './audit.ts';
 import { dfabiSigningIdentities } from './deployments.ts';
-import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
@@ -188,17 +188,16 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
       schema: { summary: "A Series' Tranches", params: idParams, querystring: pageQuerySchema, response: { 200: pageSchema(trancheSchema), ...errors } },
     },
     async (request) => {
-      const { limit, cursor } = request.query;
-      const after = cursor ? decodeCursor(cursor, 2) : null;
-      const { rows } = await pool
-        .query<TrancheRow>(
-          `SELECT t.*, t.created_at::text AS created_at_key FROM tranche t JOIN asset_instance a ON a.id = t.asset_instance_id
-            WHERE a.series_id = $1 AND ($2::timestamptz IS NULL OR (t.created_at, t.id) > ($2::timestamptz, $3::uuid))
-            ORDER BY t.created_at, t.id LIMIT $4`,
-          [request.params.id, after?.[0] ?? null, after?.[1] ?? null, limit + 1],
-        )
-        .catch(rethrowInvalidCursor(after));
-      return toPage(rows, limit, toTranche, (r) => [r.created_at_key, r.id]);
+      return keysetPage<TrancheRow>(
+        pool,
+        request.query,
+        `SELECT t.*, t.created_at::text AS created_at_key FROM tranche t JOIN asset_instance a ON a.id = t.asset_instance_id
+          WHERE a.series_id = $4 AND ($1::timestamptz IS NULL OR (t.created_at, t.id) > ($1::timestamptz, $2::uuid))
+          ORDER BY t.created_at, t.id LIMIT $3`,
+        toTranche,
+        (r) => [r.created_at_key, r.id],
+        [request.params.id],
+      );
     },
   );
 
@@ -302,10 +301,11 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
       }
       if (total === 0n) await refuse(request, 'propose-mint-authorization', target, new Problem(409, 'nothing-awarded', 'The Tranche has no approved Award to mint for'));
       const { rows } = await pool
-        .query<MintAuthorizationRow>(`INSERT INTO mint_authorization (tranche_id, amount, maker_id) VALUES ($1, $2, $3) RETURNING *, '${tranche.tranche_reference.replaceAll("'", "''")}' AS tranche_reference`, [
+        .query<MintAuthorizationRow>('INSERT INTO mint_authorization (tranche_id, amount, maker_id) VALUES ($1, $2, $3) RETURNING *, $4::text AS tranche_reference', [
           tranche.id,
           total!.toString(),
           request.user!.id,
+          tranche.tranche_reference,
         ])
         .catch(async (err: { code?: string }) => {
           if (err.code !== '23505') throw err;
@@ -350,6 +350,10 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
         if (decision === 'approve') {
           if (!paladin) throw new Problem(502, 'paladin-unconfigured', 'This Organization has no Paladin node configured');
           const tranche = await find(mint.tranche_id);
+          // An Auction created after the proposal (the backend's check is a read before Mock D-ETP's create) changes the total.
+          if ((await awardedTotal(tranche.tranche_reference)) !== BigInt(mint.amount)) {
+            await refuse(request, action, target, new Problem(409, 'awarded-total-changed', "The Tranche's awarded total is no longer the proposed amount"));
+          }
           const { group, hook } = await hookOf(tranche.asset_instance_id);
           try {
             // The key makes a repeated approval the same transaction; the hook refuses a second authorization.

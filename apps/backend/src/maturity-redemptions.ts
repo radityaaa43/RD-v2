@@ -29,7 +29,7 @@ import type { BesuAdapter } from './besu.ts';
 import type { Envelope } from './business-message.ts';
 import { conversionReferenceCommitment, conversionTypes } from './commitments.ts';
 import { biOrganizationId, type OrganizationConfig } from './config.ts';
-import { transaction } from './conversions.ts';
+import { transaction } from './db.ts';
 import { dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './deployments.ts';
 import { enqueueMessage } from './messaging.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';

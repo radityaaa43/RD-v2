@@ -11,6 +11,7 @@ import { apiToken, detpClock, startMockDetp } from '../../../services/mock-detp/
 import { startIssuanceStacks, until } from './issuance-stacks.ts';
 import { call, clock, signed } from './peer-stack.ts';
 import type { Session } from './stack.ts';
+import { approvedRdPolicyChange } from './rd-policy-change.ts';
 
 const hour = 3_600_000;
 const factory = '0x00000000000000000000000000000000000000f1';
@@ -57,8 +58,7 @@ beforeAll(async () => {
   await s.biUntil(requestId, (c) => c.status === 'ISSUED');
   await exchange();
   for (const [organizationId, wallet] of [['bri', 'bri.rd.settlement'], ['bi', 'bi.rd.treasury']]) {
-    const res = await s.bi.stack.app.inject({ method: 'POST', url: '/v1/rd/policy/changes', ...policyAdmin, payload: { change: 'eligibility', organizationId, wallet, eligible: true } });
-    expect(res.statusCode).toBe(201);
+    expect(await approvedRdPolicyChange(s.bi.stack.app, policyAdmin, s.biApprover, { change: 'eligibility', organizationId, wallet, eligible: true })).not.toBeNull();
   }
 }, 60_000);
 
@@ -181,6 +181,20 @@ describe('a Primary Award settles as one atomic DvP between BI and Bank BRI', ()
     expect(s.ledger.minters.get(hooks[0]![0])).toEqual([s.ledger.addressOf('bi', 'bi.dfabi.minter')]);
     // Minted Rp10 bn to the custodian; all of it went to Bank BRI.
     expect(await s.ledger.balances.get(seriesNoto)?.get(s.ledger.addressOf('bi', 'bi.custodian'))).toBe(0n);
+  });
+
+  it('writes an audit event for each automatic eligibility grant: the custodian and the winning Holding Wallet', async () => {
+    const supervisor = await s.bi.stack.signIn('bi.supervisor');
+    const events: { action: string; target: string | null }[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: { items: typeof events; nextCursor: string | null } = (await s.bi.stack.app.inject({ method: 'GET', url: `/v1/audit-events?limit=100${cursor ? `&cursor=${cursor}` : ''}`, cookies: supervisor.cookies })).json();
+      events.push(...page.items);
+      cursor = page.nextCursor;
+    } while (cursor);
+    const grants = events.filter((e) => e.action === 'grant-dfabi-eligibility').map((e) => e.target);
+    expect(grants.filter((t) => t?.includes('bi.custodian for Tranche'))).toHaveLength(1);
+    expect(grants.filter((t) => t?.includes(`bri.dfabi.holding for Award ${award.awardReference}`))).toHaveLength(1);
   });
 
   it('both sides follow AWARDED → … → SETTLED, the status coming from their own node', async () => {
@@ -318,6 +332,29 @@ describe('Primary Award recovery by lock state (spec §5.6, §9.3, AC-07.3, T16-
     s.ledger.flush();
     s.ledger.now = () => Date.now();
   });
+
+  it("the bank checks BI's figures against its own bid and the Auction announcement: a price other than its bid, another settlement amount or date is refused", async () => {
+    const series = await deployedSeries(12);
+    const award = await awarded(series.tranche, '1000000000');
+    // What the bank holds disagrees with BI's figures, as it would if BI's message did: its bid named Rp98.00, the
+    // announcement another settlement date and a coupon convention that accrues interest.
+    const bank = s.bri.stack.pool;
+    const { rows } = await bank.query<{ id: string }>("SELECT a.id FROM auction a WHERE a.announcement->>'trancheReference' = $1", [series.tranche.trancheReference]);
+    await bank.query("UPDATE bid SET price = '98' WHERE auction_id = $1", [rows[0]!.id]);
+    await bank.query(
+      `UPDATE auction SET announcement = announcement || jsonb_build_object('settlementDate', '2030-01-02', 'convention', announcement->'convention' || '{"type": "fixed-coupon-act-act-icma", "issueDate": "2026-01-15", "couponRate": "6", "firstCouponDate": "2026-07-15"}'::jsonb) WHERE id = $1`,
+      [rows[0]!.id],
+    );
+    await authorizeMint(series.tranche);
+
+    const refused = await reach(award.awardReference, (bi, bri) => bri?.status === 'CANCELLING' || ended.includes(bri?.status ?? ''));
+    expect(refused.bri.failure).toMatch(/refused the Award before locking anything/);
+    expect(refused.bri.failure).toMatch(/price 98.25 is not the bid's 98/);
+    expect(refused.bri.failure).toMatch(/settlement date .* is not the announced 2030-01-02/);
+    expect(refused.bri.failure).toMatch(/settlement amount .* is not the .* the convention gives/);
+    s.ledger.flush();
+    await reach(award.awardReference, (bi, bri) => ended.includes(bi?.status ?? '') && ended.includes(bri?.status ?? ''));
+  }, 60_000);
 
   it('not locked / prepared, not delegated: a bank refusal reaches BI, which recovers its leg at once; neither side ends while that lock is active', async () => {
     const series = await deployedSeries(4);
@@ -748,4 +785,23 @@ describe('Primary Award proceeds sweep: the RD a Tranche received goes to the is
     expect(await credit(made.conversionReference)).toMatchObject({ confirmationId: swept.credit!.confirmationId, amount: award.settlementAmount });
     expect([...s.ledger.minters.values()].flat()).toHaveLength(minted); // never a re-mint
   }, 120_000);
+});
+
+describe('each Award carries the Business Calendar version in effect on its own settlement date (#93)', () => {
+  it('two Auctions of one Tranche settling on dates under different calendar versions', async () => {
+    const series = await deployedSeries(13);
+    const today_ = wibDate(windowEnd());
+    const later = wibDate(new Date(Date.now() + 3 * 24 * hour));
+    const first = await awarded(series.tranche, '1000000000', today_);
+    const second = await awarded(series.tranche, '2000000000', later);
+    await s.bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (2, $1) ON CONFLICT DO NOTHING', [{ ...calendar, version: 2, effectiveDate: later }]);
+    await authorizeMint(series.tranche);
+    clock.offsetMs = 0;
+    const versions = await until(
+      async () => (await s.bi.stack.pool.query<{ award_reference: string; calendar_version: number }>('SELECT award_reference, calendar_version FROM primary_award')).rows,
+      (rows) => rows.some((r) => r.award_reference === second.awardReference),
+    );
+    expect(versions.find((r) => r.award_reference === first.awardReference)?.calendar_version).toBe(1);
+    expect(versions.find((r) => r.award_reference === second.awardReference)?.calendar_version).toBe(2);
+  }, 60_000);
 });

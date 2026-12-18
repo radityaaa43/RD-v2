@@ -6,6 +6,7 @@ import type { OrganizationConfig } from '../src/config.ts';
 import { startIssuanceStacks, until } from './issuance-stacks.ts';
 import { scriptedPaladin, type PaladinScript } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
+import { approvedRdPolicyChange } from './rd-policy-change.ts';
 
 const RP_100K = 1_000_000_000n; // Rp100,000 at ledger scale 4
 const bank = (id: string, name: string): OrganizationConfig => ({
@@ -58,13 +59,8 @@ describe('RD transfer from Bank BRI to Bank Mandiri', () => {
     return made.json().id as string;
   };
   const eligible = async (organizationId: string, value: boolean) => {
-    const res = await env.bi.stack.app.inject({
-      method: 'POST',
-      url: '/v1/rd/policy/changes',
-      ...policyAdmin,
-      payload: { change: 'eligibility', organizationId, wallet: `${organizationId}.rd.settlement`, eligible: value },
-    });
-    expect(res.statusCode).toBe(201);
+    const made = await approvedRdPolicyChange(env.bi.stack.app, policyAdmin, env.biApprover, { change: 'eligibility', organizationId, wallet: `${organizationId}.rd.settlement`, eligible: value });
+    expect(made).not.toBeNull();
   };
   const transfersOnLedger = () => (env.briScript.submitted ?? []).filter((m) => m === 'transferNoto').length;
 

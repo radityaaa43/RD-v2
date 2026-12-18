@@ -44,7 +44,8 @@ export function bankPositions(ledger: SupervisedLedger, banks: string[]) {
   });
 }
 
-const walletFunctions: Record<string, string> = {
+/** Wallet functions as people name them (GLOSSARY.md). */
+export const walletFunctions: Record<string, string> = {
   'rd.settlement': 'RD Settlement Wallet',
   'dfabi.holding': 'DFABI Holding Wallet',
   'rd.treasury': 'Treasury Wallet',
@@ -52,7 +53,7 @@ const walletFunctions: Record<string, string> = {
 };
 
 /** A Wallet as people name it (GLOSSARY.md): `bri.rd.settlement` is Bank BRI's RD Settlement Wallet. */
-export const walletName = (p: Party) => (p.wallet && walletFunctions[p.wallet.slice(`${p.organizationId}.`.length)]) ?? p.wallet ?? '';
+export const walletName = (p: Party) => (p.wallet && walletFunctions[p.wallet.slice(`${p.organizationId}.`.length)]) || (p.wallet ? 'Unknown Wallet' : '');
 
 const holdingOf = (p: Party | null) => !!p?.organizationId && p.wallet === `${p.organizationId}.dfabi.holding`;
 

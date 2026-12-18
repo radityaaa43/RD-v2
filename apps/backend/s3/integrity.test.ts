@@ -12,7 +12,7 @@ import { paladinAdapter } from '../src/paladin.ts';
 import { createPeerDirectory } from '../src/peers.ts';
 import { credentials, peerEntry } from '../test/peer-stack.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployLeaseGuard, besu, deployAssetRegistry, fixture, fn, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployLeaseGuard, leaseForTheRun, besu, deployAssetRegistry, fixture, fn, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 
 const bi = nodeOf('bi');
 const bri = nodeOf('bri');
@@ -61,7 +61,7 @@ describe('implementation integrity monitoring on the devnet', () => {
 
   beforeAll(async () => {
     registry = await deployAssetRegistry('bi', `${run}/integrity/asset-registry`, rdSigningIdentities.registrar);
-    const configured = { assetRegistryAddress: registry, registryPollMs: 2000, integrityPollMs: 2000, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/integrity/lease-guard`) };
+    const configured = { assetRegistryAddress: registry, registryPollMs: 2000, integrityPollMs: 2000, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/integrity/lease-guard`, leaseForTheRun) };
     // The banks BI notifies are its peers; none runs here, so each notice stays in the outbox.
     const peers = createPeerDirectory(['bri', 'mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1')));
     biStack = await startStack('bi', { paladin: biPaladin, ipfs: ipfsAdapter(bi.ipfsUrl), besu: besuAdapter(bi.besuUrl), peers }, configured);

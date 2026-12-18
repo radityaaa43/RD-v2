@@ -147,9 +147,11 @@ describe('Noto lock lifecycle and per-atom Signing Identities between BI and Ban
     if (settled) for (const org of ['bi', 'bri'] as const) expect(ids[org].toLowerCase()).not.toBe(settled[org].toLowerCase());
     expect(await bi.notoLock(f.srbi.noto, legs.srbi.lockId)).toEqual({ active: false });
 
-    // T16-A-U: BI online, Bank BRI delegates its prepared lock to its own Wallet and runs the lock's cancelCall.
+    // T16-A-U: BI online, Bank BRI prepares its lock back to itself (checkpoint 2: never self-delegated while the spend pays
+    // BI), delegates it to its own Wallet and runs the lock's cancelCall.
+    const back = await bri.prepareUnlock(`${ref}/rd/back`, f.rd.noto, briSettlement, legs.rd.lockId, [{ to: briSettlement, amount: PRICE.toString() }]);
     await bri.delegateLock(`${ref}/rd/recover`, f.rd.noto, briSettlement, legs.rd.lockId, f.wallets.briSettlement);
-    await bri.spendLock(`${ref}/rd/cancel`, briSettlement, f.rd.noto, legs.rd.cancelCall);
+    await bri.spendLock(`${ref}/rd/cancel`, briSettlement, f.rd.noto, back.cancelCall);
     expect(await bri.notoLock(f.rd.noto, legs.rd.lockId)).toEqual({ active: false });
 
     await balance(bi, f.srbi.noto, custodian, custodianSrbi);
@@ -206,8 +208,9 @@ describe('Noto lock lifecycle and per-atom Signing Identities between BI and Ban
       await expect(bi.lockNoto(`${ref}/c/lock`, f.srbi.noto, custodian, NOMINAL.toString())).rejects.toThrow();
 
       await bi.cancelAtom(`${ref}/cancel`, atom, names.bi);
+      const back = await bi.prepareUnlock(`${ref}/b/back`, f.srbi.noto, custodian, undelegated.lockId, [{ to: custodian, amount: NOMINAL.toString() }]);
       await bi.delegateLock(`${ref}/b/recover`, f.srbi.noto, custodian, undelegated.lockId, f.wallets.custodian);
-      await bi.spendLock(`${ref}/b/cancel`, custodian, f.srbi.noto, undelegated.cancelCall);
+      await bi.spendLock(`${ref}/b/cancel`, custodian, f.srbi.noto, back.cancelCall);
 
       await balance(bi, f.srbi.noto, custodian, custodianSrbi);
       await until(() => f.mirror(f.srbi, f.wallets.custodian), (m) => m.locked === 0n && m.balance === custodianSrbi);

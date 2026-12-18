@@ -11,6 +11,8 @@ import { scriptedBesu } from './scripted-besu.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
 import { leaseGuardAddress } from './issuance-stacks.ts';
+// After the stacks: the app's own module order, which the reconciliation ↔ conversions import cycle depends on.
+import { inFlightExplains } from '../src/reconciliation.ts';
 
 const rdTerms = {
   tokenName: 'Rupiah Digital',
@@ -68,6 +70,16 @@ async function rtgsService() {
   await rtgs.app.listen({ host: '127.0.0.1', port: 0 });
   return { rtgs, adapter: mockRtgsAdapter(`http://127.0.0.1:${(rtgs.app.server.address() as AddressInfo).port}`, apiToken) };
 }
+
+describe('what explains a supply difference', () => {
+  it('counts in-flight mints and burns together: a mint and a burn landed at once explain burn − mint (C3)', () => {
+    expect(inFlightExplains(-200n, [300n], [100n])).toBe(true);
+    expect(inFlightExplains(-300n, [300n], [100n])).toBe(true);
+    expect(inFlightExplains(100n, [300n], [100n])).toBe(true);
+    expect(inFlightExplains(-250n, [300n], [100n])).toBe(false);
+    expect(inFlightExplains(-300n, [], [])).toBe(false);
+  });
+});
 
 describe('reconciliation on backend restart', { timeout: 30_000 }, () => {
   it('runs once when the backend starts, before its interval, and finds nothing on an empty ledger', async () => {
@@ -160,7 +172,7 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
   };
   const pause = async () => (await bi.stack.app.inject({ method: 'GET', url: '/v1/rd/conversion-pause', cookies: supervisor.cookies })).json() as Pause;
   const atBi = async (requestId: string) =>
-    ((await bi.stack.app.inject({ method: 'GET', url: '/v1/conversions?limit=100', cookies: biOperator.cookies })).json().items as { id: string; requestId: string; status: string; failure: string | null; conversionReference: string }[]).find(
+    ((await bi.stack.app.inject({ method: 'GET', url: '/v1/conversions?limit=100', cookies: biOperator.cookies })).json().items as { id: string; requestId: string; status: string; failure: string | null; conversionReference: string; overdueAt: string | null }[]).find(
       (c) => c.requestId === requestId,
     );
   /** A Bank Operator requests RD Issuance, a Bank Approver approves it and BI receives it; returns the requestId. */
@@ -203,11 +215,12 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     release();
     const overdue = await overdueRun;
     expect(overdue.findings).toEqual([expect.objectContaining({ subject: pending.conversionReference, class: 'OVERDUE', incidentId: null })]);
+    await until(() => atBi(requestId), (c) => !!c?.overdueAt); // the saga escalates it on its own poll, not the run's
     clock.offsetMs = 0;
     expect((await pause()).paused).toBe(false); // explained differences never pause conversions
 
-    // A reverted mint is never sent again (#80): BI compensates it, the void before the reversal, each under maker-checker.
-    ledger.hooks.get(hook)!.conversionPaused = false;
+    // An overdue issuance may be compensated (#80): the void before the reversal, each under maker-checker. The pause
+    // holds its mint meanwhile; once voided, the mint can never land.
     const compensate = async (operation: 'rd.issuance.void' | 'rd.issuance.reversal') => {
       const made = await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...biOperator, payload: { operation, payload: { conversionId: pending.id } } });
       expect((await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...biApprover })).statusCode).toBe(200);
@@ -217,6 +230,7 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     expect((await nextRun()).findings).toEqual([expect.objectContaining({ subject: pending.conversionReference, class: 'EXPECTED' })]); // the debit stands until reversed
     await compensate('rd.issuance.reversal');
     await until(() => atBi(requestId), (c) => c?.status === 'COMPENSATED');
+    ledger.hooks.get(hook)!.conversionPaused = false;
     expect(await nextRun()).toMatchObject({ t: '1000000000', s: '1000000000', iP: '0', findings: [] });
   });
 
@@ -272,7 +286,7 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     expect(refused.failure).toMatch(/paused/);
     expect(await mockRtgs.find('debit', refused.conversionReference)).toBeNull();
 
-    const lift = await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Checked' } } });
+    const lift = await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Checked', incidentId: null } } });
     expect(lift.statusCode).toBe(201);
     expect((await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${lift.json().id}/approve`, ...policyAdmin })).statusCode).toBe(403);
     expect((await pause()).paused).toBe(true);
@@ -281,18 +295,30 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     expect(approved.json()).toMatchObject({ status: 'approved', from: 'bi.policy.admin', method: 'setConversionPaused' });
     await until(pause, (p) => !p.paused && p.appliedOnLedger);
     expect(ledger.hooks.get(hook)!.conversionPaused).toBe(false);
+    // Checkpoint 2 (contracts #5): each is the hook's next policy version, in the RD policy audit trail (spec §6.2).
+    const versions = (await bi.stack.app.inject({ method: 'GET', url: '/v1/rd/policy/versions?limit=2', ...policyAdmin })).json().items;
+    expect(versions.map((v: { version: number; change: object }) => [v.version, v.change])).toEqual([
+      [ledger.hooks.get(hook)!.policyVersion, { change: 'conversion-pause', paused: false }],
+      [ledger.hooks.get(hook)!.policyVersion! - 1, { change: 'conversion-pause', paused: true }],
+    ]);
 
     // Lifting a pause that is not in force has no effect and is refused.
-    const again = await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Twice' } } });
-    expect((await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${again.json().id}/approve`, ...biApprover })).statusCode).toBe(409);
+    const again = await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Twice', incidentId: null } } });
+    expect(again.statusCode).toBe(409);
   });
 
   it('detects a mint on Noto that bypassed the hook: one incident, and the conversion pause set automatically (T7 c)', async () => {
     const bypassed = 5000000000n;
-    ledger.bypassMint(noto, ledger.addressOf('bri', 'bri.rd.settlement'), bypassed);
+    // A debited issuance of the same amount whose mint reverted: it can never land, so it never explains the bypass (C1).
+    const settlement = ledger.addressOf('bri', 'bri.rd.settlement');
+    ledger.hooks.get(hook)!.frozen.add(settlement);
+    const stuckId = await requestIssuance(String(bypassed));
+    const stuck = (await until(() => atBi(stuckId), (c) => c?.status === 'MINT_PENDING' && /WalletFrozen/.test(c.failure ?? '')))!;
+    ledger.hooks.get(hook)!.frozen.delete(settlement);
+    ledger.bypassMint(noto, settlement, bypassed);
 
     const found = await nextRun((r) => r.findings.some((f) => f.class === 'MISMATCH'));
-    const supply = found.findings.find((f) => f.scope === 'RD_SUPPLY')!;
+    const supply = found.findings.find((f) => f.scope === 'RD_SUPPLY' && f.subject === null)!;
     const mirror = found.findings.find((f) => f.scope === 'RD_MIRROR')!;
     expect(supply).toMatchObject({ organizationId: 'bi', class: 'MISMATCH', detail: { difference: `-${bypassed}` } });
     expect(mirror).toMatchObject({ class: 'MISMATCH', detail: { canonical: expect.any(String), mirror: expect.any(String) } });
@@ -306,10 +332,38 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
 
     // The same unexplained difference stays the same incident.
     const later = await nextRun((r) => r.findings.some((f) => f.class === 'MISMATCH'));
-    expect(later.findings.map((f) => f.incidentId)).toEqual([supply.incidentId, supply.incidentId]);
+    expect(later.findings.filter((f) => f.class === 'MISMATCH').map((f) => f.incidentId)).toEqual([supply.incidentId, supply.incidentId]);
+
+    // An overdue conversion is reported even while the supply difference is not zero.
+    clock.offsetMs = minutes(16);
+    const overdue = await nextRun((r) => r.findings.some((f) => f.class === 'OVERDUE'));
+    clock.offsetMs = 0;
+    expect(overdue.findings).toEqual(expect.arrayContaining([expect.objectContaining({ subject: stuck.conversionReference, class: 'OVERDUE', incidentId: null })]));
 
     const requestId = await requestIssuance('500000000');
     expect((await until(() => atBi(requestId), (c) => c?.status === 'REJECTED'))!.failure).toMatch(/paused/);
+  });
+
+  it('raises a new incident and pause for a mismatch that remains after a lift; a lift lifts only the incident it names (C5)', async () => {
+    const first = await until(pause, (p) => p.paused && !!p.incidentId);
+    const lift = (incidentId: string | null) =>
+      bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Investigated', incidentId } } });
+    expect((await lift(null)).statusCode).toBe(409); // names no incident while an incident's pause is in force
+    const made = await lift(first.incidentId);
+    expect(made.statusCode).toBe(201);
+    expect((await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...biApprover })).statusCode).toBe(200);
+
+    // The same difference is still there after the lift: a new incident, and the pause again.
+    const again = await until(pause, (p) => p.paused && !!p.incidentId && p.incidentId !== first.incidentId);
+    const stale = await lift(again.incidentId);
+    expect(stale.statusCode).toBe(201);
+
+    // A newer mismatch while the lift waits: approving the older lift does not end the newer incident's pause.
+    ledger.bypassMint(noto, ledger.addressOf('bri', 'bri.rd.settlement'), 700n * 10_000n);
+    const newer = await until(pause, (p) => p.paused && !!p.incidentId && p.incidentId !== again.incidentId);
+    const refused = await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${stale.json().id}/approve`, ...biApprover });
+    expect(refused.statusCode).toBe(409);
+    expect(await pause()).toMatchObject({ paused: true, incidentId: newer.incidentId });
   });
 
   it('is BI-only: a bank serves no reconciliation and no conversion pause', async () => {

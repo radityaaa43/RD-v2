@@ -7,12 +7,15 @@
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { audit } from './audit.ts';
-import { rdInstance, rdSigningIdentities } from './deployments.ts';
+import { rdInstance } from './deployments.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import type { PaladinAdapter } from './paladin.ts';
+import { changeRdPolicy } from './rd-policy.ts';
 import { lockEventsOf } from './redemptions.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
+import { pollLoop } from './poll.ts';
+import { transaction } from './db.ts';
 
 type FindingClass = 'EXPECTED' | 'OVERDUE' | 'UNKNOWN' | 'MISMATCH';
 type Scope = 'RD_SUPPLY' | 'RD_MIRROR' | 'DFABI_DISTRIBUTION';
@@ -39,7 +42,7 @@ interface PauseRow {
   paused: boolean;
   reason: string;
   incident_id: string | null;
-  ledger: { transactionHash: string; blockNumber: number } | null;
+  ledger: { transactionHash: string; policyVersion: number } | null;
   failure: string | null;
   created_at: Date;
 }
@@ -53,10 +56,33 @@ export async function currentPause(db: pg.Pool | pg.PoolClient): Promise<PauseRo
   return rows[0];
 }
 
+export interface PauseLift {
+  reason: string;
+  /** The incident whose pause this lifts; null for a pause a BI Policy Administrator set. */
+  incidentId: string | null;
+}
+
+/** Refuses a lift unless the pause in force is the one it names: a newer incident's pause is never lifted by it. */
+export async function checkPauseLift(db: pg.Pool | pg.PoolClient, lift: PauseLift) {
+  const pause = await currentPause(db);
+  if (!pause?.paused) throw new Problem(409, 'not-paused', 'The conversion pause is not in force');
+  if (pause.incident_id !== lift.incidentId) {
+    throw new Problem(409, 'pause-incident-changed', 'The conversion pause in force is not the one this lift names', `In force: ${pause.incident_id ? `incident ${pause.incident_id}` : 'set by a BI Policy Administrator'}`);
+  }
+}
+
 /** Lifts the pause on approval of an `rd.conversion-pause.lift` Instruction, in its transaction. */
-export async function liftConversionPause(db: pg.PoolClient, instruction: { id: string; payload: { reason: string } }) {
-  if (!(await currentPause(db))?.paused) throw new Problem(409, 'not-paused', 'The conversion pause is not in force');
+export async function liftConversionPause(db: pg.PoolClient, instruction: { id: string; payload: PauseLift }) {
+  await checkPauseLift(db, instruction.payload);
   await db.query('INSERT INTO conversion_pause (paused, reason, instruction_id) VALUES (false, $1, $2)', [instruction.payload.reason, instruction.id]);
+}
+
+/**
+ * Whether work still in flight explains a supply difference T − S − I_p − R_p (spec §9.5): a landed mint not yet seen final
+ * adds to S (−amount), a landed burn not yet seen final takes from S (+amount), in any mix of both.
+ */
+export function inFlightExplains(difference: bigint, mints: bigint[], burns: bigint[]) {
+  return someSumTo([...mints.map((m) => -m), ...burns], difference);
 }
 
 /** Whether some of `amounts` add up to exactly `target`. */
@@ -91,29 +117,31 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     const technical = (await mockRtgs.accounts()).find((a) => a.id === 'bi.rd.technical');
     if (!technical) throw new Error('Mock RTGS has no RD technical account');
     const t = BigInt(technical.balance);
-    const rd = await rdInstance(pool);
+    const rd = await rdInstance(pool, { orCompromised: true });
     const supply = rd ? await paladin.notoSupply(rd.noto) : { total: '0', balances: {} };
     const s = BigInt(supply.total);
 
     // Final Giro and Government debits whose mint is not final, until a compensation reverses the debit.
-    const { rows } = await pool.query<{ reference: string; organization_id: string; amount: string; status: string; created_at: Date; mint_final: boolean }>(
+    const { rows } = await pool.query<{ reference: string; organization_id: string; amount: string; status: string; created_at: Date; mint_final: boolean; mint_failed: boolean }>(
       `SELECT c.reference, c.organization_id, c.amount::text AS amount, c.status, c.created_at,
               EXISTS (SELECT 1 FROM settlement_attempt a JOIN ledger_event e ON e.transaction_hash = a.transactions->'mint'->>'transactionHash'
-                       WHERE a.operation_type = 'rd.issuance' AND a.business_reference = c.reference) AS mint_final
+                       WHERE a.operation_type = 'rd.issuance' AND a.business_reference = c.reference) AS mint_final,
+              EXISTS (SELECT 1 FROM settlement_attempt a WHERE a.operation_type = 'rd.issuance' AND a.business_reference = c.reference AND a.status = 'FAILED') AS mint_failed
          FROM conversion c
         WHERE c.conversion_type = 'ISSUANCE' AND c.status IN ('FUNDING_PENDING', 'FUNDED', 'MINT_PENDING', 'VOID_PENDING', 'VOIDED', 'REVERSAL_PENDING')
        UNION ALL
        -- A Coupon Event's funding (spec §5.9 step 6): the Government account's debit is in T until its mint is final.
        SELECT e.funding->>'conversionReference', 'bi', e.total::text, e.payment_status, e.created_at,
               EXISTS (SELECT 1 FROM settlement_attempt a JOIN ledger_event l ON l.transaction_hash = a.transactions->'mint'->>'transactionHash'
-                       WHERE a.operation_type = 'rd.coupon-funding' AND a.business_reference = e.funding->>'conversionReference')
+                       WHERE a.operation_type = 'rd.coupon-funding' AND a.business_reference = e.funding->>'conversionReference'),
+              EXISTS (SELECT 1 FROM settlement_attempt a WHERE a.operation_type = 'rd.coupon-funding' AND a.business_reference = e.funding->>'conversionReference' AND a.status = 'FAILED')
          FROM coupon_event e
         WHERE e.payment_status IN ('FUNDING_PENDING', 'FUNDED', 'MINT_PENDING')
         ORDER BY created_at`,
     );
     // Redemption Event funding (spec §5.10): the Issuer's debit whose one mint to the Treasury Wallet is not final.
     const { rows: funding } = await pool.query<(typeof rows)[number]>(
-      `SELECT conversion_reference AS reference, $1::text AS organization_id, total::text AS amount, created_at, false AS mint_final,
+      `SELECT conversion_reference AS reference, $1::text AS organization_id, total::text AS amount, created_at, false AS mint_final, false AS mint_failed,
               CASE WHEN funding ? 'rtgs' THEN 'MINT_PENDING' ELSE 'FUNDING_PENDING' END AS status
          FROM redemption_event WHERE status = 'APPROVED' AND conversion_reference IS NOT NULL AND NOT coalesce(funding ? 'mint', false)`,
       [organizationId],
@@ -165,18 +193,14 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     }
     const rP = burned.reduce((sum, c) => sum + c.amount, 0n);
     const difference = t - s - iP - rP;
-    // A mint submitted but not yet seen final may already be in S: until its event is indexed, the evidence is not in.
-    const unconfirmed = pending.filter((c) => c.status === 'MINT_PENDING').map((c) => c.amount);
+    // A mint that can still land may already be in S: until its event is indexed, the evidence is not in. A reverted mint
+    // cannot land; a void pending may still lose the race to its mint (T14-A).
+    const unconfirmed = pending.filter((c) => ['MINT_PENDING', 'VOID_PENDING'].includes(c.status) && !c.mint_failed).map((c) => c.amount);
     const totals = { t: String(t), s: String(s), iP: String(iP), rP: String(rP), difference: String(difference) };
 
     const findings: Finding[] = [];
-    if (difference === 0n) {
-      for (const c of [...pending, ...burned]) {
-        const overdue = now().getTime() - c.created_at.getTime() > settlementLimitMs;
-        findings.push({ organizationId: c.organization_id, scope: 'RD_SUPPLY', subject: c.reference, class: overdue ? 'OVERDUE' : 'EXPECTED', detail: { amount: String(c.amount), status: c.status } });
-      }
-    } else {
-      const explainable = difference < 0n ? someSumTo(unconfirmed, -difference) : someSumTo(unconfirmedBurns, difference);
+    if (difference !== 0n) {
+      const explainable = inFlightExplains(difference, unconfirmed, unconfirmedBurns);
       findings.push({
         organizationId,
         scope: 'RD_SUPPLY',
@@ -184,6 +208,13 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
         class: explainable ? 'UNKNOWN' : 'MISMATCH',
         detail: { ...totals, references: [...pending, ...burned].map((c) => c.reference) },
       });
+    }
+
+    // Each conversion awaiting its mint or credit; an OVERDUE one is reported whatever the difference.
+    for (const c of [...pending, ...burned]) {
+      const overdue = now().getTime() - c.created_at.getTime() > settlementLimitMs;
+      if (difference !== 0n && !overdue) continue;
+      findings.push({ organizationId: c.organization_id, scope: 'RD_SUPPLY', subject: c.reference, class: overdue ? 'OVERDUE' : 'EXPECTED', detail: { amount: String(c.amount), status: c.status } });
     }
 
     if (rd) {
@@ -202,7 +233,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
           organizationId,
           scope: 'RD_MIRROR',
           subject: null,
-          class: moved || unconfirmed.length > 0 || (lag > 0n && someSumTo(recentBurns, lag)) ? 'UNKNOWN' : 'MISMATCH',
+          class: moved || (lag !== 0n && (someSumTo(unconfirmed, -lag) || someSumTo(unconfirmed, lag))) || (lag > 0n && someSumTo(recentBurns, lag)) ? 'UNKNOWN' : 'MISMATCH',
           detail: { canonical: supply.total, mirror: mirror.totalSupply, owners: differing },
         });
       }
@@ -262,7 +293,12 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       const mismatches = findings.filter((f) => f.class === 'MISMATCH' && f.scope !== 'DFABI_DISTRIBUTION');
       let incidentId: string | null = null;
       if (mismatches.length > 0) {
-        const key = mismatches.map((f) => `${f.scope}:${f.scope === 'RD_SUPPLY' ? f.detail.difference : BigInt(f.detail.canonical as string) - BigInt(f.detail.mirror as string)}`).join('|');
+        // One incident per difference until a lift: after it, the same difference is a new incident that pauses again.
+        const lift = (await db.query<{ id: string }>('SELECT id FROM conversion_pause WHERE paused = false ORDER BY created_at DESC LIMIT 1')).rows[0];
+        const key = [
+          `since:${lift?.id ?? 'start'}`,
+          ...mismatches.map((f) => `${f.scope}:${f.scope === 'RD_SUPPLY' ? f.detail.difference : BigInt(f.detail.canonical as string) - BigInt(f.detail.mirror as string)}`),
+        ].join('|');
         const raised = await db.query<{ id: string }>(
           `INSERT INTO incident (kind, key, detail) VALUES ('rd-supply-mismatch', $1, $2) ON CONFLICT (kind, key) DO NOTHING RETURNING id`,
           [key, { findings: mismatches }],
@@ -322,15 +358,14 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     return !('failure' in evaluation) && !evaluation.findings.some((f) => f.class === 'MISMATCH');
   }
 
-  /** Applies the pause in force to the hook from `bi.policy.admin`, once per change; retried until it lands. */
+  /** Applies the pause in force to the hook as the next RD policy version (spec §6.2), once per change; retried until it lands. */
   async function applyPause(paladin: PaladinAdapter) {
     const pause = await currentPause(pool);
     if (!pause || pause.ledger) return;
-    const rd = await rdInstance(pool);
-    if (!rd) return;
+    if (!(await rdInstance(pool))) return;
     try {
-      const receipt = await paladin.sendToHook(`conversion-pause/${pause.id}`, rd.group, rd.hook, rdSigningIdentities.policyAdmin, 'setConversionPaused', [pause.paused]);
-      await pool.query('UPDATE conversion_pause SET ledger = $2, failure = NULL WHERE id = $1', [pause.id, { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber }]);
+      const applied = await changeRdPolicy(pool, paladin, { change: 'conversion-pause', paused: pause.paused }, null);
+      await pool.query('UPDATE conversion_pause SET ledger = $2, failure = NULL WHERE id = $1', [pause.id, { transactionHash: applied.transactionHash, policyVersion: applied.version }]);
     } catch (err) {
       await pool.query('UPDATE conversion_pause SET failure = $2 WHERE id = $1', [pause.id, (err instanceof Error ? err.message : String(err)).slice(0, 500)]);
       log.warn({ errorCategory: 'conversion-pause-not-applied' }, 'The conversion pause did not reach the hook; it is retried');
@@ -338,8 +373,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
   }
 
   let running: Promise<unknown> | undefined;
-  let applying: Promise<void> | undefined;
-  const timers: NodeJS.Timeout[] = [];
+  const stops: (() => Promise<void>)[] = [];
   const guarded = (trigger: 'RESTART' | 'INTERVAL') => {
     if (running || !paladin || !mockRtgs) return;
     running = run(trigger, paladin, mockRtgs)
@@ -349,30 +383,32 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
   return {
     start() {
       guarded('RESTART');
-      timers.push(setInterval(() => guarded('INTERVAL'), intervalMs));
-      timers.push(
-        setInterval(() => {
-          if (applying || !paladin) return;
-          applying = applyPause(paladin)
-            .catch((err) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'Conversion pause run failed'))
-            .finally(() => (applying = undefined));
-        }, pollMs),
+      const warn = (what: string) => (err: unknown) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, what);
+      stops.push(
+        pollLoop(
+          async () => {
+            guarded('INTERVAL'); // a no-op while a run (the RESTART one first) is in progress
+            await running;
+          },
+          intervalMs,
+          warn('Reconciliation run failed'),
+        ),
+        pollLoop(async () => paladin && applyPause(paladin), pollMs, warn('Conversion pause run failed')),
       );
     },
     /**
      * A run now, after any run in progress, for the startup barrier's STATE_RECONCILIATION (spec §9.6): whether it is clean.
-     * Without Paladin or Mock RTGS there is no RD supply to reconcile.
+     * Without Paladin or Mock RTGS nothing can be reconciled, which is never clean.
      */
     async reconcile(): Promise<boolean> {
-      if (!paladin || !mockRtgs) return true;
+      if (!paladin || !mockRtgs) return false;
       while (running) await running;
       const thisRun = run('RESTART', paladin, mockRtgs);
       running = thisRun.catch(() => undefined).finally(() => (running = undefined));
       return thisRun;
     },
     async stop() {
-      timers.forEach(clearInterval);
-      await Promise.all([running, applying]);
+      await Promise.all([...stops.map((stop) => stop()), running]);
     },
   };
 }
@@ -508,20 +544,12 @@ export async function reconciliationRoutes(app: FastifyInstance, { pool }: { poo
       },
     },
     async (request) => {
-      const db = await pool.connect();
-      try {
-        await db.query('BEGIN');
+      await transaction(pool, async (db) => {
         await db.query('LOCK TABLE conversion_pause IN EXCLUSIVE MODE');
         if ((await currentPause(db))?.paused) throw new Problem(409, 'already-paused', 'RD conversions are already paused');
         await db.query('INSERT INTO conversion_pause (paused, reason, actor_id) VALUES (true, $1, $2)', [request.body.reason, request.user!.id]);
         await audit(db, request, 'set-conversion-pause', 'allowed', 'rd.conversion-pause');
-        await db.query('COMMIT');
-      } catch (err) {
-        await db.query('ROLLBACK');
-        throw err;
-      } finally {
-        db.release();
-      }
+      });
       return toPause(await currentPause(pool));
     },
   );

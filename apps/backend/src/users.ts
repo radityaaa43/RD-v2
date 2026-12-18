@@ -6,6 +6,7 @@ import type { Role } from './config.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 import { breaksSegregation, businessRoles, roleNames, userAdmins, type BusinessRole } from './roles.ts';
+import { transaction } from './db.ts';
 
 /** Ensures one User per Business Role of this Organization, named after the role (spec AC-01.1). Idempotent. */
 export async function seedUsers(pool: pg.Pool, role: Role, password: string) {
@@ -90,20 +91,7 @@ export async function userRoutes(app: FastifyInstance, { pool, role }: { pool: p
   };
 
   /** Runs `work` in a transaction; role changes and revocation also end every session of the User. */
-  const inTransaction = async <T>(work: (client: pg.PoolClient) => Promise<T>) => {
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-      const result = await work(client);
-      await client.query('COMMIT');
-      return result;
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
-  };
+  const inTransaction = <T>(work: (client: pg.PoolClient) => Promise<T>) => transaction(pool, work);
 
   app.get<{ Querystring: { limit: number; cursor?: string } }>(
     '/v1/users',

@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { call } from './peer-stack.ts';
 import { startIssuanceStacks, until } from './issuance-stacks.ts';
+import { approvedRdPolicyChange } from './rd-policy-change.ts';
 
 describe('RD Issuance between BI and Bank BRI', () => {
   let env: Awaited<ReturnType<typeof startIssuanceStacks>>;
@@ -60,8 +61,9 @@ describe('RD Issuance between BI and Bank BRI', () => {
     expect(others).toEqual([]);
     expect(only).toMatchObject({ amount: '500000000', wallet: 'bri.rd.settlement' });
     expect(await env.mockRtgs.find('debit', only!.conversionReference!)).toMatchObject({ amount: '500000000' });
-    expect((await env.bi.deliver()).delivered).toHaveLength(2); // ISSUED for the request, REJECTED for its reuse
-    expect(await env.bri.process()).toBe(2);
+    // ACCEPTED with the same Conversion Reference for the duplicate, ISSUED for the request, REJECTED for its reuse.
+    expect((await env.bi.deliver()).delivered).toHaveLength(3);
+    expect(await env.bri.process()).toBe(3);
   });
 
   it('refuses a request whose Wallet is not the RD Settlement Wallet of the requesting bank: no debit, no mint', async () => {
@@ -86,8 +88,7 @@ describe('RD Issuance between BI and Bank BRI', () => {
     ['to a frozen Wallet', { change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: true }, /frozen/],
   ])('refuses a request %s before any debit (BI policy pre-check)', async (_, change, reason) => {
     const policyAdmin = await env.bi.stack.signIn('bi.policy-admin');
-    const setPolicy = async (payload: object) =>
-      expect((await env.bi.stack.app.inject({ method: 'POST', url: '/v1/rd/policy/changes', ...policyAdmin, payload })).statusCode).toBe(201);
+    const setPolicy = async (payload: object) => expect(await approvedRdPolicyChange(env.bi.stack.app, policyAdmin, env.biApprover, payload)).not.toBeNull();
     await setPolicy(change);
     try {
       const requestId = randomUUID();

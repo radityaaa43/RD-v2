@@ -51,7 +51,7 @@ export function toPage<R, T>(rows: R[], limit: number, item: (row: R) => T, key:
 
 /**
  * One page of a list sorted by (timestamp, id), the keyset every list but the calendar versions uses. `sql` reads `$1`
- * as the cursor's timestamp (null on the first page), `$2` as its id and `$3` as the row limit.
+ * as the cursor's timestamp (null on the first page), `$2` as its id, `$3` as the row limit and `$4` on as `params`.
  */
 export async function keysetPage<R extends pg.QueryResultRow, T = unknown>(
   pool: pg.Pool,
@@ -59,8 +59,9 @@ export async function keysetPage<R extends pg.QueryResultRow, T = unknown>(
   sql: string,
   item: (row: R) => T,
   key: (row: R) => string[],
+  params: unknown[] = [],
 ) {
   const after = cursor ? decodeCursor(cursor, 2) : null;
-  const { rows } = await pool.query<R>(sql, [after?.[0] ?? null, after?.[1] ?? null, limit + 1]).catch(rethrowInvalidCursor(after));
+  const { rows } = await pool.query<R>(sql, [after?.[0] ?? null, after?.[1] ?? null, limit + 1, ...params]).catch(rethrowInvalidCursor(after));
   return toPage(rows, limit, item, key);
 }

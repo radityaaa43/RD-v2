@@ -79,6 +79,27 @@ describe('RD Issuance failure handling and recovery', () => {
     await env.bri.process();
   });
 
+  it('answers a duplicate conversion.request with the same Conversion Reference, before the outcome (#79)', async () => {
+    env.ledger.ledgerBarrierClosed = true; // keeps the issuance short of its outcome
+    const requestId = await env.requestIssuance('670000000');
+    await env.bri.deliver();
+    await env.bi.process();
+    const held = await env.biUntil(requestId, (c) => c.status === 'MINT_PENDING');
+    expect((await env.atBri(requestId))?.conversionReference).toBeNull();
+
+    await env.sendRequest({ requestId, conversionType: 'ISSUANCE', wallet: 'bri.rd.settlement', amount: '670000000' });
+    await env.bi.process();
+    await env.bi.deliver();
+    await env.bri.process();
+    expect(await env.atBri(requestId)).toMatchObject({ conversionReference: held.conversionReference, status: expect.not.stringMatching(/ISSUED|VOIDED/) });
+    expect(await env.atBi(requestId)).toHaveLength(1);
+
+    env.ledger.ledgerBarrierClosed = false;
+    await env.biUntil(requestId, (c) => c.status === 'ISSUED');
+    await env.bi.deliver();
+    await env.bri.process();
+  });
+
   it('holds a timed-out mint as UNKNOWN, never resubmits it under a new key, and settles it from canonical state (T28)', async () => {
     env.biScript.queue = 'mintNoto'; // the mint waits in the node's queue: its submission times out
     const before = mints();
@@ -123,6 +144,40 @@ describe('RD Issuance failure handling and recovery', () => {
       clock.offsetMs = 0;
     }
   };
+
+  it('holds a mint the ledger barrier reverts and issues it once the barrier opens, never failing the issuance (§9.6)', async () => {
+    env.ledger.ledgerBarrierClosed = true;
+    const before = mints();
+    const requestId = await env.requestIssuance('650000000');
+    await env.bri.deliver();
+    await env.bi.process();
+
+    const held = await env.biUntil(requestId, (c) => c.status === 'MINT_PENDING' && /ledger barrier/.test(c.failure ?? ''));
+    expect(held.attempt).toMatchObject({ status: 'PENDING' });
+    env.ledger.ledgerBarrierClosed = false;
+    await env.bi.process();
+    await env.biUntil(requestId, (c) => c.status === 'ISSUED');
+    expect(mints()).toBe(before + 1);
+    await env.bi.deliver();
+    await env.bri.process();
+  });
+
+  it('holds a debited issuance whose mint the conversion pause reverts, and issues it once the pause lifts (§5.4)', async () => {
+    const hook = env.ledger.hooks.get(env.hook)!;
+    hook.conversionPaused = true; // set on the hook after BI accepted and debited the issuance
+    const before = mints();
+    const requestId = await env.requestIssuance('660000000');
+    await env.bri.deliver();
+    await env.bi.process();
+
+    const held = await env.biUntil(requestId, (c) => c.status === 'MINT_PENDING' && /conversion pause/.test(c.failure ?? ''));
+    expect(held.attempt).toMatchObject({ status: 'PENDING' });
+    hook.conversionPaused = false;
+    await env.biUntil(requestId, (c) => c.status === 'ISSUED');
+    expect(mints()).toBe(before + 1);
+    await env.bi.deliver();
+    await env.bri.process();
+  });
 
   it('escalates an issuance past the conversion settlement time limit without reading it as failure', async () => {
     const stuck = await stuckIssuance('900000000');

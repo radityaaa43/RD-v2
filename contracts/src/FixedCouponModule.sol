@@ -15,10 +15,20 @@ import {TrancheModule} from "./TrancheModule.sol";
 contract FixedCouponModule is TrancheModule, ICouponModule {
     string public constant VERSION = "fixed-coupon-module/1.0.0";
 
-    constructor() {
+    /// @dev The one canonical commitment domain (spec §2.8): `RD-v2`, version 1, the configured `CHAIN_ID` (never the
+    ///      private EVM's, so never `block.chainid`), `verifyingContract` fixed per commitment kind. Same as
+    ///      apps/backend/src/commitments.ts. Set once at construction; storage, not `immutable`, so the deployed code
+    ///      stays the artifact's and the deployment saga's code hash check holds.
+    bytes32 internal domainSeparator;
+
+    /// @param chainId_ the configured `CHAIN_ID`, the same in every Organization.
+    constructor(uint256 chainId_) {
+        if (chainId_ == 0) revert InvalidChainId();
         deployer = msg.sender;
+        domainSeparator = EntitlementBatch.domainSeparator(chainId_);
     }
 
+    error InvalidChainId();
     error InvalidEntitlements();
     error InvalidCommitment();
     error StaleBatchVersion();
@@ -38,10 +48,10 @@ contract FixedCouponModule is TrancheModule, ICouponModule {
     /// @notice The `EntitlementBatch` EIP-712 hash of an Entitlement list (sorted by Entitlement id) with its `eventId`.
     function entitlementBatchCommitment(bytes32 eventId, Entitlement[] calldata entitlements, bytes32 salt)
         public
-        pure
+        view
         returns (bytes32)
     {
-        return EntitlementBatch.commitment(eventId, entitlements, salt);
+        return EntitlementBatch.commitment(domainSeparator, eventId, entitlements, salt);
     }
 
     /// @notice Registers batch version 1 of a Coupon Event with its binding, or a correction as the next version of the

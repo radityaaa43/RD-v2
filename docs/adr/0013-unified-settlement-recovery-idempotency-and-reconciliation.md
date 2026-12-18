@@ -22,3 +22,4 @@ Reconciliation runs periodically, on restart and before every checkpoint, and so
 
 - 2026-12-17, [Architecture consistency review](https://github.com/radityaaa43/RD-v2/issues/59): reopened: fail-closed lease guard plus startup barrier (provisional); undelegated-lock recovery needs BI online; restricted mirror correction for failed callbacks.
 - 2026-12-17, Ready for Build revision: Gate A closed out of scope; the proof of the lease guard and startup barrier moves to Gate B and is required before Implementation Validated. A failure reopens this ADR for correction and retest.
+- 2026-12-18, checkpoint-2 review: a Bank Operator's cancel of a Primary Award or an RD Redemption is a normal business cancellation, exempt from maker-checker under five conditions ([ADR-0024](0024-bank-cancellation-exempt-from-maker-checker.md)); manual action through the Recovery Console keeps maker-checker.

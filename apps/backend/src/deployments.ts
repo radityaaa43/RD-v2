@@ -15,6 +15,7 @@ import { Problem } from './problem.ts';
 import { contractModules, type ProductConfiguration } from './products.ts';
 import { defaultRdPolicy, recordInitialPolicy } from './rd-policy.ts';
 import { checkpointInstant } from './record-snapshot.ts';
+import { tryLocked } from './db.ts';
 
 /**
  * BI's Signing Identities for RD deployment (spec §2.3). Names in BI's key manager; the keys never leave the node. The
@@ -190,6 +191,8 @@ export interface DeploymentsOptions {
   leaseGuard?: string;
   /** BI's custodian Wallet's Signing Identity: the only Wallet a DFABI mint reaches. */
   custodian: string;
+  /** The configured `CHAIN_ID` (spec §2.8): a coupon-bearing module hashes its commitments with it. */
+  chainId: number;
   /** BI's Treasury Wallet's Signing Identity: the RD core hook lets its locks pay out only under a payment authorization. */
   treasury: string;
   /** The Business Calendar versions BI holds (calendar.ts `heldVersions`), passed in so this module stays off the messaging import graph. */
@@ -201,25 +204,18 @@ export interface DeploymentsOptions {
 
 export type Deployments = ReturnType<typeof deployments>;
 
-export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline, guard, leaseGuard, custodian, treasury, calendars, log }: DeploymentsOptions) {
+export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline, guard, leaseGuard, custodian, chainId, treasury, calendars, log }: DeploymentsOptions) {
   /** Runs the saga on one instance until it is ACTIVE; resumes from the first step without a record. */
+  const running = (): never => {
+    throw new Problem(409, 'deployment-running', 'A deployment of this Asset Instance is already running');
+  };
+
   async function run(id: string): Promise<void> {
     if (!paladin || !besu || !ipfs || !registry || !notoBaseline || !leaseGuard) {
       throw new Problem(409, 'deployment-unconfigured', 'Deployment needs Paladin, Besu, IPFS, an AssetRegistry, the lease guard and the approved Noto baseline');
     }
-    const client = await pool.connect();
-    try {
-      // One run per instance at a time, across every backend replica.
-      const { rows: lock } = await client.query<{ ok: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AS ok', [`deployment:${id}`]);
-      if (!lock[0]!.ok) throw new Problem(409, 'deployment-running', 'A deployment of this Asset Instance is already running');
-      try {
-        await runLocked(client, id, { paladin, besu, ipfs, registry, notoBaseline });
-      } finally {
-        await client.query('SELECT pg_advisory_unlock(hashtext($1))', [`deployment:${id}`]);
-      }
-    } finally {
-      client.release();
-    }
+    // One run per instance at a time, across every backend replica.
+    await tryLocked(pool, `deployment:${id}`, (client) => runLocked(client, id, { paladin, besu, ipfs, registry, notoBaseline }), running);
   }
 
   async function runLocked(db: pg.PoolClient, id: string, { paladin, besu, ipfs, registry, notoBaseline }: Required<Pick<DeploymentsOptions, 'paladin' | 'besu' | 'ipfs' | 'registry' | 'notoBaseline'>>) {
@@ -417,7 +413,7 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
           'deploy-module',
           async () => {
             await assertGroupOpenForDeployment(pool, paladin, group());
-            const receipt = await paladin.deployModule(key('deploy-module'), group(), deployment, module.artifact);
+            const receipt = await paladin.deployModule(key('deploy-module'), group(), deployment, module.artifact, chainId);
             return { reference: key('deploy-module'), receipt, verification: { moduleVersion: b.contract_module }, columns: { module_address: receipt.contractAddress! } };
           },
         ],
@@ -543,11 +539,10 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
      * the node still holds under its idempotency key, not failed, may land after the abandonment.
      */
     async abandon(id: string) {
-      const client = await pool.connect();
-      try {
-        const { rows: lock } = await client.query<{ ok: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AS ok', [`deployment:${id}`]);
-        if (!lock[0]!.ok) throw new Problem(409, 'deployment-running', 'A deployment of this Asset Instance is already running');
-        try {
+      await tryLocked(
+        pool,
+        `deployment:${id}`,
+        async (client) => {
           const { rows } = await client.query<InstanceRow>('SELECT * FROM asset_instance WHERE id = $1', [id]);
           const instance = rows[0];
           if (!instance) throw new Problem(404, 'asset-instance-not-found', 'Asset Instance not found');
@@ -561,24 +556,26 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
             throw new Problem(409, 'not-abandonable', 'Only a deployment not yet registered can be abandoned');
           }
           await client.query(`UPDATE asset_instance SET status = 'ABANDONED', updated_at = now() WHERE id = $1`, [id]);
-        } finally {
-          await client.query('SELECT pg_advisory_unlock(hashtext($1))', [`deployment:${id}`]);
-        }
-      } finally {
-        client.release();
-      }
+        },
+        running,
+      );
     },
   };
 }
 
-/** BI's active RD Asset Instance, as its deployment saga recorded it. */
-export async function rdInstance(db: pg.Pool | pg.PoolClient) {
+/**
+ * BI's active RD Asset Instance, as its deployment saga recorded it. `orCompromised`: also a COMPROMISED one, for the work
+ * a COMPROMISED instance keeps open (spec §5.11): cancel, recovery, the credit of a final burn, void, reversal, and
+ * reconciliation of its canonical supply.
+ */
+export async function rdInstance(db: pg.Pool | pg.PoolClient, { orCompromised = false } = {}) {
   const { rows } = await db.query<{ instance_id: string; group_id: string; group_address: string; hook_address: string; noto_address: string; noto_block: string }>(
     `SELECT a.instance_id, g.verification->>'groupId' AS group_id, a.group_address, a.hook_address, a.noto_address, n.receipt->>'blockNumber' AS noto_block
        FROM asset_instance a
        JOIN deployment_step g ON g.asset_instance_id = a.id AND g.step = 'create-hook-group'
        JOIN deployment_step n ON n.asset_instance_id = a.id AND n.step = 'deploy-noto'
-      WHERE a.series_code = 'RD' AND a.status = 'ACTIVE'`,
+      WHERE a.series_code = 'RD' AND (a.status = 'ACTIVE' OR ($1 AND a.status = 'COMPROMISED'))`,
+    [orCompromised],
   );
   const r = rows[0];
   return r && { instanceId: r.instance_id, group: { id: r.group_id, address: r.group_address } satisfies HookGroup, hook: r.hook_address, noto: r.noto_address, notoBlock: Number(r.noto_block) };

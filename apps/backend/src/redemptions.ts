@@ -25,11 +25,11 @@ import {
   resultOf,
   settlementWallet,
   statusOf,
-  transaction,
   walletOnLedger,
   withConversionLock,
   type ConversionRow,
 } from './conversions.ts';
+import { transaction } from './db.ts';
 import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { ledgerListener } from './ledger-events.ts';
 import { enqueueMessage, markSettlementFinalized } from './messaging.ts';
@@ -185,7 +185,7 @@ export function redemptions({ pool, engine, organization, paladin, mockRtgs, pol
           pollMs,
           log,
           source: async () => {
-            const rd = await rdInstance(pool);
+            const rd = await rdInstance(pool, { orCompromised: true });
             return rd ? { listener: lockEventsOf(rd.noto), startBlock: rd.notoBlock, read: (from) => paladin.notoLockEvents(rd.noto, from) } : null;
           },
         })
@@ -243,7 +243,8 @@ export function redemptions({ pool, engine, organization, paladin, mockRtgs, pol
   }
 
   async function biStep(c: ConversionRow, paladin: PaladinAdapter, mockRtgs: MockRtgsAdapter): Promise<boolean> {
-    const rd = await rdInstance(pool);
+    // New redemptions need an ACTIVE instance (precheck); a COMPROMISED one keeps cancel and the credit of a final burn (§5.11).
+    const rd = await rdInstance(pool, { orCompromised: true });
     if (!rd) throw new Error('RD has no active Asset Instance');
     const found = await engine.find(operationType, c.reference!);
 

@@ -2,14 +2,12 @@
 // received, each under its own maker-checker, and their Secondary Settlement by FoP transfer, with the ledger evidence on the
 // record. BI: the Secondary Settlements its notary node sees on the ledger (#107's supervisory view); never the negotiation.
 import { useEffect, useState, type FormEvent } from 'react';
-import { getJson, send, usePoll, type Instruction, type Organization, type Page, type Problem, type RegistryInstance, type SecondaryTrade, type Session } from './api.ts';
+import { decideInstruction, getJson, send, usePoll, type Instruction, type Organization, type Page, type Problem, type RegistryInstance, type SecondaryTrade, type Session } from './api.ts';
 import { wibInstant } from './auctions-page.tsx';
-import { decidesInstruction, tradeActions } from './dfabi-actions.ts';
+import { decidesInstruction, operationNames, tradeActions } from './dfabi-actions.ts';
 import { formatNominal, formatRupiah, nominalFromText } from './format.ts';
 import { secondarySettlements, type SupervisedLedger } from './supervision.ts';
 import { Bank, businessDate, businessTime, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, time, useOrganizationNames } from './ui.tsx';
-
-const operationNames: Record<string, string> = { 'trade.proposal': 'Trade Proposal', 'trade.acceptance': 'Trade Acceptance', 'trade.rejection': 'Trade Rejection' };
 
 export function SecondaryMarketPage({ organization, session }: { organization: Organization; session: Session }) {
   return organization.role === 'bank' ? <BankSecondaryMarket organization={organization} session={session} /> : <BiSecondarySettlements />;
@@ -177,12 +175,11 @@ function PendingTradeInstructions({ session }: { session: Session }) {
   const instructions = usePoll<Page<Instruction>>('/v1/instructions?limit=100');
   const names = useOrganizationNames();
   const [problem, setProblem] = useState<Problem>();
-  const pending = instructions.data?.items.filter((i) => i.operation in operationNames && i.status === 'pending') ?? [];
+  const pending = instructions.data?.items.filter((i) => i.operation.startsWith('trade.') && i.status === 'pending') ?? [];
   if (!instructions.data && !instructions.problem) return null;
 
   const decide = async (id: string, decision: 'approve' | 'reject') => {
-    const result = await send('POST', `/v1/instructions/${id}/${decision}`, undefined, session.csrfToken);
-    setProblem(result.problem);
+    setProblem(await decideInstruction(id, decision, session.csrfToken));
     instructions.reload();
   };
 
@@ -192,7 +189,7 @@ function PendingTradeInstructions({ session }: { session: Session }) {
       {instructions.problem ? (
         <ProblemNotice problem={instructions.problem} />
       ) : pending.length === 0 ? (
-        <Empty line="Nothing awaiting approval" helper="Trade Proposals, Acceptances and Rejections wait here for a Bank Approver." />
+        <Empty line="Nothing awaiting approval" helper="Trade Proposals, Trade Acceptances and trade rejections wait here for a Bank Approver." />
       ) : (
         <table>
           <thead>
@@ -331,7 +328,7 @@ function TradeDetail({ trade: t, organization, session, names, onChanged }: { tr
               <input name="reason" maxLength={500} required autoComplete="off" />
             </label>
             <button type="submit" className="quiet">
-              Send Trade Rejection for approval
+              Send trade rejection for approval
             </button>
           </form>
         )}

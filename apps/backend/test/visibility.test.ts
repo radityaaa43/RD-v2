@@ -89,6 +89,8 @@ describe('BI: who reads what (spec §8.4)', () => {
       'GET /v1/instructions/{id}': [...biBusiness, 'bi.policy-admin'],
       'GET /v1/rd/conversion-pause': [...biBusiness, 'bi.policy-admin'],
       'GET /v1/reconciliation/runs': [...biBusiness, 'bi.policy-admin'],
+      // The startup barrier and lease: BI's operations and supervision, not policy administration or approvals.
+      'GET /v1/startup-barrier': ['bi.operator', 'bi.supervisor'],
       'GET /v1/rd/policy': ['bi.supervisor', 'bi.policy-admin'],
       'GET /v1/rd/policy/versions': ['bi.supervisor', 'bi.policy-admin'],
       'GET /v1/users': ['bi.user-admin'],

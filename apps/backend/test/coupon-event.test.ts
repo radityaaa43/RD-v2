@@ -10,6 +10,7 @@ import { startIssuanceStacks, until } from './issuance-stacks.ts';
 import { clock } from './peer-stack.ts';
 import { scriptedPaladin } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
+import { approvedRdPolicyChange } from './rd-policy-change.ts';
 
 const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
 // The first coupon, Thursday 15 July 2027, has its Record Date two business days before: Tuesday 13 July.
@@ -263,8 +264,7 @@ describe('paying a Coupon Event', () => {
   let event: PaidCouponEvent;
   let policyAdmin: Session;
   const eligible = async (organizationId: string, wallet: string) => {
-    const res = await biPost('/v1/rd/policy/changes', policyAdmin, { change: 'eligibility', organizationId, wallet, eligible: true });
-    expect(res.statusCode).toBe(201);
+    expect(await approvedRdPolicyChange(s.bi.stack.app, policyAdmin, s.biApprover, { change: 'eligibility', organizationId, wallet, eligible: true })).not.toBeNull();
   };
 
   beforeAll(async () => {

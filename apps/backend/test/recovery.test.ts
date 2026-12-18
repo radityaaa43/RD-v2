@@ -136,6 +136,29 @@ describe('Recovery Engine', () => {
     expect(await engine.submit(b, 'mint', send, { newOperation: true })).toMatchObject({ status: 'success' });
   });
 
+  it('holds a step the ledger barrier reverted, never fails it, and retries it under a new key once the barrier opens (§9.6)', async () => {
+    const a = await open();
+    let closed = true;
+    const keys: string[] = [];
+    // The lease guard reverts the whole transition while a delegated lock's callback is unapplied (UnprocessedUnlock).
+    const send = (key: string) => {
+      keys.push(key);
+      if (closed) {
+        ledger.failures.set(key, `PrivateEVM transaction failed: 0x5d3f8023${'00'.repeat(32)}`);
+        return Promise.reject(new Error(`${key}: reverted: 0x5d3f8023`));
+      }
+      return biNode.createHookGroup(key, 'bi.notary').then((g) => g.receipt);
+    };
+
+    expect(await engine.submit(a, 'mint', send, { newOperation: true })).toMatchObject({ status: 'pending', held: true, reason: expect.stringMatching(/ledger barrier/) });
+    expect(await engine.get(a.id)).toMatchObject({ status: 'PENDING' });
+    expect(await engine.submit(await engine.get(a.id), 'mint', send, { newOperation: true })).toMatchObject({ status: 'pending', held: true });
+    closed = false;
+    expect(await engine.submit(await engine.get(a.id), 'mint', send, { newOperation: true })).toMatchObject({ status: 'success' });
+    expect(new Set(keys).size).toBe(3); // a new key per retry: the reverted key would only replay its revert
+    expect(await engine.get(a.id)).toMatchObject({ status: 'PENDING', idempotencyKeys: { mint: keys[2] } });
+  });
+
   it('recovers a prepared, undelegated lock through the owner-authorized path of §9.4 once the grace period has passed, never before', async () => {
     const a = await open({ signingIdentities: ['bi.rd.treasury'] });
     const { lock } = await preparedLock(biNode, a.businessReference, 'bi.rd.treasury', 'bri.rd.settlement@bri');
@@ -152,7 +175,8 @@ describe('Recovery Engine', () => {
     await until(() => engine.get(a.id), (x) => x.status === 'CANCELLED');
     expect(await biNode.notoLock(rd, lock.lockId)).toEqual({ active: false });
     expect(await balance(biNode, 'bi.rd.treasury')).toBe('10000');
-    expect(script.submitted).toEqual(['lockNoto', 'prepareUnlock', 'delegateLock', 'spendLock']); // delegate to itself, then cancelCall
+    // prepared back to itself, delegated to itself, then the cancelCall (checkpoint 2: never self-delegated while the spend pays BRI)
+    expect(script.submitted).toEqual(['lockNoto', 'prepareUnlock', 'prepareUnlock', 'delegateLock', 'spendLock']);
   });
 
   it('recovers a lock that was never prepared through the matching Noto path: prepare back to the owner, then §9.4', async () => {

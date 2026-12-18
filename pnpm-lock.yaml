@@ -44,6 +44,9 @@ importers:
       '@rd-v2/business-messages':
         specifier: workspace:*
         version: link:../../packages/business-messages
+      '@rd-v2/convention':
+        specifier: workspace:*
+        version: link:../../packages/convention
       ajv:
         specifier: ^8.20.0
         version: 8.20.0
@@ -118,11 +121,16 @@ importers:
 
   packages/business-messages: {}
 
+  packages/convention: {}
+
   services/mock-detp:
     dependencies:
       '@fastify/swagger':
         specifier: ^9.10.0
         version: 9.10.0
+      '@rd-v2/convention':
+        specifier: workspace:*
+        version: link:../../packages/convention
       fastify:
         specifier: ^5.12.10
         version: 5.12.10

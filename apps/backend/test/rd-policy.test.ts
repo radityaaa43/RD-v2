@@ -7,6 +7,7 @@ import { createPeerDirectory } from '../src/peers.ts';
 import { credentials, peerEntry } from './peer-stack.ts';
 import { startStack, type Session } from './stack.ts';
 import { leaseGuardAddress } from './issuance-stacks.ts';
+import { approvedRdPolicyChange } from './rd-policy-change.ts';
 
 const rdTerms = {
   tokenName: 'Rupiah Digital',
@@ -35,7 +36,7 @@ async function biWithActiveRd() {
       // The banks of the approved Organization configuration (the peer directory).
       peers: createPeerDirectory(['bri', 'mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1'))),
     },
-    { assetRegistryAddress: registry, registryPollMs: 20, notoBaseline: ledger.baseline, leaseGuardAddress },
+    { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20, notoBaseline: ledger.baseline, leaseGuardAddress },
   );
   const operator = await stack.signIn('bi.operator');
   const approver = await stack.signIn('bi.approver');
@@ -64,7 +65,9 @@ describe('RD policy administration (FR-13)', () => {
 
   const policy = (session: Session) => env.stack.app.inject({ method: 'GET', url: '/v1/rd/policy', cookies: session.cookies });
   const versions = (session: Session) => env.stack.app.inject({ method: 'GET', url: '/v1/rd/policy/versions', cookies: session.cookies });
-  const change = (session: Session, payload: object) => env.stack.app.inject({ method: 'POST', url: '/v1/rd/policy/changes', ...session, payload });
+  const submit = (session: Session, payload: object) =>
+    env.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...session, payload: { operation: 'rd.policy.change', payload } });
+  const change = (payload: object) => approvedRdPolicyChange(env.stack.app, admin, env.approver, payload);
   const limits = (overrides: object = {}) => ({
     totalCirculation: RP_10_TRILIUN,
     perIssuance: '0',
@@ -84,56 +87,71 @@ describe('RD policy administration (FR-13)', () => {
     expect(env.hook.limits).toEqual(limits());
   });
 
-  it('lets a BI Policy Administrator change the limits without redeploy, as the next version on the hook', async () => {
-    const res = await change(admin, { change: 'limits', limits: limits({ perIssuance: RP_1M, perTransfer: RP_1M }) });
+  it('a change is an Instruction: nothing reaches the hook until a BI Approver approves it, and nobody approves their own', async () => {
+    const made = await submit(admin, { change: 'pause', paused: true });
+    expect(made.statusCode).toBe(201);
+    const own = await env.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...admin });
+    for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 20));
 
-    expect(res.statusCode).toBe(201);
-    expect(res.json()).toMatchObject({ version: 2, changedBy: admin.user.id, policy: { limits: limits({ perIssuance: RP_1M, perTransfer: RP_1M }) } });
-    expect(res.json().transactionHash).toMatch(/^0x[0-9a-f]{64}$/);
+    expect(own.statusCode).toBe(403);
+    expect(env.hook.policyVersion).toBe(1);
+    expect((await policy(admin)).json()).toMatchObject({ policyVersion: 1, pending: false, paused: false });
+    expect((await env.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/reject`, ...env.approver })).statusCode).toBe(200);
+  });
+
+  it('lets a BI Policy Administrator change the limits without redeploy, as the next version on the hook, with maker and checker', async () => {
+    const made = await change({ change: 'limits', limits: limits({ perIssuance: RP_1M, perTransfer: RP_1M }) });
+
+    expect(made).toMatchObject({ version: 2, changedBy: admin.user.id, checkerId: env.approver.user.id, policy: { limits: limits({ perIssuance: RP_1M, perTransfer: RP_1M }) } });
+    expect(made!.transactionHash).toMatch(/^0x[0-9a-f]{64}$/);
     expect(env.hook).toMatchObject({ policyVersion: 2, limits: limits({ perIssuance: RP_1M, perTransfer: RP_1M }) });
   });
 
   it('versions pause, market status and Wallet freeze changes the same way', async () => {
-    expect((await change(admin, { change: 'pause', paused: true })).json()).toMatchObject({ version: 3, policy: { paused: true } });
-    expect((await change(admin, { change: 'market', open: false })).json()).toMatchObject({ version: 4, policy: { marketOpen: false } });
-    const frozen = await change(admin, { change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: true });
-    expect(frozen.json()).toMatchObject({ version: 5, policy: { frozenWallets: [{ organizationId: 'bri', wallet: 'bri.rd.settlement' }] } });
+    expect(await change({ change: 'pause', paused: true })).toMatchObject({ version: 3, policy: { paused: true } });
+    expect(await change({ change: 'market', open: false })).toMatchObject({ version: 4, policy: { marketOpen: false } });
+    const frozen = await change({ change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: true });
+    expect(frozen).toMatchObject({ version: 5, policy: { frozenWallets: [{ organizationId: 'bri', wallet: 'bri.rd.settlement' }] } });
 
     expect(env.hook).toMatchObject({ policyVersion: 5, paused: true, marketOpen: false });
     expect(env.hook.frozen.has(env.ledger.addressOf('bri', 'bri.rd.settlement'))).toBe(true);
 
-    await change(admin, { change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: false });
-    await change(admin, { change: 'market', open: true });
-    await change(admin, { change: 'pause', paused: false });
+    await change({ change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: false });
+    await change({ change: 'market', open: true });
+    await change({ change: 'pause', paused: false });
     expect((await policy(admin)).json()).toMatchObject({ policyVersion: 8, paused: false, marketOpen: true, frozenWallets: [] });
   });
 
-  it('shows the policy history, newest first, with who changed what', async () => {
+  it('shows the policy history, newest first, with who made and who approved each change', async () => {
     const res = await versions(supervisor);
 
     expect(res.statusCode).toBe(200);
     const items = res.json().items as { version: number; change: { change: string }; changedBy: string | null }[];
     expect(items.map((v) => v.version)).toEqual([8, 7, 6, 5, 4, 3, 2, 1]);
-    expect(items.at(-1)).toMatchObject({ change: { change: 'initialize' }, changedBy: null });
-    expect(items[0]).toMatchObject({ change: { change: 'pause', paused: false }, changedBy: admin.user.id, changedByName: expect.any(String) });
+    expect(items.at(-1)).toMatchObject({ change: { change: 'initialize' }, changedBy: null, checkerId: null });
+    expect(items[0]).toMatchObject({ change: { change: 'pause', paused: false }, changedBy: admin.user.id, changedByName: expect.any(String), checkerId: env.approver.user.id });
   });
 
-  it('audits every change', async () => {
-    const { rows } = await env.stack.pool.query("SELECT actor_id, outcome FROM audit_event WHERE action = 'change-rd-policy'");
-    expect(rows.length).toBe(7);
-    expect(rows.every((r) => r.actor_id === admin.user.id && r.outcome === 'allowed')).toBe(true);
+  it('audits every submission and approval', async () => {
+    const { rows } = await env.stack.pool.query("SELECT action, actor_id FROM audit_event WHERE target LIKE 'rd.policy.change %' AND outcome = 'allowed'");
+    expect(rows.filter((r) => r.action === 'submit-instruction').every((r) => r.actor_id === admin.user.id)).toBe(true);
+    expect(rows.filter((r) => r.action === 'approve-instruction')).toHaveLength(7);
   });
 
-  it('refuses a change by any other BI Business Role (T31 subset)', async () => {
+  it('refuses a change made by any other BI Business Role, and an approval by anyone but a BI Approver (T31 subset)', async () => {
     for (const role of ['bi.operator', 'bi.approver', 'bi.supervisor', 'bi.infra-admin', 'bi.issuer-rep', 'bi.user-admin']) {
       const session = await env.stack.signIn(role);
-      expect((await change(session, { change: 'pause', paused: true })).statusCode).toBe(403);
+      expect((await submit(session, { change: 'pause', paused: true })).statusCode).toBe(403);
     }
+    const made = await submit(admin, { change: 'pause', paused: true });
+    const operator = await env.stack.signIn('bi.operator');
+    expect((await env.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...operator })).statusCode).toBe(403);
+    await env.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/reject`, ...env.approver });
     expect(env.hook.policyVersion).toBe(8);
   });
 
   it('refuses a Wallet of an Organization outside the approved configuration (decisions of 2026-12-18)', async () => {
-    const res = await change(admin, { change: 'freeze', organizationId: 'danamon', wallet: 'danamon.rd.settlement', frozen: true });
+    const res = await submit(admin, { change: 'freeze', organizationId: 'danamon', wallet: 'danamon.rd.settlement', frozen: true });
 
     expect(res.statusCode).toBe(422);
     expect(res.json()).toMatchObject({ type: 'urn:rd-v2:problem:unknown-organization' });
@@ -141,47 +159,40 @@ describe('RD policy administration (FR-13)', () => {
   });
 
   it('refuses limits where the minimum balance is above the maximum balance, changing nothing', async () => {
-    const res = await change(admin, { change: 'limits', limits: limits({ maximumBalance: RP_1M, minimumBalance: '10000000100' }) });
+    const res = await submit(admin, { change: 'limits', limits: limits({ maximumBalance: RP_1M, minimumBalance: '10000000100' }) });
 
     expect(res.statusCode).toBe(400);
     expect(env.hook.policyVersion).toBe(8);
   });
 
   it('refuses any field that would change ledger scale or a Denomination (AC-13.2)', async () => {
-    expect((await change(admin, { change: 'limits', limits: { ...limits(), ledgerScale: 2 } })).statusCode).toBe(400);
-    expect((await change(admin, { change: 'denomination', denomination: '100' })).statusCode).toBe(400);
+    expect((await submit(admin, { change: 'limits', limits: { ...limits(), ledgerScale: 2 } })).statusCode).toBe(400);
+    expect((await submit(admin, { change: 'denomination', denomination: '100' })).statusCode).toBe(400);
   });
 
-  it('applies a change whose ledger reply was lost before the next one, never sending it twice', async () => {
+  it('applies a change whose ledger reply was lost, never sending it twice', async () => {
     env.script.interrupt = { method: 'sendToHook', after: true };
-    expect((await change(admin, { change: 'pause', paused: true })).statusCode).toBe(502);
+
+    expect(await change({ change: 'pause', paused: true })).toMatchObject({ version: 9, policy: { paused: true } });
     expect(env.hook).toMatchObject({ policyVersion: 9, paused: true });
-    expect((await policy(admin)).json()).toMatchObject({ policyVersion: 8, pending: true });
-
-    const next = await change(admin, { change: 'pause', paused: false });
-
-    expect(next.json()).toMatchObject({ version: 10 });
-    expect((await versions(admin)).json().items.slice(0, 2)).toMatchObject([
-      { version: 10, policy: { paused: false } },
-      { version: 9, policy: { paused: true } },
-    ]);
+    expect(await change({ change: 'pause', paused: false })).toMatchObject({ version: 10 });
     expect((await policy(admin)).json()).toMatchObject({ policyVersion: 10, pending: false });
   });
 
   it('drops a change the hook refused, so the next change takes its version', async () => {
     env.hook.policyVersion = 11; // the hook moved on outside this backend: its next version is 12, not 11
-    expect((await change(admin, { change: 'pause', paused: true })).statusCode).toBe(502);
+    expect(await change({ change: 'pause', paused: true })).toBeNull();
     expect((await policy(admin)).json()).toMatchObject({ policyVersion: 10, pending: false });
     env.hook.policyVersion = 10;
   });
 
   it('makes a Wallet eligible for RD transfers, and no longer eligible, as the next version on the hook (spec §6.1 rule 3)', async () => {
-    const made = await change(admin, { change: 'eligibility', organizationId: 'mandiri', wallet: 'mandiri.rd.settlement', eligible: true });
-    expect(made.json()).toMatchObject({ version: 11, policy: { eligibleWallets: [{ organizationId: 'mandiri', wallet: 'mandiri.rd.settlement' }] } });
+    const made = await change({ change: 'eligibility', organizationId: 'mandiri', wallet: 'mandiri.rd.settlement', eligible: true });
+    expect(made).toMatchObject({ version: 11, policy: { eligibleWallets: [{ organizationId: 'mandiri', wallet: 'mandiri.rd.settlement' }] } });
     expect(env.hook.eligible.has(env.ledger.addressOf('mandiri', 'mandiri.rd.settlement'))).toBe(true);
 
-    const removed = await change(admin, { change: 'eligibility', organizationId: 'mandiri', wallet: 'mandiri.rd.settlement', eligible: false });
-    expect(removed.json()).toMatchObject({ version: 12, policy: { eligibleWallets: [] } });
+    const removed = await change({ change: 'eligibility', organizationId: 'mandiri', wallet: 'mandiri.rd.settlement', eligible: false });
+    expect(removed).toMatchObject({ version: 12, policy: { eligibleWallets: [] } });
     expect(env.hook.eligible.size).toBe(0);
   });
 });

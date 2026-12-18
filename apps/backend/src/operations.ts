@@ -4,7 +4,9 @@ import type { OrganizationConfig } from './config.ts';
 import { requestIssuance, startCompensation } from './conversions.ts';
 import { couponEventRetry } from './coupon-payments.ts';
 import { rdSigningIdentities } from './deployments.ts';
-import { liftConversionPause } from './reconciliation.ts';
+import type { PeerDirectory } from './peers.ts';
+import { approveRdPolicyChange, changeSchema, checkRdPolicyChange, type RdPolicyChange } from './rd-policy.ts';
+import { checkPauseLift, liftConversionPause, type PauseLift } from './reconciliation.ts';
 import { requestRedemption } from './redemptions.ts';
 import { approveProposal, approveResponse, checkProposal, checkResponse, proposalPayload, responsePayload, type ProposalPayload } from './secondary-trades.ts';
 import { approveTransfer, checkTransfer, type TransferPayload } from './transfers.ts';
@@ -30,9 +32,15 @@ export interface Operation {
   /** JSON Schema of the instruction payload; it never carries a Signing Identity. */
   payload: object;
   /** Refuses, with a Problem, an instruction that cannot be carried out now; runs on submission. */
-  check?: (db: pg.Pool, payload: object, organization: OrganizationConfig, now: Date) => Promise<unknown>;
+  check?: (db: pg.Pool, payload: object, organization: OrganizationConfig, now: Date, peers?: PeerDirectory) => Promise<unknown>;
   /** Runs in the approval's transaction: an approval with no business effect, or an effect without approval, never commits. */
-  approved?: (db: pg.PoolClient, instruction: { id: string; payload: object }, organization: OrganizationConfig, chainId: number, now: Date) => Promise<void>;
+  approved?: (
+    db: pg.PoolClient,
+    instruction: { id: string; payload: object; maker_id: string; checker_id: string },
+    organization: OrganizationConfig,
+    chainId: number,
+    now: Date,
+  ) => Promise<void>;
 }
 
 const conversionPayload = {
@@ -155,11 +163,27 @@ export const operations = {
     seriesCode: 'RD',
     payload: {
       type: 'object',
-      required: ['reason'],
+      required: ['reason', 'incidentId'],
       additionalProperties: false,
-      properties: { reason: { type: 'string', minLength: 1, maxLength: 500 } },
+      properties: {
+        reason: { type: 'string', minLength: 1, maxLength: 500 },
+        incidentId: { type: ['string', 'null'], format: 'uuid', description: 'The incident whose pause this lifts; null for a pause set by a BI Policy Administrator' },
+      },
     },
-    approved: (db, instruction) => liftConversionPause(db, instruction as { id: string; payload: { reason: string } }),
+    check: (db, payload) => checkPauseLift(db, payload as PauseLift),
+    approved: (db, instruction) => liftConversionPause(db, instruction as { id: string; payload: PauseLift }),
+  },
+  // RD policy (spec §6.2 to §6.4, FR-13): a BI Policy Administrator makes the change, a BI Approver checks it; once approved
+  // `bi.policy.admin` sends it to the RD core hook as the next policyVersion (src/rd-policy.ts).
+  'rd.policy.change': {
+    makers: ['bi.policy-admin'],
+    checkers: ['bi.approver'],
+    signingIdentity: rdSigningIdentities.policyAdmin,
+    method: 'rd-policy.change',
+    seriesCode: 'RD',
+    payload: changeSchema,
+    check: (db, payload, organization, _now, peers) => checkRdPolicyChange(db, payload as RdPolicyChange, organization.id, peers),
+    approved: (db, instruction) => approveRdPolicyChange(db, instruction),
   },
   // Releasing a held coupon (spec §5.9, control by exception): an anomaly holds a Coupon Event's snapshot, funding or a
   // payment and never pays it; a BI Operator makes the override, a BI Approver checks it. It signs nothing itself: the

@@ -407,6 +407,15 @@ describe('Mock D-ETP', () => {
     expect(res.json().type).toBe('urn:rd-v2:problem:settlement-not-whole-sen');
   });
 
+  it('refuses a yield bid whose settlement amount, at the price its yield gives, would not be whole sen', async () => {
+    const { id } = await auction({ quote: 'YIELD', denomination: '1', targetNominal: '10' });
+
+    const res = await bid(id, 'bri', '1', { yield: '6.5' });
+
+    expect(res.statusCode).toBe(422);
+    expect(res.json().type).toBe('urn:rd-v2:problem:settlement-not-whole-sen');
+  });
+
   it('AC-06.1: a BI Approver approves the Awards, never their maker; each approved Award carries its exact RD settlement amount and date', async () => {
     const { id } = await auction();
     const b = await accepted(id, 'bri', '6000000000', { price: '98.7654' });

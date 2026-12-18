@@ -6,6 +6,7 @@ import type { MockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { call, clock, signed } from './peer-stack.ts';
 import { startIssuanceStacks, until, type Conversion } from './issuance-stacks.ts';
 import type { Session } from './stack.ts';
+import { approvedRdPolicyChange } from './rd-policy-change.ts';
 
 interface Run {
   t: string | null;
@@ -103,8 +104,7 @@ describe('RD Redemption between Bank BRI and BI', { timeout: 60_000 }, () => {
     ...overrides,
   });
   const setLimits = async (overrides: object) => {
-    const res = await env.bi.stack.app.inject({ method: 'POST', url: '/v1/rd/policy/changes', ...policyAdmin, payload: { change: 'limits', limits: limits(overrides) } });
-    expect(res.statusCode).toBeLessThan(300);
+    expect(await approvedRdPolicyChange(env.bi.stack.app, policyAdmin, env.biApprover, { change: 'limits', limits: limits(overrides) })).not.toBeNull();
   };
 
   it('burns first and credits the Giro Account second, exactly once, on canonical burn evidence; the mirror drops balance and supply (T13-A)', async () => {
@@ -153,6 +153,25 @@ describe('RD Redemption between Bank BRI and BI', { timeout: 60_000 }, () => {
     expect(await env.giro()).toBe(giroBefore + 1000000000n); // exactly one credit
     expect(env.ledger.minters.get(env.hook)).toHaveLength(minted); // answered by the credit, never by a mint
     invariantHolds(await nextRun());
+  });
+
+  it('credits a final burn and reconciles canonical supply after the RD Asset Instance becomes COMPROMISED (#103, §5.11)', async () => {
+    creditFailures = 1_000_000;
+    const giroBefore = await env.giro();
+    const requestId = await requestRedemption('1000000000');
+    await atBiUntil(requestId, (c) => c.status === 'CREDIT_PENDING' && !!c.failure);
+    await env.bi.stack.pool.query(`UPDATE asset_instance SET status = 'COMPROMISED' WHERE series_code = 'RD'`);
+    try {
+      const run = await nextRun();
+      expect(BigInt(run.s!)).toBeGreaterThan(0n); // canonical Noto, never S = 0
+      invariantHolds(run);
+      creditFailures = 0;
+      await atBiUntil(requestId, (c) => c.status === 'REDEEMED');
+      expect(await env.giro()).toBe(giroBefore + 1000000000n);
+    } finally {
+      creditFailures = 0;
+      await env.bi.stack.pool.query(`UPDATE asset_instance SET status = 'ACTIVE' WHERE series_code = 'RD'`);
+    }
   });
 
   it('credits only on the canonical burn: a burn not yet indexed in a confirmed block gets no credit', async () => {

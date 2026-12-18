@@ -18,7 +18,8 @@ import { paladinAdapter, type HookGroup } from '../src/paladin.ts';
 import { apiToken as rtgsToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
 import type { Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, fixture, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, fixture, leaseForTheRun, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedRdPolicyChange } from '../test/rd-policy-change.ts';
 
 const minutes = (n: number) => n * 60_000;
 const DENOMINATION = 10_000_000_000n; // Rp1,000,000 at ledger scale 4: the SBN preset's Denomination
@@ -132,7 +133,7 @@ describe('Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank
         'bi',
         biCreds,
         { paladin: biPaladin, besu, ipfs: ipfsAdapter(nodeOf('bi').ipfsUrl), mockRtgs: mockRtgsAdapter(rtgsUrl, rtgsToken) },
-        { ...config, atomFactoryAddress: factory, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/redemption/lease-guard`) },
+        { ...config, atomFactoryAddress: factory, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/redemption/lease-guard`, leaseForTheRun) },
       ),
       startPeerStack('bank', briCreds, { paladin: briPaladin }, config),
       startPeerStack('bank', mandiriCreds, { paladin: mandiriPaladin }, { ...config, organization: bank('mandiri', 'Bank Mandiri') }),
@@ -174,8 +175,7 @@ describe('Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank
 
     // BI's RD policy lets the Treasury Wallet pay each holder's RD Settlement Wallet.
     for (const [organizationId, wallet] of [['bi', 'bi.rd.treasury'], ['bri', 'bri.rd.settlement'], ['mandiri', 'mandiri.rd.settlement']]) {
-      const res = await post('/v1/rd/policy/changes', policyAdmin, { change: 'eligibility', organizationId, wallet, eligible: true });
-      expect(res.statusCode, res.body).toBe(201);
+      expect(await approvedRdPolicyChange(biStack.stack.app, policyAdmin, approver, { change: 'eligibility', organizationId, wallet, eligible: true }, minutes(2))).not.toBeNull();
     }
     // The Series' primary market, as after its Awards: minted to the custodian, then sold to both banks' holdings.
     const tranche = keccakText(`${run}/redemption/T1`);

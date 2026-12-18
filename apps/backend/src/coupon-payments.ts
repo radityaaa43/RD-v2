@@ -31,7 +31,8 @@ import { addBusinessDays, isBusinessDay, versionInEffect, wibDate } from './busi
 import { heldVersions } from './calendar.ts';
 import { conversionReferenceCommitment, couponPaymentKey } from './commitments.ts';
 import { biOrganizationId } from './config.ts';
-import { confirmationBytes32, transaction, withConversionLock } from './conversions.ts';
+import { confirmationBytes32, withConversionLock } from './conversions.ts';
+import { transaction } from './db.ts';
 import { couponFreezeWindow, dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './deployments.ts';
 import { notoTransfersListener } from './ledger-events.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';

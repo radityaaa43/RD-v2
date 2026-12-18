@@ -6,12 +6,15 @@ import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { BesuAdapter } from './besu.ts';
 import type { Envelope } from './business-message.ts';
-import { rdSigningIdentities } from './deployments.ts';
+import { dfabiSigningIdentities, rdSigningIdentities } from './deployments.ts';
 import { enqueueMessage } from './messaging.ts';
 import type { PaladinAdapter } from './paladin.ts';
+import type { NotoBaseline } from './config.ts';
 import type { PeerDirectory } from './peers.ts';
 import { Problem } from './problem.ts';
 import { changeRdPolicy } from './rd-policy.ts';
+import { pollLoop } from './poll.ts';
+import { transaction } from './db.ts';
 
 export type CompromiseReason = 'upgraded' | 'implementation-changed' | 'bytecode-changed';
 
@@ -44,10 +47,12 @@ export interface IntegrityOptions {
   log: FastifyBaseLogger;
   /** BI's backend only: its node and the registry, to mirror COMPROMISED on the registry and attempt a hook pause; the banks to notify. */
   bi?: { paladin: PaladinAdapter; registry: string; peers?: PeerDirectory };
+  /** The approved deployment baseline (config `NOTO_IMPLEMENTATION`, `NOTO_IMPLEMENTATION_CODEHASH`): what every Noto must run. */
+  baseline?: NotoBaseline;
 }
 
 /** Checks every known Noto proxy on start (so on every backend restart) and then every `pollMs`. */
-export function integrityMonitor({ pool, besu, pollMs, log, bi }: IntegrityOptions) {
+export function integrityMonitor({ pool, besu, pollMs, log, bi, baseline }: IntegrityOptions) {
   async function check(row: Row) {
     const seen = await besu.inspectProxy(row.noto_address, Number(row.upgrades_next_block));
     let { baseline_implementation: implementation, baseline_code_hash: codeHash } = row;
@@ -57,15 +62,16 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi }: IntegrityOptio
       // The proxy's first `Upgraded` event is its constructor's: the legitimate initialization, never an upgrade.
       const [initialization, ...later] = upgrades;
       if (!initialization) return; // not indexed by this node yet
-      implementation = initialization.implementation;
-      codeHash = implementation === seen.implementation ? seen.codeHash : await besu.codeHash(implementation);
-      baselineBlock = initialization.blockNumber;
+      // The configured deployment baseline when there is one: never trust on first use what the proxy shows.
+      implementation = baseline?.implementation.toLowerCase() ?? initialization.implementation;
+      codeHash = baseline?.codeHash.toLowerCase() ?? (implementation === seen.implementation ? seen.codeHash : await besu.codeHash(implementation));
       upgrades = later;
+      baselineBlock = initialization.blockNumber;
     }
     const reasons: CompromiseReason[] = [];
     if (upgrades.length > 0) reasons.push('upgraded');
-    if (seen.implementation !== implementation) reasons.push('implementation-changed');
-    if (seen.codeHash !== codeHash) reasons.push('bytecode-changed');
+    if (seen.implementation.toLowerCase() !== implementation.toLowerCase()) reasons.push('implementation-changed');
+    if (seen.codeHash.toLowerCase() !== codeHash.toLowerCase()) reasons.push('bytecode-changed');
 
     await pool.query(
       `UPDATE registry_instance SET baseline_implementation = $2, baseline_code_hash = $3, baseline_block = $4, upgrades_next_block = $5
@@ -82,11 +88,11 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi }: IntegrityOptio
     }
     log.error({ alert: 'implementation-integrity', instanceId: row.instance_id, reasons }, 'unauthorized Noto implementation change');
     const compromise: Compromise = { source: 'integrity-check', reasons, implementation: seen.implementation, codeHash: seen.codeHash, blockNumber: seen.block, upgrades };
-    if (await markCompromised(pool, row, compromise, bi && (bi.peers?.organizationIds() ?? []))) await pauseHook(row.instance_id);
+    if (await markCompromised(pool, row, compromise, bi && (bi.peers?.organizationIds() ?? []))) await pauseHook(row);
   }
 
   /** Best effort only (§8.7): a compromised group may ignore it. Its outcome joins the evidence. */
-  async function pauseHook(instanceId: string) {
+  async function pauseHook({ instance_id: instanceId, series_code: seriesCode }: Pick<Row, 'instance_id' | 'series_code'>) {
     if (!bi) return;
     let outcome = 'failed';
     try {
@@ -98,9 +104,14 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi }: IntegrityOptio
       );
       const found = rows[0];
       if (found) {
-        // The RD policy pause, as the next policy version: audited like every policy change, with no User behind it.
         const target = { instanceId, group: { id: found.group_id, address: found.group_address }, hook: found.hook_address };
-        await changeRdPolicy(pool, bi.paladin, { change: 'pause', paused: true }, null, target);
+        if (seriesCode === 'RD') {
+          // The RD policy pause, as the next policy version: audited like every policy change, with no User behind it.
+          await changeRdPolicy(pool, bi.paladin, { change: 'pause', paused: true }, null, target);
+        } else {
+          // A DFABI Series' own hook, from its policy administrator.
+          await bi.paladin.sendToHook(`integrity-pause/${instanceId}`, target.group, target.hook, dfabiSigningIdentities.policyAdmin, 'setPaused', [true]);
+        }
         outcome = 'paused';
       }
     } catch (err) {
@@ -133,25 +144,12 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi }: IntegrityOptio
     await mirrorOnRegistry();
   }
 
-  let running = false;
-  const poll = async () => {
-    if (running) return;
-    running = true;
-    try {
-      await sync();
-    } catch (err) {
-      log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'integrity sync failed');
-    } finally {
-      running = false;
-    }
-  };
-  let timer: NodeJS.Timeout | undefined;
+  let stop: (() => Promise<void>) | undefined;
   return {
     start() {
-      void poll();
-      timer = setInterval(poll, pollMs);
+      stop = pollLoop(sync, pollMs, (err) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'integrity sync failed'));
     },
-    stop: () => clearInterval(timer),
+    stop: async () => stop?.(),
   };
 }
 
@@ -160,9 +158,7 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi }: IntegrityOptio
  * same transaction. Nothing is deleted or reset: supply, history and the last clean check stay as they are (§5.11).
  */
 async function markCompromised(pool: pg.Pool, row: Pick<Row, 'instance_id' | 'series_code'>, compromise: Compromise, banks?: string[]): Promise<boolean> {
-  const client = await pool.connect();
-  try {
-    await client.query('BEGIN');
+  return transaction(pool, async (client) => {
     const { rowCount } = await client.query(
       `UPDATE registry_instance SET integrity_status = 'COMPROMISED', compromise = $2, compromised_at = now()
         WHERE instance_id = $1 AND integrity_status <> 'COMPROMISED'`,
@@ -181,14 +177,8 @@ async function markCompromised(pool: pg.Pool, row: Pick<Row, 'instance_id' | 'se
         });
       }
     }
-    await client.query('COMMIT');
     return rowCount === 1;
-  } catch (err) {
-    await client.query('ROLLBACK');
-    throw err;
-  } finally {
-    client.release();
-  }
+  });
 }
 
 /** instance.compromised on a bank: BI's notice stops new business here at once, whatever this backend's own check says. */

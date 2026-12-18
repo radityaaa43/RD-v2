@@ -138,6 +138,12 @@ export async function approvedNotoBaseline() {
  * Deploys a LeaseGuard (spec §9.6) from BI's node, whose keeper is BI's lease Signing Identity, and returns its address. A
  * BI backend configured with it renews the lease; a fixture no backend serves passes `validForSeconds` to renew it once.
  */
+/**
+ * A lease for the whole run (24 h), for a test that is not about the startup barrier: the BI backend renews the lease only
+ * after a clean, recent reconciliation run (spec §9.6), which a stack without Mock RTGS never has.
+ */
+export const leaseForTheRun = 24 * 3600;
+
 export async function deployLeaseGuard(key: string, validForSeconds = 0): Promise<string> {
   const artifact = JSON.parse(readFileSync(new URL('../contracts/LeaseGuard.json', import.meta.url), 'utf8')) as { abi: Abi; bytecode: string };
   const paladin = paladinOf('bi');

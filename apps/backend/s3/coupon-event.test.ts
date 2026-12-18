@@ -27,7 +27,8 @@ import { recordSnapshot } from '../src/record-snapshot.ts';
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
 import type { Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, fixture, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, fixture, leaseForTheRun, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedRdPolicyChange } from '../test/rd-policy-change.ts';
 
 const minutes = (n: number) => n * 60_000;
 const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
@@ -135,7 +136,7 @@ describe('a Coupon Event of an SBN Series held by two banks, run from its approv
         'bi',
         creds.bi,
         { paladin: biPaladin, besu: biBesu, ipfs: ipfsAdapter(bi.ipfsUrl), mockRtgs, recordDateCheckpoint: (date) => (date === recordDate ? checkpointAt : never) },
-        { ...polling, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/coupon/lease-guard`), reconciliationIntervalMs: 5000 },
+        { ...polling, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/coupon/lease-guard`, leaseForTheRun), reconciliationIntervalMs: 5000 },
       ),
       startPeerStack('bank', creds.bri, { paladin: briPaladin }, polling),
       startPeerStack('bank', creds.mandiri, { paladin: mandiriPaladin }, {
@@ -162,8 +163,7 @@ describe('a Coupon Event of an SBN Series held by two banks, run from its approv
     const rdInstance = await deploy({ terms: rdTerms });
     rd = { noto: rdInstance.noto, hook: rdInstance.hook, group: groupOf(rdInstance) };
     for (const [organizationId, wallet] of [['bi', 'bi.rd.treasury'], ['bri', 'bri.rd.settlement'], ['mandiri', 'mandiri.rd.settlement']]) {
-      const res = await post('/v1/rd/policy/changes', policyAdmin, { change: 'eligibility', organizationId, wallet, eligible: true });
-      expect(res.statusCode).toBe(201);
+      expect(await approvedRdPolicyChange(biStack.stack.app, policyAdmin, approver, { change: 'eligibility', organizationId, wallet, eligible: true }, minutes(2))).not.toBeNull();
     }
 
     // The SBN Series through its saga, from a Product with a Record Date freeze window, and its Tranche of Rp50m.

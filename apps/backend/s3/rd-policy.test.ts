@@ -10,8 +10,9 @@ import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter, type HookGroup } from '../src/paladin.ts';
 import { createPeerDirectory } from '../src/peers.ts';
 import { credentials, peerEntry } from '../test/peer-stack.ts';
+import { approvedRdPolicyChange } from '../test/rd-policy-change.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployLeaseGuard, deployAssetRegistry, fn, nodeOf, paladinOf, runId as run, saveEvidence, type Abi } from './devnet.ts';
+import { approvedNotoBaseline, deployLeaseGuard, leaseForTheRun, deployAssetRegistry, fn, nodeOf, paladinOf, runId as run, saveEvidence, type Abi } from './devnet.ts';
 
 const bi = nodeOf('bi');
 const minutes = (n: number) => n * 60_000;
@@ -42,6 +43,7 @@ describe('RD policy administration on the devnet', () => {
   const paladin = paladinAdapter(bi.paladinUrl);
   let stack: Awaited<ReturnType<typeof startStack>>;
   let admin: Session;
+  let approver: Session;
   let group: HookGroup;
   let hook: string;
   let noto: string;
@@ -50,7 +52,7 @@ describe('RD policy administration on the devnet', () => {
   /** A view of the hook's private state, read on BI's node. */
   const view = async (name: string) =>
     paladinOf('bi').pgroup.call({ domain: 'pente', group: group.id, from: 'rd-v2.query', to: hook, function: fn(abi, name) as never, input: [] });
-  const change = (payload: object) => stack.app.inject({ method: 'POST', url: '/v1/rd/policy/changes', ...admin, payload });
+  const change = (payload: object) => approvedRdPolicyChange(stack.app, admin, approver, payload, minutes(2));
 
   beforeAll(async () => {
     const registry = await deployAssetRegistry('bi', `${run}/rd-policy/asset-registry`, rdSigningIdentities.registrar);
@@ -58,9 +60,10 @@ describe('RD policy administration on the devnet', () => {
       'bi',
       // BI's peer directory: the banks of the approved Organization configuration.
       { paladin, besu: besuAdapter(bi.besuUrl), ipfs: ipfsAdapter(bi.ipfsUrl), peers: createPeerDirectory(['bri', 'mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1'))) },
-      { assetRegistryAddress: registry, registryPollMs: 2000, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/rd-policy/lease-guard`) },
+      { assetRegistryAddress: registry, registryPollMs: 2000, ledgerPollMs: 1000, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/rd-policy/lease-guard`, leaseForTheRun) },
     );
-    const [operator, approver] = await Promise.all([stack.signIn('bi.operator'), stack.signIn('bi.approver')]);
+    const operator = await stack.signIn('bi.operator');
+    approver = await stack.signIn('bi.approver');
     admin = await stack.signIn('bi.policy-admin');
     const { id } = (await stack.app.inject({ method: 'POST', url: '/v1/asset-instances', ...operator, payload: { terms: rdTerms } })).json();
     await stack.app.inject({ method: 'POST', url: `/v1/asset-instances/${id}/submit`, ...operator });
@@ -94,8 +97,7 @@ describe('RD policy administration on the devnet', () => {
   test('the BI Policy Administrator changes policy without redeploy; the hook enforces it on the next mint (AC-13.1)', async () => {
     const limits = { totalCirculation: '100000000000000000', perIssuance: '1000000000', perRedemption: '0', perTransfer: '0', maximumBalance: '0', minimumBalance: '0' };
     const set = await change({ change: 'limits', limits });
-    expect(set.statusCode).toBe(201);
-    expect(set.json()).toMatchObject({ version: 2 });
+    expect(set).toMatchObject({ version: 2 });
     expect(String(Object.values(await view('policyVersion'))[0])).toBe('2');
 
     // A funded reference for more than the per-issuance limit: the hook refuses its mint, prospectively.
@@ -113,7 +115,7 @@ describe('RD policy administration on the devnet', () => {
     );
 
     // Paused, the hook refuses a mint within the limit as a new operation.
-    expect((await change({ change: 'pause', paused: true })).statusCode).toBe(201);
+    expect(await change({ change: 'pause', paused: true })).not.toBeNull();
     const within = keccakText(`${run}/rd-policy/within-limit`);
     await paladin.sendToHook(`${run}/rd-policy/register-within`, group, hook, rdSigningIdentities.conversionRegistrar, 'registerConversionReference', [
       within,
@@ -125,7 +127,7 @@ describe('RD policy administration on the devnet', () => {
     await expect(paladin.mintNoto(`${run}/rd-policy/mint-paused`, noto, rdSigningIdentities.minter, 'bri.rd.settlement@bri', '1000000000', within)).rejects.toThrow(
       reverted('TokenPaused'),
     );
-    expect((await change({ change: 'pause', paused: false })).statusCode).toBe(201);
+    expect(await change({ change: 'pause', paused: false })).not.toBeNull();
     const minted = await paladin.mintNoto(`${run}/rd-policy/mint-within`, noto, rdSigningIdentities.minter, 'bri.rd.settlement@bri', '1000000000', within);
 
     const history = (await stack.app.inject({ method: 'GET', url: '/v1/rd/policy/versions', cookies: admin.cookies })).json().items;
@@ -147,7 +149,7 @@ describe('RD policy administration on the devnet', () => {
       return paladin.mintNoto(`${run}/rd-policy/mint-${label}`, noto, rdSigningIdentities.minter, owner, '500000000', key);
     };
     const frozen = await change({ change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: true });
-    expect(frozen.json()).toMatchObject({ version: 5, policy: { frozenWallets: [{ organizationId: 'bri', wallet: 'bri.rd.settlement' }] } });
+    expect(frozen).toMatchObject({ version: 5, policy: { frozenWallets: [{ organizationId: 'bri', wallet: 'bri.rd.settlement' }] } });
 
     await expect(mint('bri', 'frozen-bri')).rejects.toThrow(reverted('WalletFrozen'));
     const minted = await mint('mandiri', 'open-mandiri');
@@ -160,7 +162,7 @@ describe('RD policy administration on the devnet', () => {
     expect(await mandiri.notoStates(noto, states)).toContainEqual(expect.objectContaining({ amount: '500000000', confirmed: true }));
     expect(await paladinAdapter(nodeOf('bca').paladinUrl).notoStates(noto, states)).toEqual([]);
 
-    expect((await change({ change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: false })).json()).toMatchObject({ version: 6 });
+    expect(await change({ change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: false })).toMatchObject({ version: 6 });
   }, minutes(10));
 
   test('every other BI Signing Identity is refused a policy change on the hook (T31 subset)', async () => {

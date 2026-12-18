@@ -7,7 +7,8 @@ import { scriptedBesu } from './scripted-besu.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
-import { leaseGuardAddress } from './issuance-stacks.ts';
+import { leaseGuardAddress, startIssuanceStacks } from './issuance-stacks.ts';
+import { wibDate } from '../src/business-calendar.ts';
 
 const rdTerms = {
   tokenName: 'Rupiah Digital',
@@ -29,7 +30,7 @@ async function until<T>(read: () => Promise<T>, done: (value: T) => boolean): Pr
 }
 
 /** BI and Bank BRI with peer listeners, one ledger and one swarm, and an RD Asset Instance BI has deployed and activated. */
-async function world() {
+async function world(briBaseline?: { implementation: string; codeHash: string }) {
   const ledger = new ScriptedLedger();
   const swarm = new Map<string, Uint8Array>();
   const script: PaladinScript = { node: 'bi', blockHeight: 1, submitted: [] };
@@ -41,7 +42,7 @@ async function world() {
   const briCreds = credentials('bri');
   const [bi, bri] = await Promise.all([
     startPeerStack('bi', biCreds, { paladin, ipfs: scriptedIpfs(swarm), besu: scriptedBesu(ledger) }, configured),
-    startPeerStack('bank', briCreds, { paladin: scriptedPaladin({ node: 'bri', blockHeight: 1 }, ledger), besu: scriptedBesu(ledger, briBesu) }, configured),
+    startPeerStack('bank', briCreds, { paladin: scriptedPaladin({ node: 'bri', blockHeight: 1 }, ledger), besu: scriptedBesu(ledger, briBesu) }, { ...configured, notoBaseline: briBaseline ?? ledger.baseline }),
   ]);
   // Bank Mandiri and Bank BCA are in BI's peer directory but not running: their messages stay retrying.
   await bi.reloadPeers([peerEntry(briCreds, bri.url), peerEntry(credentials('mandiri'), 'https://127.0.0.1:1'), peerEntry(credentials('bca'), 'https://127.0.0.1:1')]);
@@ -67,11 +68,25 @@ async function world() {
   const atBi = seenBy(bi.stack, operator);
   const atBri = seenBy(bri.stack, briOperator);
   await until(atBi, (r) => r?.integrityStatus === 'CLEAN');
-  await until(atBri, (r) => r?.integrityStatus === 'CLEAN');
+  if (!briBaseline) await until(atBri, (r) => r?.integrityStatus === 'CLEAN');
   const proxy = ledger.proxies.get(active.noto)!;
 
   return { ledger, script, paladin, registry, bi, bri, briBesu, operator, briOperator, briApprover, active, instance, atBi, atBri, proxy };
 }
+
+describe('the deployment baseline (§8.7)', () => {
+  it('compares each Noto proxy with the configured deployment baseline, never trusting what it sees first', async () => {
+    const ledger = new ScriptedLedger(); // the same seeds: its implementation and code hash are the world's
+    const w = await world({ implementation: ledger.baseline.implementation, codeHash: '0x' + 'ee'.repeat(32) });
+    try {
+      const seen = await until(w.atBri, (r) => r?.integrityStatus === 'COMPROMISED');
+      expect(seen.compromise).toMatchObject({ source: 'integrity-check', reasons: ['bytecode-changed'] });
+      expect((await w.atBi()).integrityStatus).toBe('CLEAN');
+    } finally {
+      await Promise.all([w.bi.stop(), w.bri.stop()]);
+    }
+  });
+});
 
 describe('implementation integrity monitoring (§8.7)', () => {
   let w: Awaited<ReturnType<typeof world>>;
@@ -209,4 +224,41 @@ describe('implementation integrity monitoring (§8.7)', () => {
     }
     expect((await w.atBri()).lastCleanCheck).toEqual(lastClean);
   });
+});
+
+describe('the compromise response pauses a DFABI Series on its own hook (§5.11, rd C7)', () => {
+  it("BI pauses a compromised DFABI instance with the DFABI hook's setPaused, never as an RD policy change", async () => {
+    const s = await startIssuanceStacks(undefined, {}, { integrityPollMs: 20, settlementGuardAddress: '0x00000000000000000000000000000000000000a1' });
+    try {
+      const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
+      await s.bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
+      const post = async (url: string, session: Session, payload?: object) => (await s.bi.stack.app.inject({ method: 'POST', url, ...session, payload })).json();
+      const product = await post('/v1/products', s.biOperator, { name: 'SRBI', preset: 'SRBI', contractModule: 'discount-module/1.0.0' });
+      const series = await post('/v1/series', s.biOperator, {
+        productId: product.id,
+        terms: { name: 'SRBI integrity', tokenSymbol: 'SRBII', issueDate: wibDate(new Date()), maturityDate: '2027-07-09' },
+      });
+      await post(`/v1/series/${series.id}/submit`, s.biOperator);
+      await post(`/v1/series/${series.id}/approve`, s.biApprover);
+      const instance = await post('/v1/asset-instances', s.biOperator, { seriesId: series.id });
+      await post(`/v1/asset-instances/${instance.id}/submit`, s.biOperator);
+      await post(`/v1/asset-instances/${instance.id}/approve`, s.biApprover);
+      const read = async () => (await s.bi.stack.app.inject({ method: 'GET', url: `/v1/asset-instances/${instance.id}`, cookies: s.biOperator.cookies })).json();
+      const active = await until(read, (i) => i.status === 'ACTIVE');
+      const rdPolicy = await s.bi.stack.pool.query('SELECT count(*)::int AS n FROM rd_policy_version');
+
+      s.ledger.proxies.get(active.noto)!.implementation = rogue;
+      await until(read, (i) => i.status === 'COMPROMISED');
+      const pause = await until(
+        async () => (await s.bi.stack.pool.query(`SELECT compromise->>'hookPause' AS outcome FROM registry_instance WHERE instance_id = $1`, [active.instanceId])).rows[0]?.outcome,
+        (outcome) => !!outcome,
+      );
+
+      expect(pause).toBe('paused');
+      expect(s.ledger.hooks.get(active.hook)!.paused).toBe(true);
+      expect((await s.bi.stack.pool.query('SELECT count(*)::int AS n FROM rd_policy_version')).rows[0].n).toBe(rdPolicy.rows[0].n);
+    } finally {
+      await s.stop();
+    }
+  }, 60_000);
 });

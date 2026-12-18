@@ -1,0 +1,12 @@
+{
+  "name": "@rd-v2/convention",
+  "private": true,
+  "description": "The Series calculation convention (spec §2.5): price from yield and the RD an Award settles for. Shared by Mock D-ETP and the banks' backends.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./convention.d.ts",
+      "default": "./convention.js"
+    }
+  }
+}
