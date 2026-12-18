@@ -124,7 +124,7 @@ export interface PaladinAdapter {
   /** The Noto's `Transfer` events in confirmed blocks from `fromBlock` on, oldest first. */
   notoTransfers(noto: string, fromBlock: number): Promise<NotoTransfer[]>;
   /**
-   * Canonical Noto supply, including locked, from the confirmed unspent states this node holds. On BI's node, which holds
+   * Canonical Noto supply, including locked, from the confirmed unspent states this node holds (status `confirmed` excludes spent ones). On BI's node, which holds
    * the notary, that is every state of the token.
    */
   notoSupply(noto: string): Promise<Supply>;
@@ -432,7 +432,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
       const schemas = (await client.pstate.listSchemas('noto')) as { id: string; signature: string }[];
       const balances = new Map<string, bigint>();
       for (const schema of schemas.filter((s) => coinSchema.test(s.signature))) {
-        const states = (await client.pstate.queryContractStates('noto', noto, schema.id, { limit: stateLimit }, 'available')) as {
+        const states = (await client.pstate.queryContractStates('noto', noto, schema.id, { limit: stateLimit }, 'confirmed')) as {
           data: { owner: string; amount: string };
         }[];
         if (states.length >= stateLimit) throw new Error(`more than ${stateLimit} unspent Noto states: supply not read`);
