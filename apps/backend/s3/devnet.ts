@@ -3,6 +3,8 @@
 import { execFileSync } from 'node:child_process';
 import { keccak256 } from 'ethers';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { createRequire } from 'node:module';
 import type paladinSdk from '@lfdecentralizedtrust/paladin-sdk';
 
@@ -68,6 +70,33 @@ export function saveEvidence(name: string, evidence: unknown) {
   const dir = new URL('./evidence/', import.meta.url);
   mkdirSync(dir, { recursive: true });
   writeFileSync(new URL(`${name}.json`, dir), `${JSON.stringify(evidence, null, 2)}\n`);
+}
+
+export interface RpcCall {
+  method: string;
+  params: unknown[];
+}
+
+/**
+ * A JSON-RPC proxy in front of a node that records every call made through it (T32-A RPC traces). Point a client or the
+ * adapter at `url`; `calls` lists what was sent, in order.
+ */
+export async function rpcTrace(target: string) {
+  const calls: RpcCall[] = [];
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const body = Buffer.concat(chunks).toString('utf8');
+    for (const call of [JSON.parse(body)].flat() as RpcCall[]) calls.push({ method: call.method, params: call.params ?? [] });
+    const reply = await fetch(target, { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+    res.writeHead(reply.status, { 'content-type': 'application/json' }).end(await reply.text());
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+    calls,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
 }
 
 /** A fresh name per run, so identities and contracts are never reused (spec §11.7). */
