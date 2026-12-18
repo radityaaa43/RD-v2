@@ -153,3 +153,33 @@ export async function deployLeaseGuard(key: string, validForSeconds = 0): Promis
   if (validForSeconds > 0) await send('renew', { function: 'renew', to: guard, data: { validFor: validForSeconds } });
   return guard;
 }
+
+/**
+ * Stops an Organization's Paladin node: its StatefulSet to zero replicas (the operator keeps the replica count), until the
+ * pod is gone. Besu, IPFS and the other nodes keep running. Devnet nodes are shared: run under the devnet flock and always
+ * call `startNode` afterwards.
+ */
+export function stopNode(org: string) {
+  kubectl('scale', 'statefulset', `paladin-${org}`, '--replicas=0');
+  try {
+    kubectl('wait', '--for=delete', 'pod', `paladin-${org}-0`, '--timeout=300s');
+  } catch (err) {
+    if (!String(err).includes('NotFound')) throw err;
+  }
+}
+
+/** Starts a node `stopNode` stopped and waits until its RPC answers again. */
+export async function startNode(org: string) {
+  kubectl('scale', 'statefulset', `paladin-${org}`, '--replicas=1');
+  kubectl('rollout', 'status', `statefulset/paladin-${org}`, '--timeout=600s');
+  const deadline = Date.now() + 600_000;
+  for (;;) {
+    try {
+      await paladinOf(org).transport.nodeName();
+      return;
+    } catch (err) {
+      if (Date.now() > deadline) throw err;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+  }
+}
