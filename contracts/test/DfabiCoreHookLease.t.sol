@@ -15,7 +15,6 @@ contract DfabiCoreHookLeaseTest is DfabiCoreHookBase {
     bytes4 constant NOTO_UPDATE_LOCK = bytes4(keccak256("updateLock(bytes32,bytes,bytes32,bytes32,bytes)"));
     bytes4 constant NOTO_DELEGATE_LOCK = bytes4(keccak256("delegateLock(bytes32,bytes,address,bytes)"));
     bytes32 constant TRANCHE = keccak256("SRBI-2027-01/T1");
-    bytes32 constant TRANCHE2 = keccak256("SRBI-2027-01/T2");
     bytes32 constant LOCK = keccak256("lock 1");
     uint256 constant AWARDED = 10 * DENOMINATION;
     address atom = makeAddr("atom");
@@ -25,8 +24,7 @@ contract DfabiCoreHookLeaseTest is DfabiCoreHookBase {
         vm.warp(500_000); // trading time: before the freeze window and the cutoff
         vm.prank(leaseKeeper);
         lease.renew(600); // the spec §6.2 term, so it lapses inside trading time
-        _deployTradable(TRANCHE, AWARDED);
-        _mint(minter, custodian, AWARDED, TRANCHE);
+        _deployTradable(TRANCHE, AWARDED); // minted by each test: a Tranche mints once
         vm.mockCall(noto, abi.encodeCall(ILockableCapability.isLockActive, (LOCK)), abi.encode(true));
     }
 
@@ -58,6 +56,7 @@ contract DfabiCoreHookLeaseTest is DfabiCoreHookBase {
     }
 
     function test_theLeaseCheckRunsBeforeTheNotoCallOfANewOperation() public {
+        _mint(minter, custodian, AWARDED, TRANCHE);
         bytes32[] memory none;
         vm.expectEmit(address(hook));
         emit IPenteExternalCall.PenteExternalCall(address(lease), abi.encodeCall(LeaseGuard.check, (noto, none)));
@@ -67,21 +66,22 @@ contract DfabiCoreHookLeaseTest is DfabiCoreHookBase {
     }
 
     function test_onceTheLeaseLapsesEveryNewOperationRevertsItsWholeTransition() public {
-        vm.warp(lease.validUntil());
+        uint256 lapse = lease.validUntil();
+        vm.warp(lapse);
+        vm.expectRevert(LeaseGuard.LeaseLapsed.selector);
+        _mint(minter, custodian, AWARDED, TRANCHE);
+        vm.warp(lapse - 600); // back inside the lease: the same Tranche mints, nothing of the reverted mint remained
+        _mint(minter, custodian, AWARDED, TRANCHE);
+        vm.warp(lapse);
         vm.expectRevert(LeaseGuard.LeaseLapsed.selector);
         this.transition(notary, _transferCall());
         vm.expectRevert(LeaseGuard.LeaseLapsed.selector);
         this.transition(notary, _lockCall());
-        vm.startPrank(policyAdmin);
-        hook.approveTranche(TRANCHE2, DENOMINATION, 20 * DENOMINATION);
-        hook.authorizeMint(TRANCHE2, DENOMINATION);
-        vm.stopPrank();
-        vm.expectRevert(LeaseGuard.LeaseLapsed.selector);
-        _mint(minter, custodian, DENOMINATION, TRANCHE2);
         assertEq(hook.balanceOf(custodian), AWARDED);
     }
 
     function test_aDelegatedLegIsWatchedByTheBarrierUntilItsCallback() public {
+        _mint(minter, custodian, AWARDED, TRANCHE);
         _transition(notary, _lockCall());
         _transition(notary, _prepareCall(bri));
         _transition(notary, _delegateCall(atom));
@@ -99,6 +99,7 @@ contract DfabiCoreHookLeaseTest is DfabiCoreHookBase {
     }
 
     function test_callbacksCancellationAndRecoveryNeverDependOnTheLease() public {
+        _mint(minter, custodian, AWARDED, TRANCHE);
         _transition(notary, _lockCall());
         _transition(notary, _prepareCall(bri));
         vm.warp(lease.validUntil());

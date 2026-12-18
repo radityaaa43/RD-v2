@@ -81,8 +81,9 @@ export async function startIssuanceStacks(
     startPeerStack('bi', biCreds, { paladin: biPaladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs: wrapRtgs(mockRtgs) }, { ...polling, notoBaseline: ledger.baseline, leaseGuardAddress, ...biConfig }),
     startPeerStack('bank', briCreds, { paladin: scriptedPaladin(briScript, ledger) }, { ...polling, ...briConfig }),
   ]);
-  bi.reloadPeers([peerEntry(briCreds, bri.url)]);
-  bri.reloadPeers([peerEntry(biCreds, bi.url)]);
+  // BI's peer directory holds every bank of the approved configuration; only Bank BRI runs here.
+  await bi.reloadPeers([peerEntry(briCreds, bri.url), ...['mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1'))]);
+  await bri.reloadPeers([peerEntry(biCreds, bi.url)]);
   const [biOperator, biApprover, briOperator, briApprover] = await Promise.all([
     bi.stack.signIn('bi.operator'),
     bi.stack.signIn('bi.approver'),

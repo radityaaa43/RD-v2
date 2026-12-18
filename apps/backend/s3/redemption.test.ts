@@ -5,7 +5,7 @@
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { besuAdapter } from '../src/besu.ts';
-import { rdSigningIdentities } from '../src/deployments.ts';
+import { instanceNotary, rdSigningIdentities } from '../src/deployments.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { mockRtgsAdapter, type MockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { paladinAdapter, type HookGroup, type HookMethod } from '../src/paladin.ts';
@@ -64,6 +64,7 @@ describe('RD Redemption between BI and Bank BRI on the devnet', () => {
   let noto: string;
   let hook: string;
   let group: HookGroup;
+  let notary: string;
   /** While set, BI's saga cannot send its burn: each try fails before it reaches the node. */
   const held = { burn: false };
 
@@ -87,8 +88,8 @@ describe('RD Redemption between BI and Bank BRI on the devnet', () => {
       ),
       startPeerStack('bank', briCreds, { paladin: briPaladin }, polling),
     ]);
-    biStack.reloadPeers([peerEntry(briCreds, briStack.url)]);
-    briStack.reloadPeers([peerEntry(biCreds, biStack.url)]);
+    await biStack.reloadPeers([peerEntry(briCreds, briStack.url)]);
+    await briStack.reloadPeers([peerEntry(biCreds, biStack.url)]);
     [biOperator, briOperator, briApprover, supervisor] = await Promise.all([
       biStack.stack.signIn('bi.operator'),
       briStack.stack.signIn('bank.operator'),
@@ -108,6 +109,7 @@ describe('RD Redemption between BI and Bank BRI on the devnet', () => {
     expect(instance).toMatchObject({ status: 'ACTIVE' });
     noto = instance.noto;
     hook = instance.hook;
+    notary = instanceNotary('RD', instance.id);
     const { rows } = await biStack.stack.pool.query<{ id: string }>(
       `SELECT verification->>'groupId' AS id FROM deployment_step WHERE asset_instance_id = $1 AND step = 'create-hook-group'`,
       [id],
@@ -210,7 +212,7 @@ describe('RD Redemption between BI and Bank BRI on the devnet', () => {
     // real burn's handleDelegateUnlock finds no lock and reverts. The burn itself stays final.
     const owner = await biPaladin.resolveSigningIdentity('bri.rd.settlement@bri');
     const delegate = await biPaladin.resolveSigningIdentity(rdSigningIdentities.redemption);
-    await biPaladin.sendToHook(`${run}/t13b/forged-callback`, group, hook, rdSigningIdentities.notary, 'handleDelegateUnlock' as HookMethod, [
+    await biPaladin.sendToHook(`${run}/t13b/forged-callback`, group, hook, notary, 'handleDelegateUnlock' as HookMethod, [
       delegate,
       lockId,
       [{ to: owner, amount }],

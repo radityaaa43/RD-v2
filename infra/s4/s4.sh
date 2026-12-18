@@ -137,6 +137,8 @@ spec:
           envFrom: [{configMapRef: {name: noto-baseline}}]
           env:
             - {name: ORGANIZATION_CONFIG, value: /etc/rd-v2/organization.json}
+            # The EIP-712 chain id of commitments; the backend refuses to start unless it is its own Besu node's.
+            - {name: CHAIN_ID, value: "1337"}
             - {name: DB_PASSWORD, valueFrom: {secretKeyRef: {name: app-db, key: password}}}
             - {name: DATABASE_URL, value: "postgres://postgres:\$(DB_PASSWORD)@postgres:5432/postgres"}
             - {name: SEED_USER_PASSWORD, valueFrom: {secretKeyRef: {name: app-db, key: seed-user-password}}}

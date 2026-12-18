@@ -60,7 +60,7 @@ The smallest Nominal increment a **Series** may be issued, held or moved in, suc
 _Avoid_: lot, face value per unit
 
 **Tranche**:
-One issuance into a **Series**. The first issuance is the first Tranche; each reopening adds another under the same terms, with its own approved size.
+One issuance into a **Series**. The first issuance is the first Tranche; each reopening adds another under the same terms, with its own approved size. Core scope has one Tranche per Series; reopening is Extended.
 _Avoid_: reissue, batch
 
 **Series**:
@@ -157,7 +157,11 @@ The unique reference that ties one **RD Issuance** or **RD Redemption** across *
 ## Lifecycle
 
 **Auction**:
-BI's sale of a **Series** to banks by bidding, run in **Mock D-ETP**.
+BI's sale of a **Series** to banks by bidding, run in **Mock D-ETP**. It fixes the **Settlement Date** of its **Awards**.
+
+**Settlement Date**:
+The date an **Auction**'s **Awards** settle on, from which price, yield and settlement amount are computed under the **Series**' calculation convention.
+_Avoid_: auction date, value date
 
 **Award**:
 The result of an **Auction** for one winning bank: **Series**, **Nominal**, price, settlement amount and date. An Award is not settled until its **Primary Award** completes.

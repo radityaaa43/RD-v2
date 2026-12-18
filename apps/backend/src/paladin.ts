@@ -91,6 +91,7 @@ export type HookMethod =
   | 'activate'
   | 'bindHook'
   | 'approveTranche'
+  | 'authorizeMint'
   | 'registerConversionReference'
   | 'voidConversionReference'
   | 'setLimits'

@@ -44,6 +44,7 @@ services:
       <<: *messaging
       MESSAGE_SIGNING_KEY_ID: bi.message.1
       ORGANIZATION_CONFIG: /etc/rd-v2/organization.json
+      CHAIN_ID: "1337" # the EIP-712 chain id of commitments; checked against the Organization's own Besu node at start
       DATABASE_URL: postgres://postgres:local-only@bi-db:5432/postgres
       SEED_USER_PASSWORD: local-only-password # seeds one User per Business Role; local development only
       MOCK_RTGS_URL: http://mock-rtgs:3000
@@ -96,6 +97,7 @@ services:
       <<: *messaging
       MESSAGE_SIGNING_KEY_ID: bri.message.1
       ORGANIZATION_CONFIG: /etc/rd-v2/organization.json
+      CHAIN_ID: "1337" # the EIP-712 chain id of commitments; checked against the Organization's own Besu node at start
       DATABASE_URL: postgres://postgres:local-only@bri-db:5432/postgres
       SEED_USER_PASSWORD: local-only-password # seeds one User per Business Role; local development only
     volumes: ["./organizations/bri.json:/etc/rd-v2/organization.json:ro", "./peers/bri:/etc/rd-v2/peers:ro"]
@@ -116,6 +118,7 @@ services:
     depends_on: { mandiri-db: { condition: service_healthy } }
     environment:
       ORGANIZATION_CONFIG: /etc/rd-v2/organization.json
+      CHAIN_ID: "1337" # the EIP-712 chain id of commitments; checked against the Organization's own Besu node at start
       DATABASE_URL: postgres://postgres:local-only@mandiri-db:5432/postgres
       SEED_USER_PASSWORD: local-only-password # seeds one User per Business Role; local development only
     volumes: ["./organizations/mandiri.json:/etc/rd-v2/organization.json:ro"]
@@ -136,6 +139,7 @@ services:
     depends_on: { bca-db: { condition: service_healthy } }
     environment:
       ORGANIZATION_CONFIG: /etc/rd-v2/organization.json
+      CHAIN_ID: "1337" # the EIP-712 chain id of commitments; checked against the Organization's own Besu node at start
       DATABASE_URL: postgres://postgres:local-only@bca-db:5432/postgres
       SEED_USER_PASSWORD: local-only-password # seeds one User per Business Role; local development only
     volumes: ["./organizations/bca.json:/etc/rd-v2/organization.json:ro"]

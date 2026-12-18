@@ -1,6 +1,6 @@
 // Shared pieces of every console page (DESIGN.md §4).
 import type { ReactNode } from 'react';
-import type { Organization, Problem } from './api.ts';
+import { usePoll, type Organization, type Problem } from './api.ts';
 
 export const businessDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' });
 export const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Jakarta' });
@@ -16,13 +16,17 @@ export function OrganizationMark({ organization }: { organization: Organization 
 /** The letter on each bank's mark (DESIGN.md, Organization marks): BRI and BCA share their first letter. */
 export const bankMarkLetters: Record<string, string> = { bri: 'R', mandiri: 'M', bca: 'C' };
 
-export const bankNames: Record<string, string> = { bri: 'Bank BRI', mandiri: 'Bank Mandiri', bca: 'Bank BCA' };
+/** Organization names from the approved configuration (the backend's peer directory), never a list kept here. */
+export function useOrganizationNames(): Record<string, string> {
+  const { data } = usePoll<{ id: string; name: string }[]>('/v1/organizations');
+  return Object.fromEntries((data ?? []).map((o) => [o.id, o.name]));
+}
 
 /** A bank as its mark and name (DESIGN.md §4, Tables: counterparty). */
-export function Bank({ id }: { id: string }) {
+export function Bank({ id, names }: { id: string; names: Record<string, string> }) {
   return (
     <>
-      <span className={`mark mark-bank mark-${id}`}>{bankMarkLetters[id] ?? '?'}</span> {bankNames[id] ?? id}
+      <span className={`mark mark-bank mark-${id}`}>{bankMarkLetters[id] ?? '?'}</span> {names[id] ?? id}
     </>
   );
 }

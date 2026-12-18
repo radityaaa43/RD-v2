@@ -35,7 +35,8 @@ import { sidebar } from './navigation.ts';
 import { ProductsPage } from './products-page.tsx';
 import {
   bankMarkLetters,
-  bankNames,
+  Bank,
+  useOrganizationNames,
   businessDate,
   businessTime,
   middleTruncate,
@@ -288,7 +289,6 @@ function useAccountNames(enabled: boolean) {
 
 
 
-
 /**
  * RD Issuance and RD Redemption (spec §5.2, §5.4). A bank: its RD balance, read from the ledger by its backend; request
  * forms for the Bank Operator; requests awaiting a Bank Approver; its conversions with BI's outcome, and a cancel of a
@@ -300,6 +300,7 @@ function ConversionsPage({ organization, session }: { organization: Organization
   const [cursors, setCursors] = useState<string[]>([]);
   const cursor = cursors.at(-1);
   const conversions = usePoll<Page<Conversion>>(`/v1/conversions?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+  const organizationNames = useOrganizationNames();
 
   return (
     <>
@@ -349,7 +350,7 @@ function ConversionsPage({ organization, session }: { organization: Organization
                     {!isBank && (
                       <td>
                         <span className={`mark mark-bank mark-${c.organizationId}`}>{bankMarkLetters[c.organizationId] ?? '?'}</span>{' '}
-                        {bankNames[c.organizationId] ?? c.organizationId}
+                        {organizationNames[c.organizationId] ?? c.organizationId}
                       </td>
                     )}
                     <td>{conversionTypeNames[c.conversionType]}</td>
@@ -491,6 +492,7 @@ function ConversionRequestCard({ session, operation }: { session: Session; opera
 /** A bank's Instructions of one or more operations awaiting a Bank Approver; nobody is offered Approve on their own request. */
 function PendingInstructionsCard({ session, operation, helper }: { session: Session; operation: string | string[]; helper: string }) {
   const instructions = usePoll<Page<Instruction>>('/v1/instructions?limit=100');
+  const names = useOrganizationNames();
   const [problem, setProblem] = useState<Problem>();
   const operations = [operation].flat();
   const pending = instructions.data?.items.filter((i) => operations.includes(i.operation) && i.status === 'pending') ?? [];
@@ -535,7 +537,7 @@ function PendingInstructionsCard({ session, operation, helper }: { session: Sess
                   {businessDate.format(new Date(i.createdAt))} {time.format(new Date(i.createdAt))}
                 </td>
                 {showType && <td>{i.operation === 'rd.redemption' ? 'RD Redemption' : 'RD Issuance'}</td>}
-                {showPayee && <td>{i.payload.recipient ? <BankName id={i.payload.recipient} /> : '—'}</td>}
+                {showPayee && <td>{i.payload.recipient ? <Bank id={i.payload.recipient} names={names} /> : '—'}</td>}
                 <td className="num">{i.payload.amount ? formatRupiah(i.payload.amount) : '—'}</td>
                 <td className="num">
                   {canDecide && i.makerId !== session.user.id ? (
@@ -561,15 +563,6 @@ function PendingInstructionsCard({ session, operation, helper }: { session: Sess
   );
 }
 
-/** A bank as its mark and name (DESIGN.md, Organization marks). */
-function BankName({ id }: { id: string }) {
-  return (
-    <>
-      <span className={`mark mark-bank mark-${id}`}>{bankMarkLetters[id] ?? '?'}</span> {bankNames[id] ?? id}
-    </>
-  );
-}
-
 /**
  * RD transfer between banks (spec §5.3), a bank's page: its RD balance, its own limits and what they leave today, a
  * transfer form for the Bank Operator, transfers awaiting a Bank Approver, and every transfer it paid or received.
@@ -577,6 +570,7 @@ function BankName({ id }: { id: string }) {
 function TransfersPage({ session }: { session: Session }) {
   const roles = session.user.roles;
   const limits = usePoll<RdTransferLimits>('/v1/rd/transfer-limits');
+  const names = useOrganizationNames();
   const [cursors, setCursors] = useState<string[]>([]);
   const cursor = cursors.at(-1);
   const transfers = usePoll<Page<RdTransfer>>(`/v1/rd/transfers?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
@@ -621,7 +615,7 @@ function TransfersPage({ session }: { session: Session }) {
                       {businessDate.format(new Date(t.createdAt))} {time.format(new Date(t.createdAt))}
                     </td>
                     <td>{t.direction === 'OUTGOING' ? 'Paid' : 'Received'}</td>
-                    <td>{t.counterparty ? <BankName id={t.counterparty} /> : <span className="helper">Not shown on the ledger</span>}</td>
+                    <td>{t.counterparty ? <Bank id={t.counterparty} names={names} /> : <span className="helper">Not shown on the ledger</span>}</td>
                     <td className="num">{formatRupiah(t.amount)}</td>
                     <td>
                       <StatusPill status={t.status} />
@@ -658,6 +652,7 @@ function TransfersPage({ session }: { session: Session }) {
 
 /** The bank's own limits (spec §6.1 rule 5): what it may still pay today, in all and to each counterparty. */
 function TransferLimitsCard({ limits }: { limits: { data?: RdTransferLimits; problem?: Problem } }) {
+  const names = useOrganizationNames();
   return (
     <section className="card" aria-live="polite">
       <h2>Own limits today</h2>
@@ -673,7 +668,7 @@ function TransferLimitsCard({ limits }: { limits: { data?: RdTransferLimits; pro
             {limits.data.counterparties.map((c) => (
               <Fragment key={c.organizationId}>
                 <dt>
-                  <BankName id={c.organizationId} />
+                  <Bank id={c.organizationId} names={names} />
                 </dt>
                 <dd className="tabular">{c.limit === '0' ? `${formatRupiah(c.used)}, no limit of its own` : `${formatRupiah(c.used)} of ${formatRupiah(c.limit)}`}</dd>
               </Fragment>
@@ -691,6 +686,7 @@ function TransferLimitsCard({ limits }: { limits: { data?: RdTransferLimits; pro
 }
 
 function TransferRequestCard({ session, counterparties, onSent }: { session: Session; counterparties: RdTransferLimits['counterparties']; onSent: () => void }) {
+  const names = useOrganizationNames();
   const [problem, setProblem] = useState<Problem>();
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
@@ -725,7 +721,7 @@ function TransferRequestCard({ session, counterparties, onSent }: { session: Ses
         <select name="recipient">
           {counterparties.map((c) => (
             <option key={c.organizationId} value={c.organizationId}>
-              {bankNames[c.organizationId] ?? c.organizationId} · RD Settlement Wallet
+              {names[c.organizationId] ?? c.organizationId} · RD Settlement Wallet
             </option>
           ))}
         </select>
@@ -748,11 +744,11 @@ const scopeNames: Record<ReconciliationRun['findings'][number]['scope'], string>
   RD_MIRROR: 'Hook mirror against Noto',
 };
 const triggerNames: Record<ReconciliationRun['trigger'], string> = { RESTART: 'Backend start', INTERVAL: 'Interval' };
-const organizationNames: Record<string, string> = { bi: 'Bank Indonesia', ...bankNames };
 
 /** RD supply reconciliation (spec §5.4, §9.5) and the conversion pause, BI only. */
 function ReconciliationPage({ session }: { session: Session }) {
   const runs = usePoll<Page<ReconciliationRun>>('/v1/reconciliation/runs?limit=20');
+  const organizationNames = useOrganizationNames();
   const findings = runs.data?.items.flatMap((r) => r.findings.map((f, i) => ({ ...f, key: `${r.id}/${i}`, at: r.startedAt }))) ?? [];
 
   return (
@@ -1323,19 +1319,22 @@ const limitNames: [keyof RdLimits, string][] = [
   ['minimumBalance', 'Minimum balance'],
 ];
 
-/** The Wallets that hold RD, by Organization (GLOSSARY.md): the ones a BI Policy Administrator may freeze or make eligible. */
-const rdWallets = [
-  { organizationId: 'bri', wallet: 'bri.rd.settlement', name: 'Bank BRI · RD Settlement Wallet' },
-  { organizationId: 'mandiri', wallet: 'mandiri.rd.settlement', name: 'Bank Mandiri · RD Settlement Wallet' },
-  { organizationId: 'bca', wallet: 'bca.rd.settlement', name: 'Bank BCA · RD Settlement Wallet' },
-  { organizationId: 'bi', wallet: 'bi.rd.treasury', name: 'Bank Indonesia · Treasury Wallet' },
-];
-const walletName = (w: { organizationId: string; wallet: string }) =>
-  rdWallets.find((r) => r.organizationId === w.organizationId && r.wallet === w.wallet)?.name ?? `${bankNames[w.organizationId] ?? w.organizationId} · ${w.wallet}`;
+/**
+ * The Wallets that hold RD, by Organization (GLOSSARY.md, spec §2.3): the ones a BI Policy Administrator may freeze. The
+ * Organizations come from the peer directory, never a list kept here.
+ */
+const rdWalletsOf = (names: Record<string, string>) =>
+  Object.entries(names).map(([organizationId, name]) =>
+    organizationId === 'bi'
+      ? { organizationId, wallet: 'bi.rd.treasury', name: `${name} · Treasury Wallet` }
+      : { organizationId, wallet: `${organizationId}.rd.settlement`, name: `${name} · RD Settlement Wallet` },
+  );
+const walletName = (names: Record<string, string>, w: { organizationId: string; wallet: string }) =>
+  rdWalletsOf(names).find((r) => r.organizationId === w.organizationId && r.wallet === w.wallet)?.name ?? `${names[w.organizationId] ?? w.organizationId} · ${w.wallet}`;
 const formatLimit = (raw: string) => (raw === '0' ? 'Not active' : formatRupiah(raw));
 
 /** One policy change in words, for the history. */
-function describeChange(change: RdPolicyVersion['change']) {
+function describeChange(names: Record<string, string>, change: RdPolicyVersion['change']) {
   switch (change.change) {
     case 'initialize':
       return 'Policy initialized at deployment';
@@ -1346,9 +1345,9 @@ function describeChange(change: RdPolicyVersion['change']) {
     case 'market':
       return change.open ? 'Market opened' : 'Market closed';
     case 'freeze':
-      return `${walletName(change as { organizationId: string; wallet: string })} ${change.frozen ? 'frozen' : 'unfrozen'}`;
+      return `${walletName(names, change as { organizationId: string; wallet: string })} ${change.frozen ? 'frozen' : 'unfrozen'}`;
     case 'eligibility':
-      return `${walletName(change as { organizationId: string; wallet: string })} ${change.eligible ? 'made eligible for RD transfers' : 'no longer eligible for RD transfers'}`;
+      return `${walletName(names, change as { organizationId: string; wallet: string })} ${change.eligible ? 'made eligible for RD transfers' : 'no longer eligible for RD transfers'}`;
     default:
       return change.change;
   }
@@ -1357,6 +1356,7 @@ function describeChange(change: RdPolicyVersion['change']) {
 /** RD policy (spec §6.2 to §6.4): the BI Policy Administrator changes it without redeploy; BI Supervisor reads it. */
 function PolicyPage({ session }: { session: Session }) {
   const policy = usePoll<RdPolicy>('/v1/rd/policy');
+  const names = useOrganizationNames();
   const canChange = session.user.roles.includes('bi.policy-admin');
   const [problem, setProblem] = useState<Problem>();
   const [busy, setBusy] = useState(false);
@@ -1428,7 +1428,7 @@ function PolicyPage({ session }: { session: Session }) {
                   ? 'None'
                   : policy.data.frozenWallets.map((w) => (
                       <p key={`${w.organizationId}/${w.wallet}`} className="line">
-                        {walletName(w)}
+                        {walletName(names, w)}
                         {canChange && (
                           <button type="button" className="quiet" disabled={busy} onClick={() => change({ change: 'freeze', ...w, frozen: false })}>
                             Unfreeze
@@ -1443,7 +1443,7 @@ function PolicyPage({ session }: { session: Session }) {
                   ? 'None'
                   : policy.data.eligibleWallets.map((w) => (
                       <p key={`${w.organizationId}/${w.wallet}`} className="line">
-                        {walletName(w)}
+                        {walletName(names, w)}
                         {canChange && (
                           <button type="button" className="quiet" disabled={busy} onClick={() => change({ change: 'eligibility', ...w, eligible: false })}>
                             Remove
@@ -1459,8 +1459,9 @@ function PolicyPage({ session }: { session: Session }) {
             </p>
             {canChange && (
               <>
-                <WalletForm busy={busy} exclude={policy.data.frozenWallets} label="Wallet to freeze" action="Freeze Wallet" onChoose={(w) => change({ change: 'freeze', ...w, frozen: true })} />
+                <WalletForm names={names} busy={busy} exclude={policy.data.frozenWallets} label="Wallet to freeze" action="Freeze Wallet" onChoose={(w) => change({ change: 'freeze', ...w, frozen: true })} />
                 <WalletForm
+                  names={names}
                   busy={busy}
                   exclude={policy.data.eligibleWallets}
                   label="Wallet to make eligible"
@@ -1525,13 +1526,16 @@ function WalletForm({
   label,
   action,
   onChoose,
+  names,
 }: {
+  names: Record<string, string>;
   busy: boolean;
   exclude: RdPolicy['frozenWallets'];
   label: string;
   action: string;
   onChoose: (wallet: { organizationId: string; wallet: string }) => Promise<boolean>;
 }) {
+  const rdWallets = rdWalletsOf(names);
   const open = rdWallets.filter((w) => !exclude.some((f) => f.organizationId === w.organizationId && f.wallet === w.wallet));
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -1562,6 +1566,7 @@ function PolicyHistory() {
   const [cursors, setCursors] = useState<string[]>([]);
   const cursor = cursors.at(-1);
   const versions = usePoll<Page<RdPolicyVersion>>(`/v1/rd/policy/versions?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+  const names = useOrganizationNames();
   return (
     <section className="card" aria-live="polite">
       <h2>Policy history</h2>
@@ -1585,7 +1590,7 @@ function PolicyHistory() {
                 <tr key={v.version}>
                   <td className="num">{v.version}</td>
                   <td className="num">{businessTime.format(new Date(v.createdAt))}</td>
-                  <td>{describeChange(v.change)}</td>
+                  <td>{describeChange(names, v.change)}</td>
                   <td>{v.changedByName ?? 'Deployment'}</td>
                 </tr>
               ))}

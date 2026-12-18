@@ -66,14 +66,32 @@ contract DfabiCoreHookMintTest is DfabiCoreHookBase {
         _mint(minter, custodian, AWARDED + 1, TRANCHE);
     }
 
+    /// Core scope holds one Tranche per Series (decisions of 2026-12-18): the policy boundary refuses a second one, whatever
+    /// its reference or cap; a reopening is [Extended].
+    function test_aSeriesHoldsOneTranche() public {
+        vm.startPrank(policyAdmin);
+        vm.expectRevert(TrancheModule.TrancheAlreadyApproved.selector);
+        hook.approveTranche(SECOND_TRANCHE, CAP, SERIES_CAP);
+        vm.expectRevert(TrancheModule.TrancheAlreadyApproved.selector);
+        hook.approveTranche(SECOND_TRANCHE, DENOMINATION, SERIES_CAP);
+        vm.stopPrank();
+    }
+
     function test_aMintNeedsAnApprovedAndAuthorizedTranche() public {
         vm.expectRevert(TrancheModule.TrancheNotAuthorized.selector);
         _mint(minter, custodian, AWARDED, keccak256("unknown tranche"));
 
-        vm.prank(policyAdmin);
-        hook.approveTranche(SECOND_TRANCHE, CAP, SERIES_CAP);
+        _approvedOnly(TRANCHE, CAP);
         vm.expectRevert(TrancheModule.TrancheNotAuthorized.selector);
-        _mint(minter, custodian, AWARDED, SECOND_TRANCHE);
+        _mint(minter, custodian, AWARDED, TRANCHE);
+    }
+
+    /// A fresh active Series whose one Tranche is approved but not yet authorized.
+    function _approvedOnly(bytes32 ref, uint256 cap) internal {
+        super.setUp();
+        _deployActive();
+        vm.prank(policyAdmin);
+        hook.approveTranche(ref, cap, SERIES_CAP);
     }
 
     function test_modifiedMintDataIsRefused() public {
@@ -88,48 +106,39 @@ contract DfabiCoreHookMintTest is DfabiCoreHookBase {
     }
 
     function test_theAuthorizedAmountStaysWithinTheTrancheCap() public {
-        vm.startPrank(policyAdmin);
-        hook.approveTranche(SECOND_TRANCHE, CAP, SERIES_CAP);
+        _approvedOnly(TRANCHE, CAP);
+        vm.prank(policyAdmin);
         vm.expectRevert(TrancheModule.CapExceeded.selector);
-        hook.authorizeMint(SECOND_TRANCHE, CAP + DENOMINATION);
-        vm.stopPrank();
+        hook.authorizeMint(TRANCHE, CAP + DENOMINATION);
     }
 
-    function test_mintsStayWithinTheCumulativeCap() public {
-        _mint(minter, custodian, AWARDED, TRANCHE);
-        bytes32 third = keccak256("SRBI-2027-01/T3");
-        vm.startPrank(policyAdmin);
-        hook.approveTranche(SECOND_TRANCHE, CAP, SERIES_CAP);
-        hook.authorizeMint(SECOND_TRANCHE, CAP);
-        // A third Tranche whose cap fits, but whose authorized amount would pass the cumulative cap.
-        hook.approveTranche(third, CAP, SERIES_CAP);
-        hook.authorizeMint(third, 4 * DENOMINATION);
-        vm.stopPrank();
-        _mint(minter, custodian, CAP, SECOND_TRANCHE);
-        vm.expectRevert(TrancheModule.CapExceeded.selector);
-        _mint(minter, custodian, 4 * DENOMINATION, third);
-    }
-
-    function test_aTrancheCapIsFixedOnceApprovedAndNeverPassesTheCumulativeCap() public {
+    /// The mint authorization is locked once given: a second one is refused, whatever its amount.
+    function test_aTrancheCapIsFixedOnceApprovedAndItsMintAuthorizedOnce() public {
         vm.startPrank(policyAdmin);
         vm.expectRevert(TrancheModule.TrancheAlreadyApproved.selector);
         hook.approveTranche(TRANCHE, 2 * CAP, SERIES_CAP);
-        vm.expectRevert(TrancheModule.InvalidTranche.selector);
-        hook.approveTranche(SECOND_TRANCHE, SERIES_CAP + DENOMINATION, SERIES_CAP);
         vm.expectRevert(TrancheModule.AlreadyAuthorized.selector);
         hook.authorizeMint(TRANCHE, CAP);
+        vm.expectRevert(TrancheModule.AlreadyAuthorized.selector);
+        hook.authorizeMint(TRANCHE, AWARDED);
         vm.stopPrank();
     }
 
-    /// Reopening is [Extended] (AC-X.1): the first approved Tranche fixes the cumulative cap and nothing raises it.
+    /// The first Tranche's cap never passes the cumulative cap it fixes; a reopening is [Extended] (AC-X.1).
     function test_theFirstTrancheFixesTheCumulativeCap() public {
         assertEq(module.cumulativeCap(), SERIES_CAP);
         vm.startPrank(policyAdmin);
-        vm.expectRevert(TrancheModule.InvalidTranche.selector);
+        vm.expectRevert(TrancheModule.TrancheAlreadyApproved.selector);
         hook.approveTranche(keccak256("reopening"), CAP, SERIES_CAP + DENOMINATION);
         vm.expectRevert(DfabiCoreHook.NotDenominationMultiple.selector);
         hook.approveTranche(keccak256("odd cap"), CAP, SERIES_CAP + 1);
         vm.stopPrank();
+
+        super.setUp();
+        _deployActive();
+        vm.prank(policyAdmin);
+        vm.expectRevert(TrancheModule.InvalidTranche.selector);
+        hook.approveTranche(TRANCHE, SERIES_CAP + DENOMINATION, SERIES_CAP);
     }
 
     function test_onlyThePolicyAdminApprovesAndAuthorizesTranches() public {

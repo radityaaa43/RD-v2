@@ -79,6 +79,8 @@ interface Module {
   hook?: string;
   cumulativeCap: bigint;
   tranches: Map<string, bigint>;
+  /** The amount authorized to mint per Tranche Reference, raw ledger units. */
+  authorized: Map<string, bigint>;
 }
 
 /** The `VERSION` of each exported module artifact the double can deploy. */
@@ -307,7 +309,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         const version = moduleVersions[artifact] ?? refuse(`no artifact ${artifact}`);
         const { deployedBytecode } = JSON.parse(readFileSync(new URL(`../contracts/${artifact}.json`, import.meta.url), 'utf8')) as { deployedBytecode: string };
         const module = address(`module/${key}`);
-        ledger.modules.set(module, { group, deployer: resolve(deployer), version, codehash: keccak256(deployedBytecode), cumulativeCap: 0n, tranches: new Map() });
+        ledger.modules.set(module, { group, deployer: resolve(deployer), version, codehash: keccak256(deployedBytecode), cumulativeCap: 0n, tranches: new Map(), authorized: new Map() });
         return { ...receipt, contractAddress: module };
       }),
 
@@ -414,9 +416,19 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (cap % denomination !== 0n || cumulativeCap % denomination !== 0n) refuse('NotDenominationMultiple');
           const bound = ledger.modules.get(hook.module!)!;
           if (BigInt(reference) === 0n || cap === 0n || cap > cumulativeCap || cumulativeCap < bound.cumulativeCap) refuse('InvalidTranche');
-          if (bound.tranches.has(reference)) refuse('TrancheAlreadyApproved');
+          // Core scope: one Tranche per Series (decisions of 2026-12-18).
+          if (bound.tranches.size) refuse('TrancheAlreadyApproved');
           bound.tranches.set(reference, cap);
           bound.cumulativeCap = cumulativeCap;
+        } else if (method === 'authorizeMint') {
+          if (hook.kind !== 'dfabi') refuse('no such method');
+          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
+          const [reference, amount] = [args[0] as string, BigInt(args[1] as string)];
+          const bound = ledger.modules.get(hook.module!)!;
+          if (!bound.tranches.has(reference)) refuse('InvalidTranche');
+          if (bound.authorized.has(reference)) refuse('AlreadyAuthorized');
+          if (amount === 0n || amount > bound.tranches.get(reference)! || amount % BigInt(hook.denomination!) !== 0n) refuse('CapExceeded');
+          bound.authorized.set(reference, amount);
         } else if (method === 'registerConversionReference') {
           if (!hook.active) refuse('NotActive');
           if (resolve(from) !== hook.conversionRegistrar) refuse('Unauthorized');

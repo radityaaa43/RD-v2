@@ -4,7 +4,7 @@
 import { TransactionType } from '@lfdecentralizedtrust/paladin-sdk';
 import { id as keccakText, Interface, randomBytes, hexlify } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { assertGroupOpenForDeployment, rdSigningIdentities } from '../src/deployments.ts';
+import { assertGroupOpenForDeployment, instanceNotary, rdSigningIdentities } from '../src/deployments.ts';
 import { besuAdapter } from '../src/besu.ts';
 import { documentCid, ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter, type PaladinAdapter } from '../src/paladin.ts';
@@ -143,11 +143,12 @@ describe('RD Asset Instance deployment on the devnet', () => {
 
   test('a hook refuses activation until bi.policy.admin has initialized policy', async () => {
     const key = `${run}/uninitialized`;
-    const group = await biPaladin.createHookGroup(`${key}/group`, rdSigningIdentities.notary);
+    const notary = instanceNotary('RD', keccakText(key).slice(2, 34));
+    const group = await biPaladin.createHookGroup(`${key}/group`, notary);
     const hook = (
       await biPaladin.deployCoreHook(`${key}/hook`, group, {
         deployer: rdSigningIdentities.deployment,
-        notary: rdSigningIdentities.notary,
+        notary,
         minter: rdSigningIdentities.minter,
         conversionRegistrar: rdSigningIdentities.conversionRegistrar,
         policyAdmin: rdSigningIdentities.policyAdmin,
@@ -158,7 +159,7 @@ describe('RD Asset Instance deployment on the devnet', () => {
       })
     ).contractAddress!;
     const noto = (
-      await biPaladin.deployNoto(`${key}/noto`, { deployer: rdSigningIdentities.deployment, notary: rdSigningIdentities.notary, name: 'S3', symbol: 'S3', group, hook })
+      await biPaladin.deployNoto(`${key}/noto`, { deployer: rdSigningIdentities.deployment, notary, name: 'S3', symbol: 'S3', group, hook })
     ).contractAddress!;
     await biPaladin.sendToHook(`${key}/bind`, group, hook, rdSigningIdentities.deployment, 'bindNoto', [noto]);
 

@@ -107,10 +107,26 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       return { id, name, role, modules: modulesFor(role) };
     },
   );
+  app.get(
+    '/v1/organizations',
+    {
+      config: { access: 'signed-in' },
+      schema: {
+        summary: 'This Organization and every peer Organization of the approved configuration (peer directory), with the names people see',
+        response: {
+          200: { type: 'array', items: { type: 'object', required: ['id', 'name'], properties: { id: { type: 'string' }, name: { type: 'string' } } } },
+        },
+      },
+    },
+    async () => [
+      { id: config.organization.id, name: config.organization.name },
+      ...(peers?.organizationIds() ?? []).map((id) => ({ id, name: peers!.get(id)!.name })),
+    ],
+  );
   app.register(productRoutes, { pool });
   app.register(seriesRoutes, { pool, ipfs, dltPlatformIdentifier: config.dltPlatformIdentifier ?? 'besu-qbft:1337' });
   app.register(userRoutes, { pool, role: config.organization.role });
-  app.register(instructionRoutes, { pool, organization: config.organization });
+  app.register(instructionRoutes, { pool, organization: config.organization, chainId: config.chainId });
   app.register(auditRoutes, { pool });
   app.register(outboxRoutes, { pool });
   app.register(registryRoutes, { pool, ipfs });
@@ -166,8 +182,8 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       log: app.log,
     });
     app.register(assetInstanceRoutes, { pool, deployments });
-    app.register(rdPolicyRoutes, { pool, paladin });
-    app.register(trancheRoutes, { pool, paladin });
+    app.register(rdPolicyRoutes, { pool, paladin, organizationId: config.organization.id, peers });
+    app.register(trancheRoutes, { pool, paladin, mockDetp });
     // A restart interrupts deployments; they resume from their last recorded step.
     app.addHook('onReady', () => deployments.resumeAll());
     const issuing = issuances({ pool, engine, paladin, mockRtgs, pollMs: config.ledgerPollMs ?? 2000, timeLimitMs: config.conversionSettlementLimitMs, now, log: app.log });
@@ -203,7 +219,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   app.register(redemptionRoutes, { pool, organization: config.organization });
   app.register(conversionRoutes, { pool, paladin, organization: config.organization });
   app.register(rtgsRoutes, { mockRtgs });
-  app.register(auctionRoutes, { pool, organization: config.organization, mockDetp });
+  app.register(auctionRoutes, { pool, organization: config.organization, mockDetp, peers });
   app.register(calendarChangeRoutes, { pool, now, peers });
   app.register(calendarVersionRoutes, {
     pool,

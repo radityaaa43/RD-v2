@@ -11,7 +11,7 @@ describe('Outbox delivery', () => {
 
   beforeAll(async () => {
     [bi, bri] = await Promise.all([startPeerStack('bi', biCreds), startScriptedPeer(briCreds)]);
-    bi.reloadPeers([peerEntry(briCreds, bri.url)]);
+    await bi.reloadPeers([peerEntry(briCreds, bri.url)]);
   });
   beforeEach(() => Object.assign(bri, { requests: 0, posts: 0, gets: 0, postStatus: 202, getStatus: 404, hold: null }));
   afterEach(() => (clock.offsetMs = 0));

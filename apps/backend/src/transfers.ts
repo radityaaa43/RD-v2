@@ -85,13 +85,13 @@ export async function checkTransfer(db: pg.Pool | pg.PoolClient, payload: Transf
  * On approval, in the approval's transaction: checks the limits again, one approval at a time, then records the transfer
  * with its NotoData commitment. The handler submits it.
  */
-export async function approveTransfer(db: pg.PoolClient, instruction: { id: string; payload: object }, organization: OrganizationConfig) {
+export async function approveTransfer(db: pg.PoolClient, instruction: { id: string; payload: object }, organization: OrganizationConfig, chainId: number) {
   const payload = instruction.payload as TransferPayload;
   await db.query(`SELECT pg_advisory_xact_lock(hashtext('rd-transfer-limits'))`);
   await checkTransfer(db, payload, organization);
   const counterpartyWallet = settlementWallet(payload.recipient);
   const salt = `0x${randomBytes(32).toString('hex')}`;
-  const commitment = notoDataCommitment({ operationType, reference: instruction.id, wallet: counterpartyWallet, amount: payload.amount, salt });
+  const commitment = notoDataCommitment(chainId, { operationType, reference: instruction.id, wallet: counterpartyWallet, amount: payload.amount, salt });
   await db.query(
     `INSERT INTO rd_transfer (id, direction, wallet, counterparty, counterparty_wallet, amount, business_date, salt, commitment, status)
      VALUES ($1, 'OUTGOING', $2, $3, $4, $5, ${today}, $6, $7, 'PENDING')`,

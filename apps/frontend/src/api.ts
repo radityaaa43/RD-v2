@@ -77,8 +77,8 @@ export interface Auction {
   id: string;
   seriesCode: string;
   trancheReference: string;
-  /** The settlement date of its Awards. */
-  date: string;
+  /** The settlement date of its Awards (GLOSSARY.md: Settlement Date). */
+  settlementDate: string;
   targetNominal: string;
   denomination: string;
   windowStart: string;
