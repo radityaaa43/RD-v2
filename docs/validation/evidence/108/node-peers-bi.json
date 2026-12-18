@@ -1,0 +1,23 @@
+{
+  "from": "rd-v2-bri/paladin-bri-0",
+  "transport": {
+    "ok": false,
+    "exit": 56,
+    "error": "command terminated with exit code 56"
+  },
+  "paladinRpc": {
+    "ok": false,
+    "exit": 28,
+    "error": "command terminated with exit code 28"
+  },
+  "besuRpc": {
+    "ok": false,
+    "exit": 28,
+    "error": "command terminated with exit code 28"
+  },
+  "ownBesu": {
+    "ok": true,
+    "body": "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"0x539\"}",
+    "exit": 0
+  }
+}
