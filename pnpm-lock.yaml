@@ -36,8 +36,8 @@ importers:
         specifier: ^9.10.0
         version: 9.10.0
       '@lfdecentralizedtrust/paladin-sdk':
-        specifier: 1.0.0
-        version: 1.0.0(axios@1.22.0)(ethers@6.17.0)
+        specifier: 1.0.1-rc.2
+        version: 1.0.1-rc.2(axios@1.22.0)(ethers@6.17.0)
       '@node-rs/argon2':
         specifier: ^2.2.2
         version: 2.2.2
@@ -360,8 +360,8 @@ packages:
   '@keyv/serialize@1.1.1':
     resolution: {integrity: sha512-dXn3FZhPv0US+7dtJsIi2R+c7qWYiReoEh5zUntWCf4oSpMNib8FDhSoed6m3QyZdx5hK7iLFkYk3rNxwt8vTA==}
 
-  '@lfdecentralizedtrust/paladin-sdk@1.0.0':
-    resolution: {integrity: sha512-BlrXhL7CwfNDEC6wd91C+xHFzkUb3WFKdbfVJcv3Knlqd12JQdZe0+DHbD5d97p0TvjvbIHH2rKiOK5K7rSB2A==}
+  '@lfdecentralizedtrust/paladin-sdk@1.0.1-rc.2':
+    resolution: {integrity: sha512-TdiCdBTTHGb7Jo5WegSh3CXAnZaG2Sfwf9s6fWXIyqGWzweHoKOFhrqqZ8XPz5+opYLZQuziG/7c203boV8fmQ==}
     peerDependencies:
       axios: ^1.7.7
       ethers: ^6.13.4
@@ -1912,7 +1912,7 @@ snapshots:
 
   '@keyv/serialize@1.1.1': {}
 
-  '@lfdecentralizedtrust/paladin-sdk@1.0.0(axios@1.22.0)(ethers@6.17.0)':
+  '@lfdecentralizedtrust/paladin-sdk@1.0.1-rc.2(axios@1.22.0)(ethers@6.17.0)':
     dependencies:
       axios: 1.22.0
       ethers: 6.17.0

@@ -222,6 +222,18 @@ describe('a Primary Award settles as one atomic DvP between BI and Bank BRI', ()
   });
 });
 
+describe('the DFABI mint write is keyed by its mint authorization, not by the Tranche Reference', () => {
+  it("a node that already holds another deployment's mint under the same Tranche Reference still mints this Tranche", async () => {
+    const series = await deployedSeries(11);
+    // Another BI deployment with its own application database (an S3 run, a rebuilt stack) on the same node numbered its
+    // Tranche the same way and wrote its mint under that reference: the node answers that key with the old transaction.
+    s.ledger.receipts.set(`dfabi-mint/${series.tranche.trancheReference}`, { transactionId: '0x01', transactionHash: `0x${'ab'.repeat(32)}`, blockNumber: 1 });
+    const award = await awarded(series.tranche, '1000000000');
+    await authorizeMint(series.tranche);
+    expect((await settle(award.awardReference, (status) => status === 'SETTLED')).bi.status).toBe('SETTLED');
+  }, 30_000);
+});
+
 describe('the bank delegates only after verifying the atom (AC-07.2, T15)', () => {
   it('an atom that does not let Bank BRI execute and cancel is never delegated to; recovery returns both legs and the Award ends CANCELLED', async () => {
     const series = await deployedSeries(2);
@@ -529,6 +541,8 @@ describe('Unsold inventory: BI burns it once distribution is terminal (spec §5.
     expect((await at('bi', unsold!.awardReference))!.status).toBe('CANCELLED');
     expect(s.ledger.balances.get(series.noto)?.get(custodian())).toBe(raw(unsold!.nominal));
 
+    // Another BI deployment on the same node already burned under this Tranche Reference (an S3 run's own database).
+    s.ledger.receipts.set(`dfabi-inventory-burn/${series.tranche.trancheReference}`, { transactionId: '0x02', transactionHash: `0x${'cd'.repeat(32)}`, blockNumber: 1 });
     // A BI Operator proposes the burn of M − N_s; the maker never approves it; a BI Approver does.
     const proposed = await propose(series.tranche);
     expect(proposed.statusCode).toBe(201);
@@ -543,8 +557,8 @@ describe('Unsold inventory: BI burns it once distribution is terminal (spec §5.
     // Nothing left in bi.custodian: what remains is Bank BRI's settled holding, the only supply counted from now on.
     expect(s.ledger.balances.get(series.noto)?.get(custodian())).toBe(0n);
     expect((await biGet('/v1/dfabi/balances')).json()).toContainEqual(expect.objectContaining({ noto: series.noto, issuerInventory: '0', circulatingSupply: raw(sold!.nominal).toString() }));
-    // Once per Tranche Reference: the burn went out under one key, and a second proposal is refused.
-    expect([...s.ledger.receipts.keys()].filter((k) => k.startsWith('dfabi-inventory-burn/') && k.endsWith(`/${burned.trancheReference}`))).toHaveLength(1);
+    // Once per Tranche Reference: the burn went out under its own key, and a second proposal is refused.
+    expect(s.ledger.receipts.has(`dfabi-inventory-burn/${burned.id}`)).toBe(true);
     expect((await propose(series.tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:inventory-burn-exists' });
 
     // Reconciliation: M = N_s + N_b holds for the Tranche; a mint around the hook into bi.custodian breaks it.

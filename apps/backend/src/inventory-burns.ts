@@ -12,8 +12,9 @@ import { errorResponses as errors, Problem, problemResponse } from './problem.ts
 
 const ledgerUnitsPerRupiah = 10_000n; // ADR-0003
 const module = 'product-series';
-// The Series' Asset Instance id keeps the key unique on a node that outlives this database (a Tranche Reference repeats).
-const burnKey = (instanceId: string, trancheReference: string) => `dfabi-inventory-burn/${instanceId}/${trancheReference}`;
+// Keyed by the burn, not the Tranche Reference: another deployment on the same node numbers its Tranches the same way, and
+// the node would answer its old burn. Once per Tranche Reference is the one live burn per Tranche.
+const burnKey = (burnId: string) => `dfabi-inventory-burn/${burnId}`;
 
 interface BurnRow {
   id: string;
@@ -96,15 +97,15 @@ async function burnable(pool: pg.Pool, paladin: PaladinAdapter, custodian: strin
   return { settled: distribution.settled, unsold, noto: series!.noto };
 }
 
-/** Burns each approved inventory burn once, under its Tranche Reference; final once its Noto Transfer is in a confirmed block. */
+/** Burns each approved inventory burn once, under its own key; final once its Noto Transfer is in a confirmed block. */
 export async function burnInventory({ pool, paladin, custodian, barrier, log }: { pool: pg.Pool; paladin: PaladinAdapter; custodian: string; barrier?: { open(): boolean }; log: FastifyBaseLogger }) {
   if (barrier && !barrier.open()) return; // a new operation: held until BI's mirror is reconciled (spec §9.6)
   const { rows } = await pool.query<BurnRow>(`SELECT ${burnColumns} WHERE b.status = 'APPROVED' AND b.burned IS NULL`);
   for (const b of rows) {
+    const key = burnKey(b.id);
     try {
       const series = await biSeriesInstance(pool, b.series_code);
       if (!series) continue;
-      const key = burnKey(series.instanceId, b.tranche_reference);
       // Checked again before anything is sent; once sent, the node's answer under the key is the burn.
       if (!(await paladin.transaction(key))) {
         const now = await burnable(pool, paladin, custodian, b.tranche_reference, b.series_code);
