@@ -2,6 +2,8 @@
 # PostgreSQL; nothing is shared between them but code. Start: `pnpm stack:up`.
 # BI http://localhost:8080, Bank BRI :8081, Bank Mandiri :8082, Bank BCA :8083.
 # Mock RTGS runs in BI's environment with its own PostgreSQL, on a network only BI's backend joins (spec §3.5).
+# BI and Bank BRI exchange Business Messages over mTLS on the `peering` network (spec §7.2): their peer listeners, keys and
+# peer files come from generate-peers.ts, which `pnpm stack:up` runs first (output in ./peers, gitignored).
 name: rd-v2-local
 
 x-backend: &backend
@@ -11,6 +13,14 @@ x-backend: &backend
 x-frontend: &frontend
   build: { context: ../.., dockerfile: apps/frontend/Dockerfile }
   image: rd-v2-frontend:local
+
+# A backend's Business Message listener and keys, from ./peers/<org> (generate-peers.ts).
+x-messaging: &messaging
+  PEER_PORT: 8443
+  PEERS_CONFIG: /etc/rd-v2/peers/peers.json
+  TLS_KEY_FILE: /etc/rd-v2/peers/tls.key
+  TLS_CERT_FILE: /etc/rd-v2/peers/tls.crt
+  MESSAGE_SIGNING_KEY_FILE: /etc/rd-v2/peers/message.key
 
 x-db: &db
   image: postgres:17-alpine
@@ -28,15 +38,17 @@ services:
     volumes: [bi-db:/var/lib/postgresql/data]
   bi-backend:
     <<: *backend
-    networks: [bi, rtgs]
+    networks: [bi, rtgs, peering]
     depends_on: { bi-db: { condition: service_healthy }, mock-rtgs: { condition: service_started } }
     environment:
+      <<: *messaging
+      MESSAGE_SIGNING_KEY_ID: bi.message.1
       ORGANIZATION_CONFIG: /etc/rd-v2/organization.json
       DATABASE_URL: postgres://postgres:local-only@bi-db:5432/postgres
       SEED_USER_PASSWORD: local-only-password # seeds one User per Business Role; local development only
       MOCK_RTGS_URL: http://mock-rtgs:3000
       MOCK_RTGS_TOKEN: local-only-rtgs-token # shared with mock-rtgs; local development only
-    volumes: ["./organizations/bi.json:/etc/rd-v2/organization.json:ro"]
+    volumes: ["./organizations/bi.json:/etc/rd-v2/organization.json:ro", "./peers/bi:/etc/rd-v2/peers:ro"]
   bi-frontend:
     <<: *frontend
     networks: [bi]
@@ -63,13 +75,15 @@ services:
     volumes: [bri-db:/var/lib/postgresql/data]
   bri-backend:
     <<: *backend
-    networks: [bri]
+    networks: [bri, peering]
     depends_on: { bri-db: { condition: service_healthy } }
     environment:
+      <<: *messaging
+      MESSAGE_SIGNING_KEY_ID: bri.message.1
       ORGANIZATION_CONFIG: /etc/rd-v2/organization.json
       DATABASE_URL: postgres://postgres:local-only@bri-db:5432/postgres
       SEED_USER_PASSWORD: local-only-password # seeds one User per Business Role; local development only
-    volumes: ["./organizations/bri.json:/etc/rd-v2/organization.json:ro"]
+    volumes: ["./organizations/bri.json:/etc/rd-v2/organization.json:ro", "./peers/bri:/etc/rd-v2/peers:ro"]
   bri-frontend:
     <<: *frontend
     networks: [bri]
@@ -120,6 +134,7 @@ services:
 networks:
   bi:
   rtgs:
+  peering:
   bri:
   mandiri:
   bca:
