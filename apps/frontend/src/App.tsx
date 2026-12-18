@@ -1,7 +1,9 @@
 import { Fragment, useState, type FormEvent, type ReactNode } from 'react';
 import {
+  getJson,
   send,
   usePoll,
+  usePollTask,
   type AssetInstance,
   type Conversion,
   type ConversionPause,
@@ -9,7 +11,6 @@ import {
   type Organization,
   type Page,
   type Problem,
-  type Product,
   type RdLimits,
   type RdPolicy,
   type RdPolicyVersion,
@@ -18,25 +19,45 @@ import {
   type RtgsAccount,
   type RtgsEntry,
   type RdTerms,
-  type Series,
   type SeriesTerms,
   type Session,
   type TermsManifest,
 } from './api.ts';
-import { instanceActions, type InstanceAction } from './asset-instance-actions.ts';
+import { ApprovalsPage } from './approvals-page.tsx';
+import { pendingApprovals, type View } from './approvals.ts';
+import { InstanceDetail } from './asset-instance.tsx';
+import { AuctionsPage } from './auctions-page.tsx';
 import { formatRupiah, limitToRaw, rupiahToRaw } from './format.ts';
 import { nextStep } from './conversion-steps.ts';
+import { sidebar } from './navigation.ts';
+import { ProductsPage } from './products-page.tsx';
+import {
+  bankMarkLetters,
+  bankNames,
+  businessDate,
+  businessTime,
+  middleTruncate,
+  OrganizationMark,
+  PageHeader,
+  ProblemNotice,
+  StatusPill,
+  time,
+} from './ui.tsx';
 
-type View = 'dashboard' | 'conversions' | 'supply' | 'products' | 'reconciliation' | 'policy';
-
-const businessDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' });
-const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Jakarta' });
+/** Business Roles that check a maker's submission somewhere, and so have an Approvals queue. */
+const checkerRoles = ['bi.approver', 'bi.issuer-rep', 'bank.approver'];
 
 export function App() {
   const { data: organization, problem } = usePoll<Organization>('/v1/organization');
   // Polled, so a revoked User or an expired session falls back to sign-in.
   const session = usePoll<Session>('/v1/session');
-  const [view, setView] = useState<View>('dashboard');
+  // The page shown, and the record to open on it (an Approvals entry links to its record).
+  const [{ view, focus }, setPlace] = useState<{ view: View; focus?: string }>({ view: 'dashboard' });
+  const go = (next: View, record?: string) => setPlace({ view: next, focus: record });
+  const user = session.data?.user;
+  const approvals = usePollTask(organization && user?.roles.some((r) => checkerRoles.includes(r)) ? `approvals/${user.id}` : null, () =>
+    pendingApprovals(getJson, organization!, user!),
+  );
 
   if (!organization || (!session.data && !session.problem)) {
     return <main className="boot">{problem ? <ProblemNotice problem={problem} /> : <div className="skeleton" />}</main>;
@@ -49,11 +70,9 @@ export function App() {
       </>
     );
   }
-  // The menu follows what the backend reports; the backend still refuses disabled modules on its own.
-  const productsEnabled = organization.modules.includes('product-series');
-  // Supply is BI's: its RD Asset Instance and Mock RTGS (DESIGN.md sidebar); a bank sees discovered instances on its Dashboard.
-  const supplyEnabled = productsEnabled && organization.modules.includes('mock-rtgs');
-  const policyEnabled = organization.modules.includes('rd-policy');
+  // The menu follows the Organization, what its backend reports enabled and the User's Business Roles (navigation.ts).
+  const groups = sidebar(organization, session.data.user.roles);
+  const can = (page: View) => groups.some((g) => g.items.some((i) => i.view === page));
 
   return (
     <>
@@ -62,39 +81,37 @@ export function App() {
       </TopBar>
       <div className="shell">
         <nav className="sidebar" aria-label="Main">
-          <NavRow label="Dashboard" active={view === 'dashboard'} onClick={() => setView('dashboard')} />
-          <p className="eyebrow">Rupiah Digital</p>
-          <NavRow label="Conversions" active={view === 'conversions'} onClick={() => setView('conversions')} />
-          {supplyEnabled && <NavRow label="Supply" active={view === 'supply'} onClick={() => setView('supply')} />}
-          {productsEnabled && (
-            <>
-              <p className="eyebrow">DFABI</p>
-              <NavRow label="Products & series" active={view === 'products'} onClick={() => setView('products')} />
-            </>
-          )}
-          {organization.role === 'bi' && (
-            <>
-              <p className="eyebrow">Operations</p>
-              <NavRow label="Reconciliation" active={view === 'reconciliation'} onClick={() => setView('reconciliation')} />
-            </>
-          )}
-          {policyEnabled && (
-            <>
-              <p className="eyebrow">Governance</p>
-              <NavRow label="Policies & limits" active={view === 'policy'} onClick={() => setView('policy')} />
-            </>
-          )}
+          {groups.map((group) => (
+            <div key={group.label}>
+              <p className="eyebrow">{group.label}</p>
+              {group.items.map((item) => (
+                <NavRow
+                  key={item.view}
+                  label={item.label}
+                  active={view === item.view}
+                  onClick={() => go(item.view)}
+                  badge={item.view === 'approvals' ? approvals.data?.length : undefined}
+                />
+              ))}
+            </div>
+          ))}
         </nav>
         <main className="content">
-          {view === 'conversions' ? (
+          {view === 'approvals' && can('approvals') ? (
+            <ApprovalsPage approvals={approvals.data} problem={approvals.problem} go={go} />
+          ) : view === 'wallet' && can('wallet') ? (
+            <RdWalletPage />
+          ) : view === 'conversions' && can('conversions') ? (
             <ConversionsPage organization={organization} session={session.data} />
-          ) : view === 'products' && productsEnabled ? (
-            <ProductsPage />
-          ) : view === 'supply' && supplyEnabled ? (
-            <SupplyPage session={session.data} />
-          ) : view === 'reconciliation' && organization.role === 'bi' ? (
+          ) : view === 'products' && can('products') ? (
+            <ProductsPage key={focus} session={session.data} focus={focus} />
+          ) : view === 'auctions' && can('auctions') ? (
+            <AuctionsPage key={focus} session={session.data} isBank={organization.role === 'bank'} focus={focus} />
+          ) : view === 'supply' && can('supply') ? (
+            <SupplyPage key={focus} session={session.data} focus={focus} />
+          ) : view === 'reconciliation' && can('reconciliation') ? (
             <ReconciliationPage session={session.data} />
-          ) : view === 'policy' && policyEnabled ? (
+          ) : view === 'policy' && can('policy') ? (
             <PolicyPage session={session.data} />
           ) : (
             <DashboardPage organization={organization} />
@@ -191,33 +208,22 @@ function UserPill({ session, onSignedOut }: { session: Session; onSignedOut: () 
   );
 }
 
-function OrganizationMark({ organization }: { organization: Organization }) {
-  if (organization.role === 'bi') return <span className="mark mark-bi">BI</span>;
-  return <span className={`mark mark-bank mark-${organization.id}`}>{bankMarkLetters[organization.id] ?? organization.name.at(-1)}</span>;
-}
 
-/** The letter on each bank's mark (DESIGN.md, Organization marks): BRI and BCA share their first letter. */
-const bankMarkLetters: Record<string, string> = { bri: 'R', mandiri: 'M', bca: 'C' };
-
-function NavRow({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
+/** A sidebar row; a count badge shows only for things that need action (DESIGN.md §4, Sidebar). */
+function NavRow({ label, active, onClick, badge }: { label: string; active: boolean; onClick: () => void; badge?: number }) {
   return (
     <button type="button" className="nav-row" aria-current={active ? 'page' : undefined} onClick={onClick}>
       {label}
+      {badge ? (
+        <span className="badge">
+          {badge}
+          <span className="visually-hidden"> awaiting your decision</span>
+        </span>
+      ) : null}
     </button>
   );
 }
 
-function PageHeader({ crumb, title, children }: { crumb: string; title: string; children?: ReactNode }) {
-  return (
-    <div className="page-header">
-      <div>
-        <p className="crumb">{crumb}</p>
-        <h1>{title}</h1>
-      </div>
-      {children}
-    </div>
-  );
-}
 
 function DashboardPage({ organization }: { organization: Organization }) {
   return (
@@ -276,124 +282,8 @@ function useAccountNames(enabled: boolean) {
   return (id: string) => data?.find((a) => a.id === id)?.name ?? id;
 }
 
-function ProductsPage() {
-  // Cursors of the pages before the current one; cursor pagination has no page numbers.
-  const [cursors, setCursors] = useState<string[]>([]);
-  const cursor = cursors.at(-1);
-  const { data: page, problem } = usePoll<Page<Product>>(
-    `/v1/products?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`,
-  );
 
-  return (
-    <>
-      <PageHeader crumb="DFABI" title="Products & series" />
-      <section className="card" aria-live="polite">
-        {problem ? (
-          <ProblemNotice problem={problem} />
-        ) : !page ? (
-          <div className="skeleton" />
-        ) : page.items.length === 0 && cursors.length === 0 ? (
-          <div className="empty">
-            <p>No Products yet</p>
-            <p className="helper">Products created by BI appear here.</p>
-          </div>
-        ) : (
-          <>
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col">Product</th>
-                  <th scope="col">Contract Module</th>
-                  <th scope="col">Issuer</th>
-                  <th scope="col" className="num">Created</th>
-                </tr>
-              </thead>
-              <tbody>
-                {page.items.map((p) => (
-                  <tr key={p.id}>
-                    <td>{p.name}</td>
-                    <td>{p.contractModuleName}</td>
-                    <td>{p.configuration.issuer === 'BI' ? 'Bank Indonesia' : 'Government (simulated)'}</td>
-                    <td className="num">{businessDate.format(new Date(p.createdAt))}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            <div className="table-footer">
-              <span>Showing {page.items.length}</span>
-              <span>
-                <button type="button" className="quiet" disabled={cursors.length === 0} onClick={() => setCursors(cursors.slice(0, -1))}>
-                  Previous
-                </button>
-                <button
-                  type="button"
-                  className="quiet"
-                  disabled={!page.nextCursor}
-                  onClick={() => page.nextCursor && setCursors([...cursors, page.nextCursor])}
-                >
-                  Next
-                </button>
-              </span>
-            </div>
-          </>
-        )}
-      </section>
-      <SeriesTable />
-    </>
-  );
-}
 
-/** Series with their terms version in force and its pinned Terms Manifest (spec §2.5). */
-function SeriesTable() {
-  const { data: page, problem } = usePoll<Page<Series>>('/v1/series?limit=50');
-  return (
-    <section className="card" aria-live="polite">
-      <h2>Series</h2>
-      {problem ? (
-        <ProblemNotice problem={problem} />
-      ) : !page ? (
-        <div className="skeleton" />
-      ) : page.items.length === 0 ? (
-        <div className="empty">
-          <p>No Series yet</p>
-          <p className="helper">A BI Operator prepares a Series under a Product; a BI Approver approves its terms.</p>
-        </div>
-      ) : (
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">Series</th>
-              <th scope="col">Product</th>
-              <th scope="col" className="num">Terms version</th>
-              <th scope="col">Status</th>
-              <th scope="col">Terms Manifest</th>
-            </tr>
-          </thead>
-          <tbody>
-            {page.items.map((s) => (
-              <tr key={s.id}>
-                <td>
-                  {s.terms.name}
-                  <div className="helper mono">{s.seriesCode}</div>
-                </td>
-                <td>{s.productName}</td>
-                <td className="num">{s.termsVersion}</td>
-                <td>
-                  <StatusPill status={s.status} />
-                </td>
-                <td className="mono" title={s.inForce?.termsManifestCid}>
-                  {s.inForce ? middleTruncate(s.inForce.termsManifestCid) : 'Not yet approved'}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-    </section>
-  );
-}
-
-const bankNames: Record<string, string> = { bri: 'Bank BRI', mandiri: 'Bank Mandiri', bca: 'Bank BCA' };
 
 /**
  * RD Issuance (spec §5.2). A bank: its RD balance, read from the ledger by its backend; a request form for the Bank
@@ -483,6 +373,44 @@ function ConversionsPage({ organization, session }: { organization: Organization
               </span>
             </div>
           </>
+        )}
+      </section>
+    </>
+  );
+}
+
+const walletFunctions: Record<string, string> = { 'rd.settlement': 'RD Settlement Wallet', 'dfabi.holding': 'DFABI Holding Wallet' };
+
+/** A bank's RD wallet: its RD Settlement Wallet balance, read from the ledger, and the Wallets it holds. */
+function RdWalletPage() {
+  const wallets = usePoll<{ id: string; function: string }[]>('/v1/wallets');
+  return (
+    <>
+      <PageHeader crumb="Rupiah Digital" title="RD wallet" />
+      <RdBalanceCard />
+      <section className="card" aria-live="polite">
+        <h2>Wallets</h2>
+        {wallets.problem ? (
+          <ProblemNotice problem={wallets.problem} />
+        ) : !wallets.data ? (
+          <div className="skeleton" />
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Wallet</th>
+                <th scope="col">Reference</th>
+              </tr>
+            </thead>
+            <tbody>
+              {wallets.data.map((w) => (
+                <tr key={w.id}>
+                  <td>{walletFunctions[w.function] ?? w.function}</td>
+                  <td className="mono">{w.id}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         )}
       </section>
     </>
@@ -943,7 +871,7 @@ const entryTypes: Record<RtgsEntry['type'], string> = { debit: 'Debit', credit: 
  * BI's RD supply: the RD Asset Instance under maker-checker and its deployment (spec §5.1), and the Mock RTGS accounts
  * and entries behind Conversions (spec §3.5), which BI's backend reads through its Mock RTGS adapter.
  */
-function SupplyPage({ session }: { session: Session }) {
+function SupplyPage({ session, focus }: { session: Session; focus?: string }) {
   const accounts = usePoll<RtgsAccount[]>('/v1/rtgs/accounts');
   const [cursors, setCursors] = useState<string[]>([]);
   const cursor = cursors.at(-1);
@@ -951,12 +879,14 @@ function SupplyPage({ session }: { session: Session }) {
   const nameOf = (id: string) => accounts.data?.find((a) => a.id === id)?.name ?? id;
   const [creating, setCreating] = useState(false);
   const instances = usePoll<Page<AssetInstance>>('/v1/asset-instances?limit=50');
-  const [selected, setSelected] = useState<InstanceRow>();
+  const [selected, setSelected] = useState<InstanceRow | undefined>(
+    focus ? { key: focus, seriesCode: '', instanceId: '', status: '', termsManifestCid: null, stoppedAt: null } : undefined,
+  );
   const canCreate = session.user.roles.includes('bi.operator');
 
   return (
     <>
-      <PageHeader crumb="Rupiah Digital" title="Supply">
+      <PageHeader crumb="Rupiah Digital" title="Supply & backing">
         {canCreate && !creating && (
           <button type="button" className="primary" onClick={() => setCreating(true)}>
             Create Asset Instance
@@ -1412,127 +1342,6 @@ function PolicyHistory() {
   );
 }
 
-const statusTone: Record<string, string> = {
-  ACTIVE: 'success',
-  ISSUED: 'success',
-  REJECTED: 'danger',
-  SETTLED: 'success',
-  FAILED: 'danger',
-  OVERDUE: 'pending',
-  UNKNOWN: 'neutral',
-  CANCELLED: 'neutral',
-  VOIDED: 'neutral',
-  COMPENSATED: 'neutral',
-  DRAFT: 'neutral',
-  APPROVED: 'success',
-  ABANDONED: 'neutral',
-  RETIRED: 'neutral',
-  COMPROMISED: 'danger',
-  VERIFIED: 'success',
-  UNVERIFIED: 'danger',
-  EXPECTED: 'success',
-  MISMATCH: 'danger',
-};
-
-/** The backend's own status value, as dot and word (DESIGN.md §4, Status pills). */
-function StatusPill({ status }: { status: string }) {
-  return <span className={`status status-${statusTone[status] ?? 'pending'}`}>{status.replaceAll('_', ' ')}</span>;
-}
-
-const actionLabels: Record<InstanceAction, string> = {
-  submit: 'Submit for approval',
-  approve: 'Approve and deploy',
-  reject: 'Reject',
-  resume: 'Resume deployment',
-  abandon: 'Abandon',
-};
-
-const actionPaths: Record<InstanceAction, string> = { submit: 'submit', approve: 'approve', reject: 'reject', resume: 'deploy', abandon: 'abandon' };
-
-/** One RD Asset Instance: its terms, the actions this User may take, and its deployment steps. */
-function InstanceDetail({ id, session, nameOf, onChanged }: { id: string; session: Session; nameOf: (id: string) => string; onChanged: () => void }) {
-  const { data, problem, reload } = usePoll<AssetInstance>(`/v1/asset-instances/${id}`);
-  const [actionProblem, setActionProblem] = useState<Problem>();
-  const [busy, setBusy] = useState(false);
-
-  const act = async (action: InstanceAction) => {
-    setBusy(true);
-    const result = await send<AssetInstance>('POST', `/v1/asset-instances/${id}/${actionPaths[action]}`, undefined, session.csrfToken);
-    setBusy(false);
-    setActionProblem(result.problem);
-    reload();
-    onChanged();
-  };
-
-  return (
-    <section className="card">
-      <h2>Asset Instance</h2>
-      {problem ? (
-        <ProblemNotice problem={problem} />
-      ) : !data ? (
-        <div className="skeleton" />
-      ) : (
-        <>
-          <dl className="facts">
-            <dt>Status</dt>
-            <dd>
-              <StatusPill status={data.status} />
-              {data.stoppedAt && <span className="helper"> Stopped at {data.stoppedAt}</span>}
-            </dd>
-            <dt>Token name</dt>
-            <dd>{data.terms.tokenName}</dd>
-            <dt>Symbol</dt>
-            <dd>{data.terms.symbol}</dd>
-            <dt>Currency</dt>
-            <dd>{data.terms.currency}</dd>
-            <dt>Ledger scale</dt>
-            <dd>{data.terms.ledgerScale}</dd>
-            <dt>Mock RTGS conversion account</dt>
-            <dd>{nameOf(data.terms.mockRtgsConversionAccount)}</dd>
-            <dt>Business Calendar</dt>
-            <dd>{data.terms.businessCalendar}</dd>
-          </dl>
-          <div className="actions">
-            {instanceActions(data, session.user).map((action) => (
-              <button key={action} type="button" className="quiet" disabled={busy} onClick={() => act(action)}>
-                {actionLabels[action]}
-              </button>
-            ))}
-          </div>
-          {actionProblem && <ProblemNotice problem={actionProblem} />}
-          {data.steps && data.steps.length > 0 && (
-            <table>
-              <thead>
-                <tr>
-                  <th scope="col" className="num">Step</th>
-                  <th scope="col">Action</th>
-                  <th scope="col">Transaction</th>
-                  <th scope="col">Contract</th>
-                  <th scope="col" className="num">Completed</th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.steps.map((s) => (
-                  <tr key={s.step}>
-                    <td className="num">{s.position}</td>
-                    <td>{s.name}</td>
-                    <td className="mono" title={s.transactionId ?? undefined}>
-                      {s.transactionId ? middleTruncate(s.transactionId) : '—'}
-                    </td>
-                    <td className="mono" title={s.contractAddress ?? undefined}>
-                      {s.contractAddress ? middleTruncate(s.contractAddress) : '—'}
-                    </td>
-                    <td className="num">{businessTime.format(new Date(s.completedAt))}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </>
-      )}
-    </section>
-  );
-}
 
 /** A BI Operator enters the RD attribute schema (spec §2.5); the instance starts as a draft its maker then submits. */
 function CreateInstanceForm({ session, accounts, onDone }: { session: Session; accounts: RtgsAccount[]; onDone: (created?: AssetInstance) => void }) {
@@ -1600,7 +1409,6 @@ function CreateInstanceForm({ session, accounts, onDone }: { session: Session; a
   );
 }
 
-const businessTime = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' });
 
 /** The terms of the selected Asset Instance: RD's Terms Manifest, or a Series' terms in force. */
 function InstanceTerms({ row, nameOf }: { row?: InstanceRow; nameOf: (id: string) => string }) {
@@ -1690,17 +1498,4 @@ function SeriesTermsCard({ row }: { row: InstanceRow }) {
   );
 }
 
-/** A reference shown as its start and end, the full value in the tooltip (DESIGN.md §4, Tables). */
-function middleTruncate(reference: string) {
-  return reference.length > 14 ? `${reference.slice(0, 8)}…${reference.slice(-4)}` : reference;
-}
 
-function ProblemNotice({ problem }: { problem: Problem }) {
-  return (
-    <div className="problem" role="alert">
-      <p className="problem-title">{problem.title}</p>
-      {problem.detail && <p>{problem.detail}</p>}
-      {problem.correlationId && <p className="mono">{problem.correlationId}</p>}
-    </div>
-  );
-}
