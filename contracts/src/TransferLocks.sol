@@ -22,6 +22,10 @@ library TransferLocks {
     struct Book {
         mapping(bytes32 lockId => Lock) locks;
         mapping(address wallet => uint256) lockedBalanceOf;
+        /// Locks whose spend authority left the notary: the only Noto state that changes without BI (spec §9.6). The
+        /// lease guard's startup barrier checks each is still active on Besu.
+        bytes32[] delegated;
+        mapping(bytes32 lockId => uint256) delegatedSlot; // index in `delegated` plus one; zero when not there
     }
 
     error DuplicateLock();
@@ -73,6 +77,10 @@ library TransferLocks {
     {
         Lock storage lock = _owned(book, lockId, sender);
         if (lock.spend == bytes32(0)) revert NotPrepared();
+        if (book.delegatedSlot[lockId] == 0) {
+            book.delegated.push(lockId);
+            book.delegatedSlot[lockId] = book.delegated.length;
+        }
         lock.delegate = delegate_;
         return delegate_ == lock.owner;
     }
@@ -93,10 +101,21 @@ library TransferLocks {
         if (!returned && keccak256(abi.encode(recipients)) != lock.spend) revert UnexpectedUnlock();
 
         delete book.locks[lockId];
+        _undelegated(book, lockId);
         book.lockedBalanceOf[lock.owner] -= lock.amount;
         for (uint256 i; i < recipients.length; i++) {
             balances[recipients[i].to] += recipients[i].amount;
         }
+    }
+
+    /// @dev Drops a settled lock from `delegated`, moving the last entry into its place.
+    function _undelegated(Book storage book, bytes32 lockId) private {
+        uint256 slot = book.delegatedSlot[lockId];
+        bytes32 last = book.delegated[book.delegated.length - 1];
+        book.delegated[slot - 1] = last;
+        book.delegatedSlot[last] = slot;
+        book.delegated.pop();
+        delete book.delegatedSlot[lockId];
     }
 
     function _owned(Book storage book, bytes32 lockId, address sender) private view returns (Lock storage lock) {

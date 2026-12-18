@@ -402,8 +402,9 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
 
     // MINT_PENDING. A timeout is never a failure (spec §9.1): the node is asked about the mint's key before anything is
     // sent, so a pending or reverted mint is never submitted again, and never under another key.
-    const mint = await engine.submit(attempt, 'mint', (key) => paladin.mintNoto(key, rd.noto, ids.minter, walletOnLedger(c), c.amount, c.commitment!));
+    const mint = await engine.submit(attempt, 'mint', (key) => paladin.mintNoto(key, rd.noto, ids.minter, walletOnLedger(c), c.amount, c.commitment!), { newOperation: true });
     if (mint.status === 'pending') {
+      if (mint.held) return wait(c, `the mint is ${mint.reason}`);
       return wait(c, mint.reason ? `the mint's outcome is unknown: ${mint.reason}` : 'the mint is submitted but not confirmed; waiting for canonical state');
     }
     if (mint.status === 'failed') {

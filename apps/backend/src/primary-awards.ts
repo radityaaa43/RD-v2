@@ -214,6 +214,8 @@ export interface PrimaryAwardsOptions {
   guard?: string;
   atomDeadlineMs?: number;
   now?: () => Date;
+  /** BI's startup barrier (spec §9.6): the mint, locks and delegations are new operations, held until READY. */
+  barrier?: { open(): boolean };
   log: FastifyBaseLogger;
 }
 
@@ -236,7 +238,7 @@ async function registered(db: pg.Pool, seriesCode: string) {
 }
 
 /** The `dfabi.primary-award` handler of this Organization's Recovery Engine: BI's side or a bank's, by its role. */
-export function primaryAwards({ pool, engine, organization, chainId, paladin, mockDetp, factory, guard, atomDeadlineMs = defaultAtomDeadlineMs, now = () => new Date(), log }: PrimaryAwardsOptions) {
+export function primaryAwards({ pool, engine, organization, chainId, paladin, mockDetp, factory, guard, atomDeadlineMs = defaultAtomDeadlineMs, now = () => new Date(), barrier, log }: PrimaryAwardsOptions) {
   const bi = organization.role === 'bi';
   const wallet = (fn: string) => organization.wallets.find((w) => w.function === fn)?.signingIdentity;
   const custodian = wallet('custodian');
@@ -291,6 +293,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
 
   /** Mints each approved mint authorization's total to the custodian, once per Tranche Reference; final on its Noto Transfer. */
   async function mint(paladin: PaladinAdapter) {
+    if (barrier && !barrier.open()) return; // held: nothing is sent before BI's mirror is reconciled
     const { rows } = await pool.query<{ id: string; amount: string; tranche_reference: string; series_code: string }>(
       `SELECT m.id, m.amount::text AS amount, t.tranche_reference, a.series_code
          FROM mint_authorization m JOIN tranche t ON t.id = m.tranche_id JOIN asset_instance a ON a.id = t.asset_instance_id
@@ -394,13 +397,15 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
       );
       if (eligible.status !== 'success') return wait(w, `the DFABI Holding Wallet is not eligible yet: ${eligible.status === 'failed' ? eligible.failure : 'submitted, not confirmed'}`);
       let locked: { lockId: string } | undefined;
-      const lock = await engine.submit(attempt, 'lock', async (key) => (locked = await paladin.lockNoto(key, series.noto, custodian!, nominalRaw(w))).receipt);
+      const lock = await engine.submit(attempt, 'lock', async (key) => (locked = await paladin.lockNoto(key, series.noto, custodian!, nominalRaw(w))).receipt, { newOperation: true });
       if (lock.status === 'pending') return wait(w, `the DFABI lock's outcome is unknown: ${lock.reason ?? 'submitted, not confirmed'}`);
       if (lock.status === 'failed') return end(w, 'FAILED', `The DFABI core hook refused the lock: ${lock.failure}`, attempt);
       locked ??= await paladin.lockNoto(keyOf(attempt, 'lock'), series.noto, custodian!, nominalRaw(w));
       await engine.track(attempt, { lock: { noto: series.noto, lockId: locked.lockId, owner: custodian!, amount: nominalRaw(w) } });
       let leg: PreparedLock | undefined;
-      const prepare = await engine.submit(attempt, 'prepare', async (key) => (leg = await paladin.prepareUnlock(key, series.noto, custodian!, locked!.lockId, [{ to: holdingName, amount: nominalRaw(w) }])).receipt);
+      const prepare = await engine.submit(attempt, 'prepare', async (key) => (leg = await paladin.prepareUnlock(key, series.noto, custodian!, locked!.lockId, [{ to: holdingName, amount: nominalRaw(w) }])).receipt, {
+        newOperation: true,
+      });
       if (prepare.status !== 'success') return wait(w, `the DFABI leg is not prepared: ${prepare.status === 'failed' ? prepare.failure : 'submitted, not confirmed'}; recovery returns the lock after D_trade`);
       leg ??= await paladin.prepareUnlock(keyOf(attempt, 'prepare'), series.noto, custodian!, locked.lockId, [{ to: holdingName, amount: nominalRaw(w) }]);
       await engine.track(attempt, { lock: { noto: series.noto, lockId: leg.lockId, owner: custodian!, amount: nominalRaw(w), cancelCall: leg.cancelCall } });
@@ -482,7 +487,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
 
     if (w.status === 'DELEGATING') {
       if (!engine.executable(attempt)) return wait(w, 'past D_trade before both legs were delegated; recovery cancels the atom');
-      const sent = await engine.submit(attempt, 'delegate', (key) => paladin.delegateLock(key, series.noto, custodian!, w.dfabi_lock!.lockId, w.atom!));
+      const sent = await engine.submit(attempt, 'delegate', (key) => paladin.delegateLock(key, series.noto, custodian!, w.dfabi_lock!.lockId, w.atom!), { newOperation: true });
       if (sent.status !== 'success') return wait(w, `BI's delegation is not confirmed: ${sent.status === 'failed' ? sent.failure : 'submitted, not confirmed'}`);
       const [dfabi, rdLock] = await Promise.all([paladin.notoLock(series.noto, w.dfabi_lock!.lockId), paladin.notoLock(rd.noto, w.rd_lock!.lockId)]);
       const toAtom = (l: typeof dfabi) => l.active && same(l.spender, w.atom!);

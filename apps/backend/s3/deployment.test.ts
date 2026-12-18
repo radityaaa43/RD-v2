@@ -9,7 +9,7 @@ import { besuAdapter } from '../src/besu.ts';
 import { documentCid, ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter, type PaladinAdapter } from '../src/paladin.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployAssetRegistry, nodeOf, paladinOf, runId as run } from './devnet.ts';
+import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, nodeOf, paladinOf, runId as run } from './devnet.ts';
 
 const bi = nodeOf('bi');
 const bri = nodeOf('bri');
@@ -58,16 +58,18 @@ describe('RD Asset Instance deployment on the devnet', () => {
   const biPaladin = paladinAdapter(bi.paladinUrl);
   const { adapter, plan } = interruptible(biPaladin);
   let registry: string;
+  let leaseGuard: string;
   let biStack: Stack;
   let operator: Session;
   let approver: Session;
 
   beforeAll(async () => {
     registry = await deployAssetRegistry('bi', `${run}/asset-registry`, rdSigningIdentities.registrar);
+    leaseGuard = await deployLeaseGuard(`${run}/lease-guard`);
     biStack = await startStack(
       'bi',
       { paladin: adapter, besu: besuAdapter(bi.besuUrl), ipfs: ipfsAdapter(bi.ipfsUrl) },
-      { assetRegistryAddress: registry, registryPollMs: 2000, notoBaseline: await approvedNotoBaseline() },
+      { assetRegistryAddress: registry, leaseGuardAddress: leaseGuard, registryPollMs: 2000, notoBaseline: await approvedNotoBaseline() },
     );
     operator = await biStack.signIn('bi.operator');
     approver = await biStack.signIn('bi.approver');
@@ -152,6 +154,7 @@ describe('RD Asset Instance deployment on the devnet', () => {
         policyAdmin: rdSigningIdentities.policyAdmin,
         redemptionDelegate: rdSigningIdentities.redemption,
         registry,
+        leaseGuard,
         instanceId: keccakText(key),
       })
     ).contractAddress!;

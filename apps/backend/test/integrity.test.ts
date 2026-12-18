@@ -7,6 +7,7 @@ import { scriptedBesu } from './scripted-besu.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
+import { leaseGuardAddress } from './issuance-stacks.ts';
 
 const rdTerms = {
   tokenName: 'Rupiah Digital',
@@ -35,7 +36,7 @@ async function world() {
   const paladin = scriptedPaladin(script, ledger);
   const registry = deployScriptedRegistry(script, ledger, 'bi.asset.registrar');
   const briBesu = { down: false };
-  const configured = { assetRegistryAddress: registry, registryPollMs: 20, integrityPollMs: 20, notoBaseline: ledger.baseline };
+  const configured = { assetRegistryAddress: registry, registryPollMs: 20, integrityPollMs: 20, notoBaseline: ledger.baseline, leaseGuardAddress };
   const biCreds = credentials('bi');
   const briCreds = credentials('bri');
   const [bi, bri] = await Promise.all([

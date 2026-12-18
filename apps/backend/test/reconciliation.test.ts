@@ -10,6 +10,7 @@ import { scriptedIpfs } from './scripted-ipfs.ts';
 import { scriptedBesu } from './scripted-besu.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
+import { leaseGuardAddress } from './issuance-stacks.ts';
 
 const rdTerms = {
   tokenName: 'Rupiah Digital',
@@ -121,7 +122,7 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     ({ rtgs, adapter: mockRtgs } = await rtgsService());
     const polling = { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20, reconciliationIntervalMs: 50 };
     [bi, bri] = await Promise.all([
-      startPeerStack('bi', biCreds, { paladin: biPaladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs }, { ...polling, notoBaseline: ledger.baseline }),
+      startPeerStack('bi', biCreds, { paladin: biPaladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs }, { ...polling, notoBaseline: ledger.baseline, leaseGuardAddress }),
       startPeerStack('bank', briCreds, { paladin: scriptedPaladin({ node: 'bri', blockHeight: 1 }, ledger) }, polling),
     ]);
     await bi.reloadPeers([peerEntry(briCreds, bri.url)]);

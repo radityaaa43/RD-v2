@@ -54,6 +54,12 @@ export interface Config {
   atomFactoryAddress?: string;
   /** The atom deadline `D_trade` (spec §6.2: 30 minutes), locked into each Primary Award's Settlement Attempt. */
   atomDeadlineMs?: number;
+  /** The lease guard on Besu (spec §9.6), bound into every core hook at deployment; BI's backend renews its lease. */
+  leaseGuardAddress?: string;
+  /** How often BI's backend renews the lease (spec §6.2: 5 minutes). */
+  leaseRenewMs?: number;
+  /** How long a renewed lease holds (spec §6.2: 10 minutes). */
+  leaseValidMs?: number;
   /** How often the registry listener polls for events; every tenth poll also reconciles from the first block. */
   registryPollMs?: number;
   /** The DLT platform identifier written into BDT documents (spec §2.5); the devnet's QBFT chain when absent. */
@@ -169,6 +175,9 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     settlementGuardAddress: env.SETTLEMENT_GUARD_ADDRESS || undefined,
     atomFactoryAddress: env.ATOM_FACTORY_ADDRESS || undefined,
     atomDeadlineMs: env.ATOM_DEADLINE_MS ? Number(env.ATOM_DEADLINE_MS) : undefined,
+    leaseGuardAddress: env.LEASE_GUARD_ADDRESS || undefined,
+    leaseRenewMs: env.LEASE_RENEW_MS ? Number(env.LEASE_RENEW_MS) : undefined,
+    leaseValidMs: env.LEASE_VALID_MS ? Number(env.LEASE_VALID_MS) : undefined,
     dltPlatformIdentifier: env.DLT_PLATFORM_IDENTIFIER || undefined,
     reconciliationIntervalMs: env.RECONCILIATION_INTERVAL_MS ? Number(env.RECONCILIATION_INTERVAL_MS) : undefined,
     conversionSettlementLimitMs: env.CONVERSION_SETTLEMENT_LIMIT_MS ? Number(env.CONVERSION_SETTLEMENT_LIMIT_MS) : undefined,

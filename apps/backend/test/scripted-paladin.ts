@@ -68,6 +68,8 @@ interface Hook {
   conversionPaused: boolean;
   /** The hook's mirror, moved only by its own callbacks; Noto balances on the ledger stay canonical. */
   mirror: Map<string, bigint>;
+  /** Lock ids the mirror holds as delegated (spec §9.6); tests script them. */
+  delegated: string[];
 }
 
 /** A Contract Module in a group, with the Discount Module's Tranche rules (#90). */
@@ -151,6 +153,8 @@ export class ScriptedLedger {
   readonly atomSettlements = new Map<string, AtomSettlement & { createdAt: number }>();
   /** Locks whose release by an atom fails (LegReleaseFailed): the atom's transaction still succeeds. */
   readonly failingReleases = new Set<string>();
+  /** Each lease guard's lease (spec §9.6): until when, in seconds, and who renewed it last. */
+  readonly leases = new Map<string, { validUntil: number; keeper: string }>();
 
   /** Gives an owner Noto balance outside any hook, for lock tests. */
   fund(noto: string, owner: string, amount: bigint) {
@@ -306,6 +310,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           references: new Map(),
           conversionPaused: false,
           mirror: new Map(),
+          delegated: [],
         });
         return { ...receipt, contractAddress: hook };
       }),
@@ -354,6 +359,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           references: new Map(),
           conversionPaused: false,
           mirror: new Map(),
+          delegated: [],
         });
         return { ...receipt, contractAddress: hook };
       }),
@@ -667,6 +673,22 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         totalSupply: String([...hook.mirror.values()].reduce((sum, b) => sum + b, 0n)),
         balances: Object.fromEntries(owners.map((o) => [o, String(hook.mirror.get(o) ?? 0n)])),
       };
+    },
+
+    async delegatedLocks(_group, hookAddress) {
+      up();
+      return [...hookAt(hookAddress).delegated];
+    },
+
+    renewLease: (key, guard, keeper, validForSeconds) =>
+      write('renewLease', key, (receipt) => {
+        ledger.leases.set(guard, { validUntil: Math.floor(Date.now() / 1000) + validForSeconds, keeper: resolve(keeper) });
+        return receipt;
+      }),
+
+    async leaseValidUntil(guard) {
+      up();
+      return ledger.leases.get(guard)?.validUntil ?? 0;
     },
 
     async notoTransfers(noto, fromBlock) {

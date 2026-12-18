@@ -6,6 +6,10 @@ import { scriptedBesu } from './scripted-besu.ts';
 import type { NotoBaseline } from '../src/config.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
+import { leaseGuardAddress } from './issuance-stacks.ts';
+
+/** The ledger writes the saga submitted; BI's lease renewals (spec §9.6) go on alongside them. */
+const sagaWrites = (script: PaladinScript) => script.submitted!.filter((m) => m !== 'renewLease');
 
 const rdTerms = {
   tokenName: 'Rupiah Digital',
@@ -29,7 +33,7 @@ async function biStack(ledger = new ScriptedLedger(), swarm = new Map<string, Ui
   const stack = await startStack(
     'bi',
     { paladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(swarm) },
-    { assetRegistryAddress: registry, registryPollMs: 20, notoBaseline: { ...ledger.baseline, ...baseline } },
+    { assetRegistryAddress: registry, registryPollMs: 20, notoBaseline: { ...ledger.baseline, ...baseline }, leaseGuardAddress },
   );
   return { stack, script, paladin, registry, ledger, swarm };
 }
@@ -133,7 +137,7 @@ describe('RD Asset Instance deployment saga', () => {
         besu: scriptedBesu(env.ledger),
         ipfs: { add: async () => 'bafkreicqig7r64j56ichqq2t5axwusstley4wzhr6s2kllvp7s3sbemlei', cat: async () => new Uint8Array() },
       },
-      { assetRegistryAddress: env.registry, notoBaseline: env.ledger.baseline },
+      { assetRegistryAddress: env.registry, notoBaseline: env.ledger.baseline, leaseGuardAddress },
     );
     try {
       const op = await lying.signIn('bi.operator');
@@ -146,7 +150,7 @@ describe('RD Asset Instance deployment saga', () => {
 
       expect(stopped).toMatchObject({ status: 'DEPLOYING', termsManifestCid: null, steps: [] });
       expect(stopped.failure).toMatch(/^pin-terms-manifest/);
-      expect(env.script.submitted).toEqual([]);
+      expect(sagaWrites(env.script)).toEqual([]);
     } finally {
       await lying.stop();
     }
@@ -190,7 +194,7 @@ describe('RD Asset Instance deployment saga', () => {
       'Register in AssetRegistry',
       'Activate',
     ]);
-    expect(env.script.submitted).toEqual([
+    expect(sagaWrites(env.script)).toEqual([
       'createHookGroup',
       'deployCoreHook',
       'deployNoto',
@@ -310,7 +314,7 @@ describe('an interrupted or abandoned deployment (AC-02.4)', () => {
 
     // A request that arrives once the instance is ACTIVE meets the deployment gate instead.
     for (const r of resumes) expect([202, 409]).toContain(r.statusCode);
-    expect(env.script.submitted).toEqual(['createHookGroup', 'deployCoreHook', 'deployNoto', 'sendToHook', 'sendToHook', 'registerInstance', 'sendToHook']);
+    expect(sagaWrites(env.script)).toEqual(['createHookGroup', 'deployCoreHook', 'deployNoto', 'sendToHook', 'sendToHook', 'registerInstance', 'sendToHook']);
     const { items } = (await env.stack.app.inject({ method: 'GET', url: '/v1/asset-instances', cookies: operator.cookies })).json();
     expect(items.find((i: { id: string }) => i.id === second).status).toBe('PENDING_APPROVAL');
     expect(items.map((i: { status: string }) => i.status).sort()).toEqual(['ACTIVE', 'PENDING_APPROVAL']);
@@ -394,13 +398,13 @@ describe('the deployment gate (T11-B)', () => {
   afterAll(() => env.stack.stop());
 
   it('refuses, and audits, a deployment request for an activated Asset Instance', async () => {
-    const before = env.script.submitted!.length;
+    const before = sagaWrites(env.script).length;
 
     const res = await env.stack.app.inject({ method: 'POST', url: `/v1/asset-instances/${instance.id}/deploy`, ...operator });
 
     expect(res.statusCode).toBe(409);
     expect(res.json()).toMatchObject({ type: 'urn:rd-v2:problem:group-activated' });
-    expect(env.script.submitted!.length).toBe(before);
+    expect(sagaWrites(env.script).length).toBe(before);
     const { rows } = await env.stack.pool.query(`SELECT outcome FROM audit_event WHERE action = 'deploy-asset-instance'`);
     expect(rows).toEqual([{ outcome: 'refused' }]);
   });

@@ -6,6 +6,7 @@ import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinSc
 import { createPeerDirectory } from '../src/peers.ts';
 import { credentials, peerEntry } from './peer-stack.ts';
 import { startStack, type Session } from './stack.ts';
+import { leaseGuardAddress } from './issuance-stacks.ts';
 
 const rdTerms = {
   tokenName: 'Rupiah Digital',
@@ -34,7 +35,7 @@ async function biWithActiveRd() {
       // The banks of the approved Organization configuration (the peer directory).
       peers: createPeerDirectory(['bri', 'mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1'))),
     },
-    { assetRegistryAddress: registry, registryPollMs: 20, notoBaseline: ledger.baseline },
+    { assetRegistryAddress: registry, registryPollMs: 20, notoBaseline: ledger.baseline, leaseGuardAddress },
   );
   const operator = await stack.signIn('bi.operator');
   const approver = await stack.signIn('bi.approver');

@@ -4,6 +4,8 @@
 # from the environment, the implementation T35 verified (`kubectl --context kind-rd-v2-devnet -n rd-v2-devnet get
 # smartcontractdeployment noto`) and the keccak256 of its eth_getCode.
 # SETTLEMENT_GUARD_ADDRESS (spec §4.6) is set on bi-backend the same way; without it no Series deploys.
+# LEASE_GUARD_ADDRESS (spec §9.6): the LeaseGuard whose keeper is BI's bi.lease.keeper; without it nothing deploys. BI's backend renews
+# its lease (LEASE_RENEW_MS, default 5 minutes; LEASE_VALID_MS, default 10 minutes) only while its startup barrier is READY.
 # With the devnet up: docker compose -f infra/local/compose.yaml -f infra/devnet/compose.yaml up --build --detach
 # The backends join kind's Docker network and reach the node's RPC NodePort on the kind node.
 services:
