@@ -215,6 +215,18 @@ describe('a Primary Award settles as one atomic DvP between BI and Bank BRI', ()
   });
 });
 
+describe('the DFABI mint write is keyed by its mint authorization, not by the Tranche Reference', () => {
+  it("a node that already holds another deployment's mint under the same Tranche Reference still mints this Tranche", async () => {
+    const series = await deployedSeries(11);
+    // Another BI deployment with its own application database (an S3 run, a rebuilt stack) on the same node numbered its
+    // Tranche the same way and wrote its mint under that reference: the node answers that key with the old transaction.
+    s.ledger.receipts.set(`dfabi-mint/${series.tranche.trancheReference}`, { transactionId: '0x01', transactionHash: `0x${'ab'.repeat(32)}`, blockNumber: 1 });
+    const award = await awarded(series.tranche, '1000000000');
+    await authorizeMint(series.tranche);
+    expect((await settle(award.awardReference, (status) => status === 'SETTLED')).bi.status).toBe('SETTLED');
+  }, 30_000);
+});
+
 describe('the bank delegates only after verifying the atom (AC-07.2, T15)', () => {
   it('an atom that does not let Bank BRI execute and cancel is never delegated to; recovery returns both legs and the Award ends CANCELLED', async () => {
     const series = await deployedSeries(2);
