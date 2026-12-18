@@ -128,7 +128,7 @@ export async function buildApp({ config, pool, paladin, ipfs, besu, mockRtgs, lo
     app.register(trancheRoutes, { pool, paladin });
     // A restart interrupts deployments; they resume from their last recorded step.
     app.addHook('onReady', () => deployments.resumeAll());
-    const issuing = issuances({ pool, paladin, mockRtgs, pollMs: config.ledgerPollMs ?? 2000, log: app.log });
+    const issuing = issuances({ pool, paladin, mockRtgs, pollMs: config.ledgerPollMs ?? 2000, timeLimitMs: config.conversionSettlementLimitMs, now, log: app.log });
     app.addHook('onReady', async () => issuing.start());
     app.addHook('onClose', async () => issuing.stop());
     app.register(reconciliationRoutes, { pool });
