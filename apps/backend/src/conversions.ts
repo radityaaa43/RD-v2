@@ -21,7 +21,7 @@ import type { Envelope } from './business-message.ts';
 import { conversionReferenceCommitment, conversionTypes } from './commitments.ts';
 import type { OrganizationConfig } from './config.ts';
 import { rdInstance, rdSigningIdentities } from './deployments.ts';
-import { ledgerListener } from './ledger-events.ts';
+import { ledgerListener, notoTransfersListener } from './ledger-events.ts';
 import { enqueueMessage, markSettlementFinalized } from './messaging.ts';
 import { MockRtgsRefusal, type Confirmation, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
@@ -206,7 +206,6 @@ export async function receiveConversionResult(db: pg.PoolClient, e: Envelope) {
   );
 }
 
-const transfersOf = (noto: string) => `noto-transfer:${noto.toLowerCase()}`;
 
 /** A Mock RTGS confirmation id (a UUID) as the hook's `bytes32 rtgsConfirmation`: its 16 bytes, left-padded. */
 const confirmationBytes32 = (confirmationId: string) => `0x${confirmationId.replaceAll('-', '').padStart(64, '0')}`;
@@ -240,7 +239,7 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
         log,
         source: async () => {
           const rd = await rdInstance(pool);
-          return rd ? { listener: transfersOf(rd.noto), startBlock: rd.notoBlock, read: (from) => paladin.notoTransfers(rd.noto, from) } : null;
+          return rd ? { listener: notoTransfersListener(rd.noto), startBlock: rd.notoBlock, read: (from) => paladin.notoTransfers(rd.noto, from) } : null;
         },
       })
     : undefined;
@@ -400,7 +399,7 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
     }
     const { rows } = await pool.query<{ block_number: string }>(
       'SELECT block_number FROM ledger_event WHERE listener = $1 AND transaction_hash = $2',
-      [transfersOf(rd.noto), mint.receipt.transactionHash],
+      [notoTransfersListener(rd.noto), mint.receipt.transactionHash],
     );
     if (!rows[0]) return false; // final only once a confirmed block shows the mint
     const finality = { transactionHash: mint.receipt.transactionHash, blockNumber: Number(rows[0].block_number) };

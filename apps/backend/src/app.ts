@@ -27,6 +27,7 @@ import { recoveryEngine } from './recovery.ts';
 import { registryListener, registryRoutes } from './registry.ts';
 import { seriesRoutes } from './series.ts';
 import { trancheRoutes } from './tranches.ts';
+import { transferRoutes, transfers } from './transfers.ts';
 import { userRoutes } from './users.ts';
 
 export interface AppOptions {
@@ -165,6 +166,12 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     app.addHook('onReady', async () => reconciling.start());
     app.addHook('onClose', async () => reconciling.stop());
   }
+  if (config.organization.role === 'bank') {
+    const paying = transfers({ pool, engine, paladin, organization: config.organization, pollMs: config.ledgerPollMs ?? 2000, log: app.log });
+    app.addHook('onReady', async () => paying.start());
+    app.addHook('onClose', async () => paying.stop());
+  }
+  app.register(transferRoutes, { pool, organization: config.organization });
   app.register(conversionRoutes, { pool, paladin, organization: config.organization });
   app.register(rtgsRoutes, { mockRtgs });
   app.register(auctionRoutes, { pool, organization: config.organization, mockDetp });

@@ -28,6 +28,7 @@ const organizations: Record<'bi' | 'bank', OrganizationConfig> = {
       { id: 'bri.rd.settlement', function: 'rd.settlement', signingIdentity: 'bri.rd.settlement' },
       { id: 'bri.dfabi.holding', function: 'dfabi.holding', signingIdentity: 'bri.dfabi.holding' },
     ],
+    rdTransferLimits: { counterparties: { mandiri: '0' } },
   },
 };
 
