@@ -485,8 +485,8 @@ contract RdCoreHook is INotoHooks {
         revert Unsupported();
     }
 
-    /// @notice RD Redemption step 2 (spec §5.4): the bank burn-locks its own RD with the burn prepared. A new
-    ///         conversion: not while conversions are paused, unpaused, on an open market, unfrozen, within BI's
+    /// @notice RD Redemption step 2 (spec §5.4): the bank burn-locks its own RD with the burn prepared, in whole sen. A
+    ///         new conversion: not while conversions are paused, unpaused, on an open market, unfrozen, within BI's
     ///         per-redemption limit and keeping the minimum spendable balance. The RD stays supply until the burn.
     function onCreateBurnLock(
         address sender,
@@ -497,6 +497,7 @@ contract RdCoreHook is INotoHooks {
         PreparedTransaction calldata prepared
     ) external fromNoto(prepared) {
         if (sender != from) revert Unauthorized();
+        if (amount % SEN != 0) revert NotWholeSen();
         if (conversionPaused) revert ConversionPaused();
         _requireOpen(from);
         _checkRedemption(from, amount);

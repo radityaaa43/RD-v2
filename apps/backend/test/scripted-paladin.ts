@@ -654,6 +654,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         const hook = rdHookOf(noto);
         if (hook) {
           if (!hook.active) refuse('NotActive');
+          if (BigInt(amount) % 100n !== 0n) refuse('NotWholeSen');
           if (hook.conversionPaused) refuse('ConversionPaused');
           if (hook.paused) refuse('TokenPaused');
           if (!hook.marketOpen) refuse('MarketClosed');

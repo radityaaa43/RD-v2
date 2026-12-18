@@ -184,7 +184,8 @@ describe('RD Redemption between BI and Bank BRI on the devnet', () => {
     expect(await giro()).toBe(giroBefore + BigInt(amount));
     expect(await until(balance, (b) => b === balanceBefore - BigInt(amount), minutes(2))).toBe(balanceBefore - BigInt(amount));
     expect(await supply()).toBe(supplyBefore - BigInt(amount));
-    expect(await mirror()).toBe(mirrorBefore - BigInt(amount));
+    // The mirror callback is the Noto domain's follow-up transaction after the burn: it lands on its own time.
+    expect(await until(mirror, (m) => m === mirrorBefore - BigInt(amount), minutes(2))).toBe(mirrorBefore - BigInt(amount));
 
     const bank = await until(() => atBri(requestId), (c) => c?.status === 'REDEEMED', minutes(2));
     expect(bank).toMatchObject({ conversionReference: redeemed.conversionReference, ledger: redeemed.ledger, attempt: { status: 'SETTLED' } });

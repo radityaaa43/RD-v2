@@ -171,6 +171,12 @@ contract RdCoreHookRedemptionTest is RdCoreHookBase {
         _burnLock(bri, bri, AMOUNT);
     }
 
+    /// Whole-sen business precision (spec §2.7): a burn-lock of a fraction of a sen is refused.
+    function test_aBurnLockThatIsNotWholeSenIsRefused() public {
+        vm.expectRevert(RdCoreHook.NotWholeSen.selector);
+        _burnLock(bri, bri, AMOUNT - 1);
+    }
+
     function test_theRedemptionLimitRefusesALargerBurnLock() public {
         uint256 v = hook.policyVersion() + 1;
         vm.prank(policyAdmin);
