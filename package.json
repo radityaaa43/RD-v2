@@ -15,7 +15,9 @@
     "stack:down": "docker compose -f infra/local/compose.yaml down",
     "devnet:up": "infra/devnet/devnet.sh up",
     "devnet:down": "infra/devnet/devnet.sh down",
-    "devnet:smoke": "infra/devnet/devnet.sh smoke"
+    "devnet:smoke": "infra/devnet/devnet.sh smoke",
+    "s4:up": "infra/s4/s4.sh up",
+    "s4:smoke": "infra/s4/s4.sh smoke"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
