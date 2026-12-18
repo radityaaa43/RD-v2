@@ -65,6 +65,19 @@ const mandiriCreds = credentials('mandiri');
 const bcaCreds = credentials('bca');
 const bcaScript: PaladinScript = { node: 'bca', blockHeight: 1 };
 let series: { seriesCode: string; noto: string; instanceId: string };
+/** Runs once, inside the next atom read on Bank Mandiri's node: while one of its steps is mid-way. */
+let duringAtomRead: (() => Promise<void>) | undefined;
+const mandiriPaladin = () => {
+  const adapter = scriptedPaladin({ node: 'mandiri', blockHeight: 1, submitted: [] }, s.ledger);
+  const read = adapter.atom.bind(adapter);
+  adapter.atom = async (address) => {
+    const hook = duringAtomRead;
+    duringAtomRead = undefined;
+    await hook?.();
+    return read(address);
+  };
+  return adapter;
+};
 const holding = (org: string) => s.ledger.addressOf(org, `${org}.dfabi.holding`);
 const rdWallet = (org: string) => s.ledger.addressOf(org, `${org}.rd.settlement`);
 const dfabiHeld = (org: string) => s.ledger.balances.get(series.noto)?.get(holding(org)) ?? 0n;
@@ -85,7 +98,7 @@ beforeAll(async () => {
   s = await startIssuanceStacks(undefined, {}, {}, { ipfs: scriptedIpfs(swarm) }, { ipfs: scriptedIpfs(swarm) });
   for (const pool of [s.bi.stack.pool, s.bri.stack.pool]) await pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   [mandiri, bca] = await Promise.all([
-    startPeerStack('bank', mandiriCreds, { paladin: scriptedPaladin({ node: 'mandiri', blockHeight: 1, submitted: [] }, s.ledger), besu: scriptedBesu(s.ledger), ipfs: scriptedIpfs(swarm) }, { ...s.polling, organization: bank('mandiri', 'Bank Mandiri') }),
+    startPeerStack('bank', mandiriCreds, { paladin: mandiriPaladin(), besu: scriptedBesu(s.ledger), ipfs: scriptedIpfs(swarm) }, { ...s.polling, organization: bank('mandiri', 'Bank Mandiri') }),
     startPeerStack('bank', bcaCreds, { paladin: scriptedPaladin(bcaScript, s.ledger), ipfs: scriptedIpfs(swarm) }, { ...s.polling, organization: bank('bca', 'Bank BCA') }),
   ]);
   await s.bi.reloadPeers([peerEntry(s.briCreds, s.bri.url), peerEntry(mandiriCreds, mandiri.url), peerEntry(bcaCreds, bca.url)]);
@@ -338,6 +351,35 @@ describe('cancellation and recovery return every lock to its owner', () => {
       expect({ bri: rdHeld('bri'), mandiri: rdHeld('mandiri') }).toEqual(rd);
     } finally {
       entry.metadata = { ...entry.metadata, freezeWindowStart: 0, freezeWindowEnd: 0 };
+    }
+  }, 60_000);
+
+  it("T27-B: a cancellation that lands while the buyer's step is mid-way is never overwritten by that step; both banks end with one outcome", async () => {
+    const dfabi = { bri: dfabiHeld('bri'), mandiri: dfabiHeld('mandiri') };
+    const rd = { bri: rdHeld('bri'), mandiri: rdHeld('mandiri') };
+    const tradeId = await propose(terms());
+    await both(tradeId, (a, b) => b?.status === 'PROPOSED');
+    // Bank Mandiri's Operator cancels while its node is reading the seller's atom for the PREPARED step that delegates.
+    let cancelled: { statusCode: number; body: string } | undefined;
+    const arm = () => {
+      duringAtomRead = async () => {
+        const { rows } = await mandiri.stack.pool.query<{ status: string }>('SELECT status FROM secondary_trade WHERE trade_id = $1', [tradeId]);
+        if (rows[0]?.status !== 'PREPARED') return arm();
+        cancelled = await post(mandiri, `/v1/secondary-trades/${tradeId}/cancel`, mandiriOperator, { reason: 'mid-step' });
+      };
+    };
+    arm();
+    try {
+      await accept(tradeId);
+      const ended = await both(tradeId, (a, b) => ['CANCELLED', 'SETTLED'].includes(a?.status ?? '') && ['CANCELLED', 'SETTLED'].includes(b?.status ?? ''));
+      expect(cancelled?.statusCode, cancelled?.body).toBe(202);
+      const history = ended.mandiri.history.map((h) => h.status);
+      expect(history.slice(history.indexOf('CANCELLING') + 1)).toEqual(['CANCELLED']);
+      expect([ended.bri.status, ended.mandiri.status]).toEqual(['CANCELLED', 'CANCELLED']);
+      expect({ bri: dfabiHeld('bri'), mandiri: dfabiHeld('mandiri') }).toEqual(dfabi);
+      expect({ bri: rdHeld('bri'), mandiri: rdHeld('mandiri') }).toEqual(rd);
+    } finally {
+      duringAtomRead = undefined;
     }
   }, 60_000);
 
