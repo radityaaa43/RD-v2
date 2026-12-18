@@ -393,7 +393,8 @@ label {
   color: var(--ink-muted);
 }
 
-input {
+input,
+select {
   height: 40px;
   padding: 0 12px;
   border: 1px solid var(--fog);
@@ -404,7 +405,8 @@ input {
   font-size: 15px;
 }
 
-input:focus-visible {
+input:focus-visible,
+select:focus-visible {
   border-color: var(--indigo);
   outline: 2px solid var(--indigo);
   outline-offset: 0;
@@ -507,4 +509,21 @@ tr[aria-selected='true'] {
   overflow: hidden;
   clip-path: inset(50%);
   white-space: nowrap;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.line {
+  margin: 0;
+}
+
+.freeze-form {
+  margin-top: 16px;
+}
+
+.freeze-form .quiet {
+  justify-self: start;
+  margin-left: 0;
 }

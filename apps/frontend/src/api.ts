@@ -106,6 +106,38 @@ export interface Instruction {
   createdAt: string;
 }
 
+/** BI's six Garuda limits for RD, raw ledger units; '0' is not active (spec §6.3). */
+export interface RdLimits {
+  totalCirculation: string;
+  perIssuance: string;
+  perRedemption: string;
+  perTransfer: string;
+  maximumBalance: string;
+  minimumBalance: string;
+}
+
+export interface RdPolicyState {
+  limits: RdLimits;
+  paused: boolean;
+  marketOpen: boolean;
+  frozenWallets: { organizationId: string; wallet: string }[];
+}
+
+/** The RD policy in force on the hook (spec §6.2). */
+export interface RdPolicy extends RdPolicyState {
+  policyVersion: number;
+  pending: boolean;
+}
+
+/** One applied policy version: the private audit trail. */
+export interface RdPolicyVersion {
+  version: number;
+  change: { change: string; paused?: boolean; open?: boolean; frozen?: boolean; organizationId?: string; wallet?: string };
+  policy: RdPolicyState;
+  changedByName: string | null;
+  createdAt: string;
+}
+
 export interface Session {
   user: { id: string; username: string; displayName: string; roles: string[]; roleNames: string[] };
   /** Sent as x-csrf-token on every write. */

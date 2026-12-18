@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from 'react';
+import { Fragment, useState, type FormEvent, type ReactNode } from 'react';
 import {
   send,
   usePoll,
@@ -9,6 +9,9 @@ import {
   type Page,
   type Problem,
   type Product,
+  type RdLimits,
+  type RdPolicy,
+  type RdPolicyVersion,
   type RegistryInstance,
   type RtgsAccount,
   type RtgsEntry,
@@ -16,9 +19,9 @@ import {
   type Session,
   type TermsManifest,
 } from './api.ts';
-import { formatRupiah, rupiahToRaw } from './format.ts';
+import { formatRupiah, limitToRaw, rupiahToRaw } from './format.ts';
 
-type View = 'dashboard' | 'conversions' | 'asset-instances' | 'products' | 'rtgs';
+type View = 'dashboard' | 'conversions' | 'asset-instances' | 'products' | 'rtgs' | 'policy';
 
 const businessDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' });
 const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Jakarta' });
@@ -43,6 +46,7 @@ export function App() {
   // The menu follows what the backend reports; the backend still refuses disabled modules on its own.
   const productsEnabled = organization.modules.includes('product-series');
   const rtgsEnabled = organization.modules.includes('mock-rtgs');
+  const policyEnabled = organization.modules.includes('rd-policy');
 
   return (
     <>
@@ -62,6 +66,12 @@ export function App() {
               <NavRow label="Products & series" active={view === 'products'} onClick={() => setView('products')} />
             </>
           )}
+          {policyEnabled && (
+            <>
+              <p className="eyebrow">Governance</p>
+              <NavRow label="Policies & limits" active={view === 'policy'} onClick={() => setView('policy')} />
+            </>
+          )}
         </nav>
         <main className="content">
           {view === 'conversions' ? (
@@ -72,6 +82,8 @@ export function App() {
             <AssetInstancesPage deploymentEnabled={productsEnabled} />
           ) : view === 'rtgs' && rtgsEnabled ? (
             <RtgsPage />
+          ) : view === 'policy' && policyEnabled ? (
+            <PolicyPage session={session.data} />
           ) : (
             <DashboardPage organization={organization} />
           )}
@@ -731,6 +743,261 @@ function InstanceTable({ rows, problem, empty, helper, selected, onSelect }: Sel
             ))}
           </tbody>
         </table>
+      )}
+    </section>
+  );
+}
+
+const limitNames: [keyof RdLimits, string][] = [
+  ['totalCirculation', 'Total circulation'],
+  ['perIssuance', 'Per RD Issuance'],
+  ['perRedemption', 'Per RD Redemption'],
+  ['perTransfer', 'Per transfer'],
+  ['maximumBalance', 'Maximum balance'],
+  ['minimumBalance', 'Minimum balance'],
+];
+
+/** The Wallets that hold RD, by Organization (GLOSSARY.md): the ones a BI Policy Administrator may freeze. */
+const rdWallets = [
+  { organizationId: 'bri', wallet: 'bri.rd.settlement', name: 'Bank BRI · RD Settlement Wallet' },
+  { organizationId: 'mandiri', wallet: 'mandiri.rd.settlement', name: 'Bank Mandiri · RD Settlement Wallet' },
+  { organizationId: 'bca', wallet: 'bca.rd.settlement', name: 'Bank BCA · RD Settlement Wallet' },
+  { organizationId: 'bi', wallet: 'bi.rd.treasury', name: 'Bank Indonesia · Treasury Wallet' },
+];
+const walletName = (w: { organizationId: string; wallet: string }) =>
+  rdWallets.find((r) => r.organizationId === w.organizationId && r.wallet === w.wallet)?.name ?? `${bankNames[w.organizationId] ?? w.organizationId} · ${w.wallet}`;
+const formatLimit = (raw: string) => (raw === '0' ? 'Not active' : formatRupiah(raw));
+
+/** One policy change in words, for the history. */
+function describeChange(change: RdPolicyVersion['change']) {
+  switch (change.change) {
+    case 'initialize':
+      return 'Policy initialized at deployment';
+    case 'limits':
+      return 'Garuda limits changed';
+    case 'pause':
+      return change.paused ? 'RD paused' : 'RD pause lifted';
+    case 'market':
+      return change.open ? 'Market opened' : 'Market closed';
+    case 'freeze':
+      return `${walletName(change as { organizationId: string; wallet: string })} ${change.frozen ? 'frozen' : 'unfrozen'}`;
+    default:
+      return change.change;
+  }
+}
+
+/** RD policy (spec §6.2 to §6.4): the BI Policy Administrator changes it without redeploy; BI Supervisor reads it. */
+function PolicyPage({ session }: { session: Session }) {
+  const policy = usePoll<RdPolicy>('/v1/rd/policy');
+  const canChange = session.user.roles.includes('bi.policy-admin');
+  const [problem, setProblem] = useState<Problem>();
+  const [busy, setBusy] = useState(false);
+  const [historyReloads, setHistoryReloads] = useState(0);
+
+  const change = async (body: object) => {
+    setBusy(true);
+    const result = await send('POST', '/v1/rd/policy/changes', body, session.csrfToken);
+    setBusy(false);
+    setProblem(result.problem);
+    policy.reload();
+    setHistoryReloads((n) => n + 1);
+    return !result.problem;
+  };
+
+  return (
+    <>
+      <PageHeader crumb="Governance" title="Policies & limits" />
+      {policy.problem ? (
+        <section className="card">
+          <ProblemNotice problem={policy.problem} />
+        </section>
+      ) : !policy.data ? (
+        <section className="card">
+          <div className="skeleton" />
+        </section>
+      ) : (
+        <>
+          <section className="card" aria-live="polite">
+            <h2>Garuda limits</h2>
+            <p className="helper">
+              Policy version {policy.data.policyVersion}
+              {policy.data.pending ? ' · a change awaits ledger confirmation' : ''}
+            </p>
+            <dl className="facts">
+              {limitNames.map(([key, name]) => (
+                <Fragment key={key}>
+                  <dt>{name}</dt>
+                  <dd className="tabular">{formatLimit(policy.data!.limits[key])}</dd>
+                </Fragment>
+              ))}
+            </dl>
+          </section>
+          {canChange && <LimitsForm key={policy.data.policyVersion} limits={policy.data.limits} busy={busy} onChange={change} onInvalid={setProblem} />}
+          <section className="card" aria-live="polite">
+            <h2>Controls</h2>
+            <dl className="facts">
+              <dt>RD</dt>
+              <dd>
+                <span className={`status status-${policy.data.paused ? 'danger' : 'success'}`}>{policy.data.paused ? 'Paused' : 'Running'}</span>
+                {canChange && (
+                  <button type="button" className="quiet" disabled={busy} onClick={() => change({ change: 'pause', paused: !policy.data!.paused })}>
+                    {policy.data.paused ? 'Lift the pause' : 'Pause RD'}
+                  </button>
+                )}
+              </dd>
+              <dt>Market status</dt>
+              <dd>
+                <span className={`status status-${policy.data.marketOpen ? 'success' : 'neutral'}`}>{policy.data.marketOpen ? 'Open' : 'Closed'}</span>
+                {canChange && (
+                  <button type="button" className="quiet" disabled={busy} onClick={() => change({ change: 'market', open: !policy.data!.marketOpen })}>
+                    {policy.data.marketOpen ? 'Close the market' : 'Open the market'}
+                  </button>
+                )}
+              </dd>
+              <dt>Frozen Wallets</dt>
+              <dd>
+                {policy.data.frozenWallets.length === 0
+                  ? 'None'
+                  : policy.data.frozenWallets.map((w) => (
+                      <p key={`${w.organizationId}/${w.wallet}`} className="line">
+                        {walletName(w)}
+                        {canChange && (
+                          <button type="button" className="quiet" disabled={busy} onClick={() => change({ change: 'freeze', ...w, frozen: false })}>
+                            Unfreeze
+                          </button>
+                        )}
+                      </p>
+                    ))}
+              </dd>
+            </dl>
+            <p className="helper">Pause, market close and freeze block new operations only; cancellation and the return of locked RD stay available.</p>
+            {canChange && <FreezeForm busy={busy} onChange={change} frozen={policy.data.frozenWallets} />}
+            {problem && <ProblemNotice problem={problem} />}
+          </section>
+          <PolicyHistory key={historyReloads} />
+        </>
+      )}
+    </>
+  );
+}
+
+function LimitsForm({
+  limits,
+  busy,
+  onChange,
+  onInvalid,
+}: {
+  limits: RdLimits;
+  busy: boolean;
+  onChange: (body: object) => Promise<boolean>;
+  onInvalid: (problem: Problem) => void;
+}) {
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const next: Partial<RdLimits> = {};
+    for (const [key, name] of limitNames) {
+      const raw = limitToRaw(String(form.get(key)));
+      if (!raw) return onInvalid({ title: `${name}: enter an amount in rupiah, at most two decimals, or leave it empty`, status: 400 });
+      next[key] = raw;
+    }
+    await onChange({ change: 'limits', limits: next });
+  };
+
+  return (
+    <form className="card request-form" onSubmit={submit}>
+      <h2>Change limits</h2>
+      <p className="helper">Leave a limit empty to make it not active. A change applies to the next operation, as the next policy version.</p>
+      {limitNames.map(([key, name]) => (
+        <label key={key}>
+          {name} (Rp)
+          <input name={key} inputMode="decimal" autoComplete="off" defaultValue={limits[key] === '0' ? '' : formatRupiah(limits[key]).replace('Rp ', '')} />
+        </label>
+      ))}
+      <button type="submit" className="primary" disabled={busy}>
+        Change limits
+      </button>
+    </form>
+  );
+}
+
+function FreezeForm({ busy, onChange, frozen }: { busy: boolean; onChange: (body: object) => Promise<boolean>; frozen: RdPolicy['frozenWallets'] }) {
+  const open = rdWallets.filter((w) => !frozen.some((f) => f.organizationId === w.organizationId && f.wallet === w.wallet));
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const chosen = rdWallets[Number(new FormData(event.currentTarget).get('wallet'))];
+    if (chosen) await onChange({ change: 'freeze', organizationId: chosen.organizationId, wallet: chosen.wallet, frozen: true });
+  };
+  if (open.length === 0) return null;
+  return (
+    <form className="request-form freeze-form" onSubmit={submit}>
+      <label>
+        Wallet to freeze
+        <select name="wallet">
+          {open.map((w) => (
+            <option key={w.wallet} value={rdWallets.indexOf(w)}>
+              {w.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <button type="submit" className="quiet" disabled={busy}>
+        Freeze Wallet
+      </button>
+    </form>
+  );
+}
+
+function PolicyHistory() {
+  const [cursors, setCursors] = useState<string[]>([]);
+  const cursor = cursors.at(-1);
+  const versions = usePoll<Page<RdPolicyVersion>>(`/v1/rd/policy/versions?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+  return (
+    <section className="card" aria-live="polite">
+      <h2>Policy history</h2>
+      {versions.problem ? (
+        <ProblemNotice problem={versions.problem} />
+      ) : !versions.data ? (
+        <div className="skeleton" />
+      ) : (
+        <>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col" className="num">Version</th>
+                <th scope="col" className="num">Changed</th>
+                <th scope="col">Change</th>
+                <th scope="col">Changed by</th>
+              </tr>
+            </thead>
+            <tbody>
+              {versions.data.items.map((v) => (
+                <tr key={v.version}>
+                  <td className="num">{v.version}</td>
+                  <td className="num">{businessTime.format(new Date(v.createdAt))}</td>
+                  <td>{describeChange(v.change)}</td>
+                  <td>{v.changedByName ?? 'Deployment'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <div className="table-footer">
+            <span>Showing {versions.data.items.length}</span>
+            <span>
+              <button type="button" className="quiet" disabled={cursors.length === 0} onClick={() => setCursors(cursors.slice(0, -1))}>
+                Previous
+              </button>
+              <button
+                type="button"
+                className="quiet"
+                disabled={!versions.data.nextCursor}
+                onClick={() => versions.data?.nextCursor && setCursors([...cursors, versions.data.nextCursor])}
+              >
+                Next
+              </button>
+            </span>
+          </div>
+        </>
       )}
     </section>
   );

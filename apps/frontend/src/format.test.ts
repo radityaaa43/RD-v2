@@ -1,7 +1,7 @@
 // Run by `pnpm test` with Node's own test runner: no test framework in the frontend.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { formatRupiah, rupiahToRaw } from './format.ts';
+import { formatRupiah, limitToRaw, rupiahToRaw } from './format.ts';
 
 test('formats raw ledger units (scale 4) as rupiah with Indonesian grouping, exactly', () => {
   // Worked examples from spec §2.7: Rp1 = 10,000 raw; Rp97,123,450.00 = 971,234,500,000 raw.
@@ -22,4 +22,12 @@ test('reads a typed rupiah amount as raw ledger units, whole sen only', () => {
   assert.equal(rupiahToRaw('0,01'), '100');
   assert.equal(rupiahToRaw('10.000.000.000.000'), '100000000000000000');
   for (const refused of ['0', '0,00', '1,005', '-5', '1.00', 'abc', '']) assert.equal(rupiahToRaw(refused), null, refused);
+});
+
+test('reads a typed Garuda limit: empty is not active, otherwise a whole-sen rupiah amount', () => {
+  assert.equal(limitToRaw(''), '0');
+  assert.equal(limitToRaw('  '), '0');
+  assert.equal(limitToRaw('10.000.000.000.000'), '100000000000000000');
+  assert.equal(limitToRaw('0'), null);
+  assert.equal(limitToRaw('1,005'), null);
 });
