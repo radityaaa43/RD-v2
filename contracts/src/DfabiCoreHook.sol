@@ -54,6 +54,7 @@ contract DfabiCoreHook is INotoHooks {
     error SeriesPaused();
     error MarketClosed();
     error InsufficientBalance();
+    error NotInReconciliationOrPause();
 
     /// @notice The Series configuration, fixed at deployment.
     struct Configuration {
@@ -66,6 +67,8 @@ contract DfabiCoreHook is INotoHooks {
         address policyAdmin;
         /// `bi.coupon.servicer`: registers Coupon Events and records Entitlement payments from approved terms; nothing else.
         address couponServicer;
+        /// The recovery identity (spec §2.3, §9.7): mirror correction only, under BI's maker-checker.
+        address recovery;
         address registry;
         address guard;
         /// The lease guard (spec §9.6), checked before the Noto call of every new operation.
@@ -91,12 +94,15 @@ contract DfabiCoreHook is INotoHooks {
     event FreezeChanged(uint256 policyVersion, address wallet, bool from, bool to);
     event PauseChanged(uint256 policyVersion, bool from, bool to);
     event MarketStatusChanged(uint256 policyVersion, bool from, bool to);
+    /// @notice The private audit trail of a mirror correction (spec §9.7 control 6).
+    event MirrorCorrected(bytes32[] settledLocks, TransferLocks.Adjustment[] adjustments);
 
     address public immutable notary;
     address public immutable minter;
     address public immutable custodian;
     address public immutable policyAdmin;
     address public immutable couponServicer;
+    address public immutable recovery;
     /// @notice The deployment identity: binds Noto and activates, orchestrated by BI's deployment saga.
     address public immutable deployer;
     address public immutable registry;
@@ -139,7 +145,8 @@ contract DfabiCoreHook is INotoHooks {
         ) {
             revert InvalidConfiguration();
         }
-        address[6] memory ids = [msg.sender, c.notary, c.minter, c.custodian, c.policyAdmin, c.couponServicer];
+        address[7] memory ids =
+            [msg.sender, c.notary, c.minter, c.custodian, c.policyAdmin, c.couponServicer, c.recovery];
         for (uint256 i; i < ids.length; i++) {
             if (ids[i] == address(0)) revert InvalidConfiguration();
             for (uint256 j = i + 1; j < ids.length; j++) {
@@ -151,6 +158,7 @@ contract DfabiCoreHook is INotoHooks {
         custodian = c.custodian;
         policyAdmin = c.policyAdmin;
         couponServicer = c.couponServicer;
+        recovery = c.recovery;
         deployer = msg.sender;
         registry = c.registry;
         guard = c.guard;
@@ -555,6 +563,24 @@ contract DfabiCoreHook is INotoHooks {
         delete _burnLocks[lockId];
     }
 
+    /// @notice Mirror correction (spec §9.7, AC-14.3), as in the RD core hook: the recovery identity drops delegated locks
+    ///         Noto has already ended and moves mirrored balances to canonical Noto, never calling Noto. Only while the
+    ///         Series is in reconciliation (a dropped lock closes the startup barrier) or paused.
+    function correctMirror(bytes32[] calldata settledLocks, TransferLocks.Adjustment[] calldata adjustments) external {
+        if (msg.sender != recovery) revert Unauthorized();
+        if (status == AssetRegistry.Status.DEPLOYED) revert NotActive();
+        if (settledLocks.length == 0 && !paused) revert NotInReconciliationOrPause();
+        for (uint256 i; i < settledLocks.length; i++) {
+            delete _burnLocks[settledLocks[i]];
+            totalSupply -= _locks.drop(settledLocks[i]);
+        }
+        totalSupply = TransferLocks.adjust(balanceOf, totalSupply, adjustments);
+        if (settledLocks.length > 0) {
+            emit PenteExternalCall(leaseGuard, abi.encodeCall(LeaseGuard.requireUnlocked, (noto, settledLocks)));
+        }
+        emit MirrorCorrected(settledLocks, adjustments);
+    }
+
     // ---- internal ----
 
     function _setStatus(AssetRegistry.Status to) internal {
@@ -587,7 +613,7 @@ contract DfabiCoreHook is INotoHooks {
     /// @dev The hook's Signing Identities never hold DFABI (spec §2.3); `bi.custodian` is a Wallet, not one of them.
     function _isSigningIdentity(address account) internal view returns (bool) {
         return account == notary || account == minter || account == policyAdmin || account == couponServicer
-            || account == deployer;
+            || account == recovery || account == deployer;
     }
 
     /// @dev A new operation: the lease guard first, then the Noto call, in one transition.

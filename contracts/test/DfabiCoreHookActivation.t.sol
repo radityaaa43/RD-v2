@@ -34,15 +34,15 @@ contract DfabiCoreHookActivationTest is DfabiCoreHookBase {
     }
 
     function test_theMinterCustodianAndOtherSigningIdentitiesAreDistinct() public {
-        address[6] memory ids = [deployer, notary, minter, custodian, policyAdmin, couponServicer];
+        address[7] memory ids = [deployer, notary, minter, custodian, policyAdmin, couponServicer, recovery];
         for (uint256 i; i < ids.length; i++) {
             for (uint256 j = 1; j < ids.length; j++) {
                 if (i == j) continue;
-                address[6] memory cfg = ids;
+                address[7] memory cfg = ids;
                 cfg[j] = cfg[i];
                 DfabiCoreHook.Configuration memory c = _configuration();
-                (c.notary, c.minter, c.custodian, c.policyAdmin, c.couponServicer) =
-                (cfg[1], cfg[2], cfg[3], cfg[4], cfg[5]);
+                (c.notary, c.minter, c.custodian, c.policyAdmin, c.couponServicer, c.recovery) =
+                (cfg[1], cfg[2], cfg[3], cfg[4], cfg[5], cfg[6]);
                 vm.expectRevert(DfabiCoreHook.InvalidConfiguration.selector);
                 vm.prank(cfg[0]);
                 new DfabiCoreHook(c);

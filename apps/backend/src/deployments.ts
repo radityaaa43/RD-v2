@@ -30,6 +30,8 @@ export const rdSigningIdentities = {
   registrar: 'bi.asset.registrar',
   /** Coupon servicing only: the Payment Authorizations of a Coupon Event (spec §4.3, §5.9). */
   couponServicer: 'bi.coupon.servicer',
+  /** The recovery identity: mirror correction only, under maker-checker (spec §2.3, §9.7). */
+  recovery: 'bi.recovery',
 } as const;
 
 /** BI's Signing Identities for a DFABI Series (spec §2.3); the notary is the Asset Instance's own, the custodian a configured Wallet. */
@@ -40,6 +42,7 @@ export const dfabiSigningIdentities = {
   registrar: 'bi.asset.registrar',
   /** Coupon servicing only: registers Coupon Events and records Entitlement payments (spec §4.3, §5.9). */
   couponServicer: 'bi.coupon.servicer',
+  recovery: 'bi.recovery',
 } as const;
 
 /**
@@ -361,6 +364,7 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
             policyAdmin,
             redemptionDelegate: rdSigningIdentities.redemption,
             couponServicer: rdSigningIdentities.couponServicer,
+            recovery: rdSigningIdentities.recovery,
             treasury,
             registry,
             leaseGuard: leaseGuard!,
@@ -428,6 +432,7 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
               custodian,
               policyAdmin,
               couponServicer: dfabiSigningIdentities.couponServicer,
+              recovery: dfabiSigningIdentities.recovery,
               registry,
               guard: guard!,
               leaseGuard: leaseGuard!,

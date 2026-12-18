@@ -39,6 +39,8 @@ export interface CoreHookArguments {
   redemptionDelegate: string;
   /** `bi.coupon.servicer`: the coupon Payment Authorizations, nothing else. */
   couponServicer: string;
+  /** The recovery identity: mirror correction only (spec §9.7). */
+  recovery: string;
   /** `bi.rd.treasury`: the Treasury Wallet, whose locks pay out only under a payment authorization (spec §5.10). */
   treasury: string;
   registry: string;
@@ -58,6 +60,7 @@ export interface DfabiHookArguments {
   custodian: string;
   policyAdmin: string;
   couponServicer: string;
+  recovery: string;
   registry: string;
   guard: string;
   leaseGuard: string;
@@ -111,7 +114,8 @@ export type HookMethod =
   | 'registerPaymentAuthorization'
   | 'setStatus'
   | 'registerCouponFundingReference'
-  | 'authorizeCouponPayments';
+  | 'authorizeCouponPayments'
+  | 'correctMirror';
 
 /** A Coupon Event's funding in the RD hook (RdCoreHook.CouponFunding): raw units; `commitment` zero until authorized. */
 export interface CouponFunding {
@@ -612,8 +616,8 @@ export function paladinAdapter(url: string): PaladinAdapter {
     },
 
     async deployCoreHook(key, group, args) {
-      const [notary, minter, conversionRegistrar, policyAdmin, redemptionDelegate, couponServicer, treasury] = await Promise.all(
-        [args.notary, args.minter, args.conversionRegistrar, args.policyAdmin, args.redemptionDelegate, args.couponServicer, args.treasury].map(resolve),
+      const [notary, minter, conversionRegistrar, policyAdmin, redemptionDelegate, couponServicer, recovery, treasury] = await Promise.all(
+        [args.notary, args.minter, args.conversionRegistrar, args.policyAdmin, args.redemptionDelegate, args.couponServicer, args.recovery, args.treasury].map(resolve),
       );
       const { id, receipt } = await submit(key, () =>
         client.pgroup.sendTransaction({
@@ -630,6 +634,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
             policyAdmin_: policyAdmin,
             redemptionDelegate_: redemptionDelegate,
             couponServicer_: couponServicer,
+            recovery_: recovery,
             treasury_: treasury,
             registry_: args.registry,
             leaseGuard_: args.leaseGuard,
@@ -658,8 +663,8 @@ export function paladinAdapter(url: string): PaladinAdapter {
     },
 
     async deployDfabiHook(key, group, args) {
-      const [notary, minter, custodian, policyAdmin, couponServicer] = await Promise.all(
-        [args.notary, args.minter, args.custodian, args.policyAdmin, args.couponServicer].map(resolve),
+      const [notary, minter, custodian, policyAdmin, couponServicer, recovery] = await Promise.all(
+        [args.notary, args.minter, args.custodian, args.policyAdmin, args.couponServicer, args.recovery].map(resolve),
       );
       const { registry, guard, leaseGuard, instanceId, module, denomination } = args;
       const { id, receipt } = await submit(key, () =>
@@ -670,7 +675,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
           from: args.deployer,
           bytecode: dfabiHook.bytecode,
           function: fragment(dfabiHook.abi, 'constructor'),
-          input: { c: { notary, minter, custodian, policyAdmin, couponServicer, registry, guard, leaseGuard, instanceId, module, denomination } },
+          input: { c: { notary, minter, custodian, policyAdmin, couponServicer, recovery, registry, guard, leaseGuard, instanceId, module, denomination } },
         }),
       );
       return ledgerReceipt(id, receipt, receipt.domainReceipt?.receipt?.contractAddress);

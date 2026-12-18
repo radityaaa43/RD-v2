@@ -83,4 +83,15 @@ contract LeaseGuardTest is Test {
         vm.expectRevert(LeaseGuard.InvalidConfiguration.selector);
         new LeaseGuard(address(0));
     }
+
+    /// Mirror correction (spec §9.7) drops only a lock Noto has already ended, and needs no lease: BI corrects a mirror
+    /// while new operations are held.
+    function test_requireUnlockedPassesOnlyForLocksNotoHasEnded() public view {
+        lease.requireUnlocked(noto, _locks(SPENT));
+    }
+
+    function test_requireUnlockedRefusesALockStillActive() public {
+        vm.expectRevert(abi.encodeWithSelector(LeaseGuard.LockStillActive.selector, OPEN));
+        lease.requireUnlocked(noto, _locks(OPEN));
+    }
 }
