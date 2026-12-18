@@ -575,6 +575,8 @@ Pinned through v2 development and validation (ADR-0015, [Platform baseline and c
 | base ledger | existing Besu QBFT, chain id 1337 |
 | atomic settlement | RD-v2's own `RestrictedAtom`, never unadapted upstream `Atom` |
 
+**Local baseline** (ADR-0022). Until migration to the shared cluster, the base ledger is the local devnet's own Besu QBFT, and the Noto implementation is the one the devnet's chart deploys, pinned by address and bytecode hash in configuration; T35 proves it matches upstream v1.0.0. The check of the shared network's implementation above is deferred to cluster migration.
+
 **Prepare-only rule.** v2 flows never send prepare-only transactions.
 
 | Mechanism | Status |
@@ -602,7 +604,7 @@ The fork's prepare-only patch stays in the image for other tracks; v2 never depe
 
 ### 3.7 Provenance record
 
-Every artifact is pinned and its provenance recorded.
+Every artifact is pinned and its provenance recorded. Until migration to the shared cluster, the record describes the local deployment and its local Noto baseline (§3.6, ADR-0022).
 
 | Class | Recorded |
 |---|---|
@@ -1670,17 +1672,17 @@ Five seams. Each test is written at the highest seam that can prove it.
 |---|---|---|---|
 | **S1 Application API** | each backend's HTTP API, with Paladin behind the Paladin adapter | business workflow, RBAC, maker-checker, Business Message handling, idempotency, state machines | none: this repository has no code yet |
 | **S2 Smart Contract** | hooks, modules, `AssetRegistry`, `RestrictedAtom`, the public guard, in an EVM test framework | asset invariants, authorization, policy, lifecycle, the negative hook suite | the sibling repository's `RestrictedAtom`; the offline Foundry gas measurement of atom creation; upstream `noto_failable_hooks` |
-| **S3 Paladin Integration** | contracts deployed through the SDK on an isolated local kind devnet (Besu, Paladin BI, Paladin Bank A) at the ADR-0015 baseline, not connected to any other track's network | Noto and Pente behavior, lock lifecycle, callbacks, external calls, recovery paths | sibling-repository flows on the existing platform; Gate A harness on `research/gate-a-harness` |
-| **S4 Multi-Organization E2E** | the dedicated RD-v2 deployment (BI, Bank A, Bank B, Bank C) on the shared Besu network | settlement, privacy from five perspectives, atomicity, reconciliation, outage behavior | the sibling repository's live R1, R2, R3 run of 2026-11-24 |
-| **S5 Performance** | load generator against the dedicated deployment, after functional and security acceptance | throughput, latency, saturation | the sibling repository's `stress-noto.ts` |
+| **S3 Paladin Integration** | contracts deployed through the SDK on an isolated local kind devnet (Besu and Paladin for BI, Bank BRI, Bank Mandiri and Bank BCA) at the ADR-0015 baseline, not connected to any other track's network (ADR-0022) | Noto and Pente behavior, lock lifecycle, callbacks, external calls, recovery paths | sibling-repository flows on the existing platform; Gate A harness on `research/gate-a-harness` |
+| **S4 Multi-Organization E2E** | the local four-Organization deployment in kind (BI, Bank BRI, Bank Mandiri, Bank BCA): one namespace per Organization, Mock RTGS in BI's namespace, NetworkPolicy per §3.3 (ADR-0022) | settlement, privacy from five perspectives, atomicity, reconciliation, outage behavior | the sibling repository's live R1, R2, R3 run of 2026-11-24 |
+| **S5 Performance** | load generator against the local four-Organization deployment, after functional and security acceptance; local characterization, not target hardware (ADR-0022) | throughput, latency, saturation | the sibling repository's `stress-noto.ts` |
 
-S1 and S2 run locally without Paladin. Devnet sizing follows actual use. S4 and S5 wait for a capacity assessment, resource allocation and deployment approval. S3 with two Organizations covers basic integration only; it does not replace non-party confidentiality validation at S4.
+S1 and S2 run locally without Paladin. Devnet sizing follows actual use. All seams run on localhost; migration to the shared cluster is deferred, and an item only the shared cluster can prove is `NOT_TESTED`, "deferred to cluster migration" (ADR-0022). CI runs S3 with two Organizations and covers basic integration only; it does not replace non-party confidentiality validation at S4.
 
 Modules tested in isolation behind S1: the Recovery Engine (against a scripted Paladin adapter), the BDT generator (against the official XSDs), financial calculation (exact arithmetic against worked examples), commitment hashing (EIP-712 vectors).
 
 ### 11.3 Platform feasibility and security items (former Gate A, run under Gate B)
 
-**Not executed.** Gate A was closed out of scope on 2026-12-17 by the driving developer, who chose to move to development without live platform testing. Closing Gate A moves the proof later; it accepts no unproven security risk. The mandatory items below run under Gate B (§11.7), at S3 where two Organizations suffice and at S4 otherwise, and every `[PROVISIONAL]` capability stays provisional until its items are `PASSED`. Two runs of T7 were made before closure; their evidence is on [Gate A: Platform Feasibility and Security Validation](https://github.com/radityaaa43/RD-v2/issues/18) and the BI-node result is recorded under RR-05.
+**Not executed.** Gate A was closed out of scope on 2026-12-17 by the driving developer, who chose to move to development without live platform testing. Closing Gate A moves the proof later; it accepts no unproven security risk. The mandatory items below run under Gate B (§11.7), at S3 where the devnet suffices and at S4 where an item needs the per-Organization deployment (ADR-0022), and every `[PROVISIONAL]` capability stays provisional until its items are `PASSED`. Two runs of T7 were made before closure; their evidence is on [Gate A: Platform Feasibility and Security Validation](https://github.com/radityaaa43/RD-v2/issues/18) and the BI-node result is recorded under RR-05.
 
 Original definition, prerequisites and comment history: [Gate A: Platform Feasibility and Security Validation](https://github.com/radityaaa43/RD-v2/issues/18). 27 mandatory items and optional T38. **T16-A-U is a mandatory refinement of T16-A**, not a separate item: recovery of a prepared, undelegated lock is part of the Core recovery design, so T16-A counts as `PASSED` only when T16-A-U also passes. Gate A runs at seam S3 on a disposable harness.
 
@@ -1812,7 +1814,7 @@ The verification criteria of each requirement, restating decided rules as testab
 | AC-N04.2 | operational logs of every use case contain none of the forbidden items of §7.7 | S4 |
 | AC-N05.1 | every mandatory recovery test of §11.4 (T16-B, T26-B, T27-B, T28, T29, T30) passes | S4 |
 | AC-N06.1 | the provenance record of §3.7 is complete for every deployed artifact and matches what runs | S4 |
-| AC-N07.1 | every v2 Paladin node runs the mandatory `sequencerManager` block and node sizing of §10.1 | S4 |
+| AC-N07.1 | every v2 Paladin node runs the mandatory `sequencerManager` block and node sizing of §10.1 | S4 (`sequencerManager`); sizing deferred to cluster migration (ADR-0022) |
 | AC-PRIV | for every RD and DFABI use case, the five perspectives (sending bank, receiving bank, BI as notary, non-party bank, Besu observer) are checked across public calldata, events, transaction metadata, Noto state distribution, Pente access, application API, logs, Business Messages and IPFS, against the matrix of §8.2 | S4 |
 | AC-X.1 **[Extended]** | a reopening adds a Tranche with its own cap to the same Asset Instance; the cumulative cap grows only by the approved amount | S3 |
 | AC-X.2 **[Extended]** | non-competitive bids are accepted within the configured quota | S1 |
@@ -1831,6 +1833,7 @@ An integrity, atomicity or confidentiality breach found in Gate C still blocks.
 
 - `PASSED`: the expected security or capability property is proven. `FAILED`: it does not hold. `INCONCLUSIVE`: evidence is insufficient. `NOT_TESTED`: not run. Only `PASSED` counts as passed.
 - Gate B is complete when the 23 criteria of §11.4, the 53 Core criteria of §11.5 and the 27 mandatory items of §11.3 (T16-A including its refinement T16-A-U) are `PASSED`, or a `FAILED` item has an approved resolution (reopened ADR, corrected design, retest). Items of critical integrity, confidentiality, authorization or atomic settlement must end `PASSED`; they cannot be excepted by risk acceptance.
+- Gate B runs on localhost (ADR-0022): local evidence counts `PASSED`. An item only the shared cluster can prove is `NOT_TESTED`, "deferred to cluster migration"; with every other item complete, the result is **Implementation Validated (local)** with those items open.
 - RR-15 (lease guard plus startup barrier, T26-A and T17-A) must be `PASSED` before Implementation Validated.
 - T38 stays optional. Unless it passes, every leg is prepared by `lock` → `prepareUnlock` → `delegateLock` → `spendLock`.
 - T32-A and T32-B prove the **absence** of `ptx_prepareTransaction` and prepare-only external submit (ADR-0015). Noto `prepareUnlock` and `prepareBurnUnlock` stay allowed.
@@ -2075,7 +2078,7 @@ Review of this draft by its assembler, 2026-12-17. It is not an independent revi
 3. ODQ-1 to ODQ-5 are resolved as in Appendix B.1; status `READY FOR BUILD`. R2 stays `NOT MET`, every other requirement `PENDING VALIDATION`, TPS has no numerical target.
 4. The specific technologies chosen in §7 are sandbox design decisions, not a validation of an implementation.
 5. The mandatory items of §11.3 move into Gate B; RR-15 must pass before Implementation Validated; critical integrity, confidentiality, authorization and atomic settlement items cannot be excepted by risk acceptance (§11.7).
-6. Development environment: S1 and S2 local, S3 on an isolated local kind devnet, S4 and S5 on the dedicated deployment after approval; the shared nodes are never used (§3.1, §11.2).
+6. Development environment: S1 and S2 local, S3 on an isolated local kind devnet, S4 and S5 on the local four-Organization deployment in kind; migration to the shared cluster is deferred (ADR-0022); the shared nodes are never used (§3.1, §11.2).
 7. One TypeScript monorepo with one backend and one frontend image, role set by configuration (§3.1).
 8. The notary stays one Signing Identity per Asset Instance; a compromise of BI's Paladin node or its administrator still reaches every instance on it (RR-05).
 9. End state: every Organization hosts its own stack and reaches only its own Paladin node. T7 passes on (a) bank-node intruders refused, (b) BI's node RPC reachable only by BI's backend, (c) a mint around the hook detected by reconciliation; an identity on BI's node is inside BI's trust boundary (§11.3, RR-05).
