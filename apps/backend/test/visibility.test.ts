@@ -64,6 +64,7 @@ describe('BI: who reads what (spec §8.4)', () => {
       'GET /v1/series/{id}': [...biBusiness, 'bi.issuer-rep'],
       'GET /v1/series/{id}/tranches': biBusiness,
       'GET /v1/mint-authorizations': biBusiness,
+      'GET /v1/inventory-burns': biBusiness,
       'GET /v1/auctions': biBusiness,
       'GET /v1/auctions/{id}': biBusiness,
       'GET /v1/auctions/{id}/awards': biBusiness,

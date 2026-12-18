@@ -4,12 +4,15 @@ import {
   awardsFrom,
   bidWindow,
   canDeploySeries,
+  cancelsAward,
+  canProposeInventoryBurn,
   canProposeMint,
   canProposeTranche,
   canSetAwards,
   canRequestCouponOverride,
   decidesAwards,
   decidesInstruction,
+  decidesInventoryBurn,
   decidesMint,
   decidesTranche,
   seriesActions,
@@ -177,3 +180,30 @@ test('a BI Operator asks to release a held Coupon Event; nothing on the happy pa
   assert.equal(canRequestCouponOverride(event(['APPROVED'], 'MINT_PENDING', 'the funding mint is not confirmed: submitted'), operator), false);
   assert.equal(canRequestCouponOverride(event(['APPROVED'], 'SCHEDULED'), operator), false);
 });
+
+test('a BI Operator proposes the inventory burn once the mint is final and every Award of the Tranche is terminal', () => {
+  const minted = { status: 'APPROVED', minted: { transactionHash: '0x1', blockNumber: 1 } };
+  assert.equal(canProposeInventoryBurn(minted, ['SETTLED', 'CANCELLED', 'FAILED'], [], operator), true);
+  assert.equal(canProposeInventoryBurn(minted, ['SETTLED'], [{ status: 'REJECTED' }], operator), true);
+  assert.equal(canProposeInventoryBurn(minted, ['SETTLED', 'CANCELLING'], [], operator), false);
+  assert.equal(canProposeInventoryBurn(minted, [], [], operator), false);
+  assert.equal(canProposeInventoryBurn({ status: 'APPROVED', minted: null }, ['CANCELLED'], [], operator), false);
+  assert.equal(canProposeInventoryBurn(minted, ['CANCELLED'], [{ status: 'PENDING_APPROVAL' }], operator), false);
+  assert.equal(canProposeInventoryBurn(minted, ['CANCELLED'], [{ status: 'APPROVED' }], operator), false);
+  assert.equal(canProposeInventoryBurn(minted, ['CANCELLED'], [], approver), false);
+});
+
+test('a BI Approver decides a pending inventory burn, never its maker', () => {
+  assert.equal(decidesInventoryBurn({ status: 'PENDING_APPROVAL', makerId: operator.id }, approver), true);
+  assert.equal(decidesInventoryBurn({ status: 'PENDING_APPROVAL', makerId: approver.id }, approver), false);
+  assert.equal(decidesInventoryBurn({ status: 'APPROVED', makerId: operator.id }, approver), false);
+  assert.equal(decidesInventoryBurn({ status: 'PENDING_APPROVAL', makerId: 'x' }, operator), false);
+});
+
+test('a Bank Operator cancels a Primary Award only before its atom is final (T16-B)', () => {
+  const bankOperator = { id: 'bank-operator', roles: ['bank.operator'] };
+  for (const status of ['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'RECOVERY_PENDING']) assert.equal(cancelsAward({ status }, bankOperator), true, status);
+  for (const status of ['LEDGER_SETTLED', 'SETTLED', 'CANCELLING', 'CANCELLED', 'FAILED']) assert.equal(cancelsAward({ status }, bankOperator), false, status);
+  assert.equal(cancelsAward({ status: 'PREPARED' }, { id: 'viewer', roles: ['bank.viewer'] }), false);
+});
+

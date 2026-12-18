@@ -4,6 +4,7 @@
 // the mint authorization then lets BI mint the awarded total to its Custodian Wallet and settle each Award atomically.
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { wibDate } from '../src/business-calendar.ts';
 import { mockDetpAdapter } from '../src/mock-detp.ts';
 import { apiToken, detpClock, startMockDetp } from '../../../services/mock-detp/test/stack.ts';
 import { startIssuanceStacks, until } from './issuance-stacks.ts';
@@ -26,6 +27,7 @@ interface PrimaryAward {
   status: string;
   history: { status: string }[];
   atom: string | null;
+  dfabiLockId: string | null;
   failure: string | null;
   attempt: { status: string; locks: { lockId: string }[] } | null;
 }
@@ -40,7 +42,7 @@ beforeAll(async () => {
   detp = await startMockDetp();
   await detp.app.listen({ host: '127.0.0.1', port: 0 });
   const mockDetp = mockDetpAdapter(`http://127.0.0.1:${(detp.app.server.address() as AddressInfo).port}`, apiToken);
-  s = await startIssuanceStacks((a) => a, { atomDeadlineMs: hour }, { settlementGuardAddress: guard, atomFactoryAddress: factory, atomDeadlineMs: hour }, { mockDetp });
+  s = await startIssuanceStacks((a) => a, { atomDeadlineMs: hour }, { settlementGuardAddress: guard, atomFactoryAddress: factory, atomDeadlineMs: hour, reconciliationIntervalMs: 300 }, { mockDetp });
   await s.bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   policyAdmin = await s.bi.stack.signIn('bi.policy-admin');
   briViewer = await s.bri.stack.signIn('bank.viewer');
@@ -60,7 +62,12 @@ afterAll(async () => {
 
 afterEach(() => {
   detpClock.offsetMs = 0;
+  clock.offsetMs = 0;
 });
+
+/** The bid window ends in an hour; its Awards settle on that WIB date, which BI holds them for (spec §5.6). */
+const windowEnd = () => new Date(Date.now() + hour);
+const today = () => wibDate(new Date());
 
 /** Delivers and processes every pending Business Message between BI and Bank BRI. */
 async function exchange() {
@@ -92,7 +99,7 @@ async function settle(awardReference: string, done: (status: string) => boolean)
 async function deployedSeries(n: number) {
   const product = (await biPost('/v1/products', s.biOperator, { name: `SRBI ${n}`, preset: 'SRBI', contractModule: 'discount-module/1.0.0' })).json();
   const series = (
-    await biPost('/v1/series', s.biOperator, { productId: product.id, terms: { name: `SRBI award ${n}`, tokenSymbol: `SRBIW${n}`, issueDate: '2027-01-08', maturityDate: '2027-07-09' } })
+    await biPost('/v1/series', s.biOperator, { productId: product.id, terms: { name: `SRBI award ${n}`, tokenSymbol: `SRBIW${n}`, issueDate: today(), maturityDate: '2027-07-09' } })
   ).json();
   await biPost(`/v1/series/${series.id}/submit`, s.biOperator);
   await biPost(`/v1/series/${series.id}/approve`, s.biApprover);
@@ -108,14 +115,14 @@ async function deployedSeries(n: number) {
 }
 
 /** An Auction for Bank BRI; its bid of `nominal` at 98.25 is awarded in full and approved. Returns the Award. */
-async function awarded(tranche: { id: string }, nominal: string) {
+async function awarded(tranche: { id: string }, nominal: string, settlementDate = wibDate(windowEnd())) {
   const auction = (
     await biPost('/v1/auctions', s.biOperator, {
       trancheId: tranche.id,
-      settlementDate: '2027-01-08',
+      settlementDate,
       targetNominal: '30000000000',
       windowStart: new Date(Date.now() - 60_000).toISOString(),
-      windowEnd: new Date(Date.now() + hour).toISOString(),
+      windowEnd: windowEnd().toISOString(),
       method: 'MULTIPLE_PRICE',
       quote: 'PRICE',
       participants: ['bri'],
@@ -133,8 +140,9 @@ async function awarded(tranche: { id: string }, nominal: string) {
   return approved.awards[0] as { awardReference: string; nominal: string; settlementAmount: string };
 }
 
-/** A BI Operator proposes the Tranche's mint authorization, a BI Approver approves it. */
+/** A BI Operator proposes the Tranche's mint authorization, a BI Approver approves it; the clock reaches the settlement date. */
 async function authorizeMint(tranche: { id: string }) {
+  clock.offsetMs = hour;
   const proposed = await biPost(`/v1/tranches/${tranche.id}/mint-authorizations`, s.biOperator);
   expect(proposed.statusCode).toBe(201);
   const approved = await biPost(`/v1/mint-authorizations/${proposed.json().id}/approve`, s.biApprover);
@@ -229,7 +237,7 @@ describe('the bank delegates only after verifying the atom (AC-07.2, T15)', () =
     expect(rdLock.spender).not.toBe(forged);
 
     // Past the deadline and grace period, each side's Recovery Engine returns its own lock: nothing settled.
-    clock.offsetMs = 3 * hour;
+    clock.offsetMs += 3 * hour;
     s.biScript.queue = undefined;
     s.ledger.flush();
     try {
@@ -241,4 +249,309 @@ describe('the bank delegates only after verifying the atom (AC-07.2, T15)', () =
       clock.offsetMs = 0;
     }
   }, 60_000);
+});
+
+describe('BI holds a Primary Award until its settlement date (spec §5.6)', () => {
+  it('an Award settling tomorrow stays AWARDED with nothing locked; on its settlement date it settles', async () => {
+    const series = await deployedSeries(3);
+    const tomorrow = wibDate(new Date(Date.now() + 24 * hour));
+    const award = await awarded(series.tranche, '1000000000', tomorrow);
+    await authorizeMint(series.tranche);
+    clock.offsetMs = 0;
+    const held = await until(async () => (await awardsAt('bi')).find((w) => w.awardReference === award.awardReference), (w) => !!w?.failure);
+    for (let i = 0; i < 5; i++) await exchange();
+    const still = (await awardsAt('bi')).find((w) => w.awardReference === award.awardReference)!;
+    expect(still).toMatchObject({ status: 'AWARDED', attempt: null });
+    expect(held!.failure).toMatch(new RegExp(`settlement date ${tomorrow}`));
+    expect((await awardsAt('bri')).find((w) => w.awardReference === award.awardReference)).toBeUndefined();
+    expect(s.ledger.balances.get(series.noto)?.get(s.ledger.addressOf('bi', 'bi.custodian'))).toBe(BigInt(award.nominal) * unitsPerRupiah);
+
+    // On the settlement date (09:00 WIB) the hold ends and D_trade starts from then.
+    clock.offsetMs = Date.parse(`${tomorrow}T09:00:00+07:00`) - Date.now();
+    const done = await settle(award.awardReference, (status) => status === 'SETTLED');
+    expect(new Date((done.bi as unknown as { deadline: string }).deadline).getTime()).toBeGreaterThan(Date.parse(`${tomorrow}T09:00:00+07:00`));
+  }, 60_000);
+});
+
+describe('Primary Award recovery by lock state (spec §5.6, §9.3, AC-07.3, T16-B)', () => {
+  const raw = (nominal: string) => BigInt(nominal) * unitsPerRupiah;
+  const custodianHolds = (noto: string) => s.ledger.balances.get(noto)?.get(s.ledger.addressOf('bi', 'bi.custodian')) ?? 0n;
+  const briRd = () => s.ledger.balances.get(s.noto)?.get(s.ledger.addressOf('bri', 'bri.rd.settlement')) ?? 0n;
+  const at = async (side: 'bi' | 'bri', ref: string) => (await awardsAt(side)).find((w) => w.awardReference === ref);
+  const cancel = (ref: string, session = s.briOperator) => s.bri.stack.app.inject({ method: 'POST', url: `/v1/primary-awards/${ref}/cancel`, ...session });
+  /** Exchanges messages until `done` holds for both sides' views of the Award. */
+  async function reach(ref: string, done: (bi?: PrimaryAward, bri?: PrimaryAward) => boolean) {
+    for (let i = 0; i < 400; i++) {
+      await exchange();
+      const [bi, bri] = [await at('bi', ref), await at('bri', ref)];
+      if (done(bi, bri)) return { bi: bi!, bri: bri! };
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    throw new Error(`never reached: ${JSON.stringify({ bi: await at('bi', ref), bri: await at('bri', ref) })}`);
+  }
+  const ended = ['SETTLED', 'CANCELLED', 'FAILED'];
+  const statuses = (w: PrimaryAward) => w.history.map((h) => h.status);
+
+  afterEach(() => {
+    s.biScript.queue = undefined;
+    s.briScript.queue = undefined;
+    s.briScript.down = false;
+    s.ledger.flush();
+    s.ledger.now = () => Date.now();
+  });
+
+  it('not locked / prepared, not delegated: a bank refusal reaches BI, which recovers its leg at once; neither side ends while that lock is active', async () => {
+    const series = await deployedSeries(4);
+    const award = await awarded(series.tranche, '1000000000');
+    const rdBefore = briRd();
+    await authorizeMint(series.tranche);
+    const notified = await until(async () => at('bi', award.awardReference), (w) => w?.status === 'NOTIFIED');
+    // The prepared DFABI output does not pay the Award Nominal: the bank refuses before it locks anything.
+    s.ledger.states.get(s.ledger.locks.get(notified!.dfabiLockId!)!.outputs![0]!)!.amount = 1n;
+    s.biScript.queue = 'delegateLock'; // BI's recovery (§9.4: delegate to itself) waits in its node's queue
+
+    const stopped = await reach(award.awardReference, (bi, bri) => bi?.status === 'CANCELLING' && bri?.status === 'CANCELLING');
+    expect(stopped.bri.failure).toMatch(/refused the Award before locking anything/);
+    expect(stopped.bi.failure).toMatch(/Bank bri refused the Award/);
+    for (let i = 0; i < 5; i++) await exchange();
+    expect((await at('bri', award.awardReference))!.status).toBe('CANCELLING');
+    expect((await at('bi', award.awardReference))!.status).toBe('CANCELLING');
+    expect(s.ledger.locks.get(notified!.dfabiLockId!)!.active).toBe(true);
+
+    s.biScript.queue = undefined;
+    s.ledger.flush();
+    const done = await reach(award.awardReference, (bi, bri) => ended.includes(bi?.status ?? '') && ended.includes(bri?.status ?? ''));
+    expect(done.bi.status).toBe('CANCELLED');
+    expect(done.bri.status).toBe('FAILED');
+    expect(statuses(done.bri)).toEqual(['NOTIFIED', 'CANCELLING', 'FAILED']);
+    expect(statuses(done.bi)).toEqual(['AWARDED', 'NOTIFIED', 'CANCELLING', 'CANCELLED']);
+    expect(s.ledger.locks.get(notified!.dfabiLockId!)!.active).toBe(false);
+    expect(custodianHolds(series.noto)).toBe(raw(award.nominal));
+    expect(briRd()).toBe(rdBefore);
+    expect(clock.offsetMs).toBe(hour); // well before D_trade: nobody waited for it
+  }, 60_000);
+
+  it('one leg delegated (T16-B): the bank cancels the atom, which releases its delegated leg, and the Recovery Engine recovers the other', async () => {
+    const series = await deployedSeries(5);
+    const award = await awarded(series.tranche, '1000000000');
+    const rdBefore = briRd();
+    s.biScript.queue = 'delegateLock'; // BI's delegation never lands before the cancellation
+    await authorizeMint(series.tranche);
+    const delegated = await reach(award.awardReference, (_bi, bri) => s.ledger.queued.size > 0 && !!bri?.atom && !!bri.attempt && s.ledger.locks.get(bri.attempt.locks.find((l) => s.ledger.locks.get(l.lockId)?.owner === s.ledger.addressOf('bri', 'bri.rd.settlement'))?.lockId ?? '')?.spender === bri.atom);
+    expect(delegated.bri.status).toBe('DELEGATING');
+
+    expect((await cancel(award.awardReference)).statusCode).toBe(202);
+    const cancelled = await until(async () => s.ledger.atoms.get(delegated.bri.atom!)!.status, (status) => status === 'CANCELLED');
+    expect(cancelled).toBe('CANCELLED');
+    // BI's leg is still prepared and undelegated: the bank's Award does not end while it is locked.
+    for (let i = 0; i < 3; i++) await exchange();
+    expect((await at('bri', award.awardReference))!.status).toBe('CANCELLING');
+
+    // BI's delegation lands late, to the cancelled atom: its Recovery Engine retries the release.
+    s.biScript.queue = undefined;
+    s.ledger.flush();
+    const done = await reach(award.awardReference, (bi, bri) => ended.includes(bi?.status ?? '') && ended.includes(bri?.status ?? ''));
+    expect(done.bi.status).toBe('CANCELLED');
+    expect(done.bri.status).toBe('CANCELLED');
+    expect(statuses(done.bri)).toContain('CANCELLING');
+    const recovered = (w: PrimaryAward) => Object.keys((w.attempt as unknown as { transactions: object }).transactions);
+    expect(recovered(done.bri)).toContain('recover/cancel-atom');
+    // Either canceller of the atom may retry the release of the late-delegated leg (spec §9.3, "release failed").
+    expect([...recovered(done.bi), ...recovered(done.bri)]).toContainEqual(expect.stringMatching(/^recover\/retry-release\//));
+    expect(custodianHolds(series.noto)).toBe(raw(award.nominal));
+    expect(briRd()).toBe(rdBefore);
+  }, 60_000);
+
+  it('both legs delegated: the bank cancels the atom, which returns both legs; BI ends once its execution is refused', async () => {
+    const series = await deployedSeries(6);
+    const award = await awarded(series.tranche, '1000000000');
+    const rdBefore = briRd();
+    s.biScript.queue = 'executeAtom';
+    await authorizeMint(series.tranche);
+    const delegated = await reach(award.awardReference, (bi, bri) => bi?.status === 'EXECUTING' && bri?.status === 'DELEGATED' && s.ledger.queued.size > 0);
+
+    expect((await cancel(award.awardReference)).statusCode).toBe(202);
+    const bank = await reach(award.awardReference, (_bi, bri) => bri?.status === 'CANCELLED');
+    expect(s.ledger.atoms.get(delegated.bi.atom!)!.status).toBe('CANCELLED');
+    expect(briRd()).toBe(rdBefore);
+    expect(statuses(bank.bri)).toEqual(['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'CANCELLING', 'CANCELLED']);
+
+    s.biScript.queue = undefined;
+    s.ledger.flush(); // BI's execution lands after the cancellation: reverted
+    const done = await reach(award.awardReference, (bi) => ended.includes(bi?.status ?? ''));
+    expect(done.bi.status).toBe('CANCELLED');
+    expect(custodianHolds(series.noto)).toBe(raw(award.nominal));
+  }, 60_000);
+
+  it('atom expired: past D_trade its execution is refused, and recovery cancels it', async () => {
+    const series = await deployedSeries(7);
+    const award = await awarded(series.tranche, '1000000000');
+    const rdBefore = briRd();
+    s.biScript.queue = 'executeAtom';
+    await authorizeMint(series.tranche);
+    const delegated = await reach(award.awardReference, (bi, bri) => bi?.status === 'EXECUTING' && bri?.status === 'DELEGATED' && s.ledger.queued.size > 0);
+
+    // Besu time passes D_trade: the queued execution reaches the ledger and the settlement guard refuses it.
+    s.ledger.now = () => clock.now().getTime() + hour + 10 * 60_000;
+    s.biScript.queue = undefined;
+    s.ledger.flush();
+    expect([...s.ledger.failures.values()]).toContain('reverted: DeadlinePassed');
+    clock.offsetMs += hour + 10 * 60_000; // the backends follow, past the grace period
+    const done = await reach(award.awardReference, (bi, bri) => ended.includes(bi?.status ?? '') && ended.includes(bri?.status ?? ''));
+    expect(done.bi.status).toBe('CANCELLED');
+    expect(done.bri.status).toBe('CANCELLED');
+    expect(s.ledger.atoms.get(delegated.bi.atom!)!.status).toBe('CANCELLED');
+    expect(custodianHolds(series.noto)).toBe(raw(award.nominal));
+    expect(briRd()).toBe(rdBefore);
+  }, 60_000);
+
+  it('atom final: a cancellation that comes too late never ends the Award CANCELLED or FAILED; it settles', async () => {
+    const series = await deployedSeries(8);
+    const award = await awarded(series.tranche, '1000000000');
+    s.biScript.queue = 'executeAtom';
+    await authorizeMint(series.tranche);
+    await reach(award.awardReference, (bi, bri) => bi?.status === 'EXECUTING' && bri?.status === 'DELEGATED' && s.ledger.queued.size > 0);
+    // The atom executes while Bank BRI's node is unreachable; its Operator cancels before the bank has seen it.
+    s.briScript.down = true;
+    s.biScript.queue = undefined;
+    s.ledger.flush();
+    expect((await cancel(award.awardReference)).statusCode).toBe(202);
+    s.briScript.down = false;
+    const done = await reach(award.awardReference, (bi, bri) => bi?.status === 'SETTLED' && bri?.status === 'SETTLED');
+    expect(statuses(done.bri)).toEqual(['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'CANCELLING', 'LEDGER_SETTLED', 'SETTLED']);
+    // Once final, there is nothing left to cancel.
+    expect((await cancel(award.awardReference)).statusCode).toBe(409);
+  }, 60_000);
+
+  it('locked, not prepared: past D_trade recovery prepares the lock back to its owner and returns it', async () => {
+    const series = await deployedSeries(9);
+    const award = await awarded(series.tranche, '1000000000');
+    s.biScript.queue = 'prepareUnlock';
+    await authorizeMint(series.tranche);
+    await until(async () => at('bi', award.awardReference), (w) => w?.attempt?.locks.length === 1);
+    // The queued prepare then reverts: the bank's DFABI Holding Wallet is no longer eligible.
+    [...s.ledger.hooks.values()].find((h) => h.noto === series.noto)!.eligible.delete(s.ledger.addressOf('bri', 'bri.dfabi.holding'));
+    s.biScript.queue = undefined;
+    s.ledger.flush();
+    clock.offsetMs += hour + 10 * 60_000;
+    const done = await until(async () => at('bi', award.awardReference), (w) => ended.includes(w?.status ?? ''));
+    expect(done!.status).toBe('CANCELLED');
+    // Never notified: the Award went from AWARDED (through RECOVERY_PENDING, if a pass saw it first) to CANCELLED.
+    expect(statuses(done!)).not.toContain('NOTIFIED');
+    expect(Object.keys((done!.attempt as unknown as { transactions: object }).transactions).some((k) => k.startsWith('recover/prepare/'))).toBe(true);
+    expect(custodianHolds(series.noto)).toBe(raw(award.nominal));
+    expect(await at('bri', award.awardReference)).toBeUndefined(); // never notified
+  }, 60_000);
+});
+
+describe('Unsold inventory: BI burns it once distribution is terminal (spec §5.6, AC-07.3)', () => {
+  interface Burn {
+    id: string;
+    trancheId: string;
+    trancheReference: string;
+    amount: string;
+    settled: string;
+    status: string;
+    burned: { transactionHash: string } | null;
+  }
+  interface Finding {
+    scope: string;
+    subject: string | null;
+    class: string;
+    detail: Record<string, string>;
+  }
+  const raw = (nominal: string) => BigInt(nominal) * unitsPerRupiah;
+  const custodian = () => s.ledger.addressOf('bi', 'bi.custodian');
+  const at = async (side: 'bi' | 'bri', ref: string) => (await awardsAt(side)).find((w) => w.awardReference === ref);
+  const propose = (tranche: { id: string }) => biPost(`/v1/tranches/${tranche.id}/inventory-burns`, s.biOperator);
+  const ended = ['SETTLED', 'CANCELLED', 'FAILED'];
+  let supervisor: Session;
+
+  /** One Auction for Bank BRI with two bids, Rp1 bn at 98.25 and Rp2 bn at 98.00, both awarded in full. */
+  async function twoAwards(tranche: { id: string }) {
+    const auction = (
+      await biPost('/v1/auctions', s.biOperator, {
+        trancheId: tranche.id,
+        settlementDate: wibDate(windowEnd()),
+        targetNominal: '30000000000',
+        windowStart: new Date(Date.now() - 60_000).toISOString(),
+        windowEnd: windowEnd().toISOString(),
+        method: 'MULTIPLE_PRICE',
+        quote: 'PRICE',
+        participants: ['bri'],
+      })
+    ).json();
+    await exchange();
+    for (const [nominal, price] of [['1000000000', '98.25'], ['2000000000', '98.00']]) {
+      const made = await s.bri.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...s.briOperator, payload: { operation: 'auction.bid', payload: { auctionId: auction.id, nominal, price } } });
+      await s.bri.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...s.briApprover });
+    }
+    await exchange();
+    detpClock.offsetMs = 2 * hour;
+    const bids = (await biGet(`/v1/auctions/${auction.id}/bids`)).json() as { id: string; nominal: string; price: string }[];
+    const put = await s.bi.stack.app.inject({ method: 'PUT', url: `/v1/auctions/${auction.id}/awards`, ...s.biOperator, payload: { awards: bids.map((b) => ({ bidId: b.id, nominal: b.nominal, price: b.price })) } });
+    expect(put.statusCode).toBe(200);
+    const approved = (await biPost(`/v1/auctions/${auction.id}/awards/approve`, s.biApprover)).json();
+    detpClock.offsetMs = 0;
+    return approved.awards as { awardReference: string; nominal: string }[];
+  }
+
+  const findings = async () =>
+    ((await biGet('/v1/reconciliation/runs?limit=1', supervisor)).json().items as { findings: Finding[] }[])[0]?.findings.filter((f) => f.scope === 'DFABI_DISTRIBUTION') ?? [];
+
+  beforeAll(async () => {
+    supervisor = await s.bi.stack.signIn('bi.supervisor');
+  });
+
+  it('one Award settles, one is refused; the unsold Rp2 bn is burned by maker-checker, once, and reconciliation checks M = N_s + N_b', async () => {
+    const series = await deployedSeries(10);
+    const awards = await twoAwards(series.tranche);
+    const [sold, unsold] = [awards.find((w) => w.nominal === '1000000000'), awards.find((w) => w.nominal === '2000000000')];
+    expect((await propose(series.tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:not-minted' });
+
+    await authorizeMint(series.tranche);
+    const notified = await until(async () => Promise.all([at('bi', sold!.awardReference), at('bi', unsold!.awardReference)]), (ws) => ws.every((w) => w?.status === 'NOTIFIED'));
+    // Before every Award is terminal there is nothing to burn yet.
+    expect((await propose(series.tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:distribution-not-terminal' });
+    // The bank refuses the second Award: its prepared DFABI output does not pay the Award Nominal.
+    s.ledger.states.get(s.ledger.locks.get(notified[1]!.dfabiLockId!)!.outputs![0]!)!.amount = 1n;
+    for (const ref of [sold!.awardReference, unsold!.awardReference]) {
+      await settle(ref, (status) => ended.includes(status));
+    }
+    expect((await at('bi', sold!.awardReference))!.status).toBe('SETTLED');
+    expect((await at('bi', unsold!.awardReference))!.status).toBe('CANCELLED');
+    expect(s.ledger.balances.get(series.noto)?.get(custodian())).toBe(raw(unsold!.nominal));
+
+    // A BI Operator proposes the burn of M − N_s; the maker never approves it; a BI Approver does.
+    const proposed = await propose(series.tranche);
+    expect(proposed.statusCode).toBe(201);
+    const burn = proposed.json() as Burn;
+    expect(burn).toMatchObject({ trancheId: series.tranche.id, amount: unsold!.nominal, settled: sold!.nominal, status: 'PENDING_APPROVAL', burned: null });
+    expect((await biPost(`/v1/inventory-burns/${burn.id}/approve`, s.biOperator)).statusCode).toBe(403);
+    expect((await propose(series.tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:inventory-burn-exists' });
+    expect((await biPost(`/v1/inventory-burns/${burn.id}/approve`, s.biApprover)).statusCode).toBe(200);
+    const burned = await until(async () => ((await biGet('/v1/inventory-burns')).json() as Burn[]).find((b) => b.id === burn.id)!, (b) => !!b.burned);
+    expect(burned).toMatchObject({ status: 'APPROVED', burned: { transactionHash: expect.stringMatching(/^0x/) } });
+
+    // Nothing left in bi.custodian: what remains is Bank BRI's settled holding, the only supply counted from now on.
+    expect(s.ledger.balances.get(series.noto)?.get(custodian())).toBe(0n);
+    expect((await biGet('/v1/dfabi/balances')).json()).toContainEqual(expect.objectContaining({ noto: series.noto, issuerInventory: '0', circulatingSupply: raw(sold!.nominal).toString() }));
+    // Once per Tranche Reference: the burn went out under one key, and a second proposal is refused.
+    expect(s.ledger.receipts.has(`dfabi-inventory-burn/${burned.trancheReference}`)).toBe(true);
+    expect((await propose(series.tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:inventory-burn-exists' });
+
+    // Reconciliation: M = N_s + N_b holds for the Tranche; a mint around the hook into bi.custodian breaks it.
+    // A run before the burn was seen final finds it UNKNOWN; a run after it finds nothing to report.
+    await until(findings, (f) => !f.some((x) => x.subject === burned.trancheReference));
+    s.ledger.fund(series.noto, custodian(), raw('1000000000'));
+    try {
+      const broken = await until(findings, (f) => f.some((x) => x.subject === burned.trancheReference && x.class === 'MISMATCH'));
+      expect(broken.find((x) => x.subject === burned.trancheReference)).toMatchObject({
+        class: 'MISMATCH',
+        detail: { minted: '3000000000', settled: '1000000000', burned: '2000000000', inventory: '1000000000' },
+      });
+    } finally {
+      s.ledger.fund(series.noto, custodian(), -raw('1000000000'));
+    }
+  }, 90_000);
 });

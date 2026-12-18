@@ -164,10 +164,14 @@ describe('a Coupon Event of an SBN Series, run from its approved terms with no h
     // Once released, there is nothing left to override.
     const again = await biPost('/v1/instructions', s.biOperator, { operation: 'coupon-event.retry', payload: { couponEventId: failed!.id } });
     expect(again.statusCode).toBe(409);
+    // No route takes a snapshot, approves, retries or pays a Coupon Event outside the scheduler and this override.
+    for (const path of ['/v1/coupon-events', `/v1/coupon-events/${failed!.id}/approve`, `/v1/coupon-events/${failed!.id}/retry`, `/v1/coupon-events/${failed!.id}/pay`]) {
+      expect((await biPost(path, s.biApprover, {})).statusCode).toBe(404);
+    }
   });
 
   let event: CouponEvent;
-  it("calculates each bank's Entitlement from ownership at the Checkpoint and registers it in the Fixed Coupon Module from bi.policy.admin, with no approval", async () => {
+  it("calculates each bank's Entitlement from ownership at the Checkpoint and registers it in the Fixed Coupon Module from bi.coupon.servicer, with no approval", async () => {
     const registered = await until(() => events('bi'), (list) => list.some((e) => e.status === 'REGISTERED'));
     event = registered.find((e) => e.status === 'REGISTERED')!;
 

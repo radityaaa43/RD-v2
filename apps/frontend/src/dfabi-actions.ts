@@ -66,6 +66,31 @@ export function decidesMint(authorization: { status: string; makerId: string }, 
   return user.roles.includes('bi.approver') && authorization.status === 'PENDING_APPROVAL' && authorization.makerId !== user.id;
 }
 
+/**
+ * A BI Operator proposes burning a Tranche's unsold inventory once its mint is final and every Award of it is terminal,
+ * while none of its burns is pending or approved (spec §5.6); after a rejection, again. The backend checks the ledger.
+ */
+export function canProposeInventoryBurn(mint: { status: string; minted: object | null }, awardStatuses: string[], burns: { status: string }[], user: User): boolean {
+  return (
+    user.roles.includes('bi.operator') &&
+    mint.status === 'APPROVED' &&
+    !!mint.minted &&
+    awardStatuses.length > 0 &&
+    awardStatuses.every((s) => s === 'SETTLED' || s === 'CANCELLED' || s === 'FAILED') &&
+    burns.every((b) => b.status === 'REJECTED')
+  );
+}
+
+/** A BI Approver decides a pending inventory burn, never its maker. */
+export function decidesInventoryBurn(burn: { status: string; makerId: string }, user: User): boolean {
+  return user.roles.includes('bi.approver') && burn.status === 'PENDING_APPROVAL' && burn.makerId !== user.id;
+}
+
+/** A Bank Operator cancels its Primary Award while its atom is not final and it is not already stopping (T16-B). */
+export function cancelsAward(award: { status: string }, user: User): boolean {
+  return user.roles.includes('bank.operator') && ['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'RECOVERY_PENDING'].includes(award.status);
+}
+
 /** Awards are set once the bid window has ended, and changed until a BI Approver approves them. */
 export function canSetAwards(auctionStatus: string, user: User): boolean {
   return user.roles.includes('bi.operator') && (auctionStatus === 'CLOSED' || auctionStatus === 'AWARDS_PROPOSED');

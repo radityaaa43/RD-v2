@@ -443,6 +443,19 @@
       }
     }
   },
+  "award.refused": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "award.refused v1: the winning bank refuses or cancels a Primary Award (spec §5.6, T16-B), bank to BI; BI recovers its DFABI leg at once instead of after D_trade",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["awardReference", "reason"],
+      "properties": {
+        "awardReference": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 500 }
+      }
+    }
+  },
   "entitlement.notification": {
     "1": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -502,7 +515,7 @@
   "entitlement.payment": {
     "1": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "title": "entitlement.payment v1: BI's word that one Entitlement of the recipient bank is paid (spec §5.9 step 9), with the COUPON transfer in a confirmed block, BI to that bank only",
+      "title": "entitlement.payment v1: BI's word that one Entitlement of the recipient bank is paid (spec §5.9 step 8), with the COUPON transfer in a confirmed block, BI to that bank only",
       "type": "object",
       "additionalProperties": false,
       "required": ["eventId", "entitlementId", "amount", "transactionHash", "blockNumber"],
