@@ -20,7 +20,7 @@ import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { atomSigningIdentity, verifyAtom } from './atoms.ts';
 import type { Envelope } from './business-message.ts';
-import { versionInEffect } from './business-calendar.ts';
+import { versionInEffect, wibDate } from './business-calendar.ts';
 import { checkCalendarVersion, heldVersions } from './calendar.ts';
 import { awardCommitment } from './commitments.ts';
 import { biOrganizationId, type OrganizationConfig } from './config.ts';
@@ -276,7 +276,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
         : // Named by the bank: a key never collides with BI's for the same Award.
           Object.fromEntries(['lock', 'prepare', 'delegate'].map((step) => [step, `${operationType}/${organization.id}/${w.award_reference}/${step}`])),
       deadline: w.deadline,
-      dTradeMs: Math.max(1, w.deadline.getTime() - w.created_at.getTime()),
+      dTradeMs: bi ? atomDeadlineMs : Math.max(1, w.deadline.getTime() - w.created_at.getTime()),
     });
 
   /** The atom on the ledger is final: LEDGER_SETTLED, and the attempt SETTLED with the canonical evidence. */
@@ -379,6 +379,12 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
     const series = await biSeriesInstance(pool, w.series_code);
     const rd = await rdInstance(pool);
     if (!series || !rd) return wait(w, 'the Series or RD has no active Asset Instance');
+    if (w.status === 'AWARDED' && !(await engine.find(operationType, w.award_reference))) {
+      // Held until its settlement date (spec §5.6); D_trade then runs from when settlement starts.
+      if (wibDate(now()) < w.settlement_date) return wait(w, `held until the settlement date ${w.settlement_date}`);
+      w.deadline = new Date(now().getTime() + atomDeadlineMs);
+      await pool.query('UPDATE primary_award SET deadline = $2 WHERE award_reference = $1', [w.award_reference, w.deadline]);
+    }
     const attempt = await openAttempt(w);
     const biAtom = atomSigningIdentity(biOrganizationId, atomRef(attempt));
 

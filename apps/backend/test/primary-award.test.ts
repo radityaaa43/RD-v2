@@ -4,6 +4,7 @@
 // the mint authorization then lets BI mint the awarded total to its Custodian Wallet and settle each Award atomically.
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { wibDate } from '../src/business-calendar.ts';
 import { mockDetpAdapter } from '../src/mock-detp.ts';
 import { apiToken, detpClock, startMockDetp } from '../../../services/mock-detp/test/stack.ts';
 import { startIssuanceStacks, until } from './issuance-stacks.ts';
@@ -60,7 +61,12 @@ afterAll(async () => {
 
 afterEach(() => {
   detpClock.offsetMs = 0;
+  clock.offsetMs = 0;
 });
+
+/** The bid window ends in an hour; its Awards settle on that WIB date, which BI holds them for (spec §5.6). */
+const windowEnd = () => new Date(Date.now() + hour);
+const today = () => wibDate(new Date());
 
 /** Delivers and processes every pending Business Message between BI and Bank BRI. */
 async function exchange() {
@@ -92,7 +98,7 @@ async function settle(awardReference: string, done: (status: string) => boolean)
 async function deployedSeries(n: number) {
   const product = (await biPost('/v1/products', s.biOperator, { name: `SRBI ${n}`, preset: 'SRBI', contractModule: 'discount-module/1.0.0' })).json();
   const series = (
-    await biPost('/v1/series', s.biOperator, { productId: product.id, terms: { name: `SRBI award ${n}`, tokenSymbol: `SRBIW${n}`, issueDate: '2027-01-08', maturityDate: '2027-07-09' } })
+    await biPost('/v1/series', s.biOperator, { productId: product.id, terms: { name: `SRBI award ${n}`, tokenSymbol: `SRBIW${n}`, issueDate: today(), maturityDate: '2027-07-09' } })
   ).json();
   await biPost(`/v1/series/${series.id}/submit`, s.biOperator);
   await biPost(`/v1/series/${series.id}/approve`, s.biApprover);
@@ -108,14 +114,14 @@ async function deployedSeries(n: number) {
 }
 
 /** An Auction for Bank BRI; its bid of `nominal` at 98.25 is awarded in full and approved. Returns the Award. */
-async function awarded(tranche: { id: string }, nominal: string) {
+async function awarded(tranche: { id: string }, nominal: string, settlementDate = wibDate(windowEnd())) {
   const auction = (
     await biPost('/v1/auctions', s.biOperator, {
       trancheId: tranche.id,
-      settlementDate: '2027-01-08',
+      settlementDate,
       targetNominal: '30000000000',
       windowStart: new Date(Date.now() - 60_000).toISOString(),
-      windowEnd: new Date(Date.now() + hour).toISOString(),
+      windowEnd: windowEnd().toISOString(),
       method: 'MULTIPLE_PRICE',
       quote: 'PRICE',
       participants: ['bri'],
@@ -133,8 +139,9 @@ async function awarded(tranche: { id: string }, nominal: string) {
   return approved.awards[0] as { awardReference: string; nominal: string; settlementAmount: string };
 }
 
-/** A BI Operator proposes the Tranche's mint authorization, a BI Approver approves it. */
+/** A BI Operator proposes the Tranche's mint authorization, a BI Approver approves it; the clock reaches the settlement date. */
 async function authorizeMint(tranche: { id: string }) {
+  clock.offsetMs = hour;
   const proposed = await biPost(`/v1/tranches/${tranche.id}/mint-authorizations`, s.biOperator);
   expect(proposed.statusCode).toBe(201);
   const approved = await biPost(`/v1/mint-authorizations/${proposed.json().id}/approve`, s.biApprover);
@@ -229,7 +236,7 @@ describe('the bank delegates only after verifying the atom (AC-07.2, T15)', () =
     expect(rdLock.spender).not.toBe(forged);
 
     // Past the deadline and grace period, each side's Recovery Engine returns its own lock: nothing settled.
-    clock.offsetMs = 3 * hour;
+    clock.offsetMs += 3 * hour;
     s.biScript.queue = undefined;
     s.ledger.flush();
     try {
@@ -240,5 +247,27 @@ describe('the bank delegates only after verifying the atom (AC-07.2, T15)', () =
     } finally {
       clock.offsetMs = 0;
     }
+  }, 60_000);
+});
+
+describe('BI holds a Primary Award until its settlement date (spec §5.6)', () => {
+  it('an Award settling tomorrow stays AWARDED with nothing locked; on its settlement date it settles', async () => {
+    const series = await deployedSeries(3);
+    const tomorrow = wibDate(new Date(Date.now() + 24 * hour));
+    const award = await awarded(series.tranche, '1000000000', tomorrow);
+    await authorizeMint(series.tranche);
+    clock.offsetMs = 0;
+    const held = await until(async () => (await awardsAt('bi')).find((w) => w.awardReference === award.awardReference), (w) => !!w?.failure);
+    for (let i = 0; i < 5; i++) await exchange();
+    const still = (await awardsAt('bi')).find((w) => w.awardReference === award.awardReference)!;
+    expect(still).toMatchObject({ status: 'AWARDED', attempt: null });
+    expect(held.failure).toMatch(new RegExp(`settlement date ${tomorrow}`));
+    expect((await awardsAt('bri')).find((w) => w.awardReference === award.awardReference)).toBeUndefined();
+    expect(s.ledger.balances.get(series.noto)?.get(s.ledger.addressOf('bi', 'bi.custodian'))).toBe(BigInt(award.nominal) * unitsPerRupiah);
+
+    // On the settlement date (09:00 WIB) the hold ends and D_trade starts from then.
+    clock.offsetMs = Date.parse(`${tomorrow}T09:00:00+07:00`) - Date.now();
+    const done = await settle(award.awardReference, (status) => status === 'SETTLED');
+    expect(new Date((done.bi as unknown as { deadline: string }).deadline).getTime()).toBeGreaterThan(Date.parse(`${tomorrow}T09:00:00+07:00`));
   }, 60_000);
 });
