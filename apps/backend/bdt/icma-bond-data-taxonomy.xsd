@@ -17,7 +17,7 @@ Any and all rights, including title, ownership rights, copyright, trademark, pat
 
 In the event of any discrepancy between the legal documentation and the digital representation using the BDT, the legal documentation as agreed between the parties to the transaction will prevail.
 -->
-<xs:schema xmlns="urn:icma:xsd:ICMABondDataTaxonomy" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:pce="ProductClassificationExtension" xmlns:lpe="LinkedProductsExtension" xmlns:ple="PlatformExtension" targetNamespace="urn:icma:xsd:ICMABondDataTaxonomy" elementFormDefault="qualified" version="2.0.0">
+<xs:schema xmlns="urn:icma:xsd:ICMABondDataTaxonomy" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:pce="ProductClassificationExtension" xmlns:lpe="LinkedProductsExtension" xmlns:ple="PlatformExtension" targetNamespace="urn:icma:xsd:ICMABondDataTaxonomy" elementFormDefault="qualified" version="2.1.0">
 	<xs:include schemaLocation="./icma-bond-data-taxonomy-enums.xsd">
 		<xs:annotation>
 			<xs:documentation source="Name" xml:lang="EN">ICMABondDataTaxonomyEnumerations</xs:documentation>
@@ -255,6 +255,13 @@ In the event of any discrepancy between the legal documentation and the digital 
 					<xs:documentation source="Example" xml:lang="EN">false</xs:documentation>
 				</xs:annotation>
 			</xs:element>
+			<xs:element name="Tap" type="xs:boolean" minOccurs="0" maxOccurs="1">
+				<xs:annotation>
+					<xs:documentation source="Name" xml:lang="EN">Tap</xs:documentation>
+					<xs:documentation source="Definition" xml:lang="EN">Indication that this is an issue of additional fungible notes having the same terms and conditions as existing notes except for their issue date and issue price.</xs:documentation>
+					<xs:documentation source="Example" xml:lang="EN">false</xs:documentation>
+				</xs:annotation>
+			</xs:element>
 			<xs:element name="Fungible" type="Fungible" minOccurs="0" maxOccurs="1">
 				<xs:annotation>
 					<xs:documentation source="Name" xml:lang="EN">Fungible</xs:documentation>
@@ -379,6 +386,13 @@ In the event of any discrepancy between the legal documentation and the digital 
 					<xs:documentation source="Example" xml:lang="EN">2025-11-19</xs:documentation>
 				</xs:annotation>
 			</xs:element>
+			<xs:element name="ExecutionTime" type="ISOTime" minOccurs="0" maxOccurs="1">
+				<xs:annotation>
+					<xs:documentation source="Name" xml:lang="EN">ExecutionTime</xs:documentation>
+					<xs:documentation source="Definition" xml:lang="EN">Time and timezone when the note legally comes into existence in cases where time is required as in the issuance of a token.</xs:documentation>
+					<xs:documentation source="Example" xml:lang="EN">09:12:33+01:00</xs:documentation>
+				</xs:annotation>
+			</xs:element>
 			<xs:element name="SettlementDate" type="ISODate" minOccurs="0" maxOccurs="1">
 				<xs:annotation>
 					<xs:documentation source="Name" xml:lang="EN">SettlementDate</xs:documentation>
@@ -440,6 +454,13 @@ In the event of any discrepancy between the legal documentation and the digital 
 					<xs:documentation source="Name" xml:lang="EN">ReofferSpreadToBenchmark</xs:documentation>
 					<xs:documentation source="Definition" xml:lang="EN">Difference in price or yield between the reoffer price and the benchmark security price.</xs:documentation>
 					<xs:documentation source="Example" xml:lang="EN">279.50</xs:documentation>
+				</xs:annotation>
+			</xs:element>
+			<xs:element name="ReferenceSecurity" type="ReferenceSecurityAndSpread" minOccurs="0" maxOccurs="unbounded">
+				<xs:annotation>
+					<xs:documentation source="Name" xml:lang="EN">ReferenceSecurityAndSpread</xs:documentation>
+					<xs:documentation source="Definition" xml:lang="EN">A list of securities used as a reference to calculate the price of the note being issued.</xs:documentation>
+					<xs:documentation source="Example" xml:lang="EN">DE0001141869</xs:documentation>
 				</xs:annotation>
 			</xs:element>
 			<xs:element name="MidSwapRate" type="SwapRateDefinition" minOccurs="0" maxOccurs="unbounded">
@@ -1145,6 +1166,13 @@ In the event of any discrepancy between the legal documentation and the digital 
 					<xs:documentation source="Name" xml:lang="EN">Discount</xs:documentation>
 					<xs:documentation source="Definition" xml:lang="EN">A value that represents the discount of an asset.</xs:documentation>
 					<xs:documentation source="Example" xml:lang="EN">.23</xs:documentation>
+				</xs:annotation>
+			</xs:element>
+			<xs:element name="Spread" type="Price" minOccurs="0" maxOccurs="1">
+				<xs:annotation>
+					<xs:documentation source="Name" xml:lang="EN">Spread</xs:documentation>
+					<xs:documentation source="Definition" xml:lang="EN">A value that represents the price difference to another security or index.</xs:documentation>
+					<xs:documentation source="Example" xml:lang="EN">195</xs:documentation>
 				</xs:annotation>
 			</xs:element>
 			<xs:element name="BenchmarkSecurity" type="Security" minOccurs="0" maxOccurs="1">
@@ -1967,7 +1995,7 @@ In the event of any discrepancy between the legal documentation and the digital 
 			<xs:element name="AmountType" type="AmountType" minOccurs="1" maxOccurs="1">
 				<xs:annotation>
 					<xs:documentation source="Name" xml:lang="EN">AmountType</xs:documentation>
-					<xs:documentation source="Definition" xml:lang="EN">Type of amount, in terms of money, units, percent or nominal.</xs:documentation>
+					<xs:documentation source="Definition" xml:lang="EN">Type of amount, in terms of money, units, percent, nominal or token.</xs:documentation>
 					<xs:documentation source="Example" xml:lang="EN">NOMINAL</xs:documentation>
 				</xs:annotation>
 			</xs:element>
@@ -2611,6 +2639,7 @@ In the event of any discrepancy between the legal documentation and the digital 
 					<xs:documentation source="Example" xml:lang="EN">UK_MIFIR_PROF_AND_ECPS</xs:documentation>
 				</xs:annotation>
 			</xs:element>
+			<xs:element name="Other" type="xs:string" minOccurs="0" maxOccurs="unbounded"/>
 		</xs:sequence>
 	</xs:complexType>
 	<xs:complexType name="RedemptionPaymentBasis">
@@ -3099,7 +3128,7 @@ In the event of any discrepancy between the legal documentation and the digital 
 				<xs:annotation>
 					<xs:documentation source="Name" xml:lang="EN">BDTVersion</xs:documentation>
 					<xs:documentation source="Definition" xml:lang="EN">Version of the BDT XSD used to generate and validate an xml document.</xs:documentation>
-					<xs:documentation source="Example" xml:lang="EN">2.0</xs:documentation>
+					<xs:documentation source="Example" xml:lang="EN">2.1.0</xs:documentation>
 				</xs:annotation>
 			</xs:element>
 			<xs:element name="DocumentId" type="xs:string" minOccurs="0" maxOccurs="1">
@@ -3155,6 +3184,24 @@ In the event of any discrepancy between the legal documentation and the digital 
 					<xs:documentation source="Name" xml:lang="EN">Disclaimer</xs:documentation>
 					<xs:documentation source="Definition" xml:lang="EN">Document creator's disclaimer statement with respect to this document and not other issuance documents.</xs:documentation>
 					<xs:documentation source="Example" xml:lang="EN">The creator of this xml does not guarantee the accuracy or completeness or other data contained herein. This xml document does not in any way supersede, replace or amend any of the terms of the issuance document from which this xml is derived.</xs:documentation>
+				</xs:annotation>
+			</xs:element>
+		</xs:sequence>
+	</xs:complexType>
+	<xs:complexType name="ReferenceSecurityAndSpread">
+		<xs:sequence>
+			<xs:element name="Security" type="Security" minOccurs="0" maxOccurs="1">
+				<xs:annotation>
+					<xs:documentation source="Name" xml:lang="EN">ReferenceSecurity</xs:documentation>
+					<xs:documentation source="Definition" xml:lang="EN">The security used as a reference to calculate the price of the note being issued.</xs:documentation>
+					<xs:documentation source="Example" xml:lang="EN">DE0001141869</xs:documentation>
+				</xs:annotation>
+			</xs:element>
+			<xs:element name="ReofferSpreadToReferenceSecurity" type="Price" minOccurs="0" maxOccurs="1">
+				<xs:annotation>
+					<xs:documentation source="Name" xml:lang="EN">ReofferSpreadToReferenceSecurity</xs:documentation>
+					<xs:documentation source="Definition" xml:lang="EN">Difference in price or yield between the reoffer price and the reference security price.</xs:documentation>
+					<xs:documentation source="Example" xml:lang="EN">279.50</xs:documentation>
 				</xs:annotation>
 			</xs:element>
 		</xs:sequence>
