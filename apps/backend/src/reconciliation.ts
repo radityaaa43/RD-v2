@@ -59,6 +59,14 @@ export async function liftConversionPause(db: pg.PoolClient, instruction: { id: 
   await db.query('INSERT INTO conversion_pause (paused, reason, instruction_id) VALUES (false, $1, $2)', [instruction.payload.reason, instruction.id]);
 }
 
+/**
+ * Whether work still in flight explains a supply difference T − S − I_p − R_p (spec §9.5): a landed mint not yet seen final
+ * adds to S (−amount), a landed burn not yet seen final takes from S (+amount), in any mix of both.
+ */
+export function inFlightExplains(difference: bigint, mints: bigint[], burns: bigint[]) {
+  return someSumTo([...mints.map((m) => -m), ...burns], difference);
+}
+
 /** Whether some of `amounts` add up to exactly `target`. */
 function someSumTo(amounts: bigint[], target: bigint) {
   // ponytail: every subset sum, 2^n for n conversions awaiting their mint at once; bound n if that ever grows large.
@@ -96,10 +104,11 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     const s = BigInt(supply.total);
 
     // Final Giro debits whose mint is not final, until a compensation reverses the debit.
-    const { rows } = await pool.query<{ reference: string; organization_id: string; amount: string; status: string; created_at: Date; mint_final: boolean }>(
+    const { rows } = await pool.query<{ reference: string; organization_id: string; amount: string; status: string; created_at: Date; mint_final: boolean; mint_failed: boolean }>(
       `SELECT c.reference, c.organization_id, c.amount::text AS amount, c.status, c.created_at,
               EXISTS (SELECT 1 FROM settlement_attempt a JOIN ledger_event e ON e.transaction_hash = a.transactions->'mint'->>'transactionHash'
-                       WHERE a.operation_type = 'rd.issuance' AND a.business_reference = c.reference) AS mint_final
+                       WHERE a.operation_type = 'rd.issuance' AND a.business_reference = c.reference) AS mint_final,
+              EXISTS (SELECT 1 FROM settlement_attempt a WHERE a.operation_type = 'rd.issuance' AND a.business_reference = c.reference AND a.status = 'FAILED') AS mint_failed
          FROM conversion c
         WHERE c.conversion_type = 'ISSUANCE' AND c.status IN ('FUNDING_PENDING', 'FUNDED', 'MINT_PENDING', 'VOID_PENDING', 'VOIDED', 'REVERSAL_PENDING')
         ORDER BY c.created_at`,
@@ -140,18 +149,14 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     }
     const rP = burned.reduce((sum, c) => sum + c.amount, 0n);
     const difference = t - s - iP - rP;
-    // A mint submitted but not yet seen final may already be in S: until its event is indexed, the evidence is not in.
-    const unconfirmed = pending.filter((c) => c.status === 'MINT_PENDING').map((c) => c.amount);
+    // A mint that can still land may already be in S: until its event is indexed, the evidence is not in. A reverted mint
+    // cannot land; a void pending may still lose the race to its mint (T14-A).
+    const unconfirmed = pending.filter((c) => ['MINT_PENDING', 'VOID_PENDING'].includes(c.status) && !c.mint_failed).map((c) => c.amount);
     const totals = { t: String(t), s: String(s), iP: String(iP), rP: String(rP), difference: String(difference) };
 
     const findings: Finding[] = [];
-    if (difference === 0n) {
-      for (const c of [...pending, ...burned]) {
-        const overdue = now().getTime() - c.created_at.getTime() > settlementLimitMs;
-        findings.push({ organizationId: c.organization_id, scope: 'RD_SUPPLY', subject: c.reference, class: overdue ? 'OVERDUE' : 'EXPECTED', detail: { amount: String(c.amount), status: c.status } });
-      }
-    } else {
-      const explainable = difference < 0n ? someSumTo(unconfirmed, -difference) : someSumTo(unconfirmedBurns, difference);
+    if (difference !== 0n) {
+      const explainable = inFlightExplains(difference, unconfirmed, unconfirmedBurns);
       findings.push({
         organizationId,
         scope: 'RD_SUPPLY',
@@ -159,6 +164,13 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
         class: explainable ? 'UNKNOWN' : 'MISMATCH',
         detail: { ...totals, references: [...pending, ...burned].map((c) => c.reference) },
       });
+    }
+
+    // Each conversion awaiting its mint or credit; an OVERDUE one is reported whatever the difference.
+    for (const c of [...pending, ...burned]) {
+      const overdue = now().getTime() - c.created_at.getTime() > settlementLimitMs;
+      if (difference !== 0n && !overdue) continue;
+      findings.push({ organizationId: c.organization_id, scope: 'RD_SUPPLY', subject: c.reference, class: overdue ? 'OVERDUE' : 'EXPECTED', detail: { amount: String(c.amount), status: c.status } });
     }
 
     if (rd) {
@@ -173,7 +185,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
           organizationId,
           scope: 'RD_MIRROR',
           subject: null,
-          class: unconfirmed.length > 0 || (lag > 0n && someSumTo(recentBurns, lag)) ? 'UNKNOWN' : 'MISMATCH',
+          class: (lag !== 0n && (someSumTo(unconfirmed, -lag) || someSumTo(unconfirmed, lag))) || (lag > 0n && someSumTo(recentBurns, lag)) ? 'UNKNOWN' : 'MISMATCH',
           detail: { canonical: supply.total, mirror: mirror.totalSupply, owners: differing },
         });
       }

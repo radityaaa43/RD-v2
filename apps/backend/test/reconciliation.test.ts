@@ -11,6 +11,8 @@ import { scriptedBesu } from './scripted-besu.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
 import { leaseGuardAddress } from './issuance-stacks.ts';
+// After the stacks: the app's own module order, which the reconciliation ↔ conversions import cycle depends on.
+import { inFlightExplains } from '../src/reconciliation.ts';
 
 const rdTerms = {
   tokenName: 'Rupiah Digital',
@@ -68,6 +70,16 @@ async function rtgsService() {
   await rtgs.app.listen({ host: '127.0.0.1', port: 0 });
   return { rtgs, adapter: mockRtgsAdapter(`http://127.0.0.1:${(rtgs.app.server.address() as AddressInfo).port}`, apiToken) };
 }
+
+describe('what explains a supply difference', () => {
+  it('counts in-flight mints and burns together: a mint and a burn landed at once explain burn − mint (C3)', () => {
+    expect(inFlightExplains(-200n, [300n], [100n])).toBe(true);
+    expect(inFlightExplains(-300n, [300n], [100n])).toBe(true);
+    expect(inFlightExplains(100n, [300n], [100n])).toBe(true);
+    expect(inFlightExplains(-250n, [300n], [100n])).toBe(false);
+    expect(inFlightExplains(-300n, [], [])).toBe(false);
+  });
+});
 
 describe('reconciliation on backend restart', { timeout: 30_000 }, () => {
   it('runs once when the backend starts, before its interval, and finds nothing on an empty ledger', async () => {
@@ -269,10 +281,16 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
 
   it('detects a mint on Noto that bypassed the hook: one incident, and the conversion pause set automatically (T7 c)', async () => {
     const bypassed = 5000000000n;
-    ledger.bypassMint(noto, ledger.addressOf('bri', 'bri.rd.settlement'), bypassed);
+    // A debited issuance of the same amount whose mint reverted: it can never land, so it never explains the bypass (C1).
+    const settlement = ledger.addressOf('bri', 'bri.rd.settlement');
+    ledger.hooks.get(hook)!.frozen.add(settlement);
+    const stuckId = await requestIssuance(String(bypassed));
+    const stuck = (await until(() => atBi(stuckId), (c) => c?.status === 'MINT_PENDING' && /WalletFrozen/.test(c.failure ?? '')))!;
+    ledger.hooks.get(hook)!.frozen.delete(settlement);
+    ledger.bypassMint(noto, settlement, bypassed);
 
     const found = await nextRun((r) => r.findings.some((f) => f.class === 'MISMATCH'));
-    const supply = found.findings.find((f) => f.scope === 'RD_SUPPLY')!;
+    const supply = found.findings.find((f) => f.scope === 'RD_SUPPLY' && f.subject === null)!;
     const mirror = found.findings.find((f) => f.scope === 'RD_MIRROR')!;
     expect(supply).toMatchObject({ organizationId: 'bi', class: 'MISMATCH', detail: { difference: `-${bypassed}` } });
     expect(mirror).toMatchObject({ class: 'MISMATCH', detail: { canonical: expect.any(String), mirror: expect.any(String) } });
@@ -286,7 +304,13 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
 
     // The same unexplained difference stays the same incident.
     const later = await nextRun((r) => r.findings.some((f) => f.class === 'MISMATCH'));
-    expect(later.findings.map((f) => f.incidentId)).toEqual([supply.incidentId, supply.incidentId]);
+    expect(later.findings.filter((f) => f.class === 'MISMATCH').map((f) => f.incidentId)).toEqual([supply.incidentId, supply.incidentId]);
+
+    // An overdue conversion is reported even while the supply difference is not zero.
+    clock.offsetMs = minutes(16);
+    const overdue = await nextRun((r) => r.findings.some((f) => f.class === 'OVERDUE'));
+    clock.offsetMs = 0;
+    expect(overdue.findings).toEqual(expect.arrayContaining([expect.objectContaining({ subject: stuck.conversionReference, class: 'OVERDUE', incidentId: null })]));
 
     const requestId = await requestIssuance('500000000');
     expect((await until(() => atBi(requestId), (c) => c?.status === 'REJECTED'))!.failure).toMatch(/paused/);
