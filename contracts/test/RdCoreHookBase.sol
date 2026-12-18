@@ -25,6 +25,7 @@ abstract contract RdCoreHookBase is Test {
     address conversionRegistrar = makeAddr("bi.rd.conversion.registrar");
     address policyAdmin = makeAddr("bi.policy.admin");
     address redemptionDelegate = makeAddr("bi.rd.redemption");
+    address treasury = makeAddr("bi.rd.treasury");
     address registrar = makeAddr("bi.asset.registrar");
     address leaseKeeper = makeAddr("bi.lease.keeper");
     address group = makeAddr("rd group");
@@ -43,7 +44,15 @@ abstract contract RdCoreHookBase is Test {
         lease.renew(600);
         vm.prank(deployer);
         hook = new RdCoreHook(
-            notary, minter, conversionRegistrar, policyAdmin, redemptionDelegate, address(registry), address(lease), RD
+            notary,
+            minter,
+            conversionRegistrar,
+            policyAdmin,
+            redemptionDelegate,
+            treasury,
+            address(registry),
+            address(lease),
+            RD
         );
     }
 

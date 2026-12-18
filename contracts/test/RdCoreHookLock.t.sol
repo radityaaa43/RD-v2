@@ -13,7 +13,6 @@ contract RdCoreHookLockTest is RdCoreHookBase {
     bytes32 constant REF = keccak256("conversion reference 1");
     bytes32 constant LOCK = keccak256("lock 1");
     uint256 constant AMOUNT = 10_000_000_000;
-    address treasury = makeAddr("bi.rd.treasury");
     address atom = makeAddr("atom");
 
     function setUp() public override {

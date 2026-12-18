@@ -232,7 +232,15 @@ contract RdCoreHookPolicyTest is RdCoreHookBase {
     function test_noPolicyChangeBeforePolicyIsInitialized() public {
         vm.prank(deployer);
         RdCoreHook fresh = new RdCoreHook(
-            notary, minter, conversionRegistrar, policyAdmin, redemptionDelegate, address(registry), address(lease), RD
+            notary,
+            minter,
+            conversionRegistrar,
+            policyAdmin,
+            redemptionDelegate,
+            treasury,
+            address(registry),
+            address(lease),
+            RD
         );
         vm.expectRevert(RdCoreHook.PolicyNotInitialized.selector);
         vm.prank(policyAdmin);
