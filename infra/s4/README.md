@@ -7,8 +7,14 @@ cluster of the devnet, in their own namespace, next to their own Besu, Paladin a
 pnpm devnet:up   # the nodes: one Besu, Paladin and IPFS node per Organization (infra/devnet)
 pnpm s4:up       # build the images, deploy or update every Organization's stack and every Organization namespace's NetworkPolicy
 pnpm s4:smoke    # S4 tests (apps/backend/s4): topology, own nodes, nothing shared, ledger contracts, Business Messages, T7 (b),
-                 # one Organization stopped (its stack and its nodes)
+                 # one Organization stopped (its stack and its nodes), and the multi-Organization use-case suite of #111
 ```
+
+The use-case suite (`docs/validation/multi-org-e2e.md`) drives every RD and DFABI use case through the deployed frontends as
+the seeded Users, each bank on its own stack and node and Bank BCA as the non-party, and checks the five perspectives of spec
+§11.1 (5). It uses synthetic data named after the run, needs about three hours, and changes the deployment while it runs (it
+cuts Business Message routes with NetworkPolicy, kills and scales backends, and moves a test Series' dates in AssetRegistry).
+On a devnet with fewer than four Organizations (CI runs two) each of its files skips with a message.
 
 `s4:up` needs all four Organizations on the devnet (not `BANKS=bri`), Docker, kind, Node, openssl and Foundry. It is safe to run
 again: it rolls a Deployment only when its image or pinned configuration changed, and keeps every secret, the Noto baseline pin and
