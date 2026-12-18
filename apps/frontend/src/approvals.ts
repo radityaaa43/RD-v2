@@ -1,6 +1,6 @@
 // The Approvals queue (DESIGN.md sidebar): every pending maker-checker decision the signed-in User may take, across
 // modules, read from each module's own list. The rules are the ones the record pages offer; the backend still decides.
-import { decidesAwards, decidesInstruction, decidesMint, decidesTranche, seriesActions, type User } from './dfabi-actions.ts';
+import { decidesAwards, decidesCouponEvent, decidesInstruction, decidesMint, decidesTranche, seriesActions, type User } from './dfabi-actions.ts';
 import { instanceActions } from './asset-instance-actions.ts';
 import { formatDate, formatNominal, formatRupiah } from './format.ts';
 
@@ -15,6 +15,7 @@ export type View =
   | 'auctions'
   | 'secondary'
   | 'settlements'
+  | 'asset-servicing'
   | 'reconciliation'
   | 'policy'
   | 'supervision';
@@ -184,6 +185,23 @@ export async function pendingApprovals(get: Get, organization: { role: 'bi' | 'b
             subject: `${m.trancheReference} · Nominal ${formatNominal(m.amount)}`,
             requestedAt: m.createdAt,
             view: 'auctions' as const,
+          })),
+      ),
+    );
+  }
+
+  if (products && has('bi.approver')) {
+    sources.push(
+      get<{ id: string; seriesCode: string; couponDate: string; total: string | null; status: string; makerId: string | null; createdAt: string }[]>('/v1/coupon-events').then((events) =>
+        events
+          .filter((e) => decidesCouponEvent(e, user))
+          .map((e) => ({
+            key: `coupon-event/${e.id}`,
+            what: 'Coupon Entitlements',
+            subject: `${e.seriesCode} coupon of ${formatDate(e.couponDate)} · ${formatRupiah(e.total ?? '0')}`,
+            requestedAt: e.createdAt,
+            view: 'asset-servicing' as const,
+            focus: e.id,
           })),
       ),
     );

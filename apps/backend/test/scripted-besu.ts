@@ -27,5 +27,10 @@ export function scriptedBesu(ledger: ScriptedLedger, script: { down?: boolean; c
     async chainId() {
       return script.chainId ?? 1337;
     },
+    async block(at) {
+      if (script.down) throw new Error('Besu node down (scripted)');
+      const number = at === 'latest' ? ledger.block : at;
+      return { number, hash: `0x${number.toString(16).padStart(64, 'b')}`, timestamp: ledger.timestampOf(number) };
+    },
   };
 }

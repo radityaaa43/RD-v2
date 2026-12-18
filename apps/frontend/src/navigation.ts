@@ -42,6 +42,7 @@ const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
         { view: 'products', label: 'Products & series', roles: [...biReaders, 'bi.issuer-rep'], modules: ['product-series'] },
         { view: 'auctions', label: 'Auctions', roles: biReaders, modules: ['mock-detp'] },
         { view: 'secondary', label: 'Secondary market', roles: ['bi.supervisor'] },
+        { view: 'asset-servicing', label: 'Asset servicing', roles: biReaders, modules: ['product-series'] },
       ],
     },
     {
@@ -81,6 +82,7 @@ const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
       items: [
         { view: 'auctions', label: 'Auctions', roles: bankReaders },
         { view: 'secondary', label: 'Secondary market', roles: bankReaders },
+        { view: 'asset-servicing', label: 'Asset servicing', roles: bankReaders },
       ],
     },
     { label: 'Operations', items: [{ view: 'settlements', label: 'Settlements', roles: bankReaders }] },

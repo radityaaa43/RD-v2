@@ -142,3 +142,17 @@ export function awardsFrom(
     })),
   };
 }
+
+/**
+ * A BI Operator takes the Record Date snapshot of a coupon once its Checkpoint has passed (spec §5.9), again after a failed
+ * or rejected one, never while one awaits approval or is approved.
+ */
+export function canTakeSnapshot(entry: { checkpointAt: string | null; couponEvent: { status: string } | null }, user: User, now: Date): boolean {
+  const live = entry.couponEvent?.status === 'PENDING_APPROVAL' || entry.couponEvent?.status === 'APPROVED';
+  return user.roles.includes('bi.operator') && entry.checkpointAt !== null && Date.parse(entry.checkpointAt) <= now.getTime() && !live;
+}
+
+/** A BI Approver, never the maker, approves or rejects a Coupon Event's Entitlements. */
+export function decidesCouponEvent(event: { status: string; makerId: string | null }, user: User): boolean {
+  return user.roles.includes('bi.approver') && event.status === 'PENDING_APPROVAL' && event.makerId !== user.id;
+}
