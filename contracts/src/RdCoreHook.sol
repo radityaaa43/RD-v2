@@ -3,16 +3,23 @@ pragma solidity ^0.8.28;
 
 import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
 import {AssetRegistry} from "./AssetRegistry.sol";
+import {TransferLocks} from "./TransferLocks.sol";
 
 /// @title RdCoreHook
 /// @notice The only policy entry point for RD (spec §4.2, §4.3). Runs privately in RD's BI-only Pente group as the
 ///         hook of RD's Noto token. Noto stays canonical for ownership; the mirror here is derived from hook callbacks.
 /// @dev Security standard §4.7: every Noto entry point checks `msg.sender == notary`, activation and the bound Noto;
 ///      the only external calls are the prepared Noto call (Noto address and expected selector) and the registry's
-///      activation; no upstream `NotoLocks` is used. Lock, burn and unlock paths are refused until they are delivered.
+///      activation; no upstream `NotoLocks` is used. The transfer-lock path of a DvP leg (spec §5.0) is open; burn,
+///      mint-lock, burn-lock and direct unlock paths are refused until they are delivered.
 contract RdCoreHook is INotoHooks {
+    using TransferLocks for TransferLocks.Book;
+
     bytes4 internal constant NOTO_MINT = bytes4(keccak256("mint(bytes32,bytes32[],bytes,bytes)"));
     bytes4 internal constant NOTO_TRANSFER = bytes4(keccak256("transfer(bytes32,bytes32[],bytes32[],bytes,bytes)"));
+    bytes4 internal constant NOTO_CREATE_LOCK = bytes4(keccak256("createLock(bytes,bytes32,bytes32,bytes)"));
+    bytes4 internal constant NOTO_UPDATE_LOCK = bytes4(keccak256("updateLock(bytes32,bytes,bytes32,bytes32,bytes)"));
+    bytes4 internal constant NOTO_DELEGATE_LOCK = bytes4(keccak256("delegateLock(bytes32,bytes,address,bytes)"));
 
     error InvalidConfiguration();
     error Unauthorized();
@@ -110,12 +117,15 @@ contract RdCoreHook is INotoHooks {
     mapping(bytes32 key => ConversionReference) internal _references;
 
     /// @notice The mirror: derived from hook callbacks and reconciled against Noto, never a source of ownership.
+    ///         `balanceOf` is the unlocked balance; locked RD is in `lockedBalanceOf` until its lock is spent or returned.
     mapping(address wallet => uint256) public balanceOf;
     uint256 public totalSupply;
-    /// @notice A Wallet's locked RD and its committed incoming settlements, which count towards its maximum balance
-    ///         (spec §6.3). Written by the lock paths when they are delivered; `balanceOf` is the spendable balance.
-    mapping(address wallet => uint256) public lockedOf;
+    TransferLocks.Book internal _locks;
+    /// @notice A Wallet's committed incoming settlements: the prepared spends of locks addressed to it, not yet settled.
+    ///         With its locked balance they count towards its maximum balance (spec §6.3).
     mapping(address wallet => uint256) public incomingOf;
+    /// @dev The prepared non-owner recipients of each lock, so its incoming amounts are released when it settles.
+    mapping(bytes32 lockId => UnlockRecipient[]) internal _incoming;
 
     constructor(
         address notary_,
@@ -234,12 +244,20 @@ contract RdCoreHook is INotoHooks {
         emit PenteExternalCall(registry, abi.encodeCall(AssetRegistry.activate, (instanceId)));
     }
 
+    function lockedBalanceOf(address wallet) external view returns (uint256) {
+        return _locks.lockedBalanceOf[wallet];
+    }
+
+    function lockOf(bytes32 lockId) external view returns (TransferLocks.Lock memory) {
+        return _locks.locks[lockId];
+    }
+
     /// @notice Sets or lifts the conversion pause. BI's backend sets it on an unexplained supply difference and lifts it
     ///         only after maker-checker (spec §5.4, §9.5); setting the value it already has changes nothing.
-    function setConversionPaused(bool paused) external {
+    function setConversionPaused(bool paused_) external {
         if (msg.sender != policyAdmin) revert Unauthorized();
-        conversionPaused = paused;
-        emit ConversionPauseSet(paused);
+        conversionPaused = paused_;
+        emit ConversionPauseSet(paused_);
     }
 
     function conversionReference(bytes32 key) external view returns (ConversionReference memory) {
@@ -319,8 +337,8 @@ contract RdCoreHook is INotoHooks {
         _submit(prepared, NOTO_TRANSFER);
     }
 
-    /// @dev Pause, market close and freeze block new operations only (spec §6.4): call it on no cancellation, lock
-    ///      recovery or return of a lock to its owner.
+    /// @dev Pause, market close and freeze block new operations only (spec §6.4): never on a cancellation, a lock
+    ///      recovery (prepare or delegate back to the owner) or `handleDelegateUnlock`.
     function _requireOpen(address wallet) internal view {
         if (paused) revert TokenPaused();
         if (!marketOpen) revert MarketClosed();
@@ -334,7 +352,10 @@ contract RdCoreHook is INotoHooks {
 
     /// @dev Maximum balance counts locked balance and committed incoming settlements (spec §6.3).
     function _checkMaximumBalance(address wallet, uint256 incoming) internal view {
-        if (_exceeds(balanceOf[wallet] + lockedOf[wallet] + incomingOf[wallet] + incoming, _limits.maximumBalance)) {
+        if (_exceeds(
+                balanceOf[wallet] + _locks.lockedBalanceOf[wallet] + incomingOf[wallet] + incoming,
+                _limits.maximumBalance
+            )) {
             revert MaximumBalanceExceeded();
         }
     }
@@ -372,12 +393,21 @@ contract RdCoreHook is INotoHooks {
         revert Unsupported();
     }
 
-    function onLock(address, bytes32, address, uint256, bytes calldata, PreparedTransaction calldata prepared)
-        external
-        view
-        fromNoto(prepared)
-    {
-        revert Unsupported();
+    /// @notice A Wallet locks only its own RD, never more than its unlocked balance, unpaused, on an open market, unfrozen,
+    ///         keeping its minimum spendable balance: a lock starts a new settlement.
+    function onLock(
+        address sender,
+        bytes32 lockId,
+        address from,
+        uint256 amount,
+        bytes calldata,
+        PreparedTransaction calldata prepared
+    ) external fromNoto(prepared) {
+        if (sender != from) revert Unauthorized();
+        _requireOpen(from);
+        _checkMinimumBalance(from, amount);
+        _locks.open(balanceOf, lockId, from, amount);
+        _submit(prepared, NOTO_CREATE_LOCK);
     }
 
     function onPrepareMintUnlock(
@@ -441,28 +471,65 @@ contract RdCoreHook is INotoHooks {
         revert Unsupported();
     }
 
+    /// @notice The lock's owner prepares its spend, for exactly the locked amount, never to a Signing Identity. A spend to
+    ///         others is a new settlement: open parties, BI's per-transfer limit, and each recipient's maximum balance with
+    ///         the spend counted as its committed incoming settlement. A spend back to the owner is a recovery: no policy.
     function onPrepareUnlock(
-        address,
-        bytes32,
-        UnlockRecipient[] calldata,
+        address sender,
+        bytes32 lockId,
+        UnlockRecipient[] calldata recipients,
         bytes calldata,
         PreparedTransaction calldata prepared
-    ) external view fromNoto(prepared) {
-        revert Unsupported();
+    ) external fromNoto(prepared) {
+        for (uint256 i; i < recipients.length; i++) {
+            if (_isSigningIdentity(recipients[i].to)) revert InvalidRecipient();
+        }
+        bool toOwner = _locks.prepare(lockId, sender, recipients);
+        _releaseIncoming(lockId); // a lock prepared again replaces its earlier spend
+        if (!toOwner) {
+            _requireOpen(sender);
+            uint256 outgoing;
+            for (uint256 i; i < recipients.length; i++) {
+                UnlockRecipient calldata r = recipients[i];
+                if (r.to == sender) continue;
+                _requireOpen(r.to);
+                _checkMaximumBalance(r.to, r.amount);
+                incomingOf[r.to] += r.amount;
+                _incoming[lockId].push(r);
+                outgoing += r.amount;
+            }
+            if (_exceeds(outgoing, _limits.perTransfer)) revert TransferLimitExceeded();
+        }
+        _submit(prepared, NOTO_UPDATE_LOCK);
     }
 
-    function onDelegateLock(address, bytes32, address, PreparedTransaction calldata prepared)
+    /// @notice The lock's owner delegates its prepared lock: to an atom while open, or to itself to recover it at any
+    ///         time (spec §6.4, §9.4).
+    function onDelegateLock(address sender, bytes32 lockId, address delegate, PreparedTransaction calldata prepared)
         external
-        view
         fromNoto(prepared)
     {
-        revert Unsupported();
+        if (!_locks.delegate(lockId, sender, delegate)) _requireOpen(sender);
+        _submit(prepared, NOTO_DELEGATE_LOCK);
     }
 
-    /// @dev No lock path is delivered yet, so no delegated unlock can exist to report.
-    function handleDelegateUnlock(address, bytes32, UnlockRecipient[] calldata, bytes calldata) external view {
+    /// @notice After the delegate spent or cancelled a lock on Besu: updates the mirror, if the outcome is the prepared
+    ///         spend or the return to the owner (spec §4.7 rule 7).
+    function handleDelegateUnlock(address sender, bytes32 lockId, UnlockRecipient[] calldata recipients, bytes calldata)
+        external
+    {
         if (msg.sender != notary) revert Unauthorized();
         if (!active) revert NotActive();
-        revert Unsupported();
+        _releaseIncoming(lockId);
+        _locks.settle(balanceOf, lockId, sender, recipients);
+    }
+
+    /// @dev Drops a lock's prepared spend from its recipients' committed incoming settlements.
+    function _releaseIncoming(bytes32 lockId) internal {
+        UnlockRecipient[] storage pending = _incoming[lockId];
+        for (uint256 i; i < pending.length; i++) {
+            incomingOf[pending[i].to] -= pending[i].amount;
+        }
+        delete _incoming[lockId];
     }
 }

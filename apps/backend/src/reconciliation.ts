@@ -92,12 +92,13 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     const supply = rd ? await paladin.notoSupply(rd.noto) : { total: '0', balances: {} };
     const s = BigInt(supply.total);
 
-    // Final Giro debits whose mint is not final. Compensation (#80) will end a debit too; RD Redemption (#84) adds R_p.
+    // Final Giro debits whose mint is not final, until a compensation reverses the debit; RD Redemption (#84) adds R_p.
     const { rows } = await pool.query<{ reference: string; organization_id: string; amount: string; status: string; created_at: Date; mint_final: boolean }>(
       `SELECT c.reference, c.organization_id, c.amount::text AS amount, c.status, c.created_at,
-              EXISTS (SELECT 1 FROM ledger_event e WHERE e.transaction_hash = c.mint_receipt->>'transactionHash') AS mint_final
+              EXISTS (SELECT 1 FROM settlement_attempt a JOIN ledger_event e ON e.transaction_hash = a.transactions->'mint'->>'transactionHash'
+                       WHERE a.operation_type = 'rd.issuance' AND a.business_reference = c.reference) AS mint_final
          FROM conversion c
-        WHERE c.conversion_type = 'ISSUANCE' AND c.status IN ('FUNDING_PENDING', 'FUNDED', 'MINT_PENDING')
+        WHERE c.conversion_type = 'ISSUANCE' AND c.status IN ('FUNDING_PENDING', 'FUNDED', 'MINT_PENDING', 'VOID_PENDING', 'VOIDED', 'REVERSAL_PENDING')
         ORDER BY c.created_at`,
     );
     const pending = [];
@@ -105,6 +106,8 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       if (c.mint_final) continue;
       // A debit whose reply was lost is still a final debit: Mock RTGS is asked, never the saga's record.
       if (c.status === 'FUNDING_PENDING' && !(await mockRtgs.find('debit', c.reference))) continue;
+      // Likewise a reversal whose reply was lost has already ended the debit.
+      if (c.status === 'REVERSAL_PENDING' && (await mockRtgs.find('reversal', c.reference))) continue;
       pending.push({ ...c, amount: BigInt(c.amount) });
     }
     const iP = pending.reduce((sum, c) => sum + c.amount, 0n);

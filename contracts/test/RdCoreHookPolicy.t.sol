@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.28;
 
+import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
 import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {RdCoreHook} from "../src/RdCoreHook.sol";
 import {RdCoreHookBase} from "./RdCoreHookBase.sol";
 
-/// Stands in for the lock paths that arrive with later tickets (#84, #87, #93): they write the locked and committed
-/// incoming balances and call the redemption check.
-contract RdCoreHookLocks is RdCoreHook {
+/// Exposes the redemption check that the RD Redemption burn-lock path (#84) will call; the hook has no burn-lock yet.
+contract RdCoreHookRedemptionCheck is RdCoreHook {
     constructor(
         address notary_,
         address minter_,
@@ -16,15 +16,6 @@ contract RdCoreHookLocks is RdCoreHook {
         address registry_,
         bytes32 id
     ) RdCoreHook(notary_, minter_, registrar_, policyAdmin_, registry_, id) {}
-
-    function lock(address wallet, uint256 amount) external {
-        balanceOf[wallet] -= amount;
-        lockedOf[wallet] += amount;
-    }
-
-    function commitIncoming(address wallet, uint256 amount) external {
-        incomingOf[wallet] += amount;
-    }
 
     function checkRedemption(address wallet, uint256 amount) external view {
         _checkRedemption(wallet, amount);
@@ -37,15 +28,42 @@ contract RdCoreHookPolicyTest is RdCoreHookBase {
 
     uint256 refCount;
 
-    RdCoreHookLocks locks;
+    RdCoreHookRedemptionCheck redemption;
     address bca = makeAddr("bca.rd.settlement");
+    address atom = makeAddr("atom");
 
     function setUp() public override {
         registry = new AssetRegistry(registrar);
         vm.prank(deployer);
-        locks = new RdCoreHookLocks(notary, minter, conversionRegistrar, policyAdmin, address(registry), RD);
-        hook = locks;
+        redemption =
+            new RdCoreHookRedemptionCheck(notary, minter, conversionRegistrar, policyAdmin, address(registry), RD);
+        hook = redemption;
         _deployActive();
+    }
+
+    function _to(address to, uint256 amount) internal pure returns (INotoHooks.UnlockRecipient[] memory r) {
+        r = new INotoHooks.UnlockRecipient[](1);
+        r[0] = INotoHooks.UnlockRecipient(to, amount);
+    }
+
+    function _lock(bytes32 id, address owner, uint256 amount) internal {
+        vm.prank(notary);
+        hook.onLock(owner, id, owner, amount, "", _prepared(NOTO_CREATE_LOCK));
+    }
+
+    function _prepare(bytes32 id, address owner, address to, uint256 amount) internal {
+        vm.prank(notary);
+        hook.onPrepareUnlock(owner, id, _to(to, amount), "", _prepared(NOTO_UPDATE_LOCK));
+    }
+
+    function _delegate(bytes32 id, address owner, address delegate) internal {
+        vm.prank(notary);
+        hook.onDelegateLock(owner, id, delegate, _prepared(NOTO_DELEGATE_LOCK));
+    }
+
+    function _unlocked(bytes32 id, address spender, address to, uint256 amount) internal {
+        vm.prank(notary);
+        hook.handleDelegateUnlock(spender, id, _to(to, amount), "");
     }
 
     function _limits(uint256 perIssuance, uint256 perRedemption, uint256 perTransfer, uint256 max, uint256 min)
@@ -118,35 +136,74 @@ contract RdCoreHookPolicyTest is RdCoreHookBase {
         _issue(mandiri, 2 * RP_1M);
         _setLimits(_limits(0, 0, 0, 4 * RP_1M, 0));
 
-        locks.lock(mandiri, RP_1M); // spendable RP_1M, locked RP_1M
-        locks.commitIncoming(mandiri, RP_1M);
+        _lock("mandiri lock", mandiri, RP_1M); // Mandiri: 1M spendable, 1M locked
+        _lock("dvp", bri, RP_1M);
+        _prepare("dvp", bri, mandiri, RP_1M); // Mandiri: 1M committed incoming
+        assertEq(hook.incomingOf(mandiri), RP_1M);
         // 1M spendable + 1M locked + 1M incoming + 1M = 4M: at the limit.
         _transfer(bri, bri, mandiri, RP_1M);
         vm.expectRevert(RdCoreHook.MaximumBalanceExceeded.selector);
         _transfer(bri, bri, mandiri, 100);
         _refusedIssue(mandiri, 100, RdCoreHook.MaximumBalanceExceeded.selector);
+        _lock("second dvp", bri, 100);
+        vm.prank(notary);
+        vm.expectRevert(RdCoreHook.MaximumBalanceExceeded.selector);
+        hook.onPrepareUnlock(bri, "second dvp", _to(mandiri, 100), "", _prepared(NOTO_UPDATE_LOCK));
+
+        // The settled spend leaves incoming and joins the spendable balance: still 4M.
+        _delegate("dvp", bri, atom);
+        _unlocked("dvp", atom, mandiri, RP_1M);
+        assertEq(hook.incomingOf(mandiri), 0);
+        assertEq(hook.balanceOf(mandiri), 3 * RP_1M);
+    }
+
+    function test_aCancelledSpendIsNoLongerCommittedIncoming() public {
+        _issue(bri, 5 * RP_1M);
+        _lock("dvp", bri, RP_1M);
+        _prepare("dvp", bri, mandiri, RP_1M);
+        _prepare("dvp", bri, bca, RP_1M); // prepared again: the earlier spend is replaced
+        assertEq(hook.incomingOf(mandiri), 0);
+        assertEq(hook.incomingOf(bca), RP_1M);
+
+        _delegate("dvp", bri, atom);
+        _unlocked("dvp", atom, bri, RP_1M); // cancelled: back to its owner
+        assertEq(hook.incomingOf(bca), 0);
+        assertEq(hook.balanceOf(bri), 5 * RP_1M);
+    }
+
+    function test_theTransferLimitAppliesToAPreparedSpend() public {
+        _issue(bri, 5 * RP_1M);
+        _setLimits(_limits(0, 0, RP_1M, 0, 0));
+        _lock("dvp", bri, 2 * RP_1M);
+        vm.prank(notary);
+        vm.expectRevert(RdCoreHook.TransferLimitExceeded.selector);
+        hook.onPrepareUnlock(bri, "dvp", _to(mandiri, 2 * RP_1M), "", _prepared(NOTO_UPDATE_LOCK));
+        _prepare("dvp", bri, bri, 2 * RP_1M); // a recovery to its owner is no transfer
     }
 
     function test_minimumBalanceIsCheckedAgainstSpendableBalanceAfterTheOperation() public {
         _issue(bri, 5 * RP_1M);
         _setLimits(_limits(0, 0, 0, 0, RP_1M));
-        locks.lock(bri, 2 * RP_1M); // spendable 3M
+        _lock("dvp", bri, 2 * RP_1M); // spendable 3M
 
         vm.expectRevert(RdCoreHook.BelowMinimumBalance.selector);
         _transfer(bri, bri, mandiri, 2 * RP_1M + 100);
         _transfer(bri, bri, mandiri, 2 * RP_1M);
         assertEq(hook.balanceOf(bri), RP_1M);
 
+        vm.prank(notary);
         vm.expectRevert(RdCoreHook.BelowMinimumBalance.selector);
-        locks.checkRedemption(bri, 100);
+        hook.onLock(bri, "second", bri, 100, "", _prepared(NOTO_CREATE_LOCK));
+        vm.expectRevert(RdCoreHook.BelowMinimumBalance.selector);
+        redemption.checkRedemption(bri, 100);
     }
 
     function test_theRedemptionLimitRefusesALargerRedemption() public {
         _issue(bri, 5 * RP_1M);
         _setLimits(_limits(0, RP_1M, 0, 0, 0));
         vm.expectRevert(RdCoreHook.RedemptionLimitExceeded.selector);
-        locks.checkRedemption(bri, RP_1M + 100);
-        locks.checkRedemption(bri, RP_1M);
+        redemption.checkRedemption(bri, RP_1M + 100);
+        redemption.checkRedemption(bri, RP_1M);
     }
 
     function test_aMinimumAboveTheMaximumIsRefused() public {
@@ -243,14 +300,49 @@ contract RdCoreHookPolicyTest is RdCoreHookBase {
         assertEq(hook.balanceOf(bca), RP_1M);
     }
 
-    /// AC-13.3 at S2: cancellation stays available under freeze, pause and market close. The RD hook's only
-    /// cancellation so far is voiding a Conversion Reference; the lock paths (#84, #87) must not call `_requireOpen`.
-    function test_cancellationStaysAvailableUnderFreezePauseAndMarketClose() public {
+    function test_pauseMarketCloseAndFreezeBlockANewLockAndItsDelegation() public {
+        _issue(bri, 5 * RP_1M);
+        _lock("dvp", bri, RP_1M);
+        _prepare("dvp", bri, mandiri, RP_1M);
+        _set(abi.encodeCall(RdCoreHook.setPaused, (_next(), true)));
+
+        vm.startPrank(notary);
+        vm.expectRevert(RdCoreHook.TokenPaused.selector);
+        hook.onLock(bri, "new", bri, RP_1M, "", _prepared(NOTO_CREATE_LOCK));
+        vm.expectRevert(RdCoreHook.TokenPaused.selector);
+        hook.onDelegateLock(bri, "dvp", atom, _prepared(NOTO_DELEGATE_LOCK));
+        vm.stopPrank();
+
+        _set(abi.encodeCall(RdCoreHook.setPaused, (_next(), false)));
+        _set(abi.encodeCall(RdCoreHook.setFrozen, (_next(), mandiri, true)));
+        vm.prank(notary);
+        vm.expectRevert(RdCoreHook.WalletFrozen.selector);
+        hook.onPrepareUnlock(bri, "dvp", _to(mandiri, RP_1M), "", _prepared(NOTO_UPDATE_LOCK));
+    }
+
+    /// AC-13.3 at S2: under freeze, pause and market close, a delegated lock still returns to its owner, an undelegated
+    /// one is recovered by its owner (prepare and delegate to itself), and a Conversion Reference can still be voided.
+    function test_cancellationAndTheReturnOfALockStayAvailableUnderFreezePauseAndMarketClose() public {
+        _issue(bri, 5 * RP_1M);
+        _lock("delegated", bri, RP_1M);
+        _prepare("delegated", bri, mandiri, RP_1M);
+        _delegate("delegated", bri, atom);
+        _lock("undelegated", bri, RP_1M);
+        _prepare("undelegated", bri, mandiri, RP_1M);
         bytes32 ref = keccak256("pending issuance");
         _register(ref, bri, RP_1M);
+
         _set(abi.encodeCall(RdCoreHook.setFrozen, (_next(), bri, true)));
+        _set(abi.encodeCall(RdCoreHook.setFrozen, (_next(), mandiri, true)));
         _set(abi.encodeCall(RdCoreHook.setPaused, (_next(), true)));
         _set(abi.encodeCall(RdCoreHook.setMarketOpen, (_next(), false)));
+
+        _unlocked("delegated", atom, bri, RP_1M);
+        _prepare("undelegated", bri, bri, RP_1M);
+        _delegate("undelegated", bri, bri);
+        _unlocked("undelegated", bri, bri, RP_1M);
+        assertEq(hook.balanceOf(bri), 5 * RP_1M);
+        assertEq(hook.lockedBalanceOf(bri) + hook.incomingOf(mandiri), 0);
 
         vm.prank(conversionRegistrar);
         hook.voidConversionReference(ref);

@@ -148,7 +148,7 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
   };
   const pause = async () => (await bi.stack.app.inject({ method: 'GET', url: '/v1/rd/conversion-pause', cookies: supervisor.cookies })).json() as Pause;
   const atBi = async (requestId: string) =>
-    ((await bi.stack.app.inject({ method: 'GET', url: '/v1/conversions?limit=100', cookies: biOperator.cookies })).json().items as { requestId: string; status: string; failure: string | null; conversionReference: string }[]).find(
+    ((await bi.stack.app.inject({ method: 'GET', url: '/v1/conversions?limit=100', cookies: biOperator.cookies })).json().items as { id: string; requestId: string; status: string; failure: string | null; conversionReference: string }[]).find(
       (c) => c.requestId === requestId,
     );
   /** A Bank Operator requests RD Issuance, a Bank Approver approves it and BI receives it; returns the requestId. */
@@ -188,9 +188,18 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     clock.offsetMs = 0;
     expect((await pause()).paused).toBe(false); // explained differences never pause conversions
 
+    // A reverted mint is never sent again (#80): BI compensates it, the void before the reversal, each under maker-checker.
     ledger.hooks.get(hook)!.conversionPaused = false;
-    await until(() => atBi(requestId), (c) => c?.status === 'ISSUED');
-    expect((await nextRun()).findings).toEqual([]);
+    const compensate = async (operation: 'rd.issuance.void' | 'rd.issuance.reversal') => {
+      const made = await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...biOperator, payload: { operation, payload: { conversionId: pending.id } } });
+      expect((await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...biApprover })).statusCode).toBe(200);
+    };
+    await compensate('rd.issuance.void');
+    await until(() => atBi(requestId), (c) => c?.status === 'VOIDED');
+    expect((await nextRun()).findings).toEqual([expect.objectContaining({ subject: pending.conversionReference, class: 'EXPECTED' })]); // the debit stands until reversed
+    await compensate('rd.issuance.reversal');
+    await until(() => atBi(requestId), (c) => c?.status === 'COMPENSATED');
+    expect(await nextRun()).toMatchObject({ t: '1000000000', s: '1000000000', iP: '0', findings: [] });
   });
 
   it('holds a difference as UNKNOWN while the canonical evidence of a landed mint is not yet indexed (AC-14.1)', async () => {
