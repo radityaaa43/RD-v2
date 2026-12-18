@@ -3,16 +3,23 @@ pragma solidity ^0.8.28;
 
 import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
 import {AssetRegistry} from "./AssetRegistry.sol";
+import {TransferLocks} from "./TransferLocks.sol";
 
 /// @title RdCoreHook
 /// @notice The only policy entry point for RD (spec §4.2, §4.3). Runs privately in RD's BI-only Pente group as the
 ///         hook of RD's Noto token. Noto stays canonical for ownership; the mirror here is derived from hook callbacks.
 /// @dev Security standard §4.7: every Noto entry point checks `msg.sender == notary`, activation and the bound Noto;
 ///      the only external calls are the prepared Noto call (Noto address and expected selector) and the registry's
-///      activation; no upstream `NotoLocks` is used. Lock, burn and unlock paths are refused until they are delivered.
+///      activation; no upstream `NotoLocks` is used. The transfer-lock path of a DvP leg (spec §5.0) is open; burn,
+///      mint-lock, burn-lock and direct unlock paths are refused until they are delivered.
 contract RdCoreHook is INotoHooks {
+    using TransferLocks for TransferLocks.Book;
+
     bytes4 internal constant NOTO_MINT = bytes4(keccak256("mint(bytes32,bytes32[],bytes,bytes)"));
     bytes4 internal constant NOTO_TRANSFER = bytes4(keccak256("transfer(bytes32,bytes32[],bytes32[],bytes,bytes)"));
+    bytes4 internal constant NOTO_CREATE_LOCK = bytes4(keccak256("createLock(bytes,bytes32,bytes32,bytes)"));
+    bytes4 internal constant NOTO_UPDATE_LOCK = bytes4(keccak256("updateLock(bytes32,bytes,bytes32,bytes32,bytes)"));
+    bytes4 internal constant NOTO_DELEGATE_LOCK = bytes4(keccak256("delegateLock(bytes32,bytes,address,bytes)"));
 
     error InvalidConfiguration();
     error Unauthorized();
@@ -77,8 +84,10 @@ contract RdCoreHook is INotoHooks {
     mapping(bytes32 key => ConversionReference) internal _references;
 
     /// @notice The mirror: derived from hook callbacks and reconciled against Noto, never a source of ownership.
+    ///         `balanceOf` is the unlocked balance; locked RD is in `lockedBalanceOf` until its lock is spent or returned.
     mapping(address wallet => uint256) public balanceOf;
     uint256 public totalSupply;
+    TransferLocks.Book internal _locks;
 
     constructor(
         address notary_,
@@ -154,6 +163,14 @@ contract RdCoreHook is INotoHooks {
         active = true;
         emit Activated();
         emit PenteExternalCall(registry, abi.encodeCall(AssetRegistry.activate, (instanceId)));
+    }
+
+    function lockedBalanceOf(address wallet) external view returns (uint256) {
+        return _locks.lockedBalanceOf[wallet];
+    }
+
+    function lockOf(bytes32 lockId) external view returns (TransferLocks.Lock memory) {
+        return _locks.locks[lockId];
     }
 
     function conversionReference(bytes32 key) external view returns (ConversionReference memory) {
@@ -243,12 +260,18 @@ contract RdCoreHook is INotoHooks {
         revert Unsupported();
     }
 
-    function onLock(address, bytes32, address, uint256, bytes calldata, PreparedTransaction calldata prepared)
-        external
-        view
-        fromNoto(prepared)
-    {
-        revert Unsupported();
+    /// @notice A Wallet locks only its own RD, never more than its unlocked balance.
+    function onLock(
+        address sender,
+        bytes32 lockId,
+        address from,
+        uint256 amount,
+        bytes calldata,
+        PreparedTransaction calldata prepared
+    ) external fromNoto(prepared) {
+        if (sender != from) revert Unauthorized();
+        _locks.open(balanceOf, lockId, from, amount);
+        _submit(prepared, NOTO_CREATE_LOCK);
     }
 
     function onPrepareMintUnlock(
@@ -312,28 +335,37 @@ contract RdCoreHook is INotoHooks {
         revert Unsupported();
     }
 
+    /// @notice The lock's owner prepares its spend, for exactly the locked amount, never to a Signing Identity.
     function onPrepareUnlock(
-        address,
-        bytes32,
-        UnlockRecipient[] calldata,
+        address sender,
+        bytes32 lockId,
+        UnlockRecipient[] calldata recipients,
         bytes calldata,
         PreparedTransaction calldata prepared
-    ) external view fromNoto(prepared) {
-        revert Unsupported();
+    ) external fromNoto(prepared) {
+        for (uint256 i; i < recipients.length; i++) {
+            if (_isSigningIdentity(recipients[i].to)) revert InvalidRecipient();
+        }
+        _locks.prepare(lockId, sender, recipients);
+        _submit(prepared, NOTO_UPDATE_LOCK);
     }
 
-    function onDelegateLock(address, bytes32, address, PreparedTransaction calldata prepared)
+    /// @notice The lock's owner delegates its prepared lock: to an atom, or to itself to recover it (spec §9.4).
+    function onDelegateLock(address sender, bytes32 lockId, address delegate, PreparedTransaction calldata prepared)
         external
-        view
         fromNoto(prepared)
     {
-        revert Unsupported();
+        _locks.delegate(lockId, sender, delegate);
+        _submit(prepared, NOTO_DELEGATE_LOCK);
     }
 
-    /// @dev No lock path is delivered yet, so no delegated unlock can exist to report.
-    function handleDelegateUnlock(address, bytes32, UnlockRecipient[] calldata, bytes calldata) external view {
+    /// @notice After the delegate spent or cancelled a lock on Besu: updates the mirror, if the outcome is the prepared
+    ///         spend or the return to the owner (spec §4.7 rule 7).
+    function handleDelegateUnlock(address sender, bytes32 lockId, UnlockRecipient[] calldata recipients, bytes calldata)
+        external
+    {
         if (msg.sender != notary) revert Unauthorized();
         if (!active) revert NotActive();
-        revert Unsupported();
+        _locks.settle(balanceOf, lockId, sender, recipients);
     }
 }

@@ -99,8 +99,6 @@ contract RdCoreHookSecurityTest is RdCoreHookBase {
         vm.expectRevert(RdCoreHook.Unsupported.selector);
         hook.onBurn(bri, bri, 1, "", p);
         vm.expectRevert(RdCoreHook.Unsupported.selector);
-        hook.onLock(bri, lockId, bri, 1, "", p);
-        vm.expectRevert(RdCoreHook.Unsupported.selector);
         hook.onPrepareMintUnlock(minter, lockId, recipients, "", p);
         vm.expectRevert(RdCoreHook.Unsupported.selector);
         hook.onPrepareBurnUnlock(bri, lockId, bri, 1, "", p);
@@ -112,12 +110,6 @@ contract RdCoreHookSecurityTest is RdCoreHookBase {
         hook.onCreateMintLock(minter, lockId, recipients, "", p);
         vm.expectRevert(RdCoreHook.Unsupported.selector);
         hook.onCreateBurnLock(bri, lockId, bri, 1, "", p);
-        vm.expectRevert(RdCoreHook.Unsupported.selector);
-        hook.onPrepareUnlock(bri, lockId, recipients, "", p);
-        vm.expectRevert(RdCoreHook.Unsupported.selector);
-        hook.onDelegateLock(bri, lockId, mandiri, p);
-        vm.expectRevert(RdCoreHook.Unsupported.selector);
-        hook.handleDelegateUnlock(bri, lockId, recipients, "");
         vm.stopPrank();
     }
 
