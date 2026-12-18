@@ -18,7 +18,7 @@ The barrier is set on Besu while BI is down. It is not a flag that BI's backend 
 1. Every core hook keeps the list of its delegated locks. It updates the list in `onDelegateLock` and in `handleDelegateUnlock`
    (spend or cancel).
 2. Every new operation emits `PenteExternalCall(leaseGuard, check(noto, delegatedLocks))` before its Noto call. This covers
-   mint, transfer, lock, and prepare or delegate to another party.
+   mint, transfer, lock, RD Redemption burn-lock, and prepare or delegate to another party.
 3. `LeaseGuard.check` reverts `LeaseLapsed` once the lease has lapsed. It reverts `UnprocessedUnlock(lockId)` if Noto no longer
    holds a lock that the mirror still holds as delegated.
 4. The only change Noto takes without BI's notary is a delegated atom leg settling or being released. So, while BI is down:
