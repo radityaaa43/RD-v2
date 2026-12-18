@@ -60,19 +60,6 @@ pin_baseline() {
   fi
 }
 
-# BI's lease guard (spec §9.6): deployed once through BI's node, keeper bi.lease.keeper, and pinned in ConfigMap lease-guard;
-# BI's backend refuses to start without it and renews its lease.
-lease_guard() {
-  local namespace=$1 pinned
-  pinned=$(kn "$namespace" get configmap lease-guard -o jsonpath='{.data.LEASE_GUARD_ADDRESS}' 2>/dev/null || true)
-  if [[ -z $pinned ]]; then
-    pinned=$(cd apps/backend && node --input-type=module -e \
-      "import { deployLeaseGuard } from './s3/devnet.ts'; console.log(await deployLeaseGuard('s4/lease-guard'))")
-    [[ $pinned =~ ^0x[0-9a-fA-F]{40}$ ]] || die "the lease guard did not deploy"
-    kn "$namespace" create configmap lease-guard --from-literal=LEASE_GUARD_ADDRESS="$pinned" >/dev/null
-  fi
-}
-
 # PostgreSQL for one application, its data on its own volume.
 postgres() {
   local name=$1 secret=$2
@@ -162,7 +149,6 @@ spec:
 EOF
   if [[ $org == bi ]]; then
     cat <<EOF
-            - {name: LEASE_GUARD_ADDRESS, valueFrom: {configMapKeyRef: {name: lease-guard, key: LEASE_GUARD_ADDRESS}}}
             - {name: MOCK_RTGS_URL, value: "http://mock-rtgs:3000"}
             - {name: MOCK_RTGS_TOKEN, valueFrom: {secretKeyRef: {name: mock-rtgs, key: token}}}
             - {name: MOCK_DETP_URL, value: "http://mock-detp:3000"}
@@ -342,7 +328,6 @@ s4_up() {
       for mock in mock-rtgs mock-detp; do secret_once "$(ns "$org")" "$mock" --from-literal=password="$(random)" --from-literal=token="$(random)"; done
     fi
     pin_baseline "$(ns "$org")" "$address" "$hash"
-    if [[ $org == bi ]]; then lease_guard "$(ns "$org")"; fi
     kn "$(ns "$org")" create configmap organization --from-file=organization.json="infra/local/organizations/$org.json" \
       --dry-run=client -o yaml | kn "$(ns "$org")" apply -f - >/dev/null
     stack "$i" | kn "$(ns "$org")" apply -f -
