@@ -42,6 +42,10 @@ test('a bank gets the bank stack: RD wallet, Conversions, Transfers and Auctions
   assert.deepEqual(labels(sidebar(bank, ['bank.user-admin'])), [['Workspace', ['Dashboard']]]);
 });
 
+test('a Bank Operator reaches Conversions, where it requests RD Issuance and RD Redemption', () => {
+  assert.ok(sidebar(bank, ['bank.operator']).some((g) => g.items.some((i) => i.view === 'conversions')));
+});
+
 test('Policies & limits needs the rd-policy module and a role that reads the policy', () => {
   const withPolicy = { role: 'bi' as const, modules: ['rd-policy'] };
   assert.deepEqual(labels(sidebar(withPolicy, ['bi.policy-admin'])), [
