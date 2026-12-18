@@ -58,8 +58,9 @@ docker run -d --name rdv2-testdb -e POSTGRES_PASSWORD=postgres -p 55432:5432 pos
 pnpm lint && pnpm typecheck && pnpm test
 ```
 
-Backend tests create a throwaway database per stack on `TEST_DATABASE_URL`
-(default `postgres://postgres:postgres@localhost:55432/postgres`).
+Backend, Mock RTGS and Mock D-ETP tests create a throwaway database per stack on `TEST_DATABASE_URL`
+(default `postgres://postgres:postgres@localhost:55432/postgres`). A run drops its databases once,
+after its last test (`services/mock-rtgs/test/databases.ts`); a run killed midway leaves them behind.
 
 Contracts (needs [Foundry](https://getfoundry.sh) and `git submodule update --init`):
 

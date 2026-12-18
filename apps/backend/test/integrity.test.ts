@@ -153,8 +153,10 @@ describe('implementation integrity monitoring (§8.7)', () => {
 
     expect((await w.instance()).status).toBe('COMPROMISED');
     expect((await w.paladin.registryEntry(w.registry, w.active.instanceId)).status).toBe('COMPROMISED');
-    // Best effort only: the RD core hook has no pause yet, and the instance is COMPROMISED all the same.
-    expect(seen.compromise.hookPause).toBe('failed');
+    // The RD policy pause, as the next policy version with no User behind it.
+    expect(seen.compromise.hookPause).toBe('paused');
+    const { rows: pause } = await w.bi.stack.pool.query(`SELECT version, change, changed_by FROM rd_policy_version WHERE status = 'APPLIED' ORDER BY version DESC LIMIT 1`);
+    expect(pause[0]).toMatchObject({ version: 2, change: { change: 'pause', paused: true }, changed_by: null });
     const sent = await w.bi.deliver();
     expect(sent.delivered).toHaveLength(1); // to Bank BRI
     expect(sent.retrying).toHaveLength(2); // to Bank Mandiri and Bank BCA, not reachable in this test
@@ -193,9 +195,11 @@ describe('implementation integrity monitoring (§8.7)', () => {
 
   // The registry's side (a COMPROMISED entry only moves to RETIRED) is S2: AssetRegistry.t.sol.
   it('COMPROMISED is not RETIRED: the last clean check stays as investigation evidence and the status never clears', async () => {
-    const lastClean = (await w.atBri()).lastCleanCheck;
     w.proxy.implementation = rogue;
     await until(w.atBi, (r) => r.status === 'COMPROMISED');
+    // Bank BRI's monitor records clean checks every 20 ms until it sees the change: the evidence is the last one before it.
+    const { lastCleanCheck: lastClean } = await until(w.atBri, (r) => r.integrityStatus === 'COMPROMISED');
+    expect(lastClean.implementation).toBe(w.ledger.implementation);
     w.proxy.implementation = w.ledger.implementation; // put back: still COMPROMISED, the evidence unchanged
     await new Promise((r) => setTimeout(r, 100));
 

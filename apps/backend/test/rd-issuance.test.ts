@@ -79,6 +79,39 @@ describe('RD Issuance between BI and Bank BRI', () => {
     await env.bri.process();
   });
 
+  it.each([
+    ['above the per-issuance limit', { change: 'limits', limits: { totalCirculation: '100000000000000000', perIssuance: '400000000', perRedemption: '0', perTransfer: '0', maximumBalance: '0', minimumBalance: '0' } }, /issuance limit/],
+    ['while RD is paused', { change: 'pause', paused: true }, /paused/],
+    ['while the market is closed', { change: 'market', open: false }, /market/],
+    ['to a frozen Wallet', { change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: true }, /frozen/],
+  ])('refuses a request %s before any debit (BI policy pre-check)', async (_, change, reason) => {
+    const policyAdmin = await env.bi.stack.signIn('bi.policy-admin');
+    const setPolicy = async (payload: object) =>
+      expect((await env.bi.stack.app.inject({ method: 'POST', url: '/v1/rd/policy/changes', ...policyAdmin, payload })).statusCode).toBe(201);
+    await setPolicy(change);
+    try {
+      const requestId = randomUUID();
+      env.biScript.submitted = [];
+      await env.sendRequest({ requestId, conversionType: 'ISSUANCE', wallet: 'bri.rd.settlement', amount: '500000000' });
+      await env.bi.process();
+
+      const refused = await env.biUntil(requestId, (c) => c.status === 'REJECTED');
+      expect(refused.failure).toMatch(reason);
+      expect(await env.mockRtgs.find('debit', refused.conversionReference!)).toBeNull();
+      expect(env.biScript.submitted).toEqual([]);
+      expect((await env.bi.deliver()).delivered).toHaveLength(1);
+      await env.bri.process();
+    } finally {
+      const undo = {
+        limits: { limits: { ...(change as { limits?: object }).limits, perIssuance: '0' } },
+        pause: { paused: false },
+        market: { open: true },
+        freeze: { frozen: false },
+      }[change.change];
+      await setPolicy({ ...change, ...undo });
+    }
+  });
+
   it('refuses an amount that is not whole sen at the bank', async () => {
     const res = await env.bri.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...env.briOperator, payload: { operation: 'rd.issuance', payload: { amount: '150' } } });
 

@@ -141,6 +141,10 @@ contract RdCoreHookInvariantTest is RdCoreHookBase {
         assertLe(hook.totalSupply(), handler.sumOpenReferences());
     }
 
+    function invariant_mirrorSupplyNeverExceedsTheCirculationCap() public view {
+        assertLe(hook.totalSupply(), hook.limits().totalCirculation);
+    }
+
     function invariant_noRefusedMintOrForgedTransferEverSucceeds() public view {
         assertFalse(handler.refusedMintSucceeded());
         assertFalse(handler.forgedTransferSucceeded());

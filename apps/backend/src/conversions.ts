@@ -20,12 +20,13 @@ import type pg from 'pg';
 import type { Envelope } from './business-message.ts';
 import { conversionReferenceCommitment, conversionTypes } from './commitments.ts';
 import type { OrganizationConfig } from './config.ts';
-import { rdSigningIdentities } from './deployments.ts';
+import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { ledgerListener } from './ledger-events.ts';
 import { enqueueMessage, markSettlementFinalized, type Messaging } from './messaging.ts';
 import { MockRtgsRefusal, type Confirmation, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
-import type { HookGroup, LedgerReceipt, NotoTransfer, PaladinAdapter } from './paladin.ts';
+import type { LedgerReceipt, NotoTransfer, PaladinAdapter } from './paladin.ts';
+import { currentRdPolicy, issuanceRefusal } from './rd-policy.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 import { conversionsLock, currentPause } from './reconciliation.ts';
 import { attemptStatuses, type Attempt, type AttemptStatus, type RecoveryEngine } from './recovery.ts';
@@ -205,19 +206,6 @@ export async function receiveConversionResult(db: pg.PoolClient, e: Envelope) {
   );
 }
 
-/** BI's active RD Asset Instance, as its deployment saga recorded it. */
-export async function rdInstance(db: pg.Pool | pg.PoolClient) {
-  const { rows } = await db.query<{ group_id: string; group_address: string; hook_address: string; noto_address: string; noto_block: string }>(
-    `SELECT g.verification->>'groupId' AS group_id, a.group_address, a.hook_address, a.noto_address, n.receipt->>'blockNumber' AS noto_block
-       FROM asset_instance a
-       JOIN deployment_step g ON g.asset_instance_id = a.id AND g.step = 'create-hook-group'
-       JOIN deployment_step n ON n.asset_instance_id = a.id AND n.step = 'deploy-noto'
-      WHERE a.series_code = 'RD' AND a.status = 'ACTIVE'`,
-  );
-  const r = rows[0];
-  return r && { group: { id: r.group_id, address: r.group_address } satisfies HookGroup, hook: r.hook_address, noto: r.noto_address, notoBlock: Number(r.noto_block) };
-}
-
 const transfersOf = (noto: string) => `noto-transfer:${noto.toLowerCase()}`;
 
 /** A Mock RTGS confirmation id (a UUID) as the hook's `bytes32 rtgsConfirmation`: its 16 bytes, left-padded. */
@@ -278,8 +266,8 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
     });
 
   /** Records what the attempt waits on; the conversion keeps its status and the next poll looks again. */
-  async function wait(c: ConversionRow, why: string) {
-    await pool.query('UPDATE conversion SET failure = $2, updated_at = now() WHERE id = $1', [c.id, `${c.status}: ${why}`.slice(0, 500)]);
+  async function wait(c: ConversionRow, why: string, db: pg.Pool | pg.PoolClient = pool) {
+    await db.query('UPDATE conversion SET failure = $2, updated_at = now() WHERE id = $1', [c.id, `${c.status}: ${why}`.slice(0, 500)]);
     return false;
   }
 
@@ -288,7 +276,7 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
     if (c.wallet !== settlementWallet(c.organization_id)) return 'The wallet is not the RD Settlement Wallet of the requesting bank';
     if (!(await rdInstance(pool))) return 'RD has no active Asset Instance';
     if ((await currentPause(pool))?.paused) return 'RD conversions are paused';
-    return null;
+    return issuanceRefusal(await currentRdPolicy(pool), c);
   }
 
   /** Refuses the conversion before anything was debited, and tells the bank why. */
@@ -407,8 +395,12 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
       return wait(c, mint.reason ? `the mint's outcome is unknown: ${mint.reason}` : 'the mint is submitted but not confirmed; waiting for canonical state');
     }
     if (mint.status === 'failed') {
-      await engine.mark(attempt, 'FAILED');
-      return wait(c, `the mint reverted: ${mint.failure}`);
+      // The status and its reason in one write: a reader never sees a reverted mint with an earlier poll's reason.
+      await transaction(pool, async (db) => {
+        await engine.mark(attempt, 'FAILED', null, db);
+        await wait(c, `the mint reverted: ${mint.failure}`, db);
+      });
+      return false;
     }
     const { rows } = await pool.query<{ block_number: string }>(
       'SELECT block_number FROM ledger_event WHERE listener = $1 AND transaction_hash = $2',

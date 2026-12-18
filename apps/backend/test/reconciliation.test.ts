@@ -104,9 +104,19 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
   let briApprover: Session;
   let hook: string;
   let noto: string;
+  /** While set, BI's reconciliation runs wait in their mirror read, after their clock read: `reached` tells one arrived. */
+  let holdMirror: { reached: () => void; release: Promise<void> } | undefined;
 
   beforeAll(async () => {
-    const biPaladin = scriptedPaladin({ node: 'bi', blockHeight: 1 }, ledger);
+    const scripted = scriptedPaladin({ node: 'bi', blockHeight: 1 }, ledger);
+    const biPaladin: typeof scripted = {
+      ...scripted,
+      async hookMirror(...args) {
+        holdMirror?.reached();
+        await holdMirror?.release;
+        return scripted.hookMirror(...args);
+      },
+    };
     const registry = deployScriptedRegistry({ node: 'bi', blockHeight: 1 }, ledger, 'bi.asset.registrar');
     ({ rtgs, adapter: mockRtgs } = await rtgsService());
     const polling = { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20, reconciliationIntervalMs: 50 };
@@ -183,8 +193,14 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
       expect.objectContaining({ organizationId: 'bri', scope: 'RD_SUPPLY', subject: pending.conversionReference, class: 'EXPECTED', incidentId: null }),
     ]);
 
+    // A run that read the clock before it moves is recorded after: dated by its start, it is not taken for a run after the move.
+    let release = () => {};
+    await new Promise<void>((reached) => (holdMirror = { reached, release: new Promise((r) => (release = r)) }));
     clock.offsetMs = minutes(16); // past the 15-minute default
-    const overdue = await nextRun((r) => r.findings.length > 0);
+    const overdueRun = nextRun((r) => r.findings.length > 0);
+    holdMirror = undefined;
+    release();
+    const overdue = await overdueRun;
     expect(overdue.findings).toEqual([expect.objectContaining({ subject: pending.conversionReference, class: 'OVERDUE', incidentId: null })]);
     clock.offsetMs = 0;
     expect((await pause()).paused).toBe(false); // explained differences never pause conversions

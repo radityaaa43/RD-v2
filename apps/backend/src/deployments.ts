@@ -13,6 +13,7 @@ import { fetchVerified, pinVerified, type IpfsAdapter } from './ipfs.ts';
 import type { HookGroup, HookKind, LedgerReceipt, PaladinAdapter, RegistryMetadata } from './paladin.ts';
 import { Problem } from './problem.ts';
 import { contractModules, type ProductConfiguration } from './products.ts';
+import { defaultRdPolicy, recordInitialPolicy } from './rd-policy.ts';
 
 /**
  * BI's Signing Identities for RD deployment (spec §2.3). Names in BI's key manager; the keys never leave the node. The
@@ -67,7 +68,7 @@ export const stepNames: Record<string, string> = {
 /** The name of the step a run stopped at, from the failure it recorded (`<step>: <reason>`). */
 export const stoppedAt = (failure: string | null) => (failure ? (stepNames[failure.split(':')[0]!] ?? null) : null);
 
-/** First policy version; #83 extends initializePolicy with the RD policy parameters. */
+/** First policy version; on RD it carries the §6.2 default limits (#83). */
 const firstPolicyVersion = 1;
 
 /** Ledger scale of every Asset Instance (ADR-0003): 1 raw unit = Rp0.0001. */
@@ -278,11 +279,16 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
     ];
     const initializePolicy: Step = [
       'initialize-policy',
-      async () => ({
-        reference: key('initialize-policy'),
-        receipt: await paladin.sendToHook(key('initialize-policy'), group(), contract('deploy-core-hook'), policyAdmin, 'initializePolicy', [firstPolicyVersion]),
-        verification: { policyVersion: firstPolicyVersion },
-      }),
+      async () => {
+        if (kind === 'dfabi') {
+          const receipt = await paladin.sendToHook(key('initialize-policy'), group(), contract('deploy-core-hook'), policyAdmin, 'initializePolicy', [firstPolicyVersion]);
+          return { reference: key('initialize-policy'), receipt, verification: { policyVersion: firstPolicyVersion } };
+        }
+        const { limits } = defaultRdPolicy;
+        const receipt = await paladin.sendToHook(key('initialize-policy'), group(), contract('deploy-core-hook'), policyAdmin, 'initializePolicy', [firstPolicyVersion, limits]);
+        await recordInitialPolicy(pool, instance.instance_id, firstPolicyVersion, receipt.transactionHash);
+        return { reference: key('initialize-policy'), receipt, verification: { policyVersion: firstPolicyVersion, limits } };
+      },
     ];
     const registerInstance: Step = [
       'register-instance',
@@ -536,6 +542,19 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
       }
     },
   };
+}
+
+/** BI's active RD Asset Instance, as its deployment saga recorded it. */
+export async function rdInstance(db: pg.Pool | pg.PoolClient) {
+  const { rows } = await db.query<{ instance_id: string; group_id: string; group_address: string; hook_address: string; noto_address: string; noto_block: string }>(
+    `SELECT a.instance_id, g.verification->>'groupId' AS group_id, a.group_address, a.hook_address, a.noto_address, n.receipt->>'blockNumber' AS noto_block
+       FROM asset_instance a
+       JOIN deployment_step g ON g.asset_instance_id = a.id AND g.step = 'create-hook-group'
+       JOIN deployment_step n ON n.asset_instance_id = a.id AND n.step = 'deploy-noto'
+      WHERE a.series_code = 'RD' AND a.status = 'ACTIVE'`,
+  );
+  const r = rows[0];
+  return r && { instanceId: r.instance_id, group: { id: r.group_id, address: r.group_address } satisfies HookGroup, hook: r.hook_address, noto: r.noto_address, notoBlock: Number(r.noto_block) };
 }
 
 /** The approved terms version a Series' Asset Instance is bound to, with its pinned documents and its Product. */

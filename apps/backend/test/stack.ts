@@ -38,9 +38,12 @@ export interface Session {
   user: { id: string; username: string; roles: string[] };
 }
 
-/** One Organization's backend on its own fresh, migrated database, with a seeded User per Business Role. */
+/**
+ * One Organization's backend on its own fresh, migrated database, with a seeded User per Business Role. The run drops the
+ * database after every test (services/mock-rtgs/test/databases.ts), not stop().
+ */
 export async function startStack(role: keyof typeof organizations, options: Partial<AppOptions> = {}, configured: Partial<Config> = {}) {
-  const database = `test_${randomUUID().replaceAll('-', '')}`;
+  const database = `${process.env.TEST_DATABASE_PREFIX}${randomUUID().replaceAll('-', '')}`;
   const admin = new pg.Client({ connectionString: serverUrl });
   await admin.connect();
   await admin.query(`CREATE DATABASE ${database}`);
@@ -48,7 +51,9 @@ export async function startStack(role: keyof typeof organizations, options: Part
 
   const url = new URL(serverUrl);
   url.pathname = `/${database}`;
-  const pool = new pg.Pool({ connectionString: url.toString() });
+  // The test server allows 100 connections, shared with every suite running on it: at the default 10 a full backend run alone
+  // peaked at 71. Four still leaves room for a run holding a client while it queries.
+  const pool = new pg.Pool({ connectionString: url.toString(), max: 4 });
   await migrate(pool);
   await seedUsers(pool, organizations[role].role, seedPassword);
 
@@ -76,10 +81,6 @@ export async function startStack(role: keyof typeof organizations, options: Part
     async stop() {
       await app.close();
       await pool.end();
-      const admin = new pg.Client({ connectionString: serverUrl });
-      await admin.connect();
-      await admin.query(`DROP DATABASE ${database}`);
-      await admin.end();
     },
   };
 }
