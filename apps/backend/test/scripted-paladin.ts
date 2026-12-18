@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { hexlify, Interface, keccak256, toUtf8Bytes, toUtf8String } from 'ethers';
 import { atomCommitment } from '../src/atoms.ts';
-import { entitlementBatchCommitment, type Entitlement } from '../src/commitments.ts';
+import { couponPaymentKey, entitlementBatchCommitment, type Entitlement } from '../src/commitments.ts';
 import type {
   Atom,
   AtomSettlement,
@@ -42,6 +42,8 @@ interface Hook {
   deployer: string;
   notary: string;
   policyAdmin: string;
+  /** `bi.coupon.servicer`: Coupon Events, Entitlement payments and coupon Payment Authorizations. */
+  couponServicer: string;
   minter: string;
   /** RD only. */
   conversionRegistrar?: string;
@@ -66,7 +68,14 @@ interface Hook {
   module?: string;
   denomination?: string;
   /** Conversion References by the commitment a mint carries as its data. */
-  references: Map<string, { wallet: string; amount: string; rtgsConfirmation: string; status: 'REGISTERED' | 'USED' | 'VOIDED' }>;
+  references: Map<string, { wallet: string; amount: string; rtgsConfirmation: string; status: 'REGISTERED' | 'USED' | 'VOIDED'; eventId?: string }>;
+  /** RD (#100): each Coupon Event's funding, reserved in the Treasury Wallet until paid; its authorizations' commitment. */
+  couponFundings: Map<string, { treasury: string; amount: bigint; reserved: bigint; commitment: string }>;
+  /** RD (#100): single-use Payment Authorizations by Entitlement id, and the payment key each COUPON transfer carries. */
+  authorizations: Map<string, { eventId: string; beneficiary: string; amount: bigint; consumed: boolean }>;
+  paymentKeys: Map<string, string>;
+  /** RD (#100): Wallets that received coupon funding: they pay only under a Payment Authorization. */
+  treasuries: Set<string>;
   conversionPaused: boolean;
   /** The hook's mirror, moved only by its own callbacks; Noto balances on the ledger stay canonical. */
   mirror: Map<string, bigint>;
@@ -89,6 +98,8 @@ interface Module {
   minted: Set<string>;
   /** Fixed Coupon Module (#98): each Coupon Event registered, with its Entitlement list. */
   couponEvents: Map<string, { checkpoint: number; termsReference: string; batchVersion: number; commitment: string; entitlements: Entitlement[] }>;
+  /** `<eventId>/<entitlementId>` of each Entitlement recorded paid. */
+  paid: Set<string>;
 }
 
 /** The `VERSION` of each exported module artifact the double can deploy. */
@@ -298,7 +309,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
 
     deployCoreHook: (key, group, args) =>
       write('deployCoreHook', key, (receipt) => {
-        const ids = [args.deployer, args.notary, args.minter, args.conversionRegistrar, args.policyAdmin, args.redemptionDelegate];
+        const ids = [args.deployer, args.notary, args.minter, args.conversionRegistrar, args.policyAdmin, args.redemptionDelegate, args.couponServicer];
         if (new Set(ids).size !== ids.length) refuse('InvalidConfiguration');
         const hook = address(`hook/${key}`);
         ledger.hooks.set(hook, {
@@ -307,6 +318,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           deployer: resolve(args.deployer),
           notary: resolve(args.notary),
           policyAdmin: resolve(args.policyAdmin),
+          couponServicer: resolve(args.couponServicer),
           minter: resolve(args.minter),
           conversionRegistrar: resolve(args.conversionRegistrar),
           redemptionDelegate: resolve(args.redemptionDelegate),
@@ -318,6 +330,10 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           frozen: new Set(),
           eligible: new Set(),
           references: new Map(),
+          couponFundings: new Map(),
+          authorizations: new Map(),
+          paymentKeys: new Map(),
+          treasuries: new Set(),
           conversionPaused: false,
           mirror: new Map(),
           delegated: [],
@@ -340,13 +356,14 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           authorized: new Map(),
           minted: new Set(),
           couponEvents: new Map(),
+          paid: new Set(),
         });
         return { ...receipt, contractAddress: module };
       }),
 
     deployDfabiHook: (key, group, args) =>
       write('deployDfabiHook', key, (receipt) => {
-        const ids = [args.deployer, args.notary, args.minter, args.custodian, args.policyAdmin];
+        const ids = [args.deployer, args.notary, args.minter, args.custodian, args.policyAdmin, args.couponServicer];
         if (new Set(ids).size !== ids.length || BigInt(args.denomination) === 0n) refuse('InvalidConfiguration');
         const hook = address(`hook/${key}`);
         ledger.hooks.set(hook, {
@@ -357,6 +374,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           minter: resolve(args.minter),
           custodian: resolve(args.custodian),
           policyAdmin: resolve(args.policyAdmin),
+          couponServicer: resolve(args.couponServicer),
           registry: args.registry,
           guard: args.guard,
           instanceId: args.instanceId,
@@ -368,6 +386,10 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           frozen: new Set(),
           eligible: new Set(),
           references: new Map(),
+          couponFundings: new Map(),
+          authorizations: new Map(),
+          paymentKeys: new Map(),
+          treasuries: new Set(),
           conversionPaused: false,
           mirror: new Map(),
           delegated: [],
@@ -468,7 +490,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         } else if (method === 'registerCouponEvent') {
           // The Fixed Coupon Module's rules (#98), batch version 1 only: the module recomputes the commitment.
           if (hook.kind !== 'dfabi') refuse('no such method');
-          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
+          if (resolve(from) !== hook.couponServicer) refuse('Unauthorized');
           if (!hook.active) refuse('NotActive');
           const bound = ledger.modules.get(hook.module!)!;
           if (bound.version !== 'fixed-coupon-module/1.0.0') refuse('no such method');
@@ -477,6 +499,38 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (entitlementBatchCommitment(1337, { eventId: ev.eventId, entitlements: list, salt: ev.salt }) !== ev.commitment) refuse('InvalidCommitment');
           if (ev.batchVersion !== 1 || bound.couponEvents.has(ev.eventId)) refuse('InvalidBatchVersion');
           bound.couponEvents.set(ev.eventId, { checkpoint: ev.checkpoint, termsReference: ev.termsReference, batchVersion: ev.batchVersion, commitment: ev.commitment, entitlements: list });
+        } else if (method === 'recordEntitlementPayment') {
+          if (hook.kind !== 'dfabi') refuse('no such method');
+          if (resolve(from) !== hook.couponServicer) refuse('Unauthorized');
+          const bound = ledger.modules.get(hook.module!)!;
+          const [eventId, entitlementId] = args as [string, string];
+          if (!bound.couponEvents.get(eventId)?.entitlements.some((e) => e.entitlementId === entitlementId)) refuse('UnknownEntitlement');
+          if (bound.paid.has(`${eventId}/${entitlementId}`)) refuse('EntitlementAlreadyPaid');
+          bound.paid.add(`${eventId}/${entitlementId}`);
+        } else if (method === 'registerCouponFundingReference') {
+          // RdCoreHook (#100): one funding reference per Coupon Event, to its Treasury Wallet.
+          if (!hook.active) refuse('NotActive');
+          if (resolve(from) !== hook.conversionRegistrar) refuse('Unauthorized');
+          const [key, eventId, wallet, amount, rtgsConfirmation] = args as [string, string, string, string, string];
+          if (BigInt(eventId) === 0n || BigInt(amount) <= 0n || /^0x0*$/.test(rtgsConfirmation)) refuse('InvalidReference');
+          if (hook.couponFundings.has(eventId)) refuse('AlreadyFunded');
+          if (hook.references.has(key)) refuse('AlreadyRegistered');
+          hook.references.set(key, { wallet, amount, rtgsConfirmation, status: 'REGISTERED', eventId });
+        } else if (method === 'authorizeCouponPayments') {
+          if (!hook.active) refuse('NotActive');
+          if (resolve(from) !== hook.couponServicer) refuse('Unauthorized');
+          const [eventId, salt, commitment, list] = args as [string, string, string, Entitlement[]];
+          const funding = hook.couponFundings.get(eventId) ?? refuse('NotFunded');
+          if (funding.commitment) refuse('AlreadyAuthorized');
+          if (!list.length || list.some((e, i) => i > 0 && BigInt(e.entitlementId) <= BigInt(list[i - 1]!.entitlementId))) refuse('InvalidEntitlements');
+          if (entitlementBatchCommitment(1337, { eventId, entitlements: list, salt }) !== commitment) refuse('InvalidCommitment');
+          if (list.reduce((sum, e) => sum + BigInt(e.amount), 0n) !== funding.amount) refuse('FundingMismatch');
+          for (const e of list) {
+            if (hook.authorizations.has(e.entitlementId)) refuse('AlreadyAuthorized');
+            hook.authorizations.set(e.entitlementId, { eventId, beneficiary: e.beneficiary.toLowerCase(), amount: BigInt(e.amount), consumed: false });
+            hook.paymentKeys.set(couponPaymentKey(e.entitlementId, salt), e.entitlementId);
+          }
+          funding.commitment = commitment;
         } else if (method === 'registerConversionReference') {
           if (!hook.active) refuse('NotActive');
           if (resolve(from) !== hook.conversionRegistrar) refuse('Unauthorized');
@@ -532,6 +586,12 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     async conversionReferenceStatus(_group, hook, key) {
       up();
       return hookAt(hook).references.get(key)?.status ?? 'NONE';
+    },
+
+    async couponFunding(_group, hook, eventId) {
+      up();
+      const f = hookAt(hook).couponFundings.get(eventId);
+      return { treasury: f?.treasury ?? `0x${'0'.repeat(40)}`, amount: String(f?.amount ?? 0n), reserved: String(f?.reserved ?? 0n), commitment: f?.commitment || `0x${'0'.repeat(64)}` };
     },
 
     async transaction(key): Promise<TransactionState | null> {
@@ -634,6 +694,11 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         if (exceeds(BigInt(amount), hook.limits!.perIssuance)) refuse('IssuanceLimitExceeded');
         if (exceeds(supply + BigInt(amount), hook.limits!.totalCirculation)) refuse('CirculationLimitExceeded');
         if (exceeds((balances.get(resolve(to)) ?? 0n) + BigInt(amount), hook.limits!.maximumBalance)) refuse('MaximumBalanceExceeded');
+        if (reference!.eventId) {
+          if (hook.couponFundings.has(reference!.eventId)) refuse('AlreadyFunded');
+          hook.couponFundings.set(reference!.eventId, { treasury: resolve(to), amount: BigInt(amount), reserved: BigInt(amount), commitment: '' });
+          hook.treasuries.add(resolve(to));
+        }
         reference!.status = 'USED';
         ledger.balances.set(noto, balances);
         balances.set(resolve(to), (balances.get(resolve(to)) ?? 0n) + BigInt(amount));
@@ -676,7 +741,21 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           const exceeds = (v: bigint, limit: string) => limit !== '0' && v > BigInt(limit);
           if (exceeds(value, hook.limits!.perTransfer)) refuse('TransferLimitExceeded');
           if (exceeds((balances.get(recipient) ?? 0n) + value, hook.limits!.maximumBalance)) refuse('MaximumBalanceExceeded');
-          if (held < value + BigInt(hook.limits!.minimumBalance)) refuse(held < value ? 'insufficient funds' : 'BelowMinimumBalance');
+          // #100: a COUPON transfer consumes its Payment Authorization; a Treasury Wallet pays nothing else.
+          const entitlementId = hook.paymentKeys.get(data);
+          const a = entitlementId ? hook.authorizations.get(entitlementId)! : undefined;
+          if (a) {
+            if (a.consumed) refuse('AuthorizationConsumed');
+            const funding = hook.couponFundings.get(a.eventId)!;
+            if (funding.treasury !== sender || a.beneficiary !== recipient || a.amount !== value) refuse('AuthorizationMismatch');
+          } else if (hook.treasuries.has(sender)) refuse('PaymentNotAuthorized');
+          const reserved = [...hook.couponFundings.values()].filter((f) => f.treasury === sender).reduce((sum, f) => sum + f.reserved, 0n) - (a ? value : 0n);
+          if (held < value + reserved) refuse(held < value ? 'insufficient funds' : 'ReservedFunds');
+          if (held < value + reserved + BigInt(hook.limits!.minimumBalance)) refuse(held < value ? 'insufficient funds' : 'BelowMinimumBalance');
+          if (a) {
+            a.consumed = true;
+            hook.couponFundings.get(a.eventId)!.reserved -= value;
+          }
         }
         balances.set(sender, held - value);
         balances.set(recipient, (balances.get(recipient) ?? 0n) + value);

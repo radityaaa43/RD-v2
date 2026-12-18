@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
@@ -25,6 +26,10 @@ export async function audit(
     request.id,
   ]);
 }
+
+/** Records a step the backend took on its own, from approved terms or policy: the system acts, no user. */
+export const auditSystem = (db: pg.Pool | pg.PoolClient, action: string, outcome: 'allowed' | 'refused', target: string) =>
+  audit(db, { id: randomUUID(), user: null }, action, outcome, target, null);
 
 /** Records a refused action in the audit log, then refuses it. */
 export async function refuse(db: pg.Pool | pg.PoolClient, request: FastifyRequest, action: string, target: string | null, problem: Problem): Promise<never> {
