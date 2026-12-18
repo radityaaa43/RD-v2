@@ -24,6 +24,8 @@ export interface Config {
   logLevel: string;
   /** When set, a User per Business Role is seeded with this password (local development only). */
   seedPassword?: string;
+  /** JSON-RPC URL of this Organization's own Paladin node, its only one (spec §3.3). */
+  paladinUrl?: string;
 }
 
 /** Modules only BI's backend serves (spec §3.1). The role switches them on; backend authorization refuses them elsewhere. */
@@ -81,5 +83,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     port: Number(env.PORT ?? 3000),
     logLevel: env.LOG_LEVEL ?? 'info',
     seedPassword: env.SEED_USER_PASSWORD || undefined,
+    paladinUrl: env.PALADIN_URL || undefined,
   };
 }

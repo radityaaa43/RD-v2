@@ -12,7 +12,10 @@
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
     "stack:up": "docker compose -f infra/local/compose.yaml up --build --detach",
-    "stack:down": "docker compose -f infra/local/compose.yaml down"
+    "stack:down": "docker compose -f infra/local/compose.yaml down",
+    "devnet:up": "infra/devnet/devnet.sh up",
+    "devnet:down": "infra/devnet/devnet.sh down",
+    "devnet:smoke": "infra/devnet/devnet.sh smoke"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+# Isolated local Paladin devnet for S3 tests (spec §11.2): a kind cluster holding a Besu QBFT network (chain id 1337) and one
+# Paladin node per Organization, at the ADR-0015 baseline (spec §3.6) with the mandatory runtime configuration (spec §10.1).
+#
+#   devnet.sh up      create the cluster and wait until every node is ready
+#   devnet.sh down    delete the cluster and everything in it
+#   devnet.sh smoke   run the S3 smoke test against the running devnet
+#
+# BANKS lists the bank nodes next to BI's: "bank-a" by default, BANKS="bank-a bank-b" adds Bank B.
+# Every kubectl and helm call names the devnet's own context, so nothing here reaches another cluster: the devnet has its own
+# genesis and no peer outside it, and never touches the shared nodes paladin-node1 to paladin-node4.
+set -euo pipefail
+
+CLUSTER=rd-v2-devnet
+CONTEXT=kind-$CLUSTER
+NS=rd-v2-devnet
+read -r -a ORGS <<<"bi ${BANKS:-bank-a}"
+
+# Platform baseline (spec §3.6). Images by digest; the tag is kept for readers.
+PALADIN_IMAGE=ghcr.io/radityaaa43/paladin:main-zeto-v1-rsfix-1d600fc6f-prepfix2-smt1@sha256:3c8681149cfa37eb6d4e9312e61a704dbd2c179901f01d2b3ae17713c2711c77
+OPERATOR_IMAGE=docker.io/lfdecentralizedtrust/paladin-operator:v1.0.0@sha256:e778ee8123e0ce1e6a9efea9aacd64e139b0229cd2e112b1d3b30973cefcd9c3
+OPERATOR_CHART=1.0.0 # paladin-operator and paladin-operator-crd: the operator's smart contract deployments are the contract baseline
+BESU_IMAGE=hyperledger/besu:25.8.0@sha256:082b9b10e45709a2510f26e4979bd3870950203e439fd6781b949e672e078de0
+POSTGRES_IMAGE=postgres:17.6@sha256:00bc86618629af00d2937fdc5a5d63db3ff8450acf52f0636ec813c7f4902929
+CERT_MANAGER=v1.16.1 # issues the Paladin transport mTLS certificates
+PALADIN_CHARTS=https://LFDT-Paladin.github.io/paladin
+
+# Organization i gets Paladin RPC NodePort 31548+100i and Besu RPC NodePort 31545+100i, published on 127.0.0.1 at the same
+# port plus 4000 (BI 35548, Bank A 35648, ...): the upstream defaults 315xx-318xx are often held by port-forwards to other clusters.
+paladin_port() { echo $((31548 + 100 * $1)); }
+besu_port() { echo $((31545 + 100 * $1)); }
+host_port() { echo $(($1 + 4000)); }
+
+k() { kubectl --context "$CONTEXT" -n "$NS" "$@"; }
+# Charts come by URL (--repo); a private repository list keeps the user's own helm repositories out of it.
+h() {
+  HELM_REPOSITORY_CONFIG="${XDG_CACHE_HOME:-$HOME/.cache}/rd-v2-devnet/repositories.yaml" \
+    HELM_REPOSITORY_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/rd-v2-devnet/helm" helm --kube-context "$CONTEXT" "$@"
+}
+die() { echo "devnet: $*" >&2; exit 1; }
+
+kind_config() {
+  echo 'kind: Cluster'
+  echo 'apiVersion: kind.x-k8s.io/v1alpha4'
+  echo 'nodes:'
+  echo '  - role: control-plane'
+  echo '    extraPortMappings:'
+  for i in "${!ORGS[@]}"; do
+    for port in "$(paladin_port "$i")" "$(besu_port "$i")"; do
+      echo "      - {containerPort: $port, hostPort: $(host_port "$port"), listenAddress: 127.0.0.1}"
+    done
+  done
+}
+
+# The mandatory runtime configuration (spec §10.1), identical on every node.
+SEQUENCER_MANAGER='stateTimeout: 60s
+maxInflightTransactions: 2000
+blockRange: 100000
+maxDispatchAhead: 200'
+NODE_CONFIG="log:
+  level: info
+sequencerManager:
+$(sed 's/^/  /' <<<"$SEQUENCER_MANAGER")"
+
+# Helm values for the operator chart in customnet mode: one Paladin node per Organization, named after it, BI first
+# (the chart deploys the registry and domain contracts from the first node).
+operator_values() {
+  local i org
+  cat <<EOF
+mode: customnet
+installCRDs: false
+operator:
+  image: {repository: ${OPERATOR_IMAGE%%:*}, tag: "${OPERATOR_IMAGE#*:}", pullPolicy: IfNotPresent}
+paladin:
+  image: {repository: ${PALADIN_IMAGE%%:*}, tag: "${PALADIN_IMAGE#*:}", pullPolicy: IfNotPresent}
+besu:
+  image: {repository: ${BESU_IMAGE%%:*}, tag: "${BESU_IMAGE#*:}", pullPolicy: IfNotPresent}
+postgres:
+  image: {repository: ${POSTGRES_IMAGE%%:*}, tag: "${POSTGRES_IMAGE#*:}", pullPolicy: IfNotPresent}
+paladinNodes:
+EOF
+  for i in "${!ORGS[@]}"; do
+    org=${ORGS[$i]}
+    cat <<EOF
+  - name: $org
+    baseLedgerEndpoint: {type: local, local: {nodeName: $org}}
+    domains: [noto, pente]
+    registries: [evm-registry]
+    transports:
+      - name: grpc
+        plugin: {type: c-shared, library: /app/transports/libgrpc.so}
+        config: {port: 9000, address: 0.0.0.0}
+        ports: {transportGrpc: {port: 9000, targetPort: 9000}}
+        tls: {secretName: paladin-$org-mtls, certName: paladin-$org-mtls}
+    service:
+      type: NodePort
+      ports:
+        rpcHttp: {port: 8548, nodePort: $(paladin_port "$i")}
+        rpcWs: {port: 8549}
+    database: {mode: sidecarPostgres, migrationMode: auto}
+    secretBackedSigners:
+      - {name: signer-1, secret: $org.keys, type: autoHDWallet, keySelector: ".*"}
+    paladinRegistration: {}
+    config: |
+$(sed 's/^/      /' <<<"$NODE_CONFIG")
+EOF
+  done
+}
+
+# One Besu QBFT validator per Organization on the devnet's own genesis.
+besu_nodes() {
+  local i org
+  cat <<EOF
+apiVersion: core.paladin.io/v1alpha1
+kind: BesuGenesis
+metadata: {name: devnet}
+spec:
+  chainID: 1337
+  gasLimit: 700000000
+  consensus: qbft
+  blockPeriod: 100ms
+  emptyBlockPeriod: 10s
+  initialValidators: [$(IFS=,; echo "${ORGS[*]}")]
+EOF
+  for i in "${!ORGS[@]}"; do
+    org=${ORGS[$i]}
+    cat <<EOF
+---
+apiVersion: core.paladin.io/v1alpha1
+kind: Besu
+metadata: {name: $org}
+spec:
+  genesis: devnet
+  service:
+    type: NodePort
+    ports:
+      - {name: rpc-http, port: 8545, nodePort: $(besu_port "$i")}
+EOF
+  done
+}
+
+# The Paladin image is private: pass the host's ghcr.io login (and nothing else from ~/.docker/config.json) to the cluster.
+pull_secret() {
+  node -e '
+    const c = JSON.parse(require("fs").readFileSync(require("os").homedir() + "/.docker/config.json", "utf8"));
+    const auth = c.auths?.["ghcr.io"];
+    if (!auth?.auth) { console.error("devnet: no ghcr.io login in ~/.docker/config.json: run docker login ghcr.io"); process.exit(1); }
+    process.stdout.write(JSON.stringify({ auths: { "ghcr.io": auth } }));'
+}
+
+up() {
+  if kind get clusters | grep -qx "$CLUSTER"; then
+    # Host ports and the genesis validators are fixed when the cluster is created: a new bank needs a fresh devnet.
+    for i in "${!ORGS[@]}"; do
+      docker port "$CLUSTER-control-plane" | grep -q "127.0.0.1:$(host_port "$(paladin_port "$i")")$" \
+        || die "the running devnet has no ${ORGS[$i]} node: run devnet.sh down first"
+    done
+  else
+    kind_config | kind create cluster --name "$CLUSTER" --config -
+  fi
+  h upgrade --install cert-manager cert-manager --repo https://charts.jetstack.io --version "$CERT_MANAGER" \
+    -n cert-manager --create-namespace --set crds.enabled=true --wait
+  h upgrade --install paladin-crds paladin-operator-crd --repo "$PALADIN_CHARTS" --version "$OPERATOR_CHART" --wait
+
+  kubectl --context "$CONTEXT" create namespace "$NS" --dry-run=client -o yaml | kubectl --context "$CONTEXT" apply -f -
+  k create secret docker-registry ghcr-pull --from-file=.dockerconfigjson=<(pull_secret) --dry-run=client -o yaml | k apply -f -
+  wait_for "service account default" k get serviceaccount default
+  k patch serviceaccount default -p '{"imagePullSecrets":[{"name":"ghcr-pull"}]}'
+  # The operator gives node containers no resources and the custom resources have no field for them, so a LimitRange
+  # sets them. Limits are the §10.1 Paladin sizing; requests follow actual devnet use (infra/devnet/README.md).
+  k apply -f - <<EOF
+apiVersion: v1
+kind: LimitRange
+metadata: {name: node-sizing}
+spec:
+  limits:
+    - type: Container
+      defaultRequest: {cpu: 100m, memory: 512Mi}
+      default: {cpu: "4", memory: 8Gi}
+EOF
+
+  h upgrade --install paladin paladin-operator --repo "$PALADIN_CHARTS" --version "$OPERATOR_CHART" -n "$NS" \
+    -f <(operator_values) --wait
+  besu_nodes | k apply -f -
+
+  echo "devnet: waiting for the nodes and the baseline contracts"
+  for org in "${ORGS[@]}"; do
+    wait_for "statefulset/besu-$org" k rollout status "statefulset/besu-$org" --timeout=10s
+    wait_for "statefulset/paladin-$org" k rollout status "statefulset/paladin-$org" --timeout=10s
+  done
+  wait_for "smart contract deployments" contracts_deployed
+  for org in "${ORGS[@]}"; do
+    wait_for "registration of $org" registered "$org"
+  done
+  echo "devnet: ready"
+  for i in "${!ORGS[@]}"; do
+    echo "  ${ORGS[$i]}: Paladin RPC http://127.0.0.1:$(host_port "$(paladin_port "$i")"), Besu RPC http://127.0.0.1:$(host_port "$(besu_port "$i")")"
+  done
+}
+
+# Retries a check 120 times, 5 s apart: images pull and contracts deploy at their own pace.
+wait_for() {
+  local what=$1; shift
+  for _ in $(seq 120); do "$@" >/dev/null 2>&1 && return 0; sleep 5; done
+  die "timed out waiting for $what"
+}
+contracts_deployed() {
+  local statuses
+  statuses=$(k get smartcontractdeployments -o jsonpath='{range .items[*]}{.status.transactionStatus}{"\n"}{end}')
+  [[ -n $statuses ]] && ! grep -qvx Success <<<"$statuses"
+}
+registered() { [[ $(k get paladinregistration "$1" -o jsonpath='{.status.publishCount}') -ge 1 ]]; }
+
+down() { kind delete cluster --name "$CLUSTER"; }
+
+smoke() {
+  local urls=() i
+  for i in "${!ORGS[@]}"; do urls+=("${ORGS[$i]}=http://127.0.0.1:$(host_port "$(paladin_port "$i")")"); done
+  # §10.1 on every node, read from the configuration the operator generated for it.
+  local org setting block
+  for org in "${ORGS[@]}"; do
+    block=$(k get configmap "paladin-$org" -o jsonpath='{.data.pldconf\.paladin\.yaml}' | awk '/^sequencerManager:/ {on=1; next} /^[^ ]/ {on=0} on')
+    while read -r setting; do
+      grep -qx "  $setting" <<<"$block" || die "$org lacks sequencerManager $setting (spec §10.1)"
+    done <<<"$SEQUENCER_MANAGER"
+  done
+  echo "devnet: every node runs the spec §10.1 runtime configuration"
+  DEVNET_NODES="${urls[*]}" pnpm --filter @rd-v2/backend test:s3
+}
+
+case "${1:-}" in
+  up) up ;;
+  down) down ;;
+  smoke) smoke ;;
+  *) die "usage: devnet.sh up | down | smoke" ;;
+esac
