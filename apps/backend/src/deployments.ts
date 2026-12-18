@@ -72,16 +72,19 @@ const wibMidnight = (date: string) => Date.parse(`${date}T00:00:00+07:00`) / 100
 
 /**
  * A bond Series' registry metadata at deployment (spec §2.5, §2.6), in Besu seconds: Maturity at the start of its WIB day
- * and the trading cutoff by the Product's rule, on the Business Calendar version in effect on the Maturity date. No
- * Record Date freeze window: it is a Product convention, off by default, and set per Record Date by the coupon flow.
+ * and the trading cutoff at the end of the last trading day by the Product's rule, on the Business Calendar version in
+ * effect on the Maturity date. No Record Date freeze window: it is a Product convention, off by default, and set per
+ * Record Date by the coupon flow.
  */
 export function bondRegistryMetadata(configuration: ProductConfiguration, maturityDate: string, calendars: readonly CalendarVersion[]) {
   const calendar = versionInEffect(calendars, maturityDate);
   if (!calendar) throw new Error(`no Business Calendar version is in effect on ${maturityDate}`);
-  if (configuration.tradingCutoff !== 'end-of-day-wib-business-day-before-maturity') {
-    throw new Error(`the trading cutoff rule ${configuration.tradingCutoff} is not supported yet`);
-  }
-  const lastTradingDay = addBusinessDays(calendar, maturityDate, -1);
+  // SRBI: the business day before Maturity. SBN: the final coupon's Record Date, its Record Date offset before the final
+  // coupon, which falls on Maturity (the BDT generator refuses a schedule that does not end there).
+  const lastTradingDay =
+    configuration.tradingCutoff === 'final-coupon-record-date'
+      ? addBusinessDays(calendar, maturityDate, -configuration.recordDateOffsetBusinessDays)
+      : addBusinessDays(calendar, maturityDate, -1);
   const metadata: RegistryMetadata = {
     tradingCutoff: wibMidnight(lastTradingDay) + 86_400,
     maturityDate: wibMidnight(maturityDate),

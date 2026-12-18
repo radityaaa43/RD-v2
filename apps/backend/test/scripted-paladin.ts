@@ -70,7 +70,7 @@ interface Module {
 }
 
 /** The `VERSION` of each exported module artifact the double can deploy. */
-const moduleVersions: Record<string, string> = { DiscountModule: 'discount-module/1.0.0' };
+const moduleVersions: Record<string, string> = { DiscountModule: 'discount-module/1.0.0', FixedCouponModule: 'fixed-coupon-module/1.0.0' };
 
 interface Registry {
   registrar: string;

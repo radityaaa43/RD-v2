@@ -80,7 +80,18 @@ export interface NotoInspection {
  * Deployment-time and policy methods of the contracts in a hook group: `bindHook` is the Contract Module's, `setPaused` the
  * hook pause (the DFABI core hook has it, the RD core hook gains it with #83 and refuses it until then).
  */
-export type HookMethod = 'bindNoto' | 'initializePolicy' | 'activate' | 'bindHook' | 'approveTranche' | 'registerConversionReference' | 'voidConversionReference' | 'setPaused' | 'setConversionPaused';
+export type HookMethod =
+  | 'bindNoto'
+  | 'initializePolicy'
+  | 'activate'
+  | 'bindHook'
+  | 'approveTranche'
+  | 'registerConversionReference'
+  | 'voidConversionReference'
+  | 'setPaused'
+  | 'setConversionPaused'
+  | 'registerCouponEvent'
+  | 'recordEntitlementPayment';
 
 /** A Conversion Reference in the RD hook's private state (RdCoreHook.ReferenceStatus). */
 export const referenceStatuses = ['NONE', 'REGISTERED', 'USED', 'VOIDED'] as const;
