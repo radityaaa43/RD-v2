@@ -96,7 +96,7 @@ contract DfabiCoreHookSecurityTest is DfabiCoreHookBase {
     /// AC-13.2: no policy function changes the ledger scale or the Denomination.
     function test_noPolicyFunctionChangesTheLedgerScaleOrTheDenomination() public {
         vm.startPrank(policyAdmin);
-        hook.approveTranche(keccak256("SRBI-2027-01/T2"), 2 * DENOMINATION, 20 * DENOMINATION);
+        hook.approveTranche(keccak256("SRBI-2027-01/T2"), 2 * DENOMINATION);
         hook.authorizeMint(keccak256("SRBI-2027-01/T2"), DENOMINATION);
         hook.setEligible(bri, false);
         hook.setFrozen(mandiri, true);

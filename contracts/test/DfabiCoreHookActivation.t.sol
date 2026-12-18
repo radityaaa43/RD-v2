@@ -115,7 +115,7 @@ contract DfabiCoreHookActivationTest is DfabiCoreHookBase {
         for (uint256 i; i < callers.length; i++) {
             vm.startPrank(callers[i]);
             vm.expectRevert(DiscountModule.Unauthorized.selector);
-            module.approveTranche(keccak256("t"), DENOMINATION, DENOMINATION);
+            module.approveTranche(keccak256("t"), DENOMINATION, SERIES_CAP);
             vm.expectRevert(DiscountModule.Unauthorized.selector);
             module.authorizeMint(keccak256("t"), DENOMINATION);
             vm.expectRevert(DiscountModule.Unauthorized.selector);

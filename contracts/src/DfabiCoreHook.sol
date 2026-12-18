@@ -60,6 +60,9 @@ contract DfabiCoreHook is INotoHooks {
         address module;
         /// The Series Denomination in raw units at `LEDGER_SCALE`.
         uint256 denomination;
+        /// The cumulative Series supply cap in raw units, a Denomination multiple. Reopening is [Extended] (AC-X.1),
+        /// so nothing raises it after deployment.
+        uint256 cumulativeCap;
     }
 
     event Activated();
@@ -82,6 +85,8 @@ contract DfabiCoreHook is INotoHooks {
     bytes32 public immutable moduleCodehash;
     /// @notice Fixed at deployment (spec §6.2); no policy function changes it.
     uint256 public immutable denomination;
+    /// @notice Fixed at deployment: every Tranche of the Series mints within it.
+    uint256 public immutable cumulativeCap;
 
     address public noto;
     /// @notice The private lifecycle status (spec §5.11), mirrored in the registry.
@@ -103,7 +108,7 @@ contract DfabiCoreHook is INotoHooks {
     constructor(Configuration memory c) {
         if (
             c.registry == address(0) || c.guard == address(0) || c.module == address(0) || c.denomination == 0
-                || c.instanceId == bytes32(0)
+                || c.instanceId == bytes32(0) || c.cumulativeCap == 0 || c.cumulativeCap % c.denomination != 0
         ) {
             revert InvalidConfiguration();
         }
@@ -125,6 +130,7 @@ contract DfabiCoreHook is INotoHooks {
         module = IContractModule(c.module);
         moduleCodehash = c.module.codehash;
         denomination = c.denomination;
+        cumulativeCap = c.cumulativeCap;
     }
 
     modifier onlyDeployer() {
@@ -188,11 +194,10 @@ contract DfabiCoreHook is INotoHooks {
         emit PolicyInitialized(policyVersion_);
     }
 
-    /// @notice Approves a Tranche under its Tranche Reference with its cap, fixed once approved; a reopening may raise
-    ///         the cumulative Series cap.
-    function approveTranche(bytes32 trancheReference, uint256 cap, uint256 cumulativeCap) external onlyPolicyAdmin {
+    /// @notice Approves a Tranche under its Tranche Reference with its cap, fixed once approved, within the
+    ///         cumulative Series cap fixed at deployment.
+    function approveTranche(bytes32 trancheReference, uint256 cap) external onlyPolicyAdmin {
         _checkDenomination(cap);
-        _checkDenomination(cumulativeCap);
         module.approveTranche(trancheReference, cap, cumulativeCap);
     }
 
