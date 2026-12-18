@@ -89,7 +89,7 @@ describe('SBN Series with the Fixed Coupon Module on the devnet', () => {
     });
   }, minutes(20));
 
-  test('registers a Coupon Event in the Series group; refuses an invalid commitment and a duplicate payment registration (T31)', async () => {
+  test('registers a Coupon Event in the Series group as bi.coupon.servicer; refuses bi.policy.admin, an invalid commitment and a duplicate payment registration (T31)', async () => {
     const eventId = keccakText(`${run}/C1`);
     const salt = keccakText(`${run}/salt`);
     const entitlements = [
@@ -99,8 +99,12 @@ describe('SBN Series with the Fixed Coupon Module on the devnet', () => {
     const commitment = entitlementBatchCommitment(1337, { eventId, entitlements, salt });
     const couponEvent = { eventId, checkpoint: '4242', termsReference: keccakText(active.termsManifestCid), batchVersion: 1, commitment, salt };
     const send = (key: string, method: 'registerCouponEvent' | 'recordEntitlementPayment', args: unknown[]) =>
-      biPaladin.sendToHook(`${run}/${key}`, group(), active.hook, dfabiSigningIdentities.policyAdmin, method, args);
+      biPaladin.sendToHook(`${run}/${key}`, group(), active.hook, dfabiSigningIdentities.couponServicer, method, args);
 
+    // bi.policy.admin has no coupon authority: only bi.coupon.servicer registers and records.
+    await expect(
+      biPaladin.sendToHook(`${run}/register-as-policy-admin`, group(), active.hook, dfabiSigningIdentities.policyAdmin, 'registerCouponEvent', [couponEvent, entitlements]),
+    ).rejects.toThrow();
     const tampered = entitlements.map((e, i) => (i === 0 ? { ...e, amount: '3750010000' } : e));
     await expect(send('register-tampered', 'registerCouponEvent', [couponEvent, tampered])).rejects.toThrow();
     await send('register', 'registerCouponEvent', [couponEvent, entitlements]);
