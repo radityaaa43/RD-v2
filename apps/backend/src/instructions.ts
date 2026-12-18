@@ -3,7 +3,7 @@ import type pg from 'pg';
 import { audit, refuse } from './audit.ts';
 import type { OrganizationConfig } from './config.ts';
 import { operations, resolveSigner, type Operation, type OperationName } from './operations.ts';
-import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 import { auditors, type BusinessRole } from './roles.ts';
 
@@ -111,17 +111,15 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
       schema: { summary: 'List business instructions', querystring: pageQuerySchema, response: { 200: pageSchema(instructionSchema), ...errors } },
     },
     async (request) => {
-      const { limit, cursor } = request.query;
-      const after = cursor ? decodeCursor(cursor, 2) : null;
-      const { rows } = await pool
-        .query<InstructionRow>(
-          `SELECT ${columns} FROM instruction
+      return keysetPage<InstructionRow>(
+        pool,
+        request.query,
+        `SELECT ${columns} FROM instruction
             WHERE $1::timestamptz IS NULL OR (created_at, id) > ($1::timestamptz, $2::uuid)
             ORDER BY created_at, id LIMIT $3`,
-          [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
-        )
-        .catch(rethrowInvalidCursor(after));
-      return toPage(rows, limit, toInstruction, (r) => [r.created_at_key, r.id]);
+        toInstruction,
+        (r) => [r.created_at_key, r.id],
+      );
     },
   );
 

@@ -1,11 +1,19 @@
 # Points the local BI, Bank BRI, Bank Mandiri and Bank BCA backends at their own devnet Paladin node and IPFS node, each at its own and no other (spec §3.3).
 # ASSET_REGISTRY_ADDRESS (spec §4.4) is set per deployment once BI has deployed the AssetRegistry; without it no listener or deployment runs.
+# BI's deployment saga also needs the approved Noto baseline (spec §3.6): NOTO_IMPLEMENTATION and NOTO_IMPLEMENTATION_CODEHASH
+# from the environment, the implementation T35 verified (`kubectl --context kind-rd-v2-devnet -n rd-v2-devnet get
+# smartcontractdeployment noto`) and the keccak256 of its eth_getCode.
 # With the devnet up: docker compose -f infra/local/compose.yaml -f infra/devnet/compose.yaml up --build --detach
 # The backends join kind's Docker network and reach the node's RPC NodePort on the kind node.
 services:
   bi-backend:
     networks: [bi, kind]
-    environment: { PALADIN_URL: "http://rd-v2-devnet-control-plane:31548", IPFS_URL: "http://rd-v2-devnet-control-plane:31551" }
+    environment:
+      PALADIN_URL: "http://rd-v2-devnet-control-plane:31548"
+      BESU_URL: "http://rd-v2-devnet-control-plane:31545"
+      IPFS_URL: "http://rd-v2-devnet-control-plane:31551"
+      NOTO_IMPLEMENTATION: ${NOTO_IMPLEMENTATION:-}
+      NOTO_IMPLEMENTATION_CODEHASH: ${NOTO_IMPLEMENTATION_CODEHASH:-}
   bri-backend:
     networks: [bri, kind]
     environment: { PALADIN_URL: "http://rd-v2-devnet-control-plane:31648", IPFS_URL: "http://rd-v2-devnet-control-plane:31651" }

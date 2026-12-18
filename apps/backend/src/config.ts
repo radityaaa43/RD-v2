@@ -32,6 +32,10 @@ export interface Config {
   paladinUrl?: string;
   /** HTTP RPC URL of this Organization's own node of the private IPFS swarm (spec §2.10). */
   ipfsUrl?: string;
+  /** JSON-RPC URL of this Organization's own Besu node: the bytecode and proxy slots Paladin does not serve. */
+  besuUrl?: string;
+  /** The approved Noto implementation the deployment saga verifies every new Noto against (spec §3.6, §5.1 step 8). */
+  notoBaseline?: NotoBaseline;
   /** The `AssetRegistry` on Besu, a public contract every backend listens to (spec §4.4); Asset Instances are discovered from it. */
   assetRegistryAddress?: string;
   /** How often the registry listener polls for events; every tenth poll also reconciles from the first block. */
@@ -40,6 +44,12 @@ export interface Config {
   mockRtgs?: { url: string; token: string };
   /** The listener and keys for Business Messages with other Organizations (spec §7.2); absent when PEER_PORT is unset. */
   messaging?: MessagingConfig;
+}
+
+/** The approved Noto implementation from the platform baseline: its address and the keccak256 of its runtime bytecode. */
+export interface NotoBaseline {
+  implementation: string;
+  codeHash: string;
 }
 
 export interface MessagingConfig {
@@ -110,6 +120,10 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     seedPassword: env.SEED_USER_PASSWORD || undefined,
     paladinUrl: env.PALADIN_URL || undefined,
     ipfsUrl: env.IPFS_URL || undefined,
+    besuUrl: env.BESU_URL || undefined,
+    notoBaseline: env.NOTO_IMPLEMENTATION
+      ? { implementation: env.NOTO_IMPLEMENTATION, codeHash: required('NOTO_IMPLEMENTATION_CODEHASH') }
+      : undefined,
     assetRegistryAddress: env.ASSET_REGISTRY_ADDRESS || undefined,
     mockRtgs: env.MOCK_RTGS_URL ? { url: env.MOCK_RTGS_URL, token: required('MOCK_RTGS_TOKEN') } : undefined,
     messaging: env.PEER_PORT ? loadMessagingConfig(env, organization, required) : undefined,

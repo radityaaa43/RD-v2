@@ -4,7 +4,7 @@
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { fetchVerified, type IpfsAdapter } from './ipfs.ts';
-import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import { pollLoop } from './poll.ts';
 import { errorResponses, Problem, problemResponse } from './problem.ts';
@@ -93,19 +93,12 @@ export async function registryRoutes(app: FastifyInstance, { pool, ipfs }: { poo
       },
     },
     async (request) => {
-      const { limit, cursor } = request.query;
-      const after = cursor ? decodeCursor(cursor, 2) : null;
-      const { rows } = await pool
-        .query<RegistryRow>(
-          `SELECT *, discovered_at::text AS discovered_at_key FROM registry_instance
+      return keysetPage<RegistryRow>(
+        pool,
+        request.query,
+        `SELECT *, discovered_at::text AS discovered_at_key FROM registry_instance
             WHERE $1::timestamptz IS NULL OR (discovered_at, instance_id) > ($1::timestamptz, $2)
             ORDER BY discovered_at, instance_id LIMIT $3`,
-          [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
-        )
-        .catch(rethrowInvalidCursor(after));
-      return toPage(
-        rows,
-        limit,
         (r) => ({
           instanceId: r.instance_id,
           seriesCode: r.series_code,

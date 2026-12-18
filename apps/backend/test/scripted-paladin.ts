@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { keccak256 } from 'ethers';
+import type { BesuAdapter } from '../src/besu.ts';
 import type {
   HookGroup,
   LedgerReceipt,
@@ -14,8 +16,11 @@ export interface PaladinScript {
   node: string;
   blockHeight: number;
   down?: boolean;
-  /** The next call to this adapter method fails once: before it reaches the ledger, or after (the reply is lost). */
-  interrupt?: { method: keyof PaladinAdapter; after?: boolean; skip?: number };
+  /**
+   * The next call to this adapter method fails once: before it reaches the ledger, after (the reply is lost), or while
+   * `pending`: the node holds the write under its key, but it has not landed.
+   */
+  interrupt?: { method: keyof PaladinAdapter; after?: boolean; pending?: boolean; skip?: number };
   /** Every adapter write that reached the ledger, in order; a repeated key does not reach it again. */
   submitted?: string[];
 }
@@ -50,7 +55,12 @@ export class ScriptedLedger {
   readonly notos = new Map<string, { name: string; symbol: string; notary: string; hook: string }>();
   readonly registries = new Map<string, Registry>();
   readonly receipts = new Map<string, unknown>();
-  readonly implementation = address('noto-implementation');
+  /** Keys of writes the node holds that have not landed. */
+  readonly pending = new Set<string>();
+  /** Runtime bytecode by address, as Besu serves it. */
+  readonly code = new Map<string, string>([[address('noto-implementation'), '0x60806040']]);
+  /** The Noto implementation every Noto on this ledger proxies to, and its bytecode hash: the approved baseline. */
+  readonly baseline = { implementation: address('noto-implementation'), codeHash: keccak256('0x60806040') };
 }
 
 const address = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex').slice(0, 40)}`;
@@ -75,6 +85,10 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       interrupt = undefined;
     }
     if (interrupt) script.interrupt = undefined;
+    if (interrupt?.pending) {
+      ledger.pending.add(key);
+      throw new Error(`${method} still pending (scripted)`);
+    }
     if (interrupt && !interrupt.after) throw new Error(`${method} interrupted (scripted)`);
     if (!ledger.receipts.has(key)) {
       const receipt: LedgerReceipt = { transactionId: hash(`tx/${key}`).slice(0, 34), transactionHash: hash(key), blockNumber: ++ledger.block };
@@ -139,7 +153,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       const found = ledger.notos.get(noto);
       if (!found) throw new Error(`no Noto at ${noto}`);
       const { name, symbol, notary } = found;
-      return { name, symbol, notary, implementation: ledger.implementation, baselineImplementation: ledger.implementation };
+      return { name, symbol, notary };
     },
 
     sendToHook: (key, group, hookAddress, from, method, args) =>
@@ -174,13 +188,6 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       return hookAt(hook).active;
     },
 
-    deployAssetRegistry: (key, registrar) =>
-      write('deployAssetRegistry', key, (receipt) => {
-        const registry = address(`registry/${key}`);
-        ledger.registries.set(registry, { registrar: resolve(registrar), entries: new Map(), latest: new Map(), registered: [] });
-        return { ...receipt, contractAddress: registry };
-      }),
-
     registerInstance: (key, registryAddress, registrar, instanceId, registration: Registration) =>
       write('registerInstance', key, (receipt) => {
         const registry = ledger.registries.get(registryAddress) ?? refuse('no registry');
@@ -207,5 +214,28 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       up();
       return (ledger.registries.get(registry)?.registered ?? []).filter((e) => e.blockNumber >= fromBlock);
     },
+
+    async transactionState(key) {
+      up();
+      return ledger.receipts.has(key) ? 'succeeded' : ledger.pending.has(key) ? 'pending' : 'none';
+    },
+  };
+}
+
+/** Deploys an `AssetRegistry` on the scripted ledger, as the S3 helper does on the devnet; returns its address. */
+export function deployScriptedRegistry(script: PaladinScript, ledger: ScriptedLedger, registrar: string): string {
+  const registry = address(`registry/${ledger.registries.size}`);
+  ledger.registries.set(registry, { registrar: address(`${script.node}/${registrar}`), entries: new Map(), latest: new Map(), registered: [] });
+  return registry;
+}
+
+/** Besu for S1 tests: every Noto on the ledger is a proxy of the ledger's baseline implementation. */
+export function scriptedBesu(ledger: ScriptedLedger): BesuAdapter {
+  return {
+    async implementationOf(proxy) {
+      if (!ledger.notos.has(proxy)) throw new Error(`no proxy at ${proxy}`);
+      return ledger.baseline.implementation;
+    },
+    codeHash: async (at) => keccak256(ledger.code.get(at) ?? '0x'),
   };
 }

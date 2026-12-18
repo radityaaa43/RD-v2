@@ -8,7 +8,7 @@ import { biOrganizationId } from './config.ts';
 import { addBusinessDays, versionInEffect, wibDate, type CalendarVersion } from './business-calendar.ts';
 import { enqueueMessage, peerGet, type Messaging } from './messaging.ts';
 import type { PeerDirectory } from './peers.ts';
-import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { decodeCursor, keysetPage, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 
 /** The calendar.version payload schema (packages/business-messages) is the one definition of a version's fields. */
@@ -179,17 +179,15 @@ export async function calendarChangeRoutes(app: FastifyInstance, { pool, now, pe
       schema: { summary: 'Business Calendar changes, oldest first', querystring: pageQuerySchema, response: { 200: pageSchema(changeSchema), ...errors } },
     },
     async (request) => {
-      const { limit, cursor } = request.query;
-      const after = cursor ? decodeCursor(cursor, 2) : null;
-      const { rows } = await pool
-        .query<ChangeRow>(
-          `SELECT ${columns} FROM calendar_change
+      return keysetPage<ChangeRow>(
+        pool,
+        request.query,
+        `SELECT ${columns} FROM calendar_change
             WHERE $1::timestamptz IS NULL OR (created_at, id) > ($1::timestamptz, $2::uuid)
             ORDER BY created_at, id LIMIT $3`,
-          [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
-        )
-        .catch(rethrowInvalidCursor(after));
-      return toPage(rows, limit, toChange, (r) => [r.created_at_key, r.id]);
+        toChange,
+        (r) => [r.created_at_key, r.id],
+      );
     },
   );
 

@@ -4,6 +4,7 @@ import Fastify, { type FastifyError, type FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { assetInstanceRoutes } from './asset-instances.ts';
 import { auditRoutes } from './audit.ts';
+import type { BesuAdapter } from './besu.ts';
 import { registerAuth } from './auth.ts';
 import { calendarChangeRoutes, calendarVersionRoutes } from './calendar.ts';
 import { modulesFor, type Config } from './config.ts';
@@ -24,6 +25,8 @@ export interface AppOptions {
   pool: pg.Pool;
   /** This Organization's own Paladin node; absent, nothing reaches the ledger. */
   paladin?: PaladinAdapter;
+  /** This Organization's own Besu node, for what Paladin does not serve. */
+  besu?: BesuAdapter;
   /** This Organization's own node of the private IPFS swarm. */
   ipfs?: IpfsAdapter;
   /** BI's only way to Mock RTGS; absent on a bank backend. */
@@ -47,7 +50,7 @@ export const loggerOptions = (level: string, stream?: AppOptions['logStream']) =
   },
 });
 
-export async function buildApp({ config, pool, paladin, ipfs, mockRtgs, peers, logStream, now = () => new Date() }: AppOptions) {
+export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, peers, logStream, now = () => new Date() }: AppOptions) {
   const app = Fastify({
     logger: loggerOptions(config.logLevel, logStream),
     genReqId: () => randomUUID(),
@@ -102,7 +105,7 @@ export async function buildApp({ config, pool, paladin, ipfs, mockRtgs, peers, l
     app.addHook('onClose', async () => listener.stop());
   }
   if (config.organization.role === 'bi') {
-    const deployments = createDeployments({ pool, paladin, ipfs, registry: config.assetRegistryAddress, log: app.log });
+    const deployments = createDeployments({ pool, paladin, besu, ipfs, registry: config.assetRegistryAddress, notoBaseline: config.notoBaseline, log: app.log });
     app.register(assetInstanceRoutes, { pool, deployments });
     // A restart interrupts deployments; they resume from their last recorded step.
     app.addHook('onReady', () => deployments.resumeAll());

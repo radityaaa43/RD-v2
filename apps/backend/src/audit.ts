@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
-import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import { problemResponse, type Problem } from './problem.ts';
 import { auditors } from './roles.ts';
 
@@ -70,19 +70,12 @@ export async function auditRoutes(app: FastifyInstance, { pool }: { pool: pg.Poo
       },
     },
     async (request) => {
-      const { limit, cursor } = request.query;
-      const after = cursor ? decodeCursor(cursor, 2) : null;
-      const { rows } = await pool
-        .query<AuditRow>(
-          `SELECT *, at::text AS at_key FROM audit_event
+      return keysetPage<AuditRow>(
+        pool,
+        request.query,
+        `SELECT *, at::text AS at_key FROM audit_event
             WHERE $1::timestamptz IS NULL OR (at, id) > ($1::timestamptz, $2::uuid)
             ORDER BY at, id LIMIT $3`,
-          [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
-        )
-        .catch(rethrowInvalidCursor(after));
-      return toPage(
-        rows,
-        limit,
         (r) => ({
           id: r.id,
           at: r.at.toISOString(),
