@@ -64,8 +64,8 @@ beforeAll(async () => {
   ]);
   bi = b!;
   banks = { bri: bri!, mandiri: mandiri!, bca: bca! };
-  bi.reloadPeers((['bri', 'mandiri', 'bca'] as const).map((id) => peerEntry(creds[id], banks[id].url)));
-  for (const id of ['bri', 'mandiri', 'bca'] as const) banks[id].reloadPeers([peerEntry(creds.bi, bi.url)]);
+  await bi.reloadPeers((['bri', 'mandiri', 'bca'] as const).map((id) => peerEntry(creds[id], banks[id].url)));
+  for (const id of ['bri', 'mandiri', 'bca'] as const) await banks[id].reloadPeers([peerEntry(creds.bi, bi.url)]);
   [biOperator, biApprover] = await Promise.all([bi.stack.signIn('bi.operator'), bi.stack.signIn('bi.approver')]);
   sessions = Object.fromEntries(
     await Promise.all(

@@ -114,8 +114,8 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
       startPeerStack('bi', biCreds, { paladin: biPaladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs }, { ...polling, notoBaseline: ledger.baseline }),
       startPeerStack('bank', briCreds, { paladin: scriptedPaladin({ node: 'bri', blockHeight: 1 }, ledger) }, polling),
     ]);
-    bi.reloadPeers([peerEntry(briCreds, bri.url)]);
-    bri.reloadPeers([peerEntry(biCreds, bi.url)]);
+    await bi.reloadPeers([peerEntry(briCreds, bri.url)]);
+    await bri.reloadPeers([peerEntry(biCreds, bi.url)]);
     [supervisor, policyAdmin, biOperator, biApprover, briOperator, briApprover] = await Promise.all([
       bi.stack.signIn('bi.supervisor'),
       bi.stack.signIn('bi.policy-admin'),

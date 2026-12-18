@@ -90,10 +90,10 @@ describe('Business Messages between BI and Bank BRI', () => {
     const nextKey = { keyId: rotated.signingKeyId, publicKey: rotated.publicKey };
     const withRotatedKey = (overrides: object = {}) => signed(biCreds, 'bri', { keyId: rotated.signingKeyId, ...overrides }, rotated.signingKey);
 
-    withKeys({}, { ...nextKey, activeFrom: minutes(10) });
+    await withKeys({}, { ...nextKey, activeFrom: minutes(10) });
     expect((await sendToBri(withRotatedKey())).status).toBe(401); // not yet active
 
-    withKeys({ revokedAt: minutes(-1) }, { ...nextKey, activeFrom: minutes(-1) });
+    await withKeys({ revokedAt: minutes(-1) }, { ...nextKey, activeFrom: minutes(-1) });
     expect((await sendToBri(withRotatedKey())).status).toBe(202);
     expect(await sendToBri(signed(biCreds, 'bri'))).toMatchObject({ status: 401, body: { type: 'urn:rd-v2:problem:invalid-signature' } });
   });
@@ -166,7 +166,7 @@ describe('Business Messages between BI and Bank BRI', () => {
 
   it('refuses a message whose sender is not the Organization its certificate authenticates, or meant for another', async () => {
     const mandiri = credentials('mandiri');
-    bri.reloadPeers([peerEntry(biCreds, bi.url), peerEntry(mandiri, 'https://127.0.0.1:1')]);
+    await bri.reloadPeers([peerEntry(biCreds, bi.url), peerEntry(mandiri, 'https://127.0.0.1:1')]);
 
     const claimsBi = await sendToBri(signed(biCreds, 'bri'), mandiri);
     const forBca = await sendToBri(signed(biCreds, 'bca'));
@@ -177,7 +177,7 @@ describe('Business Messages between BI and Bank BRI', () => {
 
   it("returns a message's status only to its sender", async () => {
     const mandiri = credentials('mandiri');
-    bri.reloadPeers([peerEntry(biCreds, bi.url), peerEntry(mandiri, 'https://127.0.0.1:1')]);
+    await bri.reloadPeers([peerEntry(biCreds, bi.url), peerEntry(mandiri, 'https://127.0.0.1:1')]);
     const envelope = signed(biCreds, 'bri');
     await sendToBri(envelope);
 
@@ -193,13 +193,13 @@ describe('Business Messages between BI and Bank BRI', () => {
   it('rotates an mTLS certificate and refuses a revoked one, also on an established connection (AC-N04.1)', async () => {
     const renewed = credentials('bi');
     const entry = peerEntry(biCreds, bi.url);
-    bri.reloadPeers([{ ...entry, tlsCertificates: [...entry.tlsCertificates, { pem: renewed.tls.cert }] }]);
+    await bri.reloadPeers([{ ...entry, tlsCertificates: [...entry.tlsCertificates, { pem: renewed.tls.cert }] }]);
     const agent = keepAlive(biCreds);
     try {
       expect((await sendToBri(signed(biCreds, 'bri'), { ...biCreds, tls: renewed.tls })).status).toBe(202);
       expect((await call(bri.url, biCreds, 'POST', '/v1/messages', signed(biCreds, 'bri'), agent)).status).toBe(202);
 
-      bri.reloadPeers([{ ...entry, tlsCertificates: [{ pem: biCreds.tls.cert, revokedAt: minutes(-1) }, { pem: renewed.tls.cert }] }]);
+      await bri.reloadPeers([{ ...entry, tlsCertificates: [{ pem: biCreds.tls.cert, revokedAt: minutes(-1) }, { pem: renewed.tls.cert }] }]);
 
       const onOpenConnection = await call(bri.url, biCreds, 'POST', '/v1/messages', signed(biCreds, 'bri'), agent);
       expect(onOpenConnection).toMatchObject({ status: 401, reusedSocket: true, body: { type: 'urn:rd-v2:problem:peer-unauthenticated' } });
@@ -279,7 +279,7 @@ describe('Business Messages between BI and Bank BRI', () => {
   });
 
   it('retries after the timestamp window with the same messageId and correlationId', async () => {
-    bi.reloadPeers([peerEntry(briCreds, 'https://127.0.0.1:1')]); // Bank BRI unreachable
+    await bi.reloadPeers([peerEntry(briCreds, 'https://127.0.0.1:1')]); // Bank BRI unreachable
     const messageId = await enqueueMessage(bi.stack.pool, {
       messageType: 'test.ping',
       recipientOrganizationId: 'bri',
@@ -289,7 +289,7 @@ describe('Business Messages between BI and Bank BRI', () => {
     });
     expect((await bi.deliver()).retrying).toEqual([messageId]);
 
-    bi.reloadPeers([peerEntry(briCreds, bri.url)]);
+    await bi.reloadPeers([peerEntry(briCreds, bri.url)]);
     clock.offsetMs += 10 * 60_000;
     try {
       expect((await bi.deliver()).delivered).toEqual([messageId]);

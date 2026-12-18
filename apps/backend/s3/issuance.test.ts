@@ -78,8 +78,8 @@ describe('RD Issuance between BI and Bank BRI on the devnet', () => {
       ),
       startPeerStack('bank', briCreds, { paladin: paladinAdapter(bri.paladinUrl) }, polling),
     ]);
-    biStack.reloadPeers([peerEntry(briCreds, briStack.url)]);
-    briStack.reloadPeers([peerEntry(biCreds, biStack.url)]);
+    await biStack.reloadPeers([peerEntry(briCreds, briStack.url)]);
+    await briStack.reloadPeers([peerEntry(biCreds, biStack.url)]);
     [biOperator, briOperator, briApprover] = await Promise.all([
       biStack.stack.signIn('bi.operator'),
       briStack.stack.signIn('bank.operator'),

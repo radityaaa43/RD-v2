@@ -72,8 +72,8 @@ export async function startIssuanceStacks(wrapRtgs: (adapter: MockRtgsAdapter) =
     startPeerStack('bi', biCreds, { paladin: biPaladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs: wrapRtgs(mockRtgs) }, { ...polling, notoBaseline: ledger.baseline }),
     startPeerStack('bank', briCreds, { paladin: scriptedPaladin({ node: 'bri', blockHeight: 1 }, ledger) }, polling),
   ]);
-  bi.reloadPeers([peerEntry(briCreds, bri.url)]);
-  bri.reloadPeers([peerEntry(biCreds, bi.url)]);
+  await bi.reloadPeers([peerEntry(briCreds, bri.url)]);
+  await bri.reloadPeers([peerEntry(biCreds, bi.url)]);
   const [biOperator, biApprover, briOperator, briApprover] = await Promise.all([
     bi.stack.signIn('bi.operator'),
     bi.stack.signIn('bi.approver'),
