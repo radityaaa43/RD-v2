@@ -1,7 +1,7 @@
 # Design System: Bank Indonesia Sandbox — RD-v2 Operator Console
 **Project ID:** 13840554066285467443 (Stitch), reference screen `dee64c1d791540069174335632f8cd49` "Overview"
 
-Derived from the final approved Stitch screen, which was generated on the Mercury design language from [VoltAgent/awesome-design-md](https://github.com/VoltAgent/awesome-design-md) (`design-md/mercury`, MIT). This file is the design standard for every RD-v2 frontend: BI, Bank A, Bank B and Bank C run the same console, each showing its own Organization.
+Derived from the final approved Stitch screen, which was generated on the Mercury design language from [VoltAgent/awesome-design-md](https://github.com/VoltAgent/awesome-design-md) (`design-md/mercury`, MIT). This file is the design standard for every RD-v2 frontend: BI, Bank BRI, Bank Mandiri and Bank BCA run the same console, each showing its own Organization.
 
 ## 1. Visual Theme & Atmosphere
 
@@ -43,11 +43,11 @@ The mood is **airy but information-dense**: large, light-weight hero figures car
 ### Organization marks
 Every Organization carries a logo mark wherever it appears (top bar, counterparty cells, holder stacks, bank-position columns).
 - **Bank Indonesia:** a 28px rounded-square white slot holding the official BI logo. Until the official file is supplied from BI's brand kit, a deep-navy "BI" monogram stands in. Never redraw or imitate the official logo.
-- **Bank A:** 24px circle, Deep Teal (#0f766e), white geometric "A".
-- **Bank B:** 24px circle, Burnt Amber (#b45309), white "B".
-- **Bank C:** 24px circle, Crimson (#9f1239), white "C".
+- **Bank BRI:** 24px circle, Deep Teal (#0f766e), white geometric "R" (Rakyat).
+- **Bank Mandiri:** 24px circle, Burnt Amber (#b45309), white "M".
+- **Bank BCA:** 24px circle, Crimson (#9f1239), white "C" (Central).
 
-These three banks are fictional; their marks are invented and must never imitate a real bank's logo. White on each mark is at least 5:1.
+The sandbox uses these real bank names, but their marks are invented and must never imitate the bank's own logo. White on each mark is at least 5:1.
 
 ## 3. Typography Rules
 
@@ -115,7 +115,7 @@ These three banks are fictional; their marks are invented and must never imitate
 - **DFABI** amounts are Nominal, labelled as such.
 - **Dates and times** are WIB: business dates as `14 May 2026`, times as `14:05`. Every view showing a business date names it once (the header date picker).
 - **Terms** follow `GLOSSARY.md` exactly: Organization, Series, Tranche, Asset Instance, Business Message, Settlement Attempt, Conversion.
-- **Banks** in mock-ups and seed data are only Bank A, Bank B and Bank C.
+- **Banks** in mock-ups and seed data are only Bank BRI, Bank Mandiri and Bank BCA.
 - **Accessibility:** WCAG 2.2 AA minimum; full keyboard operation with visible indigo focus rings; status always as dot + word, never colour alone; polling updates announced through a polite live region; `prefers-reduced-motion` respected.
 - **Data refresh** is REST polling (spec §7.8); no live tickers over WebSocket or SSE.
 

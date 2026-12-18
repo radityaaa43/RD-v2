@@ -87,7 +87,7 @@ describe('bank stack', () => {
   it('reports its own identity with no BI-only modules', async () => {
     const res = await stack.app.inject({ method: 'GET', url: '/v1/organization' });
 
-    expect(res.json()).toEqual({ id: 'bank-a', name: 'Bank A', role: 'bank', modules: [] });
+    expect(res.json()).toEqual({ id: 'bri', name: 'Bank BRI', role: 'bank', modules: [] });
   });
 
   it('refuses a BI-only module with a Problem Details 403', async () => {

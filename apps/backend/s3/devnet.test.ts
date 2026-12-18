@@ -1,22 +1,22 @@
 // S3 smoke test (spec §11.2): the Paladin adapter against the real nodes of the local devnet. Needs a running devnet;
 // run it with `pnpm devnet:smoke`, which also passes the node URLs.
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import { parseOrganizationConfig } from '../src/config.ts';
 import { paladinAdapter } from '../src/paladin.ts';
 
-// "bi=http://127.0.0.1:35548 bank-a=http://127.0.0.1:35648": one Paladin node per Organization.
-const nodes = (process.env.DEVNET_NODES ?? 'bi=http://127.0.0.1:35548 bank-a=http://127.0.0.1:35648')
+// "bi=http://127.0.0.1:35548 bri=http://127.0.0.1:35648 ...": one Paladin node per Organization, set by devnet.sh smoke.
+if (!process.env.DEVNET_NODES) throw new Error('Run the S3 tests with pnpm devnet:smoke, which sets DEVNET_NODES');
+const nodes = process.env.DEVNET_NODES
   .split(' ')
   .map((entry) => {
     const [org = '', url = ''] = entry.split('=');
     return { org, adapter: paladinAdapter(url), signingIdentities: signingIdentitiesOf(org) };
   });
 
-/** The Organization's Signing Identities from its local configuration; a bank without one gets a settlement identity. */
+/** The Organization's Signing Identities from its local configuration. */
 function signingIdentitiesOf(org: string) {
   const file = new URL(`../../../infra/local/organizations/${org}.json`, import.meta.url);
-  if (!existsSync(file)) return [`${org}.rd.settlement`];
   return parseOrganizationConfig(JSON.parse(readFileSync(file, 'utf8'))).wallets.map((w) => w.signingIdentity);
 }
 

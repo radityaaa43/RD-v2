@@ -21,12 +21,12 @@ const organizations: Record<'bi' | 'bank', OrganizationConfig> = {
     ],
   },
   bank: {
-    id: 'bank-a',
-    name: 'Bank A',
+    id: 'bri',
+    name: 'Bank BRI',
     role: 'bank',
     wallets: [
-      { id: 'bank-a.rd.settlement', function: 'rd.settlement', signingIdentity: 'bank-a.rd.settlement' },
-      { id: 'bank-a.dfabi.holding', function: 'dfabi.holding', signingIdentity: 'bank-a.dfabi.holding' },
+      { id: 'bri.rd.settlement', function: 'rd.settlement', signingIdentity: 'bri.rd.settlement' },
+      { id: 'bri.dfabi.holding', function: 'dfabi.holding', signingIdentity: 'bri.dfabi.holding' },
     ],
   },
 };

@@ -6,7 +6,7 @@
 #   devnet.sh down    delete the cluster and everything in it
 #   devnet.sh smoke   run the S3 smoke test against the running devnet
 #
-# BANKS lists the bank nodes next to BI's: "bank-a" by default, BANKS="bank-a bank-b" adds Bank B.
+# BANKS lists the bank nodes next to BI's: "bri mandiri bca" by default; BANKS=bri runs BI and Bank BRI only.
 # Every kubectl and helm call names the devnet's own context, so nothing here reaches another cluster: the devnet has its own
 # genesis and no peer outside it, and never touches the shared nodes paladin-node1 to paladin-node4.
 set -euo pipefail
@@ -14,7 +14,7 @@ set -euo pipefail
 CLUSTER=rd-v2-devnet
 CONTEXT=kind-$CLUSTER
 NS=rd-v2-devnet
-read -r -a ORGS <<<"bi ${BANKS:-bank-a}"
+read -r -a ORGS <<<"bi ${BANKS:-bri mandiri bca}"
 
 # Platform baseline (spec §3.6). Images by digest; the tag is kept for readers.
 PALADIN_IMAGE=ghcr.io/radityaaa43/paladin:main-zeto-v1-rsfix-1d600fc6f-prepfix2-smt1@sha256:3c8681149cfa37eb6d4e9312e61a704dbd2c179901f01d2b3ae17713c2711c77
@@ -26,7 +26,7 @@ CERT_MANAGER=v1.16.1 # issues the Paladin transport mTLS certificates
 PALADIN_CHARTS=https://LFDT-Paladin.github.io/paladin
 
 # Organization i gets Paladin RPC NodePort 31548+100i and Besu RPC NodePort 31545+100i, published on 127.0.0.1 at the same
-# port plus 4000 (BI 35548, Bank A 35648, ...): the upstream defaults 315xx-318xx are often held by port-forwards to other clusters.
+# port plus 4000 (BI 35548, Bank BRI 35648, ...): the upstream defaults 315xx-318xx are often held by port-forwards to other clusters.
 paladin_port() { echo $((31548 + 100 * $1)); }
 besu_port() { echo $((31545 + 100 * $1)); }
 host_port() { echo $(($1 + 4000)); }

@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { parseOrganizationConfig } from '../src/config.ts';
 
-const bankA = {
-  id: 'bank-a',
-  name: 'Bank A',
+const bri = {
+  id: 'bri',
+  name: 'Bank BRI',
   role: 'bank',
   wallets: [
-    { id: 'bank-a.rd.settlement', function: 'rd.settlement', signingIdentity: 'bank-a.rd.settlement' },
-    { id: 'bank-a.dfabi.holding', function: 'dfabi.holding', signingIdentity: 'bank-a.dfabi.holding' },
+    { id: 'bri.rd.settlement', function: 'rd.settlement', signingIdentity: 'bri.rd.settlement' },
+    { id: 'bri.dfabi.holding', function: 'dfabi.holding', signingIdentity: 'bri.dfabi.holding' },
   ],
 };
 
@@ -23,11 +23,11 @@ const bi = {
 
 describe('Organization configuration', () => {
   it('accepts a bank with one RD Settlement Wallet, one DFABI Holding Wallet and further function Wallets', () => {
-    const extra = { id: 'bank-a.rd.liquidity', function: 'rd.liquidity', signingIdentity: 'bank-a.rd.liquidity' };
+    const extra = { id: 'bri.rd.liquidity', function: 'rd.liquidity', signingIdentity: 'bri.rd.liquidity' };
 
-    const config = parseOrganizationConfig({ ...bankA, wallets: [...bankA.wallets, extra] });
+    const config = parseOrganizationConfig({ ...bri, wallets: [...bri.wallets, extra] });
 
-    expect(config.wallets.map((w) => w.id)).toEqual(['bank-a.rd.settlement', 'bank-a.dfabi.holding', 'bank-a.rd.liquidity']);
+    expect(config.wallets.map((w) => w.id)).toEqual(['bri.rd.settlement', 'bri.dfabi.holding', 'bri.rd.liquidity']);
   });
 
   it('accepts BI with its Treasury and Custodian Wallets', () => {
@@ -35,16 +35,16 @@ describe('Organization configuration', () => {
   });
 
   it('refuses a bank without a DFABI Holding Wallet', () => {
-    expect(() => parseOrganizationConfig({ ...bankA, wallets: [bankA.wallets[0]] })).toThrow(
-      'bank-a needs exactly one dfabi.holding Wallet',
+    expect(() => parseOrganizationConfig({ ...bri, wallets: [bri.wallets[0]] })).toThrow(
+      'bri needs exactly one dfabi.holding Wallet',
     );
   });
 
   it('refuses a bank with two RD Settlement Wallets', () => {
-    const second = { id: 'bank-a.rd.settlement-2', function: 'rd.settlement', signingIdentity: 'bank-a.rd.settlement-2' };
+    const second = { id: 'bri.rd.settlement-2', function: 'rd.settlement', signingIdentity: 'bri.rd.settlement-2' };
 
-    expect(() => parseOrganizationConfig({ ...bankA, wallets: [...bankA.wallets, second] })).toThrow(
-      'bank-a needs exactly one rd.settlement Wallet',
+    expect(() => parseOrganizationConfig({ ...bri, wallets: [...bri.wallets, second] })).toThrow(
+      'bri needs exactly one rd.settlement Wallet',
     );
   });
 
@@ -53,14 +53,14 @@ describe('Organization configuration', () => {
   });
 
   it('refuses two Wallets with the same id', () => {
-    expect(() => parseOrganizationConfig({ ...bankA, wallets: [...bankA.wallets, bankA.wallets[1]] })).toThrow(
-      'duplicate Wallet id bank-a.dfabi.holding',
+    expect(() => parseOrganizationConfig({ ...bri, wallets: [...bri.wallets, bri.wallets[1]] })).toThrow(
+      'duplicate Wallet id bri.dfabi.holding',
     );
   });
 
   it('refuses a Wallet without a Signing Identity', () => {
-    const wallets = [bankA.wallets[0], { id: 'bank-a.dfabi.holding', function: 'dfabi.holding' }];
+    const wallets = [bri.wallets[0], { id: 'bri.dfabi.holding', function: 'dfabi.holding' }];
 
-    expect(() => parseOrganizationConfig({ ...bankA, wallets })).toThrow('Wallet bank-a.dfabi.holding needs a signingIdentity');
+    expect(() => parseOrganizationConfig({ ...bri, wallets })).toThrow('Wallet bri.dfabi.holding needs a signingIdentity');
   });
 });

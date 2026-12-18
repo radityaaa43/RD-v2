@@ -3,10 +3,10 @@
 An isolated kind cluster for S3 Paladin integration tests (spec §11.2): a Besu QBFT network with chain id 1337 and one Paladin node for each Organization, at the ADR-0015 platform baseline (spec §3.6).
 
 ```sh
-pnpm devnet:up       # create the cluster and wait for the nodes and the baseline contracts (first run about 10 minutes: image pulls)
+pnpm devnet:up       # BI, Bank BRI, Bank Mandiri, Bank BCA: wait for the nodes and the baseline contracts (first run about 10 minutes)
 pnpm devnet:smoke    # S3 smoke test: §10.1 configuration on every node, then the Paladin adapter against each node
 pnpm devnet:down     # delete the cluster and everything in it
-BANKS="bank-a bank-b" pnpm devnet:up   # with Bank B; BANKS lists the bank nodes, "bank-a" by default
+BANKS=bri pnpm devnet:up   # smaller devnet: BI and Bank BRI only; BANKS lists the bank nodes, "bri mandiri bca" by default
 ```
 
 Host ports and genesis validators are fixed when the cluster is created. To add a bank, run `pnpm devnet:down` first; `up` refuses
@@ -16,7 +16,7 @@ Requires kind, kubectl, helm, Node and Docker. You also need a `docker login ghc
 
 ## What runs
 
-All of it runs in namespace `rd-v2-devnet` of the kind cluster `rd-v2-devnet`. One Besu validator and one Paladin node run per Organization (`besu-bi`, `paladin-bi`, `besu-bank-a`, `paladin-bank-a`), next to the Paladin operator. Each Paladin node keeps its own sidecar PostgreSQL and its own key manager (`autoHDWallet`). The operator chart in `customnet` mode deploys the registry and the Noto, Pente and Zeto factory contracts from BI's node.
+All of it runs in namespace `rd-v2-devnet` of the kind cluster `rd-v2-devnet`. One Besu validator and one Paladin node run per Organization (`besu-bi`, `paladin-bi`, `besu-bri`, `paladin-bri`, ... `besu-bca`, `paladin-bca`): four Besu validators and four Paladin nodes by default, next to the Paladin operator. Each Paladin node keeps its own sidecar PostgreSQL and its own key manager (`autoHDWallet`). The operator chart in `customnet` mode deploys the registry and the Noto, Pente and Zeto factory contracts from BI's node.
 
 | Baseline item | Value |
 |---|---|
@@ -27,13 +27,13 @@ All of it runs in namespace `rd-v2-devnet` of the kind cluster `rd-v2-devnet`. O
 | Besu | `hyperledger/besu:25.8.0` by digest; QBFT, chain id 1337 |
 | runtime configuration | the `sequencerManager` block of spec §10.1 on every node; `devnet:smoke` checks it in the configuration the operator generated |
 
-Ports are on 127.0.0.1 only. Organization *i* gets Paladin RPC 35548+100*i* and Besu RPC 35545+100*i* (BI 35548 and 35545, Bank A 35648 and 35645). The NodePorts inside the cluster are 4000 lower.
+Ports are on 127.0.0.1 only. Organization *i* gets Paladin RPC 35548+100*i* and Besu RPC 35545+100*i* (BI 35548 and 35545, Bank BRI 35648 and 35645, Bank Mandiri 35748 and 35745, Bank BCA 35848 and 35845). The NodePorts inside the cluster are 4000 lower.
 
 ## Isolation
 
 - The script calls kubectl and helm only with the `kind-rd-v2-devnet` context. It never uses your current context.
 - The devnet has its own genesis and Besu validators and no peer outside the cluster. It is not connected to any other track's Paladin or Besu network, and it never touches the shared nodes `paladin-node1` to `paladin-node4`.
-- Each backend is the sole RPC client of its own node: `compose.yaml` here gives the BI backend only BI's node URL and the Bank A backend only Bank A's (`PALADIN_URL`). Both backends join kind's shared Docker network `kind` to reach the node, so on that network they can reach each other and every NodePort. Run it with `docker compose -f infra/local/compose.yaml -f infra/devnet/compose.yaml up --build --detach`; each backend logs its node's health on start. The backends run outside the cluster, so the devnet has no NetworkPolicy. Configuration is the only boundary here; the S4 deployment closes node RPC with NetworkPolicy (spec §3.3).
+- Each backend is the sole RPC client of its own node: `compose.yaml` here gives each of the four backends only its own node's URL (`PALADIN_URL`). Both backends join kind's shared Docker network `kind` to reach the node, so on that network they can reach each other and every NodePort. Run it with `docker compose -f infra/local/compose.yaml -f infra/devnet/compose.yaml up --build --detach`; each backend logs its node's health on start. The backends run outside the cluster, so the devnet has no NetworkPolicy. Configuration is the only boundary here; the S4 deployment closes node RPC with NetworkPolicy (spec §3.3).
 
 ## Sizing, from actual use
 
@@ -42,7 +42,7 @@ Spec §10.1 sets the Paladin sizing at 4 CPU / 8 GiB. The operator gives node co
 - limits: 4 CPU / 8 GiB, the §10.1 Paladin figure. Besu gets the same ceiling, not its §10.1 3 CPU / 6 GiB, because one LimitRange covers both.
 - requests: 100m CPU / 512 MiB, from the use measured below.
 
-Measured on 2026-12-18 with BI and Bank A, idle, after the baseline contracts deployed (working set, `crictl stats`):
+Measured on 2026-12-18 with BI and Bank BRI, idle, after the baseline contracts deployed (working set, `crictl stats`):
 
 | Container | Memory |
 |---|---|
@@ -52,7 +52,7 @@ Measured on 2026-12-18 with BI and Bank A, idle, after the baseline contracts de
 | operator | ~31 MiB |
 | whole kind node, Kubernetes included | 2.8 GiB, ~24% of one CPU |
 
-With Bank B (`BANKS="bank-a bank-b"`) the whole kind node used 3.6 GiB, so each further bank adds about 0.8 GiB. AC-N07.1 on
+With three Organizations the whole kind node used 3.6 GiB; with the default four (BI, Bank BRI, Bank Mandiri, Bank BCA), 4.1 GiB. AC-N07.1 on
 the devnet means the `sequencerManager` block; the sizing follows actual use (spec §11.2).
 
 ## Known gaps

@@ -1,0 +1,9 @@
+{
+  "id": "bca",
+  "name": "Bank BCA",
+  "role": "bank",
+  "wallets": [
+    { "id": "bca.rd.settlement", "function": "rd.settlement", "signingIdentity": "bca.rd.settlement" },
+    { "id": "bca.dfabi.holding", "function": "dfabi.holding", "signingIdentity": "bca.dfabi.holding" }
+  ]
+}

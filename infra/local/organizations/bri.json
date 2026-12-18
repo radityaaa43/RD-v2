@@ -1,0 +1,9 @@
+{
+  "id": "bri",
+  "name": "Bank BRI",
+  "role": "bank",
+  "wallets": [
+    { "id": "bri.rd.settlement", "function": "rd.settlement", "signingIdentity": "bri.rd.settlement" },
+    { "id": "bri.dfabi.holding", "function": "dfabi.holding", "signingIdentity": "bri.dfabi.holding" }
+  ]
+}

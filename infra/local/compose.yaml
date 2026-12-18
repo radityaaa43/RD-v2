@@ -1,5 +1,6 @@
-# BI and Bank A stacks from the same two images (spec §3.1). Each stack has its own network and PostgreSQL;
-# nothing is shared between them but code. Start: `pnpm stack:up`. BI: http://localhost:8080, Bank A: http://localhost:8081.
+# BI, Bank BRI, Bank Mandiri and Bank BCA stacks from the same two images (spec §3.1). Each stack has its own network and
+# PostgreSQL; nothing is shared between them but code. Start: `pnpm stack:up`.
+# BI http://localhost:8080, Bank BRI :8081, Bank Mandiri :8082, Bank BCA :8083.
 name: rd-v2-local
 
 x-backend: &backend
@@ -40,30 +41,74 @@ services:
     environment: { BACKEND_URL: "http://bi-backend:3000" }
     ports: ["8080:8080"]
 
-  bank-a-db:
+  bri-db:
     <<: *db
-    networks: [bank-a]
-    volumes: [bank-a-db:/var/lib/postgresql/data]
-  bank-a-backend:
+    networks: [bri]
+    volumes: [bri-db:/var/lib/postgresql/data]
+  bri-backend:
     <<: *backend
-    networks: [bank-a]
-    depends_on: { bank-a-db: { condition: service_healthy } }
+    networks: [bri]
+    depends_on: { bri-db: { condition: service_healthy } }
     environment:
       ORGANIZATION_CONFIG: /etc/rd-v2/organization.json
-      DATABASE_URL: postgres://postgres:local-only@bank-a-db:5432/postgres
+      DATABASE_URL: postgres://postgres:local-only@bri-db:5432/postgres
       SEED_USER_PASSWORD: local-only-password # seeds one User per Business Role; local development only
-    volumes: ["./organizations/bank-a.json:/etc/rd-v2/organization.json:ro"]
-  bank-a-frontend:
+    volumes: ["./organizations/bri.json:/etc/rd-v2/organization.json:ro"]
+  bri-frontend:
     <<: *frontend
-    networks: [bank-a]
-    depends_on: [bank-a-backend]
-    environment: { BACKEND_URL: "http://bank-a-backend:3000" }
+    networks: [bri]
+    depends_on: [bri-backend]
+    environment: { BACKEND_URL: "http://bri-backend:3000" }
     ports: ["8081:8080"]
+
+  mandiri-db:
+    <<: *db
+    networks: [mandiri]
+    volumes: [mandiri-db:/var/lib/postgresql/data]
+  mandiri-backend:
+    <<: *backend
+    networks: [mandiri]
+    depends_on: { mandiri-db: { condition: service_healthy } }
+    environment:
+      ORGANIZATION_CONFIG: /etc/rd-v2/organization.json
+      DATABASE_URL: postgres://postgres:local-only@mandiri-db:5432/postgres
+      SEED_USER_PASSWORD: local-only-password # seeds one User per Business Role; local development only
+    volumes: ["./organizations/mandiri.json:/etc/rd-v2/organization.json:ro"]
+  mandiri-frontend:
+    <<: *frontend
+    networks: [mandiri]
+    depends_on: [mandiri-backend]
+    environment: { BACKEND_URL: "http://mandiri-backend:3000" }
+    ports: ["8082:8080"]
+
+  bca-db:
+    <<: *db
+    networks: [bca]
+    volumes: [bca-db:/var/lib/postgresql/data]
+  bca-backend:
+    <<: *backend
+    networks: [bca]
+    depends_on: { bca-db: { condition: service_healthy } }
+    environment:
+      ORGANIZATION_CONFIG: /etc/rd-v2/organization.json
+      DATABASE_URL: postgres://postgres:local-only@bca-db:5432/postgres
+      SEED_USER_PASSWORD: local-only-password # seeds one User per Business Role; local development only
+    volumes: ["./organizations/bca.json:/etc/rd-v2/organization.json:ro"]
+  bca-frontend:
+    <<: *frontend
+    networks: [bca]
+    depends_on: [bca-backend]
+    environment: { BACKEND_URL: "http://bca-backend:3000" }
+    ports: ["8083:8080"]
 
 networks:
   bi:
-  bank-a:
+  bri:
+  mandiri:
+  bca:
 
 volumes:
   bi-db:
-  bank-a-db:
+  bri-db:
+  mandiri-db:
+  bca-db:
