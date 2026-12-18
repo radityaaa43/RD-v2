@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { keccak256 } from 'ethers';
 import type {
   HookGroup,
   LedgerReceipt,
@@ -6,6 +8,7 @@ import type {
   PaladinAdapter,
   Registration,
   RegistryEntry,
+  RegistryMetadata,
   RegistryStatus,
 } from '../src/paladin.ts';
 
@@ -21,6 +24,7 @@ export interface PaladinScript {
 }
 
 interface Hook {
+  kind: 'rd' | 'dfabi';
   group: HookGroup;
   deployer: string;
   notary: string;
@@ -30,7 +34,27 @@ interface Hook {
   noto?: string;
   policyVersion?: number;
   active: boolean;
+  /** DFABI only: the configuration fixed at deployment, the raw Denomination as a decimal string. */
+  minter?: string;
+  custodian?: string;
+  guard?: string;
+  module?: string;
+  denomination?: string;
 }
+
+/** A Contract Module in a group, with the Discount Module's Tranche rules (#90). */
+interface Module {
+  group: HookGroup;
+  deployer: string;
+  version: string;
+  codehash: string;
+  hook?: string;
+  cumulativeCap: bigint;
+  tranches: Map<string, bigint>;
+}
+
+/** The `VERSION` of each exported module artifact the double can deploy. */
+const moduleVersions: Record<string, string> = { DiscountModule: 'discount-module/1.0.0' };
 
 interface Registry {
   registrar: string;
@@ -47,6 +71,7 @@ export class ScriptedLedger {
   block = 1;
   readonly groups = new Map<string, HookGroup>();
   readonly hooks = new Map<string, Hook>();
+  readonly modules = new Map<string, Module>();
   readonly notos = new Map<string, { name: string; symbol: string; notary: string; hook: string }>();
   readonly registries = new Map<string, Registry>();
   readonly receipts = new Map<string, unknown>();
@@ -54,6 +79,7 @@ export class ScriptedLedger {
 }
 
 const address = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex').slice(0, 40)}`;
+const noMetadata: RegistryMetadata = { tradingCutoff: 0, maturityDate: 0, freezeWindowStart: 0, freezeWindowEnd: 0, paused: false };
 const hash = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex')}`;
 
 /**
@@ -116,6 +142,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         if (new Set(ids).size !== ids.length) refuse('InvalidConfiguration');
         const hook = address(`hook/${key}`);
         ledger.hooks.set(hook, {
+          kind: 'rd',
           group,
           deployer: resolve(args.deployer),
           notary: resolve(args.notary),
@@ -126,6 +153,44 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         });
         return { ...receipt, contractAddress: hook };
       }),
+
+    deployModule: (key, group, deployer, artifact) =>
+      write('deployModule', key, (receipt) => {
+        const version = moduleVersions[artifact] ?? refuse(`no artifact ${artifact}`);
+        const { deployedBytecode } = JSON.parse(readFileSync(new URL(`../contracts/${artifact}.json`, import.meta.url), 'utf8')) as { deployedBytecode: string };
+        const module = address(`module/${key}`);
+        ledger.modules.set(module, { group, deployer: resolve(deployer), version, codehash: keccak256(deployedBytecode), cumulativeCap: 0n, tranches: new Map() });
+        return { ...receipt, contractAddress: module };
+      }),
+
+    deployDfabiHook: (key, group, args) =>
+      write('deployDfabiHook', key, (receipt) => {
+        const ids = [args.deployer, args.notary, args.minter, args.custodian, args.policyAdmin];
+        if (new Set(ids).size !== ids.length || BigInt(args.denomination) === 0n) refuse('InvalidConfiguration');
+        const hook = address(`hook/${key}`);
+        ledger.hooks.set(hook, {
+          kind: 'dfabi',
+          group,
+          deployer: resolve(args.deployer),
+          notary: resolve(args.notary),
+          minter: resolve(args.minter),
+          custodian: resolve(args.custodian),
+          policyAdmin: resolve(args.policyAdmin),
+          registry: args.registry,
+          guard: args.guard,
+          instanceId: args.instanceId,
+          module: args.module,
+          denomination: args.denomination,
+          active: false,
+        });
+        return { ...receipt, contractAddress: hook };
+      }),
+
+    async hookModule(_group, hookAddress) {
+      up();
+      const module = ledger.modules.get(hookAt(hookAddress).module ?? '') ?? refuse('no module');
+      return { version: module.version, codehash: module.codehash };
+    },
 
     deployNoto: (key, args) =>
       write('deployNoto', key, (receipt) => {
@@ -144,6 +209,15 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
 
     sendToHook: (key, group, hookAddress, from, method, args) =>
       write('sendToHook', key, (receipt) => {
+        const module = ledger.modules.get(hookAddress);
+        if (module) {
+          if (method !== 'bindHook') refuse('no such method');
+          if (module.group.id !== group.id) refuse('not in this group');
+          if (resolve(from) !== module.deployer) refuse('Unauthorized');
+          if (module.hook) refuse('AlreadyBound');
+          module.hook = args[0] as string;
+          return receipt;
+        }
         const hook = hookAt(hookAddress);
         if (hook.group.id !== group.id) refuse('not in this group');
         if (method === 'bindNoto') {
@@ -154,10 +228,22 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
           if (hook.policyVersion) refuse('AlreadyInitialized');
           hook.policyVersion = args[0] as number;
-        } else {
+        } else if (method === 'approveTranche') {
+          if (hook.kind !== 'dfabi') refuse('no such method');
+          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
+          const [reference, cap, cumulativeCap] = [args[0] as string, BigInt(args[1] as string), BigInt(args[2] as string)];
+          const denomination = BigInt(hook.denomination!);
+          if (cap % denomination !== 0n || cumulativeCap % denomination !== 0n) refuse('NotDenominationMultiple');
+          const bound = ledger.modules.get(hook.module!)!;
+          if (BigInt(reference) === 0n || cap === 0n || cap > cumulativeCap || cumulativeCap < bound.cumulativeCap) refuse('InvalidTranche');
+          if (bound.tranches.has(reference)) refuse('TrancheAlreadyApproved');
+          bound.tranches.set(reference, cap);
+          bound.cumulativeCap = cumulativeCap;
+        } else if (method === 'activate') {
           if (resolve(from) !== hook.deployer) refuse('Unauthorized');
           if (!hook.noto) refuse('NotoNotBound');
           if (hook.active) refuse('AlreadyActive');
+          if (hook.kind === 'dfabi' && ledger.modules.get(hook.module!)?.hook !== hookAddress) refuse('ModuleNotBound');
           if (!hook.policyVersion) refuse('PolicyNotInitialized');
           // The PenteExternalCall to AssetRegistry.activate, in the same transition: a registry refusal reverts it all.
           const entry = ledger.registries.get(hook.registry)?.entries.get(hook.instanceId);
@@ -165,13 +251,17 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (entry!.status !== 'DEPLOYED') refuse('InvalidStatus (registry)');
           entry!.status = 'ACTIVE';
           hook.active = true;
+        } else {
+          refuse('no such method');
         }
         return receipt;
       }),
 
-    async hookActive(_group, hook) {
+    async hookActive(_group, hook, kind = 'rd') {
       up();
-      return hookAt(hook).active;
+      const found = hookAt(hook);
+      if (found.kind !== kind) refuse('no such method');
+      return found.active;
     },
 
     deployAssetRegistry: (key, registrar) =>
@@ -188,9 +278,21 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         if (registry.entries.has(instanceId)) refuse('AlreadyRegistered');
         const latest = registry.entries.get(registry.latest.get(registration.seriesCode) ?? '')?.status;
         if (latest && latest !== 'RETIRED' && latest !== 'COMPROMISED') refuse('SeriesHasLiveInstance');
-        registry.entries.set(instanceId, { status: 'DEPLOYED', registration: { ...registration } });
+        registry.entries.set(instanceId, { status: 'DEPLOYED', registration: { ...registration }, metadata: { ...noMetadata } });
         registry.latest.set(registration.seriesCode, instanceId);
         registry.registered.push({ instanceId, blockNumber: receipt.blockNumber });
+        return receipt;
+      }),
+
+    updateRegistryMetadata: (key, registryAddress, registrar, instanceId, metadata) =>
+      write('updateRegistryMetadata', key, (receipt) => {
+        const registry = ledger.registries.get(registryAddress) ?? refuse('no registry');
+        if (resolve(registrar) !== registry.registrar) refuse('Unauthorized');
+        const entry = registry.entries.get(instanceId) ?? refuse('NotRegistered');
+        if (entry.status === 'RETIRED') refuse('InvalidStatus');
+        const noWindow = metadata.freezeWindowStart === 0 && metadata.freezeWindowEnd === 0;
+        if (!noWindow && (metadata.freezeWindowStart === 0 || metadata.freezeWindowStart >= metadata.freezeWindowEnd)) refuse('InvalidMetadata');
+        entry.metadata = { ...metadata };
         return receipt;
       }),
 
@@ -200,7 +302,11 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       const none: RegistryStatus = 'NONE';
       return entry
         ? structuredClone(entry)
-        : { status: none, registration: { seriesCode: '', termsVersion: '', termsManifestCid: '', moduleVersion: '', noto: '', group: '', hook: '' } };
+        : {
+            status: none,
+            registration: { seriesCode: '', termsVersion: '', termsManifestCid: '', moduleVersion: '', noto: '', group: '', hook: '' },
+            metadata: { ...noMetadata },
+          };
     },
 
     async registeredInstances(registry, fromBlock) {

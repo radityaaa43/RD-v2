@@ -6,11 +6,12 @@ import { errorResponses, Problem, problemResponse } from './problem.ts';
 
 /**
  * The approved, versioned Contract Modules (ADR-0001, spec §2.2): reviewed implementations a Product may select. A
- * version not listed here is not approved. The version is the module's own `VERSION`.
+ * version not listed here is not approved. The version is the module's own `VERSION`; the artifact is the contract the
+ * deployment saga deploys, exported to apps/backend/contracts by contracts/export-artifacts.sh.
  */
 export const contractModules = {
-  'discount-module/1.0.0': { name: 'Discount Module', assetTemplate: 'fixed-income-bond', interestType: 'ZERO_COUPON' },
-  'fixed-coupon-module/1.0.0': { name: 'Fixed Coupon Module', assetTemplate: 'fixed-income-bond', interestType: 'FIXED' },
+  'discount-module/1.0.0': { name: 'Discount Module', assetTemplate: 'fixed-income-bond', interestType: 'ZERO_COUPON', artifact: 'DiscountModule' },
+  'fixed-coupon-module/1.0.0': { name: 'Fixed Coupon Module', assetTemplate: 'fixed-income-bond', interestType: 'FIXED', artifact: 'FixedCouponModule' },
 } as const;
 
 /**

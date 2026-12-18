@@ -72,7 +72,21 @@ export interface RegistryInstance {
   status: string;
   termsManifestCid: string;
   noto: string;
+  /** Bond Series only, as an instant. */
+  tradingCutoff: string | null;
+  maturityDate: string | null;
   discoveredAt: string;
+}
+
+/** A Series' terms in force, as this backend fetched them by the registry CID and checked them (spec §2.5). */
+export interface SeriesTerms {
+  seriesCode: string;
+  termsVersion: string;
+  termsManifestCid: string;
+  manifest: { extensionTerms?: { tokenSymbol?: string } };
+  bdtCid: string | null;
+  verified: boolean;
+  problems: string[];
 }
 
 /** The RD Terms Manifest, as fetched by CID and verified by the backend. */

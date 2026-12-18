@@ -16,6 +16,7 @@ import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { productRoutes } from './products.ts';
 import { registryListener, registryRoutes } from './registry.ts';
 import { seriesRoutes } from './series.ts';
+import { trancheRoutes } from './tranches.ts';
 import { userRoutes } from './users.ts';
 
 export interface AppOptions {
@@ -99,8 +100,18 @@ export async function buildApp({ config, pool, paladin, ipfs, mockRtgs, logStrea
     app.addHook('onClose', async () => listener.stop());
   }
   if (config.organization.role === 'bi') {
-    const deployments = createDeployments({ pool, paladin, ipfs, registry: config.assetRegistryAddress, log: app.log });
+    const custodian = config.organization.wallets.find((w) => w.function === 'custodian')!.signingIdentity;
+    const deployments = createDeployments({
+      pool,
+      paladin,
+      ipfs,
+      registry: config.assetRegistryAddress,
+      guard: config.settlementGuardAddress,
+      custodian,
+      log: app.log,
+    });
     app.register(assetInstanceRoutes, { pool, deployments });
+    app.register(trancheRoutes, { pool, paladin });
     // A restart interrupts deployments; they resume from their last recorded step.
     app.addHook('onReady', () => deployments.resumeAll());
   }

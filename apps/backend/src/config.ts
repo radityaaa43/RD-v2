@@ -31,6 +31,8 @@ export interface Config {
   ipfsUrl?: string;
   /** The `AssetRegistry` on Besu, a public contract every backend listens to (spec §4.4); Asset Instances are discovered from it. */
   assetRegistryAddress?: string;
+  /** The public settlement guard on Besu (spec §4.6), bound into every DFABI core hook at deployment. */
+  settlementGuardAddress?: string;
   /** How often the registry listener polls for events; every tenth poll also reconciles from the first block. */
   registryPollMs?: number;
   /** The DLT platform identifier written into BDT documents (spec §2.5); the devnet's QBFT chain when absent. */
@@ -110,6 +112,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     paladinUrl: env.PALADIN_URL || undefined,
     ipfsUrl: env.IPFS_URL || undefined,
     assetRegistryAddress: env.ASSET_REGISTRY_ADDRESS || undefined,
+    settlementGuardAddress: env.SETTLEMENT_GUARD_ADDRESS || undefined,
     dltPlatformIdentifier: env.DLT_PLATFORM_IDENTIFIER || undefined,
     mockRtgs: env.MOCK_RTGS_URL ? { url: env.MOCK_RTGS_URL, token: required('MOCK_RTGS_TOKEN') } : undefined,
     messaging: env.PEER_PORT ? loadMessagingConfig(env, organization, required) : undefined,
