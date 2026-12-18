@@ -85,7 +85,7 @@ export async function deploySettlementFixture(bi: PaladinClient, bri: PaladinCli
       to: registry,
       data: {
         instanceId,
-        registration: { seriesCode: `${code}-${runId}`, termsVersion: '1', termsManifestCid: 'bafy-s3', moduleVersion: code, noto: noto.address, group: group.address, hook },
+        registration: { seriesCode: code === 'RD' ? code : `${code}-${runId}`, termsVersion: '1', termsManifestCid: 'bafy-s3', moduleVersion: code, noto: noto.address, group: group.address, hook },
       },
     });
     if (!((await bi.pollForReceipt(registered, WAIT_MS)) as Receipt | undefined)?.success) throw new Error(`register ${code}`);
