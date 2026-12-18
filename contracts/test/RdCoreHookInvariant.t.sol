@@ -20,7 +20,8 @@ contract RdCoreHookHandler is Test {
     /// Keys already used or voided: no mint may ever succeed against them again.
     bytes32[] spentKeys;
 
-    uint256 public sumMintedReferences;
+    /// Amounts of registered references that were not voided: what Mock RTGS funded and may be minted.
+    uint256 public sumOpenReferences;
     bool public refusedMintSucceeded;
     bool public forgedTransferSucceeded;
 
@@ -52,17 +53,17 @@ contract RdCoreHookHandler is Test {
     function _newKey(address wallet, uint256 amount) internal returns (bytes32 key) {
         key = keccak256(abi.encode(keyCount++));
         vm.prank(minter);
-        hook.registerConversionReference(key, wallet, amount, keccak256(abi.encode("rtgs", key)));
+        hook.registerConversionReference(
+            key, RdCoreHook.ConversionType.ISSUANCE, wallet, amount, keccak256(abi.encode("rtgs", key))
+        );
+        sumOpenReferences += amount;
     }
 
     function issue(uint256 walletSeed, uint256 amount) external {
         address wallet = wallets[walletSeed % wallets.length];
         amount = bound(amount, 1, 1e22);
         bytes32 key = _newKey(wallet, amount);
-        if (_mint(minter, wallet, amount, key)) {
-            sumMintedReferences += amount;
-            spentKeys.push(key);
-        }
+        if (_mint(minter, wallet, amount, key)) spentKeys.push(key);
     }
 
     function voidThenMint(uint256 walletSeed, uint256 amount) external {
@@ -71,6 +72,7 @@ contract RdCoreHookHandler is Test {
         bytes32 key = _newKey(wallet, amount);
         vm.prank(minter);
         hook.voidConversionReference(key);
+        sumOpenReferences -= amount;
         spentKeys.push(key);
         if (_mint(minter, wallet, amount, key)) refusedMintSucceeded = true;
     }
@@ -88,8 +90,11 @@ contract RdCoreHookHandler is Test {
         amount = bound(amount, 1, 1e22);
         bytes32 key = _newKey(wallet, amount);
         if (_mint(sender, wallet, amount, key)) refusedMintSucceeded = true;
+        // Some refused references stay open: funded but never minted, so supply stays below the funded total.
+        if (amount % 2 == 0) return;
         vm.prank(minter);
         hook.voidConversionReference(key);
+        sumOpenReferences -= amount;
         spentKeys.push(key);
     }
 
@@ -130,8 +135,8 @@ contract RdCoreHookInvariantTest is RdCoreHookBase {
         assertEq(hook.totalSupply(), sum);
     }
 
-    function invariant_mirrorSupplyNeverExceedsTheSumOfMintedReferences() public view {
-        assertLe(hook.totalSupply(), handler.sumMintedReferences());
+    function invariant_mirrorSupplyNeverExceedsTheSumOfFundedReferences() public view {
+        assertLe(hook.totalSupply(), handler.sumOpenReferences());
     }
 
     function invariant_noRefusedMintOrForgedTransferEverSucceeds() public view {

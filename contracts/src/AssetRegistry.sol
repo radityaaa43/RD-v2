@@ -26,13 +26,7 @@ contract AssetRegistry {
     }
 
     struct AssetInstance {
-        string seriesCode;
-        string termsVersion;
-        string termsManifestCid;
-        string moduleVersion;
-        address noto;
-        address group;
-        address hook;
+        Registration registration;
         Status status;
     }
 
@@ -65,44 +59,43 @@ contract AssetRegistry {
         return _instances[instanceId];
     }
 
-    /// @notice Registers an instance as `DEPLOYED`. A Series has at most one `DEPLOYED` or `ACTIVE` instance, so it
-    ///         never has two active ones.
-    function register(bytes32 instanceId, Registration calldata r) external onlyRegistrar {
+    /// @notice Registers an instance as `DEPLOYED`. A Series gets a new instance only once its latest one is `RETIRED`
+    ///         or `COMPROMISED`, so it never has two live ones.
+    function register(bytes32 instanceId, Registration calldata registration) external onlyRegistrar {
         if (_instances[instanceId].status != Status.NONE) revert AlreadyRegistered();
-        Status latest = _instances[latestInstance[r.seriesCode]].status;
-        if (latest == Status.DEPLOYED || latest == Status.ACTIVE) revert SeriesHasLiveInstance();
+        Status latest = _instances[latestInstance[registration.seriesCode]].status;
+        if (latest != Status.NONE && latest != Status.RETIRED && latest != Status.COMPROMISED) {
+            revert SeriesHasLiveInstance();
+        }
 
-        _instances[instanceId] = AssetInstance({
-            seriesCode: r.seriesCode,
-            termsVersion: r.termsVersion,
-            termsManifestCid: r.termsManifestCid,
-            moduleVersion: r.moduleVersion,
-            noto: r.noto,
-            group: r.group,
-            hook: r.hook,
-            status: Status.DEPLOYED
-        });
-        latestInstance[r.seriesCode] = instanceId;
-        emit InstanceRegistered(instanceId, r.seriesCode, r.noto, r.group, r.hook);
+        _instances[instanceId] = AssetInstance(registration, Status.DEPLOYED);
+        latestInstance[registration.seriesCode] = instanceId;
+        emit InstanceRegistered(
+            instanceId, registration.seriesCode, registration.noto, registration.group, registration.hook
+        );
         emit StatusChanged(instanceId, Status.NONE, Status.DEPLOYED);
     }
 
     /// @notice `DEPLOYED → ACTIVE`, only by the instance's own Pente group, from the transition that activates its hook.
     function activate(bytes32 instanceId) external {
-        AssetInstance storage i = _instances[instanceId];
-        if (msg.sender != i.group || i.group == address(0)) revert Unauthorized();
-        if (i.status != Status.DEPLOYED) revert InvalidStatus();
-        i.status = Status.ACTIVE;
+        AssetInstance storage assetInstance = _instances[instanceId];
+        address group = assetInstance.registration.group;
+        if (msg.sender != group || group == address(0)) revert Unauthorized();
+        if (assetInstance.status != Status.DEPLOYED) revert InvalidStatus();
+        assetInstance.status = Status.ACTIVE;
         emit StatusChanged(instanceId, Status.DEPLOYED, Status.ACTIVE);
     }
 
-    /// @notice The registrar's authorized status changes; it can never make an instance `DEPLOYED` or `ACTIVE`.
+    /// @notice The registrar's authorized status changes; it can never make an instance `DEPLOYED` or `ACTIVE`, and
+    ///         `RETIRED` is final. The lifecycle order between the other statuses arrives with the Series lifecycle.
     function setStatus(bytes32 instanceId, Status to) external onlyRegistrar {
-        AssetInstance storage i = _instances[instanceId];
-        Status from = i.status;
+        AssetInstance storage assetInstance = _instances[instanceId];
+        Status from = assetInstance.status;
         if (from == Status.NONE) revert NotRegistered();
-        if (to == Status.NONE || to == Status.DEPLOYED || to == Status.ACTIVE) revert InvalidStatus();
-        i.status = to;
+        if (from == Status.RETIRED || to == Status.NONE || to == Status.DEPLOYED || to == Status.ACTIVE) {
+            revert InvalidStatus();
+        }
+        assetInstance.status = to;
         emit StatusChanged(instanceId, from, to);
     }
 }

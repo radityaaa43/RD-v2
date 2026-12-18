@@ -18,6 +18,12 @@ contract RdCoreHookActivationTest is RdCoreHookBase {
         new RdCoreHook(notary, notary, address(registry), RD);
     }
 
+    function test_theDeployerIsNeverTheMinter() public {
+        vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
+        vm.prank(minter);
+        new RdCoreHook(notary, minter, address(registry), RD);
+    }
+
     function test_notoIsBoundOnce() public {
         vm.prank(deployer);
         hook.bindNoto(noto);

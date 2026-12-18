@@ -36,13 +36,13 @@ contract AssetRegistryTest is Test {
         _register();
 
         AssetRegistry.AssetInstance memory instance = registry.instance(RD);
-        assertEq(instance.seriesCode, "RD");
-        assertEq(instance.termsVersion, "1");
-        assertEq(instance.termsManifestCid, "bafyrdterms");
-        assertEq(instance.moduleVersion, "rd-core-hook/1.0.0");
-        assertEq(instance.noto, makeAddr("noto"));
-        assertEq(instance.group, group);
-        assertEq(instance.hook, makeAddr("hook"));
+        assertEq(instance.registration.seriesCode, "RD");
+        assertEq(instance.registration.termsVersion, "1");
+        assertEq(instance.registration.termsManifestCid, "bafyrdterms");
+        assertEq(instance.registration.moduleVersion, "rd-core-hook/1.0.0");
+        assertEq(instance.registration.noto, makeAddr("noto"));
+        assertEq(instance.registration.group, group);
+        assertEq(instance.registration.hook, makeAddr("hook"));
         assertEq(uint8(instance.status), uint8(AssetRegistry.Status.DEPLOYED));
     }
 
@@ -73,6 +73,37 @@ contract AssetRegistryTest is Test {
 
         vm.prank(registrar);
         registry.register(keccak256("rd-2"), _registration());
+    }
+
+    function test_aSeriesGetsNoNewInstanceWhileTheLastIsOnlyClosedOrMatured() public {
+        _register();
+        AssetRegistry.Status[2] memory notFinal = [AssetRegistry.Status.TRADING_CLOSED, AssetRegistry.Status.MATURED];
+        for (uint256 i; i < notFinal.length; i++) {
+            vm.prank(registrar);
+            registry.setStatus(RD, notFinal[i]);
+            vm.expectRevert(AssetRegistry.SeriesHasLiveInstance.selector);
+            vm.prank(registrar);
+            registry.register(keccak256("rd-2"), _registration());
+        }
+    }
+
+    function test_aSeriesMayGetANewInstanceOnceTheLastIsCompromised() public {
+        _register();
+        vm.prank(registrar);
+        registry.setStatus(RD, AssetRegistry.Status.COMPROMISED);
+
+        vm.prank(registrar);
+        registry.register(keccak256("rd-2"), _registration());
+    }
+
+    function test_retiredIsFinal() public {
+        _register();
+        vm.prank(registrar);
+        registry.setStatus(RD, AssetRegistry.Status.RETIRED);
+
+        vm.expectRevert(AssetRegistry.InvalidStatus.selector);
+        vm.prank(registrar);
+        registry.setStatus(RD, AssetRegistry.Status.TRADING_CLOSED);
     }
 
     function test_theBoundGroupActivatesItsDeployedInstance() public {

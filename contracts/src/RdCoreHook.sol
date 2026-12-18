@@ -27,6 +27,11 @@ contract RdCoreHook is INotoHooks {
     error AlreadyRegistered();
     error ReferenceMismatch();
 
+    enum ConversionType {
+        ISSUANCE,
+        REDEMPTION
+    }
+
     enum ReferenceStatus {
         NONE,
         REGISTERED,
@@ -36,6 +41,7 @@ contract RdCoreHook is INotoHooks {
 
     /// @notice A funded Conversion Reference: the destination Wallet and amount Mock RTGS confirmed.
     struct ConversionReference {
+        ConversionType conversionType;
         address wallet;
         uint256 amount;
         bytes32 rtgsConfirmation;
@@ -66,7 +72,7 @@ contract RdCoreHook is INotoHooks {
     constructor(address notary_, address minter_, address registry_, bytes32 instanceId_) {
         if (
             notary_ == address(0) || minter_ == address(0) || registry_ == address(0) || notary_ == msg.sender
-                || minter_ == notary_
+                || minter_ == notary_ || minter_ == msg.sender
         ) revert InvalidConfiguration();
         notary = notary_;
         minter = minter_;
@@ -119,14 +125,19 @@ contract RdCoreHook is INotoHooks {
     }
 
     /// @notice Records a Conversion Reference once Mock RTGS confirmed the funding; a key is registered only once.
-    function registerConversionReference(bytes32 key, address wallet, uint256 amount, bytes32 rtgsConfirmation)
-        external
-        onlyActive
-        onlyMinter
-    {
-        if (wallet == address(0) || amount == 0 || rtgsConfirmation == bytes32(0)) revert InvalidReference();
+    function registerConversionReference(
+        bytes32 key,
+        ConversionType conversionType,
+        address wallet,
+        uint256 amount,
+        bytes32 rtgsConfirmation
+    ) external onlyActive onlyMinter {
+        if (wallet == address(0) || amount == 0 || rtgsConfirmation == bytes32(0)) {
+            revert InvalidReference();
+        }
         if (_references[key].status != ReferenceStatus.NONE) revert AlreadyRegistered();
-        _references[key] = ConversionReference(wallet, amount, rtgsConfirmation, ReferenceStatus.REGISTERED);
+        _references[key] =
+            ConversionReference(conversionType, wallet, amount, rtgsConfirmation, ReferenceStatus.REGISTERED);
     }
 
     /// @notice Voids an unused reference, so its pending mint fails (void-before-compensate, spec §5.2).
@@ -135,7 +146,7 @@ contract RdCoreHook is INotoHooks {
         _references[key].status = ReferenceStatus.VOIDED;
     }
 
-    /// @notice Mints only for `bi.rd.minter`, consuming one registered reference bound to `to` and `amount`.
+    /// @notice Mints only for `bi.rd.minter`, consuming one registered issuance reference bound to `to` and `amount`.
     function onMint(
         address sender,
         address to,
@@ -149,7 +160,9 @@ contract RdCoreHook is INotoHooks {
         // forge-lint: disable-next-line(unsafe-typecast)
         ConversionReference storage ref = _references[bytes32(data)];
         if (ref.status != ReferenceStatus.REGISTERED) revert InvalidReference();
-        if (ref.wallet != to || ref.amount != amount) revert ReferenceMismatch();
+        if (ref.conversionType != ConversionType.ISSUANCE || ref.wallet != to || ref.amount != amount) {
+            revert ReferenceMismatch();
+        }
         ref.status = ReferenceStatus.USED;
 
         totalSupply += amount;

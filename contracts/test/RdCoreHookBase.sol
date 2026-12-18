@@ -92,7 +92,9 @@ abstract contract RdCoreHookBase is Test {
 
     function _register(bytes32 ref, address wallet, uint256 amount) internal {
         vm.prank(minter);
-        hook.registerConversionReference(ref, wallet, amount, keccak256(abi.encode("rtgs", ref)));
+        hook.registerConversionReference(
+            ref, RdCoreHook.ConversionType.ISSUANCE, wallet, amount, keccak256(abi.encode("rtgs", ref))
+        );
     }
 
     function _mint(address sender, address to, uint256 amount, bytes32 ref) internal {

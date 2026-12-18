@@ -86,6 +86,16 @@ contract RdCoreHookMintTest is RdCoreHookBase {
         assertEq(hook.totalSupply(), 0);
     }
 
+    function test_aRedemptionReferenceNeverMints() public {
+        vm.prank(minter);
+        hook.registerConversionReference(
+            REF, RdCoreHook.ConversionType.REDEMPTION, bri, RP_1M, keccak256(abi.encode("rtgs", REF))
+        );
+
+        vm.expectRevert(RdCoreHook.ReferenceMismatch.selector);
+        _mint(minter, bri, RP_1M, REF);
+    }
+
     function test_aUsedReferenceCannotBeVoided() public {
         _register(REF, bri, RP_1M);
         _mint(minter, bri, RP_1M, REF);
@@ -98,7 +108,7 @@ contract RdCoreHookMintTest is RdCoreHookBase {
     function test_onlyTheMinterRegistersAndVoidsReferences() public {
         vm.expectRevert(RdCoreHook.Unauthorized.selector);
         vm.prank(notary);
-        hook.registerConversionReference(REF, bri, RP_1M, keccak256("rtgs"));
+        hook.registerConversionReference(REF, RdCoreHook.ConversionType.ISSUANCE, bri, RP_1M, keccak256("rtgs"));
 
         _register(REF, bri, RP_1M);
         vm.expectRevert(RdCoreHook.Unauthorized.selector);
@@ -109,11 +119,11 @@ contract RdCoreHookMintTest is RdCoreHookBase {
     function test_aReferenceNeedsAWalletAnAmountAndARtgsConfirmation() public {
         vm.startPrank(minter);
         vm.expectRevert(RdCoreHook.InvalidReference.selector);
-        hook.registerConversionReference(REF, address(0), RP_1M, keccak256("rtgs"));
+        hook.registerConversionReference(REF, RdCoreHook.ConversionType.ISSUANCE, address(0), RP_1M, keccak256("rtgs"));
         vm.expectRevert(RdCoreHook.InvalidReference.selector);
-        hook.registerConversionReference(REF, bri, 0, keccak256("rtgs"));
+        hook.registerConversionReference(REF, RdCoreHook.ConversionType.ISSUANCE, bri, 0, keccak256("rtgs"));
         vm.expectRevert(RdCoreHook.InvalidReference.selector);
-        hook.registerConversionReference(REF, bri, RP_1M, bytes32(0));
+        hook.registerConversionReference(REF, RdCoreHook.ConversionType.ISSUANCE, bri, RP_1M, bytes32(0));
         vm.stopPrank();
     }
 
