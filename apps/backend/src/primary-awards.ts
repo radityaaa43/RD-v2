@@ -477,7 +477,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
         if (status !== 'APPROVED') continue;
         for (const award of awards) found.push({ award, auctionId: auction.id, bidReference: bids.find((b) => b.id === award.bidId)!.bidReference });
       }
-      const calendar = versionInEffect(await heldVersions(pool), found[0]?.award.settlementDate ?? '');
+      const held = await heldVersions(pool);
       await transaction(pool, async (db) => {
         for (const { award, auctionId, bidReference } of found) {
           const row = {
@@ -508,7 +508,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
               award.price,
               row.settlement_amount,
               row.settlement_date,
-              calendar?.version ?? 0,
+              versionInEffect(held, award.settlementDate)?.version ?? 0, // each Award's own settlement date
               new Date(now().getTime() + atomDeadlineMs),
               row.salt,
               commitmentOf(chainId, row),

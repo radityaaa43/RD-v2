@@ -569,3 +569,22 @@ describe('Unsold inventory: BI burns it once distribution is terminal (spec §5.
     }
   }, 90_000);
 });
+
+describe('each Award carries the Business Calendar version in effect on its own settlement date (#93)', () => {
+  it('two Auctions of one Tranche settling on dates under different calendar versions', async () => {
+    const series = await deployedSeries(11);
+    const today_ = wibDate(windowEnd());
+    const later = wibDate(new Date(Date.now() + 3 * 24 * hour));
+    const first = await awarded(series.tranche, '1000000000', today_);
+    const second = await awarded(series.tranche, '2000000000', later);
+    await s.bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (2, $1) ON CONFLICT DO NOTHING', [{ ...calendar, version: 2, effectiveDate: later }]);
+    await authorizeMint(series.tranche);
+    clock.offsetMs = 0;
+    const versions = await until(
+      async () => (await s.bi.stack.pool.query<{ award_reference: string; calendar_version: number }>('SELECT award_reference, calendar_version FROM primary_award')).rows,
+      (rows) => rows.some((r) => r.award_reference === second.awardReference),
+    );
+    expect(versions.find((r) => r.award_reference === first.awardReference)?.calendar_version).toBe(1);
+    expect(versions.find((r) => r.award_reference === second.awardReference)?.calendar_version).toBe(2);
+  }, 60_000);
+});
