@@ -2,14 +2,15 @@
 // Settlement detail (timeline, legs, ledger evidence, Settlement Attempt), and the balances they move. Ledger components
 // appear only as evidence on the record (navigation decision 2026-12-18).
 import { useState } from 'react';
-import { usePoll, type DfabiBalance, type PrimaryAward } from './api.ts';
+import { send, usePoll, type DfabiBalance, type PrimaryAward, type Problem, type Session } from './api.ts';
+import { cancelsAward } from './dfabi-actions.ts';
 import { formatNominal, formatRupiah } from './format.ts';
 import { Bank, businessTime, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, useOrganizationNames } from './ui.tsx';
 
 /** The steps of a Settlement Attempt, as people name them; recovery steps keep the backend's name. */
 const stepNames: Record<string, string> = { lock: 'Lock', prepare: 'Prepare', atom: 'Create atom', delegate: 'Delegate lock', execute: 'Execute' };
 
-export function SettlementsPage({ isBank }: { isBank: boolean }) {
+export function SettlementsPage({ isBank, session }: { isBank: boolean; session: Session }) {
   const awards = usePoll<PrimaryAward[]>('/v1/primary-awards');
   const names = useOrganizationNames();
   const [selected, setSelected] = useState<string>();
@@ -76,7 +77,7 @@ export function SettlementsPage({ isBank }: { isBank: boolean }) {
           </table>
         )}
       </section>
-      {chosen && <SettlementDetail award={chosen} isBank={isBank} names={names} />}
+      {chosen && <SettlementDetail award={chosen} isBank={isBank} names={names} session={session} onChange={awards.reload} />}
     </>
   );
 }
@@ -93,14 +94,33 @@ function Evidence({ hash, block }: { hash: string; block: number }) {
   );
 }
 
-function SettlementDetail({ award: w, isBank, names }: { award: PrimaryAward; isBank: boolean; names: Record<string, string> }) {
+function SettlementDetail({ award: w, isBank, names, session, onChange }: { award: PrimaryAward; isBank: boolean; names: Record<string, string>; session: Session; onChange: () => void }) {
   const transactions = Object.entries(w.attempt?.transactions ?? {});
+  const [problem, setProblem] = useState<Problem>();
+  const [busy, setBusy] = useState(false);
+  // T16-B: stops the Award; BI is told, and each side's Recovery Engine returns its own lock by canonical state.
+  const cancel = async () => {
+    setBusy(true);
+    const result = await send('POST', `/v1/primary-awards/${encodeURIComponent(w.awardReference)}/cancel`, undefined, session.csrfToken);
+    setBusy(false);
+    setProblem(result.problem);
+    onChange();
+  };
   return (
     <>
       <section className="card">
         <h2>
           Primary Award <StatusPill status={w.status} />
         </h2>
+        {cancelsAward(w, session.user) && (
+          <p>
+            <button type="button" className="quiet" disabled={busy} onClick={cancel}>
+              Cancel Award and recover RD
+            </button>{' '}
+            <span className="helper">Only while its atom is not final; nothing is paid without DFABI delivered.</span>
+          </p>
+        )}
+        {problem && <ProblemNotice problem={problem} />}
         <dl className="facts">
           <dt>Award reference</dt>
           <dd className="mono">{w.awardReference}</dd>

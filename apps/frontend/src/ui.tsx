@@ -70,6 +70,8 @@ const statusTone: Record<string, string> = {
   AWARDED: 'success',
   ACCEPTED: 'success',
   REFUSED: 'danger',
+  EXPIRED: 'neutral',
+  SNAPSHOT_FAILED: 'danger',
 };
 
 /** The backend's own status value, as dot and word (DESIGN.md §4, Status pills). */

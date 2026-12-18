@@ -130,6 +130,71 @@ export interface MintAuthorization {
   minted: LedgerEvidence | null;
 }
 
+/** The burn of a Tranche's unsold inventory (spec §5.6): N_b = minted − settled, burned by bi.custodian once approved. */
+export interface InventoryBurn {
+  id: string;
+  trancheId: string;
+  trancheReference: string;
+  /** N_b, whole rupiah. */
+  amount: string;
+  /** N_s, whole rupiah. */
+  settled: string;
+  status: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
+  makerId: string;
+  checkerId: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+  /** The burn, once final. */
+  burned: LedgerEvidence | null;
+  failure: string | null;
+}
+
+/** One Entitlement of a Coupon Event (spec §5.9); nominal is DFABI and amount RD, raw ledger units. */
+export interface Entitlement {
+  entitlementId: string;
+  organizationId: string;
+  beneficiary: string;
+  nominal: string;
+  amount: string;
+  status: 'CALCULATED' | 'APPROVED' | 'DISPUTED';
+  failure: string | null;
+}
+
+/** A Coupon Event (spec §5.9): BI holds every Entitlement and the snapshot; a bank holds only its own Entitlements. */
+export interface CouponEvent {
+  id: string;
+  eventId: string;
+  instanceId: string;
+  seriesCode: string;
+  couponDate: string;
+  recordDate: string;
+  calendarVersion: number;
+  status: 'SNAPSHOT_FAILED' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
+  checkpoint: { blockNumber: number; blockHash: string; timestamp: number } | null;
+  holdings: { organizationId: string; owner: string; unlocked: string; locked: string }[] | null;
+  termsReference: string | null;
+  batchVersion: number;
+  commitment: string | null;
+  total: string | null;
+  failure: { code: string; message: string } | null;
+  makerId: string | null;
+  checkerId: string | null;
+  registration: LedgerEvidence | null;
+  createdAt: string;
+  decidedAt: string | null;
+  entitlements: Entitlement[];
+}
+
+/** One coupon date of an active fixed coupon Series, from BI's schedule. */
+export interface CouponScheduleEntry {
+  assetInstanceId: string;
+  seriesCode: string;
+  couponDate: string;
+  recordDate: string | null;
+  checkpointAt: string | null;
+  couponEvent: { id: string; status: string } | null;
+}
+
 /** A Primary Award as this Organization settles it (spec §5.6): BI delivers the DFABI leg, the winning bank pays the RD leg. */
 export interface PrimaryAward {
   awardReference: string;
@@ -173,6 +238,30 @@ export interface DfabiBalance {
   balance?: string;
   issuerInventory?: string;
   circulatingSupply?: string;
+}
+
+/** A secondary trade of a bank, as seller or buyer (spec §5.7, §5.8): its current Trade Proposal version and settlement. */
+export interface SecondaryTrade {
+  tradeId: string;
+  version: number;
+  side: 'SELL' | 'BUY';
+  seller: string;
+  buyer: string;
+  seriesCode: string;
+  settlementMode: 'FOP';
+  /** Whole rupiah. */
+  nominal: string;
+  settlementDate: string;
+  calendarVersion: number;
+  /** The FoP trade deadline. */
+  deadline: string;
+  commitment: string;
+  status: string;
+  history: { status: string; version: number; at: string }[];
+  acceptance: { version: number; commitment: string } | null;
+  failure: string | null;
+  ledger: LedgerEvidence | null;
+  attempt: { status: string } | null;
 }
 
 /** A bank's own bid, with BI's answer from Mock D-ETP. */
@@ -292,7 +381,20 @@ export interface Conversion {
 export interface Instruction {
   id: string;
   operation: string;
-  payload: { amount?: string; reason?: string; conversionId?: string; recipient?: string; auctionId?: string; nominal?: string; price?: string; yield?: string };
+  payload: {
+    amount?: string;
+    reason?: string;
+    conversionId?: string;
+    recipient?: string;
+    auctionId?: string;
+    nominal?: string;
+    price?: string;
+    yield?: string;
+    tradeId?: string;
+    version?: number;
+    buyer?: string;
+    seriesCode?: string;
+  };
   status: 'pending' | 'approved' | 'rejected';
   makerId: string;
   createdAt: string;

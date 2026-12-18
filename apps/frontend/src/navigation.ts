@@ -41,6 +41,8 @@ const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
       items: [
         { view: 'products', label: 'Products & series', roles: [...biReaders, 'bi.issuer-rep'], modules: ['product-series'] },
         { view: 'auctions', label: 'Auctions', roles: biReaders, modules: ['mock-detp'] },
+        { view: 'secondary', label: 'Secondary market', roles: ['bi.supervisor'] },
+        { view: 'asset-servicing', label: 'Asset servicing', roles: biReaders, modules: ['product-series'] },
       ],
     },
     {
@@ -52,7 +54,11 @@ const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
     },
     {
       label: 'Governance',
-      items: [{ view: 'policy', label: 'Policies & limits', roles: ['bi.policy-admin', 'bi.supervisor'], modules: ['rd-policy'] }],
+      items: [
+        { view: 'policy', label: 'Policies & limits', roles: ['bi.policy-admin', 'bi.supervisor'], modules: ['rd-policy'] },
+        // What BI sees as notary: the BI Supervisor alone (spec §8.4, AC-15.1).
+        { view: 'supervision', label: 'Supervision', roles: ['bi.supervisor'] },
+      ],
     },
   ],
   bank: [
@@ -71,7 +77,14 @@ const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
         { view: 'transfers', label: 'Transfers', roles: bankReaders },
       ],
     },
-    { label: 'DFABI', items: [{ view: 'auctions', label: 'Auctions', roles: bankReaders }] },
+    {
+      label: 'DFABI',
+      items: [
+        { view: 'auctions', label: 'Auctions', roles: bankReaders },
+        { view: 'secondary', label: 'Secondary market', roles: bankReaders },
+        { view: 'asset-servicing', label: 'Asset servicing', roles: bankReaders },
+      ],
+    },
     { label: 'Operations', items: [{ view: 'settlements', label: 'Settlements', roles: bankReaders }] },
   ],
 };

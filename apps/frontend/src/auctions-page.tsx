@@ -10,15 +10,17 @@ import {
   type Auction,
   type Awards,
   type Instruction,
+  type InventoryBurn,
   type MintAuthorization,
   type OwnBid,
   type Page,
+  type PrimaryAward,
   type Problem,
   type RankedBid,
   type Session,
   type Tranche,
 } from './api.ts';
-import { awardsFrom, bidWindow, canProposeMint, canSetAwards, decidesAwards, decidesInstruction, decidesMint } from './dfabi-actions.ts';
+import { awardsFrom, bidWindow, canProposeInventoryBurn, canProposeMint, canSetAwards, decidesAwards, decidesInstruction, decidesInventoryBurn, decidesMint } from './dfabi-actions.ts';
 import { formatNominal, formatRupiah, nominalFromText } from './format.ts';
 import { Bank, businessTime, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, time, useOrganizationNames } from './ui.tsx';
 
@@ -28,7 +30,7 @@ const rateLabels: Record<Auction['quote'], string> = { PRICE: 'Price (% of face)
 const percentPattern = '[0-9]{1,4}(\\.[0-9]{1,4})?';
 
 /** A `datetime-local` value read as WIB, as an instant. */
-const wibInstant = (local: string) => new Date(`${local}:00+07:00`).toISOString();
+export const wibInstant = (local: string) => new Date(`${local}:00+07:00`).toISOString();
 
 export function AuctionsPage({ session, isBank, focus }: { session: Session; isBank: boolean; focus?: string }) {
   return isBank ? <BankAuctions session={session} focus={focus} /> : <BiAuctions session={session} focus={focus} />;
@@ -181,17 +183,32 @@ function mintState(latest?: MintAuthorization) {
   );
 }
 
+/** Where a Tranche's latest inventory burn stands on the ledger. */
+function burnState(latest?: InventoryBurn) {
+  if (!latest) return '—';
+  if (latest.status !== 'APPROVED') return <StatusPill status={latest.status} />;
+  if (!latest.burned) return latest.failure ? `Waiting: ${latest.failure}` : 'Burning from the Custodian Wallet';
+  return (
+    <>
+      Burned, <span className="mono" title={latest.burned.transactionHash}>{middleTruncate(latest.burned.transactionHash)}</span> in block {latest.burned.blockNumber}
+    </>
+  );
+}
+
 /**
  * Mint authorizations (spec §5.6), one row per approved Tranche: once every Auction of it has approved Awards a BI Operator
  * proposes the mint of their total Nominal; a BI Approver, never the maker, approves it, and BI mints it to the Custodian
- * Wallet, from where each Primary Award delivers.
+ * Wallet, from where each Primary Award delivers. Once every Award is terminal, what the Custodian Wallet still holds is
+ * burned the same way: minted = settled + burned.
  */
 function MintAuthorizations({ session, auctions }: { session: Session; auctions?: Auction[] }) {
   const tranches = usePollTask('approved-tranches', approvedTranches);
   const mints = usePoll<MintAuthorization[]>('/v1/mint-authorizations');
+  const burns = usePoll<InventoryBurn[]>('/v1/inventory-burns');
+  const awards = usePoll<PrimaryAward[]>('/v1/primary-awards');
   const [problem, setProblem] = useState<Problem>();
   const [busy, setBusy] = useState(false);
-  const failed = tranches.problem ?? mints.problem;
+  const failed = tranches.problem ?? mints.problem ?? burns.problem ?? awards.problem;
 
   const act = async (path: string) => {
     setBusy(true);
@@ -199,6 +216,7 @@ function MintAuthorizations({ session, auctions }: { session: Session; auctions?
     setBusy(false);
     setProblem(result.problem);
     mints.reload();
+    burns.reload();
   };
 
   return (
@@ -206,7 +224,7 @@ function MintAuthorizations({ session, auctions }: { session: Session; auctions?
       <h2>Mint authorizations</h2>
       {failed ? (
         <ProblemNotice problem={failed} />
-      ) : !tranches.data || !mints.data ? (
+      ) : !tranches.data || !mints.data || !burns.data || !awards.data ? (
         <div className="skeleton" />
       ) : tranches.data.length === 0 ? (
         <Empty line="No approved Tranche yet" helper="Once every Auction of a Tranche has approved Awards, a BI Operator proposes its mint to the Custodian Wallet." />
@@ -218,6 +236,8 @@ function MintAuthorizations({ session, auctions }: { session: Session; auctions?
               <th scope="col" className="num">Awarded Nominal</th>
               <th scope="col">Status</th>
               <th scope="col">Mint</th>
+              <th scope="col" className="num">Settled</th>
+              <th scope="col">Unsold inventory</th>
               <th scope="col">
                 <span className="visually-hidden">Decision</span>
               </th>
@@ -229,12 +249,26 @@ function MintAuthorizations({ session, auctions }: { session: Session; auctions?
               const own = mints.data!.filter((m) => m.trancheId === t.id);
               const latest = own[0];
               const auctionStatuses = (auctions ?? []).filter((a) => a.trancheReference === t.trancheReference).map((a) => a.status ?? '');
+              const ownBurns = burns.data!.filter((b) => b.trancheId === t.id);
+              const burn = ownBurns[0];
+              const tranchesAwards = awards.data!.filter((w) => w.trancheReference === t.trancheReference);
+              const settled = tranchesAwards.filter((w) => w.status === 'SETTLED').reduce((sum, w) => sum + BigInt(w.nominal), 0n);
               return (
                 <tr key={t.id}>
                   <td>{t.trancheReference}</td>
                   <td className="num">{latest ? formatNominal(latest.amount) : '—'}</td>
                   <td>{latest ? <StatusPill status={latest.status} /> : '—'}</td>
                   <td>{mintState(latest)}</td>
+                  <td className="num">{latest?.minted ? formatNominal(settled.toString()) : '—'}</td>
+                  <td>
+                    {burn ? (
+                      <>
+                        {formatNominal(burn.amount)} · {burnState(burn)}
+                      </>
+                    ) : (
+                      '—'
+                    )}
+                  </td>
                   <td className="num">
                     {canProposeMint(auctionStatuses, own, session.user) && (
                       <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/tranches/${t.id}/mint-authorizations`)}>
@@ -252,6 +286,29 @@ function MintAuthorizations({ session, auctions }: { session: Session; auctions?
                       </>
                     ) : (
                       latest?.status === 'PENDING_APPROVAL' && <span className="helper">Awaiting a BI Approver</span>
+                    )}
+                    {latest &&
+                      canProposeInventoryBurn(
+                        latest,
+                        tranchesAwards.map((w) => w.status),
+                        ownBurns,
+                        session.user,
+                      ) && (
+                        <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/tranches/${t.id}/inventory-burns`)}>
+                          Propose inventory burn
+                        </button>
+                      )}
+                    {burn && decidesInventoryBurn(burn, session.user) ? (
+                      <>
+                        <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/inventory-burns/${burn.id}/reject`)}>
+                          Reject
+                        </button>
+                        <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/inventory-burns/${burn.id}/approve`)}>
+                          Approve burn
+                        </button>
+                      </>
+                    ) : (
+                      burn?.status === 'PENDING_APPROVAL' && <span className="helper">Burn awaiting a BI Approver</span>
                     )}
                   </td>
                 </tr>

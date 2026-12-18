@@ -21,15 +21,19 @@ import { outboxRoutes } from './messaging.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
 import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { primaryAwardRoutes, primaryAwards } from './primary-awards.ts';
+import { couponEventRoutes } from './coupon-events.ts';
 import { productRoutes } from './products.ts';
 import { rdPolicyRoutes } from './rd-policy.ts';
 import { reconciliation, reconciliationRoutes } from './reconciliation.ts';
 import { redemptionRoutes, redemptions } from './redemptions.ts';
 import { recoveryEngine } from './recovery.ts';
 import { startupBarrier, startupBarrierRoutes } from './startup-barrier.ts';
+import { supervisionRoutes } from './supervision.ts';
 import { registryListener, registryRoutes } from './registry.ts';
+import { secondaryTradeRoutes, secondaryTrades } from './secondary-trades.ts';
 import { seriesRoutes } from './series.ts';
 import { trancheRoutes } from './tranches.ts';
+import { inventoryBurnRoutes } from './inventory-burns.ts';
 import { transferRoutes, transfers } from './transfers.ts';
 import { userRoutes } from './users.ts';
 
@@ -52,6 +56,11 @@ export interface AppOptions {
   peers?: PeerDirectory;
   /** The clock business dates are taken from; the system clock when absent. */
   now?: () => Date;
+  /**
+   * The Record Date Checkpoint instant, Besu seconds: 00:00:00 WIB on the day after the Record Date when absent. Only S3
+   * sets it, to a recent instant, because the devnet's Besu clock is today's and a Record Date is not.
+   */
+  recordDateCheckpoint?: (recordDate: string) => number;
 }
 
 /** Logger options of every listener of this backend. */
@@ -65,7 +74,7 @@ export const loggerOptions = (level: string, stream?: AppOptions['logStream']) =
   },
 });
 
-export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mockDetp, peers, logStream, now = () => new Date() }: AppOptions) {
+export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mockDetp, peers, logStream, now = () => new Date(), recordDateCheckpoint }: AppOptions) {
   const app = Fastify({
     logger: loggerOptions(config.logLevel, logStream),
     genReqId: () => randomUUID(),
@@ -127,7 +136,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   app.register(productRoutes, { pool });
   app.register(seriesRoutes, { pool, ipfs, dltPlatformIdentifier: config.dltPlatformIdentifier ?? 'besu-qbft:1337' });
   app.register(userRoutes, { pool, role: config.organization.role });
-  app.register(instructionRoutes, { pool, organization: config.organization, chainId: config.chainId });
+  app.register(instructionRoutes, { pool, organization: config.organization, chainId: config.chainId, now });
   app.register(auditRoutes, { pool });
   app.register(outboxRoutes, { pool });
   app.register(registryRoutes, { pool, ipfs });
@@ -185,6 +194,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     app.register(assetInstanceRoutes, { pool, deployments });
     app.register(rdPolicyRoutes, { pool, paladin, organizationId: config.organization.id, peers });
     app.register(trancheRoutes, { pool, paladin, mockDetp });
+    app.register(inventoryBurnRoutes, { pool, paladin, custodian: config.organization.wallets.find((w) => w.function === 'custodian')!.signingIdentity });
     // A restart interrupts deployments; they resume from their last recorded step.
     app.addHook('onReady', () => deployments.resumeAll());
     const issuing = issuances({ pool, engine, paladin, mockRtgs, pollMs: config.ledgerPollMs ?? 2000, timeLimitMs: config.conversionSettlementLimitMs, now, log: app.log });
@@ -199,6 +209,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       intervalMs: config.reconciliationIntervalMs ?? 5 * 60_000,
       settlementLimitMs: config.conversionSettlementLimitMs ?? 15 * 60_000,
       pollMs: config.ledgerPollMs ?? 2000,
+      custodian: config.organization.wallets.find((w) => w.function === 'custodian')?.signingIdentity,
       now,
       log: app.log,
     });
@@ -238,6 +249,24 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   });
   app.addHook('onReady', async () => awarding.start());
   app.register(primaryAwardRoutes, { pool, paladin, organization: config.organization });
+  // Secondary FoP (spec §5.7): agreed bank to bank, the seller transfers; BI only sees what reaches the ledger.
+  if (config.organization.role === 'bank') {
+    const trading = secondaryTrades({ pool, engine, organization: config.organization, chainId: config.chainId, paladin, now, log: app.log });
+    app.addHook('onReady', async () => trading.start());
+  }
+  app.register(secondaryTradeRoutes, { pool, organization: config.organization });
+  // Coupon Events (spec §5.9): BI takes the Record Date snapshot and approves Entitlements; each bank reads its own.
+  app.register(couponEventRoutes, {
+    pool,
+    paladin,
+    besu,
+    peers,
+    chainId: config.chainId,
+    registry: config.assetRegistryAddress,
+    custodian: config.organization.wallets.find((w) => w.function === 'custodian')?.signingIdentity,
+    checkpointOf: recordDateCheckpoint,
+  });
+  app.register(supervisionRoutes, { pool, paladin, organization: config.organization, peers });
   app.register(calendarChangeRoutes, { pool, now, peers });
   app.register(calendarVersionRoutes, {
     pool,

@@ -1,7 +1,7 @@
 import { AbiCoder, concat, keccak256, toUtf8Bytes } from 'ethers';
 import { describe, expect, it } from 'vitest';
 import { checkChainId } from '../src/besu.ts';
-import { conversionReferenceCommitment, entitlementBatchCommitment } from '../src/commitments.ts';
+import { conversionReferenceCommitment, entitlementBatchCommitment, tradeCommitment } from '../src/commitments.ts';
 import { scriptedBesu } from './scripted-besu.ts';
 import { ScriptedLedger } from './scripted-paladin.ts';
 
@@ -114,6 +114,61 @@ describe('EntitlementBatch commitment (spec §2.8, §5.9 step 5)', () => {
       { eventId, entitlements: [bri, bca], salt: `0x${'5b'.repeat(32)}` },
     ]) {
       expect(entitlementBatchCommitment(1337, changed)).not.toBe(base);
+    }
+  });
+});
+
+describe('TradeProposal commitment (spec §5.8): what a Trade Acceptance binds', () => {
+  const proposal = {
+    tradeId: '6f1c2a8e-3b4d-4e5f-8a9b-0c1d2e3f4a5b',
+    version: 2,
+    seller: 'bri',
+    buyer: 'mandiri',
+    seriesInstance: k('SRBI-001/1'),
+    settlementMode: 'FOP',
+    nominal: '20000000000000',
+    settlementAmount: '0',
+    settlementDate: '2027-01-08',
+    deadline: 1799999999,
+    calendarVersion: 1,
+    salt: `0x${'ab'.repeat(32)}`,
+  };
+
+  it('is the EIP-712 hash of the typed struct in the RD-v2 domain', () => {
+    const domainSeparator = keccak256(
+      abi.encode(
+        ['bytes32', 'bytes32', 'bytes32', 'uint256', 'address'],
+        [k('EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)'), k('RD-v2'), k('1'), 1337, `0x${k('RD-v2.TradeProposal').slice(-40)}`],
+      ),
+    );
+    const structHash = keccak256(
+      abi.encode(
+        ['bytes32', 'uint16', 'bytes32', 'uint32', 'bytes32', 'bytes32', 'bytes32', 'bytes32', 'uint256', 'uint256', 'bytes32', 'uint64', 'uint32', 'bytes32'],
+        [
+          k('TradeProposal(uint16 schemaVersion,string tradeId,uint32 version,string seller,string buyer,bytes32 seriesInstance,string settlementMode,uint256 nominal,uint256 settlementAmount,string settlementDate,uint64 deadline,uint32 calendarVersion,bytes32 salt)'),
+          1,
+          k(proposal.tradeId),
+          2,
+          k('bri'),
+          k('mandiri'),
+          proposal.seriesInstance,
+          k('FOP'),
+          20000000000000n,
+          0n,
+          k('2027-01-08'),
+          1799999999n,
+          1,
+          proposal.salt,
+        ],
+      ),
+    );
+    expect(tradeCommitment(1337, proposal)).toBe(keccak256(concat(['0x1901', domainSeparator, structHash])));
+  });
+
+  it('changes with the version, the Nominal, the deadline or the calendar version: a new version is never covered by an earlier acceptance', () => {
+    const base = tradeCommitment(1337, proposal);
+    for (const change of [{ version: 3 }, { nominal: '30000000000000' }, { deadline: 1800000000 }, { calendarVersion: 2 }, { buyer: 'bca' }]) {
+      expect(tradeCommitment(1337, { ...proposal, ...change })).not.toBe(base);
     }
   });
 });

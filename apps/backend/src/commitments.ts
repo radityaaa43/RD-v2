@@ -135,3 +135,53 @@ export interface AwardPreimage {
 export function awardCommitment(chainId: number, p: AwardPreimage): string {
   return TypedDataEncoder.hash(domain(chainId, 'Award'), awardTypes, { schemaVersion: 1, ...p });
 }
+
+const tradeProposalTypes = {
+  TradeProposal: [
+    { name: 'schemaVersion', type: 'uint16' },
+    { name: 'tradeId', type: 'string' },
+    { name: 'version', type: 'uint32' },
+    { name: 'seller', type: 'string' },
+    { name: 'buyer', type: 'string' },
+    { name: 'seriesInstance', type: 'bytes32' },
+    { name: 'settlementMode', type: 'string' },
+    { name: 'nominal', type: 'uint256' },
+    { name: 'settlementAmount', type: 'uint256' },
+    { name: 'settlementDate', type: 'string' },
+    { name: 'deadline', type: 'uint64' },
+    { name: 'calendarVersion', type: 'uint32' },
+    { name: 'salt', type: 'bytes32' },
+  ],
+};
+
+export interface TradeProposalPreimage {
+  tradeId: string;
+  version: number;
+  /** Seller and buyer Organization ids. */
+  seller: string;
+  buyer: string;
+  /** The Series' Asset Instance id, bytes32. */
+  seriesInstance: string;
+  settlementMode: string;
+  /** DFABI, raw ledger units. */
+  nominal: string;
+  /** RD, raw ledger units; 0 for FoP. */
+  settlementAmount: string;
+  settlementDate: string;
+  /** Unix seconds. */
+  deadline: number;
+  calendarVersion: number;
+  salt: string;
+}
+
+/**
+ * The `TradeProposal` commitment of one Trade Proposal version (spec §5.8): what a Trade Acceptance binds. Both banks compute
+ * it from the same terms; any change is a new version with a new commitment, so an earlier acceptance never covers it.
+ */
+export function tradeCommitment(chainId: number, p: TradeProposalPreimage): string {
+  const { tradeId, version, seller, buyer, seriesInstance, settlementMode, nominal, settlementAmount, settlementDate, deadline, calendarVersion, salt } = p;
+  return TypedDataEncoder.hash(domain(chainId, 'TradeProposal'), tradeProposalTypes, {
+    schemaVersion: 1,
+    ...{ tradeId, version, seller, buyer, seriesInstance, settlementMode, nominal, settlementAmount, settlementDate, deadline, calendarVersion, salt },
+  });
+}

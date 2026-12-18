@@ -33,7 +33,10 @@ import { formatRupiah, limitToRaw, rupiahToRaw } from './format.ts';
 import { nextStep } from './conversion-steps.ts';
 import { sidebar } from './navigation.ts';
 import { ProductsPage } from './products-page.tsx';
+import { SecondaryMarketPage } from './secondary-page.tsx';
 import { SettlementsPage } from './settlements-page.tsx';
+import { AssetServicingPage } from './asset-servicing-page.tsx';
+import { SupervisionPage } from './supervision-page.tsx';
 import {
   bankMarkLetters,
   Bank,
@@ -113,14 +116,20 @@ export function App() {
             <ProductsPage key={focus} session={session.data} focus={focus} />
           ) : view === 'auctions' && can('auctions') ? (
             <AuctionsPage key={focus} session={session.data} isBank={organization.role === 'bank'} focus={focus} />
+          ) : view === 'secondary' && can('secondary') ? (
+            <SecondaryMarketPage organization={organization} session={session.data} />
           ) : view === 'supply' && can('supply') ? (
             <SupplyPage key={focus} session={session.data} focus={focus} />
           ) : view === 'settlements' && can('settlements') ? (
-            <SettlementsPage isBank={organization.role === 'bank'} />
+            <SettlementsPage isBank={organization.role === 'bank'} session={session.data} />
+          ) : view === 'asset-servicing' && can('asset-servicing') ? (
+            <AssetServicingPage key={focus} session={session.data} isBank={organization.role === 'bank'} focus={focus} />
           ) : view === 'reconciliation' && can('reconciliation') ? (
             <ReconciliationPage session={session.data} />
           ) : view === 'policy' && can('policy') ? (
             <PolicyPage session={session.data} />
+          ) : view === 'supervision' && can('supervision') ? (
+            <SupervisionPage organization={organization} />
           ) : (
             <DashboardPage organization={organization} />
           )}

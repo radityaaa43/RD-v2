@@ -173,7 +173,8 @@ function ProductForm({ session, onDone }: { session: Session; onDone: () => void
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     setBusy(true);
-    const result = await send('POST', '/v1/products', { name: String(form.get('name')).trim(), preset, contractModule: form.get('contractModule') }, session.csrfToken);
+    const body = { name: String(form.get('name')).trim(), preset, contractModule: form.get('contractModule'), recordDateFreezeWindow: preset === 'SBN' && form.get('recordDateFreezeWindow') === 'on' };
+    const result = await send('POST', '/v1/products', body, session.csrfToken);
     setBusy(false);
     if (result.problem) setProblem(result.problem);
     else onDone();
@@ -207,6 +208,14 @@ function ProductForm({ session, onDone }: { session: Session; onDone: () => void
         </select>
       </label>
       <p className="helper">Only approved Contract Modules compatible with the preset are offered.</p>
+      {preset === 'SBN' && (
+        <>
+          <label className="check">
+            <input type="checkbox" name="recordDateFreezeWindow" /> Record Date freeze window
+          </label>
+          <p className="helper">Trades are refused from each Record Date Checkpoint to its coupon payment date. Off by default.</p>
+        </>
+      )}
       {problem && <ProblemNotice problem={problem} />}
       <div className="actions">
         <button type="submit" className="primary" disabled={busy}>

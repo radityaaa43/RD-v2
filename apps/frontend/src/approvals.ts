@@ -1,6 +1,6 @@
 // The Approvals queue (DESIGN.md sidebar): every pending maker-checker decision the signed-in User may take, across
 // modules, read from each module's own list. The rules are the ones the record pages offer; the backend still decides.
-import { decidesAwards, decidesInstruction, decidesMint, decidesTranche, seriesActions, type User } from './dfabi-actions.ts';
+import { decidesAwards, decidesCouponEvent, decidesInstruction, decidesInventoryBurn, decidesMint, decidesTranche, seriesActions, type User } from './dfabi-actions.ts';
 import { instanceActions } from './asset-instance-actions.ts';
 import { formatDate, formatNominal, formatRupiah } from './format.ts';
 
@@ -13,9 +13,12 @@ export type View =
   | 'supply'
   | 'products'
   | 'auctions'
+  | 'secondary'
   | 'settlements'
+  | 'asset-servicing'
   | 'reconciliation'
-  | 'policy';
+  | 'policy'
+  | 'supervision';
 
 export interface Approval {
   key: string;
@@ -39,7 +42,7 @@ interface Page<T> {
 interface PendingInstruction {
   id: string;
   operation: string;
-  payload: { amount?: string; reason?: string; nominal?: string; price?: string; yield?: string };
+  payload: { amount?: string; reason?: string; nominal?: string; price?: string; yield?: string; seriesCode?: string; version?: number };
   status: string;
   makerId: string;
   createdAt: string;
@@ -54,6 +57,9 @@ const instructionKinds: Record<string, { what: string; view?: View; subject: (p:
     view: 'auctions',
     subject: (p) => `Nominal ${formatNominal(p.nominal ?? '0')} at ${p.price ? `price ${p.price}%` : `yield ${p.yield}%`}`,
   },
+  'trade.proposal': { what: 'Trade Proposal', view: 'secondary', subject: (p) => `${p.seriesCode} · Nominal ${formatNominal(p.nominal ?? '0')}` },
+  'trade.acceptance': { what: 'Trade Acceptance', view: 'secondary', subject: (p) => `Version ${p.version}` },
+  'trade.rejection': { what: 'Trade Rejection', view: 'secondary', subject: (p) => `Version ${p.version}` },
   'rd.conversion-pause.lift': { what: 'Lift of the conversion pause', view: 'reconciliation', subject: (p) => p.reason ?? '' },
   'rd.issuance.void': { what: 'Void of an RD Issuance', view: 'conversions', subject: () => 'Compensation step' },
   'rd.issuance.reversal': { what: 'Reversal of an RD Issuance', view: 'conversions', subject: () => 'Compensation step' },
@@ -179,6 +185,36 @@ export async function pendingApprovals(get: Get, organization: { role: 'bi' | 'b
             subject: `${m.trancheReference} · Nominal ${formatNominal(m.amount)}`,
             requestedAt: m.createdAt,
             view: 'auctions' as const,
+          })),
+      ),
+    );
+    sources.push(
+      get<{ id: string; trancheReference: string; amount: string; status: string; makerId: string; createdAt: string }[]>('/v1/inventory-burns').then((burns) =>
+        burns
+          .filter((b) => decidesInventoryBurn(b, user))
+          .map((b) => ({
+            key: `inventory-burn/${b.id}`,
+            what: 'Inventory burn',
+            subject: `${b.trancheReference} · unsold Nominal ${formatNominal(b.amount)}`,
+            requestedAt: b.createdAt,
+            view: 'auctions' as const,
+          })),
+      ),
+    );
+  }
+
+  if (products && has('bi.approver')) {
+    sources.push(
+      get<{ id: string; seriesCode: string; couponDate: string; total: string | null; status: string; makerId: string | null; createdAt: string }[]>('/v1/coupon-events').then((events) =>
+        events
+          .filter((e) => decidesCouponEvent(e, user))
+          .map((e) => ({
+            key: `coupon-event/${e.id}`,
+            what: 'Coupon Entitlements',
+            subject: `${e.seriesCode} coupon of ${formatDate(e.couponDate)} · ${formatRupiah(e.total ?? '0')}`,
+            requestedAt: e.createdAt,
+            view: 'asset-servicing' as const,
+            focus: e.id,
           })),
       ),
     );

@@ -15,7 +15,7 @@ import { lockEventsOf } from './redemptions.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 
 type FindingClass = 'EXPECTED' | 'OVERDUE' | 'UNKNOWN' | 'MISMATCH';
-type Scope = 'RD_SUPPLY' | 'RD_MIRROR';
+type Scope = 'RD_SUPPLY' | 'RD_MIRROR' | 'DFABI_DISTRIBUTION';
 
 interface Finding {
   organizationId: string;
@@ -78,11 +78,13 @@ export interface ReconciliationOptions {
   settlementLimitMs: number;
   /** How often a pause change not yet on the hook is applied again. */
   pollMs: number;
+  /** `bi.custodian`'s Signing Identity: what it holds of a distributed Tranche is issuer inventory (spec §5.6). */
+  custodian?: string;
   now: () => Date;
   log: FastifyBaseLogger;
 }
 
-export function reconciliation({ pool, paladin, mockRtgs, organizationId, intervalMs, settlementLimitMs, pollMs, now, log }: ReconciliationOptions) {
+export function reconciliation({ pool, paladin, mockRtgs, organizationId, intervalMs, settlementLimitMs, pollMs, custodian, now, log }: ReconciliationOptions) {
   /** Reads Mock RTGS, canonical Noto, the hook mirror and the conversion records, and classifies what differs. */
   async function evaluate(paladin: PaladinAdapter, mockRtgs: MockRtgsAdapter): Promise<Evaluation> {
     const health = await paladin.health();
@@ -176,7 +178,43 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
         });
       }
     }
+    if (custodian) findings.push(...(await distributions(paladin, custodian)));
     return { checkpointBlock: health.ok ? health.blockHeight : null, t, s, iP, rP, findings };
+  }
+
+  /**
+   * Each distributed Tranche against its approved Awards (spec §5.6, AC-07.3): M = N_s + N_b + I, where M is the minted
+   * total of the approved Awards, N_s the Nominal of Awards whose atom is final, N_b the burned unsold inventory and I what
+   * bi.custodian still holds on canonical Noto, locked included. After cleanup I = 0 and M = N_s + N_b.
+   */
+  async function distributions(paladin: PaladinAdapter, custodian: string): Promise<Finding[]> {
+    const { rows } = await pool.query<{ tranche_reference: string; noto_address: string; minted: string; settled: string; burned: string; burning: string | null; executing: boolean }>(
+      `SELECT t.tranche_reference, a.noto_address, m.amount::text AS minted,
+              (SELECT coalesce(sum(w.nominal), 0)::text FROM primary_award w WHERE w.tranche_reference = t.tranche_reference AND w.status IN ('LEDGER_SETTLED', 'SETTLED')) AS settled,
+              (SELECT coalesce(sum(b.amount), 0)::text FROM inventory_burn b WHERE b.tranche_id = t.id AND b.burned IS NOT NULL) AS burned,
+              (SELECT b.amount::text FROM inventory_burn b WHERE b.tranche_id = t.id AND b.status = 'APPROVED' AND b.burned IS NULL) AS burning,
+              EXISTS (SELECT 1 FROM primary_award w WHERE w.tranche_reference = t.tranche_reference AND w.status IN ('DELEGATED', 'EXECUTING', 'CANCELLING', 'RECOVERY_PENDING')) AS executing
+         FROM mint_authorization m JOIN tranche t ON t.id = m.tranche_id JOIN asset_instance a ON a.id = t.asset_instance_id
+        WHERE m.status = 'APPROVED' AND m.minted IS NOT NULL ORDER BY t.tranche_reference`,
+    );
+    if (!rows.length) return [];
+    const holder = (await paladin.resolveSigningIdentity(custodian)).toLowerCase();
+    const findings: Finding[] = [];
+    for (const r of rows) {
+      const held = BigInt(Object.entries((await paladin.notoSupply(r.noto_address)).balances).find(([owner]) => owner.toLowerCase() === holder)?.[1] ?? '0');
+      const [m, ns, nb] = [BigInt(r.minted), BigInt(r.settled), BigInt(r.burned)];
+      if (m * 10_000n === (ns + nb) * 10_000n + held) continue;
+      // A burn sent but not yet seen final, or an atom whose finality BI has not read yet: the evidence is not in.
+      const explainable = r.executing || (r.burning !== null && held === 0n && m === ns + BigInt(r.burning));
+      findings.push({
+        organizationId,
+        scope: 'DFABI_DISTRIBUTION',
+        subject: r.tranche_reference,
+        class: explainable ? 'UNKNOWN' : 'MISMATCH',
+        detail: { minted: r.minted, settled: r.settled, burned: r.burned, inventory: (held / 10_000n).toString(), inventoryRaw: held.toString() },
+      });
+    }
+    return findings;
   }
 
   /** Records a run and its findings; an unexplained mismatch raises an incident, and a new incident sets the pause. */
@@ -192,7 +230,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       const runId = rows[0]!.id;
       const findings = values?.findings ?? [{ organizationId, scope: 'RD_SUPPLY' as const, subject: null, class: 'UNKNOWN' as const, detail: {} }];
 
-      const mismatches = findings.filter((f) => f.class === 'MISMATCH');
+      const mismatches = findings.filter((f) => f.class === 'MISMATCH' && f.scope !== 'DFABI_DISTRIBUTION');
       let incidentId: string | null = null;
       if (mismatches.length > 0) {
         const key = mismatches.map((f) => `${f.scope}:${f.scope === 'RD_SUPPLY' ? f.detail.difference : BigInt(f.detail.canonical as string) - BigInt(f.detail.mirror as string)}`).join('|');
@@ -210,9 +248,17 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       }
       if (findings.some((f) => f.class === 'OVERDUE')) log.warn({ alert: 'rd-conversion-overdue' }, 'An RD conversion is past the conversion settlement time limit');
       for (const f of findings) {
+        let incident = f.class === 'MISMATCH' ? incidentId : null;
+        if (f.class === 'MISMATCH' && f.scope === 'DFABI_DISTRIBUTION') {
+          // An incident of its own, never the RD conversion pause: distribution does not move RD supply.
+          const key = `${f.subject}:${f.detail.inventoryRaw}`;
+          await db.query(`INSERT INTO incident (kind, key, detail) VALUES ('dfabi-distribution-mismatch', $1, $2) ON CONFLICT (kind, key) DO NOTHING`, [key, { finding: f }]);
+          incident = (await db.query<{ id: string }>(`SELECT id FROM incident WHERE kind = 'dfabi-distribution-mismatch' AND key = $1`, [key])).rows[0]!.id;
+          log.error({ alert: 'dfabi-distribution-mismatch', incidentId: incident }, 'A Tranche breaks M = N_s + N_b + issuer inventory');
+        }
         await db.query(
           'INSERT INTO reconciliation_finding (run_id, organization_id, scope, subject, class, detail, incident_id) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-          [runId, f.organizationId, f.scope, f.subject, f.class, f.detail, f.class === 'MISMATCH' ? incidentId : null],
+          [runId, f.organizationId, f.scope, f.subject, f.class, f.detail, incident],
         );
       }
       await db.query('COMMIT');
@@ -323,8 +369,8 @@ const findingSchema = {
   required: ['organizationId', 'scope', 'subject', 'class', 'detail', 'incidentId'],
   properties: {
     organizationId: { type: 'string', description: 'The Organization the finding concerns' },
-    scope: { type: 'string', enum: ['RD_SUPPLY', 'RD_MIRROR'] },
-    subject: { type: ['string', 'null'], description: 'The Conversion Reference that explains the finding' },
+    scope: { type: 'string', enum: ['RD_SUPPLY', 'RD_MIRROR', 'DFABI_DISTRIBUTION'] },
+    subject: { type: ['string', 'null'], description: 'The Conversion Reference that explains the finding, or the Tranche Reference of a distribution' },
     class: { type: 'string', enum: ['EXPECTED', 'OVERDUE', 'UNKNOWN', 'MISMATCH'] },
     detail: { type: 'object', additionalProperties: true },
     incidentId: { type: ['string', 'null'] },
