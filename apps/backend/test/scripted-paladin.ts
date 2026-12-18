@@ -199,6 +199,8 @@ export class ScriptedLedger {
   readonly failingReleases = new Set<string>();
   /** Each lease guard's lease (spec §9.6): until when, in seconds, and who renewed it last. */
   readonly leases = new Map<string, { validUntil: number; keeper: string }>();
+  /** The events each private transaction emitted in its group, with the contract that emitted each (T34-B). */
+  readonly hookEvents = new Map<string, { address: string; name: string | null }[]>();
   /** Besu time for the settlement guard; tests move it with their clock. */
   now = () => Date.now();
 
@@ -221,7 +223,7 @@ export class ScriptedLedger {
     const hook = [...this.hooks.values()].find((h) => h.noto === lock.noto);
     if (!hook || this.callbacksFail) return;
     if (lock.burn && how === 'spend') hook.mirror.set(lock.owner, (hook.mirror.get(lock.owner) ?? 0n) - lock.amount);
-    if (hook.kind === 'rd' && !lock.burn && how === 'spend') {
+    if (!lock.burn && how === 'spend') {
       hook.mirror.set(lock.owner, (hook.mirror.get(lock.owner) ?? 0n) - lock.amount);
       for (const { to, amount } of lock.recipients!) hook.mirror.set(to, (hook.mirror.get(to) ?? 0n) + amount);
     }
@@ -515,6 +517,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if ([...next.values()].some((b) => b < 0n)) refuse('arithmetic underflow');
           hook.mirror = next;
           hook.delegated = hook.delegated.filter((id) => !locks.includes(id));
+          ledger.hookEvents.set(receipt.transactionId, [{ address: hookAddress, name: 'MirrorCorrected' }]);
         } else if (method === 'bindNoto') {
           if (resolve(from) !== hook.deployer) refuse('Unauthorized');
           if (hook.noto) refuse('AlreadyBound');
@@ -688,9 +691,10 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
 
     async hookLock(_group, hookAddress, lockId) {
       up();
-      hookAt(hookAddress);
+      const hook = hookAt(hookAddress);
       const lock = ledger.locks.get(lockId);
-      if (!lock?.active) return null;
+      // The hook keeps a lock until its callback; a delegated lock whose callback failed stays in it.
+      if (!lock || (!lock.active && !hook.delegated.includes(lockId))) return null;
       return { owner: lock.owner, amount: String(lock.amount), burn: !!lock.burn, delegate: lock.spender };
     },
 
@@ -947,6 +951,11 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     async delegatedLocks(_group, hookAddress) {
       up();
       return [...hookAt(hookAddress).delegated];
+    },
+
+    async hookEvents(transactionId) {
+      up();
+      return ledger.hookEvents.get(transactionId) ?? [];
     },
 
     renewLease: (key, guard, keeper, validForSeconds) =>

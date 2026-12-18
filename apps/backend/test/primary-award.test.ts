@@ -232,6 +232,41 @@ describe('a Primary Award settles as one atomic DvP between BI and Bank BRI', ()
     expect(await awardsAt('bri')).toEqual(before);
     expect([...s.ledger.atoms.values()].filter((a) => a.status === 'EXECUTED')).toHaveLength(1);
   });
+
+  it('reconciles the Series after settlement; a mirror difference raises its own incident and pauses only that Series until a lift (AC-14.1, #105)', async () => {
+    type Run = { id: string; findings: { scope: string; subject: string | null; class: string; incidentId: string | null; detail: Record<string, unknown> }[] };
+    const [supervisor, policyAdmin] = await Promise.all([s.bi.stack.signIn('bi.supervisor'), s.bi.stack.signIn('bi.policy-admin')]);
+    const runs = async () => (await s.bi.stack.app.inject({ method: 'GET', url: '/v1/reconciliation/runs?limit=20', cookies: supervisor.cookies })).json().items as Run[];
+    const nextRun = async (done: (r: Run) => boolean) => {
+      const before = new Set((await runs()).map((r) => r.id));
+      return (await until(runs, (rs) => rs.some((r) => !before.has(r.id) && done(r)))).find((r) => !before.has(r.id) && done(r))!;
+    };
+    // Minted = finalized Awards = circulating supply; nothing settling, every attempt's lock and atom ended.
+    expect((await nextRun(() => true)).findings).toEqual([]);
+
+    const [, hook] = [...s.ledger.hooks].find(([, h]) => h.kind === 'dfabi' && h.noto === seriesNoto)!;
+    const holding = s.ledger.addressOf('bri', 'bri.dfabi.holding');
+    hook.mirror.set(holding, hook.mirror.get(holding)! + 1n);
+    const found = await nextRun((r) => r.findings.some((f) => f.scope === 'DFABI_MIRROR' && f.class === 'MISMATCH'));
+    const mirror = found.findings.find((f) => f.scope === 'DFABI_MIRROR')!;
+    expect(mirror.incidentId).not.toBeNull();
+    expect(found.findings.filter((f) => f.scope === 'RD_SUPPLY' || f.scope === 'RD_MIRROR')).toEqual([]); // not the conversion pause
+    await until(async () => hook.paused, (paused) => paused);
+    expect(s.ledger.hooks.get(s.hook)!.conversionPaused).toBe(false);
+
+    hook.mirror.set(holding, hook.mirror.get(holding)! - 1n);
+    const lift = await s.bi.stack.app.inject({
+      method: 'POST',
+      url: '/v1/instructions',
+      ...policyAdmin,
+      payload: { operation: 'dfabi.pause.lift', payload: { seriesCode: mirror.subject, reason: 'Checked', incidentId: mirror.incidentId } },
+    });
+    expect(lift.statusCode).toBe(201);
+    expect((await s.bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${lift.json().id}/approve`, ...policyAdmin })).statusCode).toBe(403);
+    const approved = await s.bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${lift.json().id}/approve`, ...s.biApprover });
+    expect(approved.json()).toMatchObject({ status: 'approved', from: 'bi.policy.admin', method: 'setPaused' });
+    await until(async () => hook.paused, (paused) => !paused);
+  });
 });
 
 describe('the DFABI mint write is keyed by its mint authorization, not by the Tranche Reference', () => {

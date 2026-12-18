@@ -59,7 +59,7 @@ const redemptionsAt = async (side: 'bi' | 'bri') => ((side === 'bi' ? await biGe
 async function reconciled() {
   const log = { warn: () => {}, info: () => {}, error: () => {} } as never;
   const run = reconciliation({ pool: s.bi.stack.pool, paladin: scriptedPaladin(s.biScript, s.ledger), mockRtgs: s.mockRtgs, organizationId: 'bi', intervalMs: 3_600_000, settlementLimitMs: 900_000, pollMs: 3_600_000, now: clock.now, log });
-  expect(await run.reconcile()).toBe(true);
+  expect((await run.reconcile()).clean).toBe(true);
   return (await biGet('/v1/reconciliation/runs?limit=1')).json().items[0] as { t: string; s: string; iP: string; rP: string; findings: { class: string }[] };
 }
 const rtgs = async (account: string) => BigInt((await s.mockRtgs.accounts()).find((a) => a.id === account)!.balance);

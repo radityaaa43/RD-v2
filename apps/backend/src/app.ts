@@ -29,7 +29,8 @@ import { maturityRedemptionRoutes, maturityRedemptions } from './maturity-redemp
 import { productRoutes } from './products.ts';
 import { pollLoop } from './poll.ts';
 import { applyRdPolicy, rdPolicyRoutes } from './rd-policy.ts';
-import { reconciliation, reconciliationRoutes } from './reconciliation.ts';
+import { mirrorCorrectionRoutes, mirrorCorrections } from './mirror-corrections.ts';
+import { reconciliation, reconciliationRoutes, type Trigger } from './reconciliation.ts';
 import { redemptionRoutes, redemptions } from './redemptions.ts';
 import { recoveryEngine } from './recovery.ts';
 import { startupBarrier, startupBarrierRoutes } from './startup-barrier.ts';
@@ -160,6 +161,8 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   }
   // BI's startup barrier and lease (spec §9.6); its RD reconciliation run is wired below.
   let reconcile: (() => Promise<boolean>) | undefined;
+  /** A run now, wired with the reconciler below: before every Checkpoint (spec §9.5) and after a mirror correction (§9.7). */
+  let reconcileNow: ((trigger: Trigger) => Promise<{ runId: string | null }>) | undefined;
   const barrier =
     config.organization.role === 'bi' && paladin && config.leaseGuardAddress
       ? startupBarrier({
@@ -242,6 +245,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       chainId: config.chainId,
       custodian,
       checkpointOf: recordDateCheckpoint,
+      reconcile: async () => reconcileNow?.('CHECKPOINT'),
       now,
       log: app.log,
     });
@@ -259,7 +263,11 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       now,
       log: app.log,
     });
-    reconcile = () => reconciling.reconcile();
+    reconcile = async () => (await reconciling.reconcile()).clean;
+    reconcileNow = (trigger) => reconciling.reconcile(trigger);
+    app.register(mirrorCorrectionRoutes, { pool, paladin });
+    const correcting = mirrorCorrections({ pool, engine, paladin, reconcile: (trigger) => reconcileNow!(trigger), log: app.log });
+    app.addHook('onReady', async () => correcting.start());
     // Also on every start: a restart is reconciled before the first interval (spec §9.5).
     app.addHook('onReady', async () => reconciling.start());
     app.addHook('onClose', async () => reconciling.stop());

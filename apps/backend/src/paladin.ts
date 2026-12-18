@@ -403,6 +403,11 @@ export interface PaladinAdapter {
   hookMirror(group: HookGroup, hook: string, owners: string[]): Promise<{ totalSupply: string; balances: Record<string, string> }>;
   /** The locks a core hook's mirror holds as delegated (spec §9.6), from the group's confirmed private state on this node. */
   delegatedLocks(group: HookGroup, hook: string): Promise<string[]>;
+  /**
+   * The events a private transaction in a hook group emitted, each with the contract that emitted it (spec §7.4, T34-B),
+   * decoded by the hook group's ABI; `name` is null for an event no group contract declares.
+   */
+  hookEvents(transactionId: string): Promise<{ address: string; name: string | null }[]>;
 
   // The lease guard (spec §9.6).
   /** BI's lease Signing Identity renews the lease for `validForSeconds` from Besu time now. */
@@ -420,6 +425,8 @@ const assetRegistry = artifact('AssetRegistry');
 const leaseGuard = artifact('LeaseGuard');
 /** Every contract a hook group holds; a method name shared by several has the same signature in each. */
 const groupAbi = [...coreHook.abi, ...dfabiHook.abi, ...artifact('DiscountModule').abi];
+/** Every event a hook group's contracts declare, once per signature. */
+const groupEvents = new Interface([...new Map(groupAbi.filter((e) => e.type === 'event').map((e) => [`${e.name}(${(e.inputs ?? []).map((i) => i.type).join(',')})`, e])).values()]);
 const atomFactory = artifact('RestrictedAtomFactory');
 const restrictedAtom = artifact('RestrictedAtom');
 /** SettlementDeadlineGuard.checkAtom, the operation the factory writes first into every atom. */
@@ -510,7 +517,7 @@ type Receipt = {
   blockNumber: number | string;
   contractAddress?: string;
   failureMessage?: string;
-  domainReceipt?: { receipt?: { contractAddress?: string }; lockInfo?: { lockId: string; unlockCall?: string; cancelCall?: string } };
+  domainReceipt?: { receipt?: { contractAddress?: string; logs?: { address: string; topics: string[]; data: string }[] }; lockInfo?: { lockId: string; unlockCall?: string; cancelCall?: string } };
 };
 
 /** Call outputs carry bytes and addresses as hex without the 0x prefix. */
@@ -738,6 +745,19 @@ export function paladinAdapter(url: string): PaladinAdapter {
     async delegatedLocks(group, hook) {
       const result = await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, 'delegatedLocks'), input: [] });
       return (firstOutput(result) as string[]).map(hex);
+    },
+
+    async hookEvents(transactionId) {
+      const receipt = (await client.pollForReceipt(transactionId, receiptWaitMs, true)) as Receipt | undefined;
+      return (receipt?.domainReceipt?.receipt?.logs ?? []).map((log) => {
+        let name: string | null = null;
+        try {
+          name = groupEvents.parseLog({ topics: log.topics, data: log.data })?.name ?? null;
+        } catch {
+          // an event no group contract declares
+        }
+        return { address: lower(log.address), name };
+      });
     },
 
     async renewLease(key, guard, keeper, validForSeconds) {

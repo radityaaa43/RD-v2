@@ -1,16 +1,20 @@
-// RD supply reconciliation and the conversion pause in BI's backend (spec §5.4, §9.5, ADR-0007, ADR-0013). Each run
-// evaluates T = S + I_p + R_p at one Besu checkpoint and reconciles the RD core hook's mirror against canonical Noto, the
-// detection control for a mint that bypasses the hook (T7 c). Findings are EXPECTED, OVERDUE, UNKNOWN or MISMATCH; only an
-// unexplained mismatch raises an incident, and a new incident sets the dedicated conversion pause, which blocks new RD
-// Issuance and RD Redemption and nothing else. A BI Policy Administrator may set the pause too; lifting it needs an
-// approved Instruction. The pause is applied to the hook from `bi.policy.admin` and retried until it lands.
+// Reconciliation in BI's backend (spec §5.4, §9.5, ADR-0007, ADR-0013). Each run, at one Besu checkpoint, evaluates
+// T = S + I_p + R_p, reconciles every Asset Instance's hook mirror against canonical Noto (the detection control for a mint
+// that bypasses the hook, T7 c, and for a failed `handleDelegateUnlock` callback), each Series' supply against its Awards,
+// burns and Redemptions, payment authorizations against the RD hook, and Settlement Attempts against their locks and atoms.
+// Findings are EXPECTED, OVERDUE, UNKNOWN or MISMATCH; only an unexplained mismatch raises an incident. An RD mismatch sets
+// the dedicated conversion pause, which blocks new RD Issuance and RD Redemption and nothing else; a Series' mirror mismatch
+// sets that Series' hook pause. Each pause is applied to its hook from `bi.policy.admin`, retried until it lands, and lifted
+// only by an approved Instruction (a BI Policy Administrator may also set the conversion pause). A COMPROMISED instance is
+// reconciled for evidence only: its findings raise no pause, never make a run unclean and never reopen it.
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { audit } from './audit.ts';
 import { rdInstance } from './deployments.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
-import type { PaladinAdapter } from './paladin.ts';
+import { dfabiSigningIdentities } from './deployments.ts';
+import type { HookGroup, PaladinAdapter, Supply } from './paladin.ts';
 import { changeRdPolicy } from './rd-policy.ts';
 import { lockEventsOf } from './redemptions.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
@@ -18,14 +22,54 @@ import { pollLoop } from './poll.ts';
 import { transaction } from './db.ts';
 
 type FindingClass = 'EXPECTED' | 'OVERDUE' | 'UNKNOWN' | 'MISMATCH';
-type Scope = 'RD_SUPPLY' | 'RD_MIRROR' | 'DFABI_DISTRIBUTION';
+const scopes = ['RD_SUPPLY', 'RD_MIRROR', 'DFABI_DISTRIBUTION', 'DFABI_MIRROR', 'DFABI_SERIES', 'PAYMENT_AUTHORIZATION', 'SETTLEMENT_ATTEMPT'] as const;
+type Scope = (typeof scopes)[number];
+const triggers = ['RESTART', 'INTERVAL', 'CHECKPOINT', 'CORRECTION'] as const;
+/** Why a run started: the backend's start, its interval, a Record Date Checkpoint, or a mirror correction (spec §9.5, §9.7). */
+export type Trigger = (typeof triggers)[number];
 
 interface Finding {
   organizationId: string;
   scope: Scope;
   subject: string | null;
   class: FindingClass;
+  /** `evidence: true` on a COMPROMISED instance's finding. */
   detail: Record<string, unknown>;
+  /** What makes an unexplained difference the same incident run after run; not recorded. */
+  key?: string;
+}
+
+/** A COMPROMISED instance's finding: evidence only. */
+const evidence = (f: Finding) => f.detail.evidence === true;
+/** An unexplained mismatch that counts: it raises an incident and makes the run unclean. */
+const unexplained = (f: Finding) => f.class === 'MISMATCH' && !evidence(f);
+/** How long after it ends a terminal row (attempt, payment) is still reconciled. */
+const reconciledFor = 24 * 60 * 60_000;
+
+/** An Asset Instance a run reconciles: every ACTIVE one, and every COMPROMISED one for evidence. */
+export interface ReconciledInstance {
+  instanceId: string;
+  seriesCode: string;
+  compromised: boolean;
+  group: HookGroup;
+  hook: string;
+  noto: string;
+}
+
+export async function reconciledInstances(db: pg.Pool | pg.PoolClient): Promise<ReconciledInstance[]> {
+  const { rows } = await db.query<{ instance_id: string; series_code: string; status: string; group_id: string; group_address: string; hook_address: string; noto_address: string }>(
+    `SELECT a.instance_id, a.series_code, a.status, g.verification->>'groupId' AS group_id, a.group_address, a.hook_address, a.noto_address
+       FROM asset_instance a JOIN deployment_step g ON g.asset_instance_id = a.id AND g.step = 'create-hook-group'
+      WHERE a.status IN ('ACTIVE', 'COMPROMISED') AND a.noto_address IS NOT NULL ORDER BY a.series_code, a.instance_id`,
+  );
+  return rows.map((r) => ({
+    instanceId: r.instance_id,
+    seriesCode: r.series_code,
+    compromised: r.status === 'COMPROMISED',
+    group: { id: r.group_id, address: r.group_address },
+    hook: r.hook_address,
+    noto: r.noto_address,
+  }));
 }
 
 interface Evaluation {
@@ -45,6 +89,29 @@ interface PauseRow {
   ledger: { transactionHash: string; policyVersion: number } | null;
   failure: string | null;
   created_at: Date;
+}
+
+/** The hook pause in force on a Series: its latest change. */
+export async function currentDfabiPause(db: pg.Pool | pg.PoolClient, seriesCode: string): Promise<PauseRow | undefined> {
+  const { rows } = await db.query<PauseRow>('SELECT * FROM dfabi_pause WHERE series_code = $1 ORDER BY created_at DESC LIMIT 1', [seriesCode]);
+  return rows[0];
+}
+
+export interface DfabiPauseLift extends PauseLift {
+  seriesCode: string;
+}
+
+/** Refuses a lift unless the Series' pause in force is the one it names. */
+export async function checkDfabiPauseLift(db: pg.Pool | pg.PoolClient, lift: DfabiPauseLift) {
+  const pause = await currentDfabiPause(db, lift.seriesCode);
+  if (!pause?.paused) throw new Problem(409, 'not-paused', "The Series' hook pause is not in force");
+  if (pause.incident_id !== lift.incidentId) throw new Problem(409, 'pause-incident-changed', "The Series' pause in force is not the one this lift names", `In force: incident ${pause.incident_id}`);
+}
+
+/** Lifts a Series' hook pause on approval of a `dfabi.pause.lift` Instruction, in its transaction. */
+export async function liftDfabiPause(db: pg.PoolClient, instruction: { id: string; payload: DfabiPauseLift }) {
+  await checkDfabiPauseLift(db, instruction.payload);
+  await db.query('INSERT INTO dfabi_pause (series_code, paused, reason, instruction_id) VALUES ($1, false, $2, $3)', [instruction.payload.seriesCode, instruction.payload.reason, instruction.id]);
 }
 
 /** Taken exclusively by a run while it reads, and shared by every RD conversion step: no step moves money mid-read. */
@@ -217,29 +284,171 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       findings.push({ organizationId: c.organization_id, scope: 'RD_SUPPLY', subject: c.reference, class: overdue ? 'OVERDUE' : 'EXPECTED', detail: { amount: String(c.amount), status: c.status } });
     }
 
-    if (rd) {
-      const owners = Object.keys(supply.balances).sort();
-      const mirror = await paladin.hookMirror(rd.group, rd.hook, owners);
-      const differing = owners.filter((o) => mirror.balances[o] !== supply.balances[o]).map((o) => ({ owner: o, canonical: supply.balances[o], mirror: mirror.balances[o] }));
-      if (mirror.totalSupply !== supply.total || differing.length > 0) {
-        // A final burn's mirror callback runs after the burn: within the conversion settlement time limit it may lag.
-        const recentBurns = redemptions.filter((c) => c.burn_final && now().getTime() - c.created_at.getTime() <= settlementLimitMs).map((c) => BigInt(c.amount));
-        const lag = BigInt(mirror.totalSupply) - BigInt(supply.total);
-        // Noto and the mirror move together, but are read one after the other: if Noto moved since its read (a DvP leg
-        // settling mid-run), the mirror read may show the newer state. The next run reads both again.
-        const again = await paladin.notoSupply(rd.noto);
-        const moved = again.total !== supply.total || owners.some((o) => again.balances[o] !== supply.balances[o]) || Object.keys(again.balances).length !== owners.length;
-        findings.push({
-          organizationId,
-          scope: 'RD_MIRROR',
-          subject: null,
-          class: moved || (lag !== 0n && (someSumTo(unconfirmed, -lag) || someSumTo(unconfirmed, lag))) || (lag > 0n && someSumTo(recentBurns, lag)) ? 'UNKNOWN' : 'MISMATCH',
-          detail: { canonical: supply.total, mirror: mirror.totalSupply, owners: differing },
-        });
-      }
-    }
-    if (custodian) findings.push(...(await distributions(paladin, custodian)));
+    // A final burn's mirror callback runs after the burn: within the conversion settlement time limit it may lag.
+    const recentBurns = redemptions.filter((c) => c.burn_final && now().getTime() - c.created_at.getTime() <= settlementLimitMs).map((c) => BigInt(c.amount));
+    const rdExplains = (lag: bigint) => (lag !== 0n && (someSumTo(unconfirmed, -lag) || someSumTo(unconfirmed, lag))) || (lag > 0n && someSumTo(recentBurns, lag));
+    const instances = await reconciledInstances(pool);
+    findings.push(...(await mirrors(paladin, instances, rdExplains, rd ? supply : undefined)));
+    if (custodian) findings.push(...(await distributions(paladin, custodian)), ...(await series(paladin, custodian, instances)));
+    if (rd) findings.push(...(await authorizations(paladin, rd)));
+    findings.push(...(await attempts(paladin)));
     return { checkpointBlock: health.ok ? health.blockHeight : null, t, s, iP, rP, findings };
+  }
+
+  /**
+   * Each Asset Instance's hook mirror against canonical Noto (spec §9.5 item 2), with the locks the mirror still holds as
+   * delegated that Noto has already ended: callbacks not applied. One first seen within the conversion settlement time
+   * limit may still land (a pending callback is no mismatch); after it, the callback failed, which is final (§9.7).
+   */
+  async function mirrors(paladin: PaladinAdapter, instances: ReconciledInstance[], rdExplains: (lag: bigint) => boolean, rdSupply?: Supply): Promise<Finding[]> {
+    const findings: Finding[] = [];
+    for (const i of instances) {
+      const rd = i.seriesCode === 'RD';
+      const supply = rd && rdSupply ? rdSupply : await paladin.notoSupply(i.noto);
+      const owners = Object.keys(supply.balances).sort();
+      const mirror = await paladin.hookMirror(i.group, i.hook, owners);
+      const unapplied: string[] = [];
+      for (const lockId of await paladin.delegatedLocks(i.group, i.hook)) if (!(await paladin.notoLock(i.noto, lockId)).active) unapplied.push(lockId);
+      const differing = owners.filter((o) => mirror.balances[o] !== supply.balances[o]).map((o) => ({ owner: o, canonical: supply.balances[o], mirror: mirror.balances[o] }));
+      if (mirror.totalSupply === supply.total && differing.length === 0 && unapplied.length === 0) continue;
+      const lag = BigInt(mirror.totalSupply) - BigInt(supply.total);
+      // Noto and the mirror move together, but are read one after the other: if Noto moved since its read (a DvP leg
+      // settling mid-run), the mirror read may show the newer state. The next run reads both again.
+      const again = await paladin.notoSupply(i.noto);
+      const moved = again.total !== supply.total || owners.some((o) => again.balances[o] !== supply.balances[o]) || Object.keys(again.balances).length !== owners.length;
+      const pending = unapplied.length > 0 && (await callbacksPending(unapplied));
+      findings.push({
+        organizationId,
+        scope: rd ? 'RD_MIRROR' : 'DFABI_MIRROR',
+        subject: i.seriesCode,
+        class: moved || pending || (rd && rdExplains(lag)) ? 'UNKNOWN' : 'MISMATCH',
+        detail: { instanceId: i.instanceId, canonical: supply.total, mirror: mirror.totalSupply, owners: differing, unappliedUnlocks: unapplied, ...(i.compromised && { evidence: true }) },
+        key: `${-lag}|${[...unapplied].sort().join(',')}`,
+      });
+    }
+    return findings;
+  }
+
+  /** Whether every one of these unapplied unlocks was first seen within the conversion settlement time limit. */
+  async function callbacksPending(lockIds: string[]) {
+    const { rows } = await pool.query<{ first: Date | null }>(
+      `SELECT min(r.started_at) AS first FROM reconciliation_finding f JOIN reconciliation_run r ON r.id = f.run_id WHERE f.detail->'unappliedUnlocks' ?| $1`,
+      [lockIds],
+    );
+    const first = rows[0]?.first;
+    return !first || now().getTime() - first.getTime() <= settlementLimitMs;
+  }
+
+  /**
+   * Each Series against its own records (spec §5.6, §5.10, AC-07.3): canonical supply S = minted − burned inventory −
+   * redeemed, and circulating supply S − issuer inventory = Nominal of finalized Awards − redeemed. Secondary trades move
+   * holdings between banks and change neither. Anything still settling makes a difference UNKNOWN.
+   */
+  async function series(paladin: PaladinAdapter, custodian: string, instances: ReconciledInstance[]): Promise<Finding[]> {
+    const dfabi = instances.filter((i) => i.seriesCode !== 'RD');
+    if (!dfabi.length) return [];
+    const holder = (await paladin.resolveSigningIdentity(custodian)).toLowerCase();
+    const findings: Finding[] = [];
+    for (const i of dfabi) {
+      const { rows } = await pool.query<{ minted: string; burned: string; settled: string; redeemed: string; settling: boolean }>(
+        `SELECT (SELECT coalesce(sum(m.amount), 0) * 10000 FROM mint_authorization m JOIN tranche t ON t.id = m.tranche_id
+                  WHERE t.asset_instance_id = a.id AND m.status = 'APPROVED' AND m.minted IS NOT NULL)::text AS minted,
+                (SELECT coalesce(sum(b.amount), 0) * 10000 FROM inventory_burn b JOIN tranche t ON t.id = b.tranche_id
+                  WHERE t.asset_instance_id = a.id AND b.burned IS NOT NULL)::text AS burned,
+                (SELECT coalesce(sum(w.nominal), 0) * 10000 FROM primary_award w JOIN tranche t ON t.tranche_reference = w.tranche_reference
+                  WHERE t.asset_instance_id = a.id AND w.status IN ('LEDGER_SETTLED', 'SETTLED'))::text AS settled,
+                (SELECT coalesce(sum(r.nominal), 0) FROM redemption r WHERE lower(r.instance_id) = lower(a.instance_id) AND r.status IN ('LEDGER_SETTLED', 'SETTLED'))::text AS redeemed,
+                EXISTS (SELECT 1 FROM mint_authorization m JOIN tranche t ON t.id = m.tranche_id WHERE t.asset_instance_id = a.id AND m.status = 'APPROVED' AND m.minted IS NULL)
+                 OR EXISTS (SELECT 1 FROM inventory_burn b JOIN tranche t ON t.id = b.tranche_id WHERE t.asset_instance_id = a.id AND b.status = 'APPROVED' AND b.burned IS NULL)
+                 OR EXISTS (SELECT 1 FROM primary_award w JOIN tranche t ON t.tranche_reference = w.tranche_reference
+                             WHERE t.asset_instance_id = a.id AND w.status IN ('DELEGATED', 'EXECUTING', 'CANCELLING', 'RECOVERY_PENDING'))
+                 OR EXISTS (SELECT 1 FROM redemption r WHERE lower(r.instance_id) = lower(a.instance_id) AND r.status IN ('DELEGATING', 'DELEGATED', 'EXECUTING', 'RECOVERY_PENDING')) AS settling
+           FROM asset_instance a WHERE a.instance_id = $1`,
+        [i.instanceId],
+      );
+      const r = rows[0]!;
+      const supply = await paladin.notoSupply(i.noto);
+      const s = BigInt(supply.total);
+      const inventory = BigInt(Object.entries(supply.balances).find(([owner]) => owner.toLowerCase() === holder)?.[1] ?? '0');
+      const [minted, burned, settled, redeemed] = [BigInt(r.minted), BigInt(r.burned), BigInt(r.settled), BigInt(r.redeemed)];
+      if (s === minted - burned - redeemed && s - inventory === settled - redeemed) continue;
+      findings.push({
+        organizationId,
+        scope: 'DFABI_SERIES',
+        subject: i.seriesCode,
+        class: r.settling ? 'UNKNOWN' : 'MISMATCH',
+        detail: {
+          instanceId: i.instanceId,
+          supply: String(s),
+          minted: r.minted,
+          burned: r.burned,
+          redeemed: r.redeemed,
+          inventory: String(inventory),
+          circulating: String(s - inventory),
+          settled: r.settled,
+          ...(i.compromised && { evidence: true }),
+        },
+        key: `${s}|${inventory}`,
+      });
+    }
+    return findings;
+  }
+
+  /**
+   * Payment authorizations against the RD hook (spec §9.5 item 4): each Redemption's recorded authorization status, and
+   * each paid Entitlement's COUPON authorization, which the payment consumed. A difference within the conversion settlement
+   * time limit of the row's last change may be a callback still landing.
+   */
+  async function authorizations(paladin: PaladinAdapter, rd: { group: HookGroup; hook: string }): Promise<Finding[]> {
+    const since = new Date(now().getTime() - reconciledFor);
+    // A paid Entitlement's authorization is consumed by the payment's own transaction: it never lags (no change time).
+    const { rows } = await pool.query<{ id: string; recorded: string; expected: string | null; changed_at: Date | null }>(
+      `SELECT entitlement_id AS id, authorization_status AS recorded, CASE WHEN status = 'SETTLED' THEN 'CONSUMED' END AS expected, updated_at AS changed_at
+         FROM redemption WHERE authorization_status IS NOT NULL AND (status <> 'SETTLED' OR updated_at > $1)
+       UNION ALL
+       SELECT e.entitlement_id, e.status, 'CONSUMED', NULL
+         FROM entitlement e JOIN coupon_event c ON c.id = e.coupon_event_id WHERE e.status = 'PAID' AND c.payment_status IS DISTINCT FROM 'CLOSED'`,
+      [since],
+    );
+    const findings: Finding[] = [];
+    for (const r of rows) {
+      const { status } = await paladin.paymentAuthorization(rd.group, rd.hook, r.id);
+      const expected = r.expected ?? r.recorded;
+      if (status === expected) continue;
+      const recent = !!r.changed_at && now().getTime() - r.changed_at.getTime() <= settlementLimitMs;
+      findings.push({ organizationId, scope: 'PAYMENT_AUTHORIZATION', subject: r.id, class: recent ? 'UNKNOWN' : 'MISMATCH', detail: { recorded: r.recorded, ledger: status }, key: status });
+    }
+    return findings;
+  }
+
+  /**
+   * BI's Settlement Attempts against their locks and atoms on the ledger (spec §9.5 item 5): a settled attempt leaves no
+   * active lock and an executed atom; a cancelled one never an executed atom; an open one past its deadline and grace period
+   * with a lock or atom still open is OVERDUE (the Recovery Engine recovers it).
+   */
+  async function attempts(paladin: PaladinAdapter): Promise<Finding[]> {
+    const { rows } = await pool.query<{ id: string; operation_type: string; business_reference: string; status: string; locks: { noto: string; lockId: string }[]; atom: { address: string } | null; deadline: Date; policy: { recoveryGracePeriodMs?: number }; updated_at: Date }>(
+      `SELECT id, operation_type, business_reference, status, locks, atom, deadline, policy, updated_at FROM settlement_attempt
+        WHERE ((status IN ('PENDING', 'UNKNOWN') AND deadline < $1) OR (status IN ('SETTLED', 'CANCELLED') AND updated_at > $2))
+          AND (jsonb_array_length(locks) > 0 OR atom IS NOT NULL)`,
+      [now(), new Date(now().getTime() - reconciledFor)],
+    );
+    const findings: Finding[] = [];
+    for (const a of rows) {
+      const open: string[] = [];
+      for (const lock of a.locks) if ((await paladin.notoLock(lock.noto, lock.lockId)).active) open.push(lock.lockId);
+      const atom = a.atom ? (await paladin.atom(a.atom.address)).status : null;
+      const detail = { operationType: a.operation_type, reference: a.business_reference, status: a.status, activeLocks: open, atom };
+      const recent = now().getTime() - a.updated_at.getTime() <= settlementLimitMs;
+      let found: FindingClass | null = null;
+      if (a.status === 'PENDING' || a.status === 'UNKNOWN') {
+        const overdue = now().getTime() > a.deadline.getTime() + (a.policy.recoveryGracePeriodMs ?? 0);
+        if (overdue && (open.length > 0 || atom === 'PENDING')) found = 'OVERDUE';
+      } else if (a.status === 'SETTLED' && (open.length > 0 || (atom !== null && atom !== 'EXECUTED'))) found = recent ? 'UNKNOWN' : 'MISMATCH';
+      else if (a.status === 'CANCELLED' && (atom === 'EXECUTED' || open.length > 0)) found = atom === 'EXECUTED' || !recent ? 'MISMATCH' : 'UNKNOWN';
+      if (found) findings.push({ organizationId, scope: 'SETTLEMENT_ATTEMPT', subject: a.id, class: found, detail, key: `${atom}|${open.join(',')}` });
+    }
+    return findings;
   }
 
   /**
@@ -272,13 +481,18 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
         subject: r.tranche_reference,
         class: explainable ? 'UNKNOWN' : 'MISMATCH',
         detail: { minted: r.minted, settled: r.settled, burned: r.burned, inventory: (held / 10_000n).toString(), inventoryRaw: held.toString() },
+        key: held.toString(),
       });
     }
     return findings;
   }
 
-  /** Records a run and its findings; an unexplained mismatch raises an incident, and a new incident sets the pause. */
-  async function record(trigger: 'RESTART' | 'INTERVAL', startedAt: Date, evaluation: Evaluation | { failure: string }) {
+  /**
+   * Records a run and its findings. An unexplained mismatch raises an incident; a new RD incident sets the conversion pause,
+   * a new incident on a Series' mirror sets that Series' hook pause. Evidence of a COMPROMISED instance raises an incident
+   * of its own and no pause.
+   */
+  async function record(trigger: Trigger, startedAt: Date, evaluation: Evaluation | { failure: string }): Promise<string> {
     const db = await pool.connect();
     try {
       await db.query('BEGIN');
@@ -290,7 +504,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       const runId = rows[0]!.id;
       const findings = values?.findings ?? [{ organizationId, scope: 'RD_SUPPLY' as const, subject: null, class: 'UNKNOWN' as const, detail: {} }];
 
-      const mismatches = findings.filter((f) => f.class === 'MISMATCH' && f.scope !== 'DFABI_DISTRIBUTION');
+      const mismatches = findings.filter((f) => unexplained(f) && (f.scope === 'RD_SUPPLY' || f.scope === 'RD_MIRROR'));
       let incidentId: string | null = null;
       if (mismatches.length > 0) {
         // One incident per difference until a lift: after it, the same difference is a new incident that pauses again.
@@ -314,12 +528,21 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       if (findings.some((f) => f.class === 'OVERDUE')) log.warn({ alert: 'rd-conversion-overdue' }, 'An RD conversion is past the conversion settlement time limit');
       for (const f of findings) {
         let incident = f.class === 'MISMATCH' ? incidentId : null;
-        if (f.class === 'MISMATCH' && f.scope === 'DFABI_DISTRIBUTION') {
-          // An incident of its own, never the RD conversion pause: distribution does not move RD supply.
-          const key = `${f.subject}:${f.detail.inventoryRaw}`;
-          await db.query(`INSERT INTO incident (kind, key, detail) VALUES ('dfabi-distribution-mismatch', $1, $2) ON CONFLICT (kind, key) DO NOTHING`, [key, { finding: f }]);
-          incident = (await db.query<{ id: string }>(`SELECT id FROM incident WHERE kind = 'dfabi-distribution-mismatch' AND key = $1`, [key])).rows[0]!.id;
-          log.error({ alert: 'dfabi-distribution-mismatch', incidentId: incident }, 'A Tranche breaks M = N_s + N_b + issuer inventory');
+        if (f.class === 'MISMATCH' && !mismatches.includes(f)) {
+          // An incident of its own, never the RD conversion pause: none of these moves RD supply.
+          const kind = evidence(f) ? 'compromised-instance-evidence' : `${f.scope.toLowerCase().replaceAll('_', '-')}-mismatch`;
+          let key = `${f.scope}:${f.subject}:${f.key ?? ''}`;
+          if (f.scope === 'DFABI_MIRROR' && !evidence(f)) {
+            // As for RD: one incident per difference until a lift of the Series' pause.
+            const lift = (await db.query<{ id: string }>('SELECT id FROM dfabi_pause WHERE series_code = $1 AND paused = false ORDER BY created_at DESC LIMIT 1', [f.subject])).rows[0];
+            key = `since:${lift?.id ?? 'start'}|${key}`;
+          }
+          const raised = await db.query<{ id: string }>(`INSERT INTO incident (kind, key, detail) VALUES ($1, $2, $3) ON CONFLICT (kind, key) DO NOTHING RETURNING id`, [kind, key, { finding: f }]);
+          incident = raised.rows[0]?.id ?? (await db.query<{ id: string }>(`SELECT id FROM incident WHERE kind = $1 AND key = $2`, [kind, key])).rows[0]!.id;
+          if (raised.rows[0] && f.scope === 'DFABI_MIRROR' && !evidence(f)) {
+            await db.query('INSERT INTO dfabi_pause (series_code, paused, reason, incident_id) VALUES ($1, true, $2, $3)', [f.subject, 'Unexplained mirror difference', incident]);
+          }
+          if (raised.rows[0]) log.error({ alert: kind, incidentId: incident, scope: f.scope, subject: f.subject }, 'Unexplained reconciliation mismatch: incident raised');
         }
         await db.query(
           'INSERT INTO reconciliation_finding (run_id, organization_id, scope, subject, class, detail, incident_id) VALUES ($1, $2, $3, $4, $5, $6, $7)',
@@ -327,6 +550,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
         );
       }
       await db.query('COMMIT');
+      return runId;
     } catch (err) {
       await db.query('ROLLBACK');
       throw err;
@@ -335,8 +559,11 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     }
   }
 
-  /** Runs, records, and says whether the run is clean: it read the ledger and found no unexplained mismatch. */
-  async function run(trigger: 'RESTART' | 'INTERVAL', paladin: PaladinAdapter, mockRtgs: MockRtgsAdapter): Promise<boolean> {
+  /**
+   * Runs, records, and says whether the run is clean: it read the ledger and found no unexplained mismatch (evidence of a
+   * COMPROMISED instance never makes it unclean, and never reopens that instance).
+   */
+  async function run(trigger: Trigger, paladin: PaladinAdapter, mockRtgs: MockRtgsAdapter): Promise<{ clean: boolean; runId: string }> {
     let evaluation: Evaluation | { failure: string };
     let startedAt: Date;
     const client = await pool.connect();
@@ -354,8 +581,8 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     } finally {
       client.release();
     }
-    await record(trigger, startedAt, evaluation);
-    return !('failure' in evaluation) && !evaluation.findings.some((f) => f.class === 'MISMATCH');
+    const runId = await record(trigger, startedAt, evaluation);
+    return { clean: !('failure' in evaluation) && !evaluation.findings.some(unexplained), runId };
   }
 
   /** Applies the pause in force to the hook as the next RD policy version (spec §6.2), once per change; retried until it lands. */
@@ -372,9 +599,25 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     }
   }
 
+  /** Applies each Series' hook pause in force to its DFABI core hook, once per change; retried until it lands. */
+  async function applyDfabiPauses(paladin: PaladinAdapter) {
+    const { rows } = await pool.query<PauseRow & { series_code: string }>('SELECT DISTINCT ON (series_code) * FROM dfabi_pause ORDER BY series_code, created_at DESC');
+    for (const p of rows.filter((r) => !r.ledger)) {
+      const instance = (await reconciledInstances(pool)).find((i) => i.seriesCode === p.series_code && !i.compromised);
+      if (!instance) continue;
+      try {
+        const receipt = await paladin.sendToHook(`dfabi-pause/${p.id}`, instance.group, instance.hook, dfabiSigningIdentities.policyAdmin, 'setPaused', [p.paused]);
+        await pool.query('UPDATE dfabi_pause SET ledger = $2, failure = NULL WHERE id = $1', [p.id, { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber }]);
+      } catch (err) {
+        await pool.query('UPDATE dfabi_pause SET failure = $2 WHERE id = $1', [p.id, (err instanceof Error ? err.message : String(err)).slice(0, 500)]);
+        log.warn({ errorCategory: 'dfabi-pause-not-applied' }, "A Series' hook pause did not reach the hook; it is retried");
+      }
+    }
+  }
+
   let running: Promise<unknown> | undefined;
   const stops: (() => Promise<void>)[] = [];
-  const guarded = (trigger: 'RESTART' | 'INTERVAL') => {
+  const guarded = (trigger: Trigger) => {
     if (running || !paladin || !mockRtgs) return;
     running = run(trigger, paladin, mockRtgs)
       .catch((err) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'Reconciliation run failed'))
@@ -393,17 +636,26 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
           intervalMs,
           warn('Reconciliation run failed'),
         ),
-        pollLoop(async () => paladin && applyPause(paladin), pollMs, warn('Conversion pause run failed')),
+        pollLoop(
+          async () => {
+            if (!paladin) return;
+            await applyPause(paladin);
+            await applyDfabiPauses(paladin);
+          },
+          pollMs,
+          warn('Pause run failed'),
+        ),
       );
     },
     /**
-     * A run now, after any run in progress, for the startup barrier's STATE_RECONCILIATION (spec §9.6): whether it is clean.
-     * Without Paladin or Mock RTGS nothing can be reconciled, which is never clean.
+     * A run now, after any run in progress: for the startup barrier's STATE_RECONCILIATION (spec §9.6), before a Checkpoint
+     * and after a mirror correction. Whether it is clean, and the run. Without Paladin or Mock RTGS nothing can be
+     * reconciled, which is never clean.
      */
-    async reconcile(): Promise<boolean> {
-      if (!paladin || !mockRtgs) return false;
+    async reconcile(trigger: Trigger = 'RESTART'): Promise<{ clean: boolean; runId: string | null }> {
+      if (!paladin || !mockRtgs) return { clean: false, runId: null };
       while (running) await running;
-      const thisRun = run('RESTART', paladin, mockRtgs);
+      const thisRun = run(trigger, paladin, mockRtgs);
       running = thisRun.catch(() => undefined).finally(() => (running = undefined));
       return thisRun;
     },
@@ -416,7 +668,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
 interface RunRow {
   id: string;
   organization_id: string;
-  trigger: 'RESTART' | 'INTERVAL';
+  trigger: Trigger;
   checkpoint_block: string | null;
   t: string | null;
   s: string | null;
@@ -434,8 +686,11 @@ const findingSchema = {
   required: ['organizationId', 'scope', 'subject', 'class', 'detail', 'incidentId'],
   properties: {
     organizationId: { type: 'string', description: 'The Organization the finding concerns' },
-    scope: { type: 'string', enum: ['RD_SUPPLY', 'RD_MIRROR', 'DFABI_DISTRIBUTION'] },
-    subject: { type: ['string', 'null'], description: 'The Conversion Reference that explains the finding, or the Tranche Reference of a distribution' },
+    scope: { type: 'string', enum: scopes },
+    subject: {
+      type: ['string', 'null'],
+      description: 'The Conversion Reference that explains the finding; the Tranche Reference of a distribution; the Series code of a mirror or Series finding; the authorization id; the Settlement Attempt id',
+    },
     class: { type: 'string', enum: ['EXPECTED', 'OVERDUE', 'UNKNOWN', 'MISMATCH'] },
     detail: { type: 'object', additionalProperties: true },
     incidentId: { type: ['string', 'null'] },
@@ -447,7 +702,7 @@ const runSchema = {
   properties: {
     id: { type: 'string', format: 'uuid' },
     organizationId: { type: 'string' },
-    trigger: { type: 'string', enum: ['RESTART', 'INTERVAL'] },
+    trigger: { type: 'string', enum: triggers },
     checkpointBlock: { type: ['integer', 'null'], description: 'The Besu block the run read the ledger at' },
     t: { ...amount, description: 'Mock RTGS RD technical account balance' },
     s: { ...amount, description: 'Canonical Noto RD total supply, including locked' },

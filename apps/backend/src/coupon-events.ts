@@ -305,9 +305,15 @@ export function couponEventScheduler({
   chainId,
   custodian,
   checkpointOf = checkpointInstant,
+  reconcile,
   now = () => new Date(),
   log,
-}: CouponEventOptions & { now?: () => Date; log: FastifyBaseLogger }) {
+}: CouponEventOptions & {
+  /** A reconciliation run now: one runs before every Checkpoint is read (spec §9.5). */
+  reconcile?: () => Promise<unknown>;
+  now?: () => Date;
+  log: FastifyBaseLogger;
+}) {
   const action = 'take-record-date-snapshot';
 
   async function snapshot(s: CouponSeriesRow, couponDate: string, recordDate: string, calendarVersion: number, paladin: PaladinAdapter, besu: BesuAdapter, custodian: string) {
@@ -463,6 +469,8 @@ export function couponEventScheduler({
           // Taken once; a failed snapshot is retaken only once an override released it.
           if (mine.some((e) => e.status !== 'SNAPSHOT_FAILED' || !e.released_at)) continue;
           try {
+            // Reconciled before the Checkpoint is read (spec §9.5); the snapshot checks the mirror at the Checkpoint itself (T18-A).
+            await reconcile?.();
             await snapshot(s, couponDate, recordDate, calendar.version, paladin, besu, custodian);
           } catch (err) {
             log.warn({ errorCategory: 'coupon-snapshot-failed', seriesCode: s.series_code, couponDate, err }, 'A Record Date snapshot could not be taken; it is tried again');
