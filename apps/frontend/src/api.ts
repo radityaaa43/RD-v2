@@ -21,6 +21,25 @@ export interface Product {
   createdAt: string;
 }
 
+/** A Mock RTGS account, read through BI's backend; amounts are raw ledger units as decimal strings. */
+export interface RtgsAccount {
+  id: string;
+  name: string;
+  kind: 'giro' | 'rd-technical' | 'government' | 'monetary-operations';
+  balance: string;
+}
+
+export interface RtgsEntry {
+  id: string;
+  at: string;
+  reference: string;
+  type: 'debit' | 'credit' | 'reversal';
+  account: string;
+  /** Negative when the account is debited. */
+  amount: string;
+  balanceAfter: string;
+}
+
 export interface Session {
   user: { id: string; username: string; displayName: string; roles: string[]; roleNames: string[] };
   /** Sent as x-csrf-token on every write. */

@@ -7,17 +7,20 @@ import { registerAuth } from './auth.ts';
 import { modulesFor, type Config } from './config.ts';
 import { registerProblemHandlers } from './problem.ts';
 import { instructionRoutes } from './instructions.ts';
+import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { productRoutes } from './products.ts';
 import { userRoutes } from './users.ts';
 
 export interface AppOptions {
   config: Config;
   pool: pg.Pool;
+  /** BI's only way to Mock RTGS; absent on a bank backend. */
+  mockRtgs?: MockRtgsAdapter;
   /** Where log lines go; stdout when absent. */
   logStream?: { write(line: string): void };
 }
 
-export async function buildApp({ config, pool, logStream }: AppOptions) {
+export async function buildApp({ config, pool, mockRtgs, logStream }: AppOptions) {
   const app = Fastify({
     logger: {
       level: config.logLevel,
@@ -72,6 +75,7 @@ export async function buildApp({ config, pool, logStream }: AppOptions) {
   app.register(userRoutes, { pool, role: config.organization.role });
   app.register(instructionRoutes, { pool, organization: config.organization });
   app.register(auditRoutes, { pool });
+  app.register(rtgsRoutes, { mockRtgs });
 
   app.get(
     '/v1/wallets',

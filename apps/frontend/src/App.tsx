@@ -1,9 +1,11 @@
 import { useState, type FormEvent, type ReactNode } from 'react';
-import { send, usePoll, type Organization, type Page, type Problem, type Product, type Session } from './api.ts';
+import { send, usePoll, type Organization, type Page, type Problem, type Product, type RtgsAccount, type RtgsEntry, type Session } from './api.ts';
+import { formatRupiah } from './format.ts';
 
-type View = 'dashboard' | 'products';
+type View = 'dashboard' | 'products' | 'rtgs';
 
 const businessDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' });
+const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Jakarta' });
 
 export function App() {
   const { data: organization, problem } = usePoll<Organization>('/v1/organization');
@@ -24,6 +26,7 @@ export function App() {
   }
   // The menu follows what the backend reports; the backend still refuses disabled modules on its own.
   const productsEnabled = organization.modules.includes('product-series');
+  const rtgsEnabled = organization.modules.includes('mock-rtgs');
 
   return (
     <>
@@ -33,6 +36,12 @@ export function App() {
       <div className="shell">
         <nav className="sidebar" aria-label="Main">
           <NavRow label="Dashboard" active={view === 'dashboard'} onClick={() => setView('dashboard')} />
+          {rtgsEnabled && (
+            <>
+              <p className="eyebrow">Rupiah Digital</p>
+              <NavRow label="Mock RTGS" active={view === 'rtgs'} onClick={() => setView('rtgs')} />
+            </>
+          )}
           {productsEnabled && (
             <>
               <p className="eyebrow">DFABI</p>
@@ -41,7 +50,13 @@ export function App() {
           )}
         </nav>
         <main className="content">
-          {view === 'products' && productsEnabled ? <ProductsPage /> : <DashboardPage organization={organization} />}
+          {view === 'products' && productsEnabled ? (
+            <ProductsPage />
+          ) : view === 'rtgs' && rtgsEnabled ? (
+            <RtgsPage />
+          ) : (
+            <DashboardPage organization={organization} />
+          )}
         </main>
       </div>
     </>
@@ -232,6 +247,117 @@ function ProductsPage() {
                   className="quiet"
                   disabled={!page.nextCursor}
                   onClick={() => page.nextCursor && setCursors([...cursors, page.nextCursor])}
+                >
+                  Next
+                </button>
+              </span>
+            </div>
+          </>
+        )}
+      </section>
+    </>
+  );
+}
+
+const accountKinds: Record<RtgsAccount['kind'], string> = {
+  giro: 'Giro Account',
+  'rd-technical': 'RD technical account',
+  government: 'Government',
+  'monetary-operations': 'Monetary operations',
+};
+
+const entryTypes: Record<RtgsEntry['type'], string> = { debit: 'Debit', credit: 'Credit', reversal: 'Reversal' };
+
+/** Mock RTGS account balances and entries, BI only (spec §3.5); BI's backend reads them through its Mock RTGS adapter. */
+function RtgsPage() {
+  const accounts = usePoll<RtgsAccount[]>('/v1/rtgs/accounts');
+  const [cursors, setCursors] = useState<string[]>([]);
+  const cursor = cursors.at(-1);
+  const entries = usePoll<Page<RtgsEntry>>(`/v1/rtgs/entries?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+  const nameOf = (id: string) => accounts.data?.find((a) => a.id === id)?.name ?? id;
+
+  return (
+    <>
+      <PageHeader crumb="Rupiah Digital" title="Mock RTGS" />
+      <section className="card" aria-live="polite">
+        <h2>Accounts</h2>
+        {accounts.problem ? (
+          <ProblemNotice problem={accounts.problem} />
+        ) : !accounts.data ? (
+          <div className="skeleton" />
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Account</th>
+                <th scope="col">Kind</th>
+                <th scope="col" className="num">Balance</th>
+              </tr>
+            </thead>
+            <tbody>
+              {accounts.data.map((a) => (
+                <tr key={a.id}>
+                  <td>{a.name}</td>
+                  <td>{accountKinds[a.kind]}</td>
+                  <td className="num">{formatRupiah(a.balance)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+      <section className="card" aria-live="polite">
+        <h2>Entries</h2>
+        {entries.problem ? (
+          <ProblemNotice problem={entries.problem} />
+        ) : !entries.data ? (
+          <div className="skeleton" />
+        ) : entries.data.items.length === 0 && cursors.length === 0 ? (
+          <div className="empty">
+            <p>No entries yet</p>
+            <p className="helper">Debits, credits and reversals keyed by a Conversion Reference appear here.</p>
+          </div>
+        ) : (
+          <>
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col" className="num">Date</th>
+                  <th scope="col" className="num">Time</th>
+                  <th scope="col">Account</th>
+                  <th scope="col">Conversion Reference</th>
+                  <th scope="col">Type</th>
+                  <th scope="col" className="num">Amount</th>
+                  <th scope="col" className="num">Balance after</th>
+                </tr>
+              </thead>
+              <tbody>
+                {entries.data.items.map((e) => (
+                  <tr key={e.id}>
+                    <td className="num">{businessDate.format(new Date(e.at))}</td>
+                    <td className="num">{time.format(new Date(e.at))}</td>
+                    <td>{nameOf(e.account)}</td>
+                    <td className="mono" title={e.reference}>
+                      {middleTruncate(e.reference)}
+                    </td>
+                    <td>{entryTypes[e.type]}</td>
+                    <td className="num">{formatRupiah(e.amount)}</td>
+                    <td className="num">{formatRupiah(e.balanceAfter)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="table-footer">
+              <span>Showing {entries.data.items.length}</span>
+              <span>
+                <button type="button" className="quiet" disabled={cursors.length === 0} onClick={() => setCursors(cursors.slice(0, -1))}>
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  className="quiet"
+                  disabled={!entries.data.nextCursor}
+                  onClick={() => entries.data?.nextCursor && setCursors([...cursors, entries.data.nextCursor])}
                 >
                   Next
                 </button>

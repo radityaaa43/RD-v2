@@ -26,10 +26,12 @@ export interface Config {
   seedPassword?: string;
   /** JSON-RPC URL of this Organization's own Paladin node, its only one (spec §3.3). */
   paladinUrl?: string;
+  /** Mock RTGS, reached only by BI's backend through its adapter (spec §3.5). */
+  mockRtgs?: { url: string; token: string };
 }
 
 /** Modules only BI's backend serves (spec §3.1). The role switches them on; backend authorization refuses them elsewhere. */
-export const biOnlyModules = ['product-series'] as const;
+export const biOnlyModules = ['product-series', 'mock-rtgs'] as const;
 
 export function modulesFor(role: Role): readonly string[] {
   return role === 'bi' ? biOnlyModules : [];
@@ -84,5 +86,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     logLevel: env.LOG_LEVEL ?? 'info',
     seedPassword: env.SEED_USER_PASSWORD || undefined,
     paladinUrl: env.PALADIN_URL || undefined,
+    mockRtgs: env.MOCK_RTGS_URL ? { url: env.MOCK_RTGS_URL, token: required('MOCK_RTGS_TOKEN') } : undefined,
   };
 }
