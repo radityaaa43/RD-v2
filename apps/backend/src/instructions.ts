@@ -95,7 +95,9 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
       if (!holdsOne(request, operations[operation].makers)) {
         await refuse(pool, request, 'submit-instruction', operation, new Problem(403, 'forbidden', 'Not allowed for your Business Roles'));
       }
-      await assertOperable(pool, operations[operation].seriesCode).catch((problem: Problem) => refuse(pool, request, 'submit-instruction', operation, problem));
+      const op: Operation = operations[operation];
+      if (op.seriesCode) await assertOperable(pool, op.seriesCode).catch((problem: Problem) => refuse(pool, request, 'submit-instruction', operation, problem));
+      await op.check?.(pool, payload).catch((err: unknown) => (err instanceof Problem ? refuse(pool, request, 'submit-instruction', operation, err) : Promise.reject(err)));
       const { rows } = await pool.query<InstructionRow>(
         `INSERT INTO instruction (operation, payload, maker_id) VALUES ($1, $2, $3) RETURNING ${columns}`,
         [operation, payload, request.user!.id],
@@ -159,7 +161,7 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
         if (decision === 'approve' && (await makerRevoked(instruction.maker_id))) {
           await refuse(pool, request, action, target, new Problem(409, 'maker-revoked', 'The maker of this instruction has been revoked'));
         }
-        if (decision === 'approve') {
+        if (decision === 'approve' && operation.seriesCode) {
           await assertOperable(pool, operation.seriesCode).catch((problem: Problem) => refuse(pool, request, action, target, problem));
         }
         const signer = decision === 'approve' ? resolveSigner(organization, operation) : null;

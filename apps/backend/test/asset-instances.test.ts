@@ -333,11 +333,12 @@ describe('an interrupted or abandoned deployment (AC-02.4)', () => {
   });
 
   it('cannot be abandoned while its registration is still pending on the ledger', async () => {
-    env.script.interrupt = { method: 'registerInstance', pending: true };
+    env.script.queue = 'registerInstance';
     const id = await approve();
     await stopped(id);
 
     const res = await post(`/v1/asset-instances/${id}/abandon`, operator);
+    env.script.queue = undefined;
 
     expect(res.json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:not-abandonable' });
   });

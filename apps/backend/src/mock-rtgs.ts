@@ -50,6 +50,18 @@ export interface MockRtgsAdapter {
   entries(limit: number, cursor?: string): Promise<{ items: RtgsEntry[]; nextCursor: string | null }>;
 }
 
+/** Mock RTGS answered and refused: nothing was booked. Not a lost reply, which is never read as a refusal. */
+export class MockRtgsRefusal extends Error {
+  /** The Problem Details type, such as `urn:rd-v2:problem:insufficient-funds`. */
+  readonly problemType: string;
+
+  constructor(message: string, problemType: string) {
+    super(message);
+    this.name = 'MockRtgsRefusal';
+    this.problemType = problemType;
+  }
+}
+
 export function mockRtgsAdapter(url: string, token: string): MockRtgsAdapter {
   const call = async <T>(path: string, init: { method?: string; body?: object } = {}): Promise<T | null> => {
     const res = await fetch(new URL(path, url), {
@@ -59,7 +71,10 @@ export function mockRtgsAdapter(url: string, token: string): MockRtgsAdapter {
     });
     if (res.status === 404 && !init.body) return null;
     // Only the status and problem type leave the adapter, never a response body that could carry account data.
-    if (!res.ok) throw new Error(`Mock RTGS refused ${init.method ?? 'GET'} ${path.split('?')[0]}: ${res.status} ${((await res.json().catch(() => ({}))) as { type?: string }).type ?? ''}`);
+    if (!res.ok) {
+      const type = ((await res.json().catch(() => ({}))) as { type?: string }).type ?? '';
+      throw new MockRtgsRefusal(`Mock RTGS refused ${init.method ?? 'GET'} ${path.split('?')[0]}: ${res.status} ${type}`, type);
+    }
     return (await res.json()) as T;
   };
 

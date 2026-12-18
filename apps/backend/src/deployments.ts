@@ -318,7 +318,7 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
           const registered =
             paladin && registry
               ? (await paladin.registryEntry(registry, instance.instance_id)).status !== 'NONE' ||
-                ['pending', 'succeeded'].includes(await paladin.transactionState(`asset-instance/${instance.id}/register-instance`))
+                ['pending', 'success'].includes((await paladin.transaction(`asset-instance/${instance.id}/register-instance`))?.status ?? '')
               : false;
           if (!['APPROVED', 'DEPLOYING'].includes(instance.status) || registered) {
             throw new Problem(409, 'not-abandonable', 'Only a deployment not yet registered can be abandoned');

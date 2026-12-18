@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import type { OrganizationConfig } from './config.ts';
-import { requestIssuance } from './conversions.ts';
+import { requestIssuance, startCompensation } from './conversions.ts';
 import { rdSigningIdentities } from './deployments.ts';
 import { liftConversionPause } from './reconciliation.ts';
 import type { BusinessRole } from './roles.ts';
@@ -12,18 +12,31 @@ import type { BusinessRole } from './roles.ts';
 export interface Operation {
   makers: readonly BusinessRole[];
   checkers: readonly BusinessRole[];
-  /** The Wallet function whose Signing Identity becomes `from`. */
+  /** The Wallet function whose Signing Identity becomes `from`; absent, `signingIdentity` names it. */
   walletFunction?: string;
-  /** Or a BI Signing Identity that holds no Wallet, such as `bi.policy.admin`. */
-  signingIdentity?: string;
+  /** A fixed BI Signing Identity that is no Wallet's, or null when the operation signs nothing on the ledger. */
+  signingIdentity?: string | null;
   method: string;
-  /** The Series code of the Asset Instance it acts on: refused while that instance is COMPROMISED (spec §5.11). */
-  seriesCode: string;
+  /**
+   * The Series code of the Asset Instance it acts on: refused while that instance is COMPROMISED (spec §5.11). Absent on
+   * a recovery operation, which a COMPROMISED instance never blocks.
+   */
+  seriesCode?: string;
   /** JSON Schema of the instruction payload; it never carries a Signing Identity. */
   payload: object;
+  /** Refuses, with a Problem, an instruction that cannot be carried out now; runs on submission. */
+  check?: (db: pg.Pool, payload: object) => Promise<void>;
   /** Runs in the approval's transaction: an approval with no business effect, or an effect without approval, never commits. */
   approved?: (db: pg.PoolClient, instruction: { id: string; payload: object }, organization: OrganizationConfig) => Promise<void>;
 }
+
+const conversionPayload = {
+  type: 'object',
+  required: ['conversionId'],
+  additionalProperties: false,
+  properties: { conversionId: { type: 'string', format: 'uuid', description: 'The RD Issuance conversion' } },
+} as const;
+const conversionOf = (payload: object) => (payload as { conversionId: string }).conversionId;
 
 export const operations = {
   // Sandbox seed operation; RD transfer between banks is built out in #82.
@@ -78,13 +91,33 @@ export const operations = {
     },
     approved: (db, instruction) => liftConversionPause(db, instruction as { id: string; payload: { reason: string } }),
   },
+  // Void-before-compensate (spec §5.2, AC-03.3): BI owns Mock RTGS compensation; each step needs its own approval. The
+  // void runs as bi.rd.conversion.registrar in the RD hook; the reversal signs nothing on the ledger.
+  'rd.issuance.void': {
+    makers: ['bi.operator'],
+    checkers: ['bi.approver'],
+    signingIdentity: rdSigningIdentities.conversionRegistrar,
+    method: 'voidConversionReference',
+    payload: conversionPayload,
+    check: (db, payload) => startCompensation(db, conversionOf(payload), 'void', false),
+    approved: (db, instruction) => startCompensation(db, conversionOf(instruction.payload), 'void', true),
+  },
+  'rd.issuance.reversal': {
+    makers: ['bi.operator'],
+    checkers: ['bi.approver'],
+    signingIdentity: null,
+    method: 'mock-rtgs.reversal',
+    payload: conversionPayload,
+    check: (db, payload) => startCompensation(db, conversionOf(payload), 'reversal', false),
+    approved: (db, instruction) => startCompensation(db, conversionOf(instruction.payload), 'reversal', true),
+  },
 } as const satisfies Record<string, Operation>;
 
 export type OperationName = keyof typeof operations;
 
 /** User → Business Role → authorized operation → Signing Identity: the only way `from` is chosen. */
 export function resolveSigner(organization: OrganizationConfig, operation: Operation) {
-  if (operation.signingIdentity) return { from: operation.signingIdentity, method: operation.method };
+  if (!operation.walletFunction) return { from: operation.signingIdentity ?? null, method: operation.method };
   const wallet = organization.wallets.find((w) => w.function === operation.walletFunction);
   if (!wallet) throw new Error(`${organization.id} has no ${operation.walletFunction} Wallet`);
   return { from: wallet.signingIdentity, method: operation.method };
