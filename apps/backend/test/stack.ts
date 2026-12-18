@@ -51,7 +51,9 @@ export async function startStack(role: keyof typeof organizations, options: Part
 
   const url = new URL(serverUrl);
   url.pathname = `/${database}`;
-  const pool = new pg.Pool({ connectionString: url.toString() });
+  // The test server allows 100 connections, shared with every suite running on it: at the default 10 a full backend run alone
+  // peaked at 71. Four still leaves room for a run holding a client while it queries.
+  const pool = new pg.Pool({ connectionString: url.toString(), max: 4 });
   await migrate(pool);
   await seedUsers(pool, organizations[role].role, seedPassword);
 

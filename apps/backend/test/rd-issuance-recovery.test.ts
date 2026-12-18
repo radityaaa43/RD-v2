@@ -3,7 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { clock } from './peer-stack.ts';
-import { startIssuanceStacks } from './issuance-stacks.ts';
+import { startIssuanceStacks, until } from './issuance-stacks.ts';
 
 describe('RD Issuance failure handling and recovery', () => {
   let env: Awaited<ReturnType<typeof startIssuanceStacks>>;
@@ -238,14 +238,8 @@ describe('RD Issuance failure handling and recovery', () => {
       await holder.query('BEGIN');
       await holder.query('SELECT 1 FROM conversion WHERE id = $1 FOR UPDATE', [stuck.id]);
       env.ledger.flush();
-      for (let i = 0; ; i++) {
-        const { rows } = await env.bi.stack.pool.query('SELECT 1 FROM pg_stat_activity WHERE pg_backend_pid() <> pid AND $1 = ANY(pg_blocking_pids(pid))', [
-          (await holder.query('SELECT pg_backend_pid() AS pid')).rows[0].pid,
-        ]);
-        if (rows[0]) break;
-        if (i === 300) throw new Error('BI never wrote to the held conversion');
-        await new Promise((r) => setTimeout(r, 10));
-      }
+      const { rows } = await holder.query('SELECT pg_backend_pid() AS pid');
+      await until(async () => (await holder.query('SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))', [rows[0].pid])).rowCount, (n) => !!n);
 
       expect((await env.atBi(stuck.requestId))[0]!.attempt!.status).toBe('UNKNOWN');
     } finally {
