@@ -19,7 +19,7 @@ import { apiToken as detpToken, detpClock, startMockDetp } from '../../../servic
 import { apiToken as rtgsToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
 import type { Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployAssetRegistry, fixture, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, fixture, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 
 const bi = nodeOf('bi');
 const bri = nodeOf('bri');
@@ -109,7 +109,7 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
           mockRtgs: mockRtgsAdapter(url(rtgs.app), rtgsToken),
           mockDetp: mockDetpAdapter(url(detp.app), detpToken),
         },
-        { ...polling, atomFactoryAddress: factory, notoBaseline: await approvedNotoBaseline() },
+        { ...polling, atomFactoryAddress: factory, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/award/lease-guard`) },
       ),
       startPeerStack('bank', briCreds, { paladin: briPaladin }, polling),
     ]);
