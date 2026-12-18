@@ -37,6 +37,8 @@ export interface Config {
   assetRegistryAddress?: string;
   /** How often the registry listener polls for events; every tenth poll also reconciles from the first block. */
   registryPollMs?: number;
+  /** The DLT platform identifier written into BDT documents (spec §2.5); the devnet's QBFT chain when absent. */
+  dltPlatformIdentifier?: string;
   /** Mock RTGS, reached only by BI's backend through its adapter (spec §3.5). */
   mockRtgs?: { url: string; token: string };
   /** The listener and keys for Business Messages with other Organizations (spec §7.2); absent when PEER_PORT is unset. */
@@ -113,6 +115,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     ipfsUrl: env.IPFS_URL || undefined,
     besuUrl: env.BESU_URL || undefined,
     assetRegistryAddress: env.ASSET_REGISTRY_ADDRESS || undefined,
+    dltPlatformIdentifier: env.DLT_PLATFORM_IDENTIFIER || undefined,
     mockRtgs: env.MOCK_RTGS_URL ? { url: env.MOCK_RTGS_URL, token: required('MOCK_RTGS_TOKEN') } : undefined,
     messaging: env.PEER_PORT ? loadMessagingConfig(env, organization, required) : undefined,
   };

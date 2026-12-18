@@ -19,15 +19,16 @@ describe('BI stack', () => {
 
   it('lists Products in pages linked by an opaque cursor', async () => {
     await stack.pool.query(
-      `INSERT INTO product (name, created_at) VALUES
-         ('SRBI', '2026-12-01T00:00:00Z'), ('SBN', '2026-12-02T00:00:00Z'), ('RD', '2026-12-03T00:00:00Z')`,
+      `INSERT INTO product (name, created_at, preset, asset_template, contract_module, configuration, maker_id)
+       SELECT name, created_at::timestamptz, 'SRBI', 'fixed-income-bond', 'discount-module/1.0.0', '{}', (SELECT id FROM app_user LIMIT 1)
+         FROM (VALUES ('SRBI', '2026-12-01T00:00:00Z'), ('SRBI B', '2026-12-02T00:00:00Z'), ('SRBI C', '2026-12-03T00:00:00Z')) AS p (name, created_at)`,
     );
 
     const first = await stack.app.inject({ method: 'GET', url: '/v1/products?limit=2', cookies: operator.cookies });
     expect(first.statusCode).toBe(200);
     const page1 = first.json();
-    expect(page1.items.map((p: { name: string }) => p.name)).toEqual(['SRBI', 'SBN']);
-    expect(page1.items[0]).toEqual({ id: expect.any(String), name: 'SRBI', createdAt: '2026-12-01T00:00:00.000Z' });
+    expect(page1.items.map((p: { name: string }) => p.name)).toEqual(['SRBI', 'SRBI B']);
+    expect(page1.items[0]).toMatchObject({ id: expect.any(String), name: 'SRBI', createdAt: '2026-12-01T00:00:00.000Z' });
     expect(page1.nextCursor).toEqual(expect.any(String));
 
     const second = await stack.app.inject({
@@ -35,7 +36,7 @@ describe('BI stack', () => {
       url: `/v1/products?limit=2&cursor=${page1.nextCursor}`,
       cookies: operator.cookies,
     });
-    expect(second.json()).toEqual({ items: [expect.objectContaining({ name: 'RD' })], nextCursor: null });
+    expect(second.json()).toEqual({ items: [expect.objectContaining({ name: 'SRBI C' })], nextCursor: null });
   });
 
   it.each([
