@@ -6,7 +6,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { BesuAdapter } from './besu.ts';
 import type { Envelope } from './business-message.ts';
-import { rdSigningIdentities } from './deployments.ts';
+import { dfabiSigningIdentities, rdSigningIdentities } from './deployments.ts';
 import { enqueueMessage } from './messaging.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import type { NotoBaseline } from './config.ts';
@@ -88,11 +88,11 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi, baseline }: Inte
     }
     log.error({ alert: 'implementation-integrity', instanceId: row.instance_id, reasons }, 'unauthorized Noto implementation change');
     const compromise: Compromise = { source: 'integrity-check', reasons, implementation: seen.implementation, codeHash: seen.codeHash, blockNumber: seen.block, upgrades };
-    if (await markCompromised(pool, row, compromise, bi && (bi.peers?.organizationIds() ?? []))) await pauseHook(row.instance_id);
+    if (await markCompromised(pool, row, compromise, bi && (bi.peers?.organizationIds() ?? []))) await pauseHook(row);
   }
 
   /** Best effort only (§8.7): a compromised group may ignore it. Its outcome joins the evidence. */
-  async function pauseHook(instanceId: string) {
+  async function pauseHook({ instance_id: instanceId, series_code: seriesCode }: Pick<Row, 'instance_id' | 'series_code'>) {
     if (!bi) return;
     let outcome = 'failed';
     try {
@@ -104,9 +104,14 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi, baseline }: Inte
       );
       const found = rows[0];
       if (found) {
-        // The RD policy pause, as the next policy version: audited like every policy change, with no User behind it.
         const target = { instanceId, group: { id: found.group_id, address: found.group_address }, hook: found.hook_address };
-        await changeRdPolicy(pool, bi.paladin, { change: 'pause', paused: true }, null, target);
+        if (seriesCode === 'RD') {
+          // The RD policy pause, as the next policy version: audited like every policy change, with no User behind it.
+          await changeRdPolicy(pool, bi.paladin, { change: 'pause', paused: true }, null, target);
+        } else {
+          // A DFABI Series' own hook, from its policy administrator.
+          await bi.paladin.sendToHook(`integrity-pause/${instanceId}`, target.group, target.hook, dfabiSigningIdentities.policyAdmin, 'setPaused', [true]);
+        }
         outcome = 'paused';
       }
     } catch (err) {

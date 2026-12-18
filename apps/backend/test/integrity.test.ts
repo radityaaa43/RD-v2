@@ -7,7 +7,8 @@ import { scriptedBesu } from './scripted-besu.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
-import { leaseGuardAddress } from './issuance-stacks.ts';
+import { leaseGuardAddress, startIssuanceStacks } from './issuance-stacks.ts';
+import { wibDate } from '../src/business-calendar.ts';
 
 const rdTerms = {
   tokenName: 'Rupiah Digital',
@@ -223,4 +224,41 @@ describe('implementation integrity monitoring (§8.7)', () => {
     }
     expect((await w.atBri()).lastCleanCheck).toEqual(lastClean);
   });
+});
+
+describe('the compromise response pauses a DFABI Series on its own hook (§5.11, rd C7)', () => {
+  it("BI pauses a compromised DFABI instance with the DFABI hook's setPaused, never as an RD policy change", async () => {
+    const s = await startIssuanceStacks(undefined, {}, { integrityPollMs: 20, settlementGuardAddress: '0x00000000000000000000000000000000000000a1' });
+    try {
+      const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
+      await s.bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
+      const post = async (url: string, session: Session, payload?: object) => (await s.bi.stack.app.inject({ method: 'POST', url, ...session, payload })).json();
+      const product = await post('/v1/products', s.biOperator, { name: 'SRBI', preset: 'SRBI', contractModule: 'discount-module/1.0.0' });
+      const series = await post('/v1/series', s.biOperator, {
+        productId: product.id,
+        terms: { name: 'SRBI integrity', tokenSymbol: 'SRBII', issueDate: wibDate(new Date()), maturityDate: '2027-07-09' },
+      });
+      await post(`/v1/series/${series.id}/submit`, s.biOperator);
+      await post(`/v1/series/${series.id}/approve`, s.biApprover);
+      const instance = await post('/v1/asset-instances', s.biOperator, { seriesId: series.id });
+      await post(`/v1/asset-instances/${instance.id}/submit`, s.biOperator);
+      await post(`/v1/asset-instances/${instance.id}/approve`, s.biApprover);
+      const read = async () => (await s.bi.stack.app.inject({ method: 'GET', url: `/v1/asset-instances/${instance.id}`, cookies: s.biOperator.cookies })).json();
+      const active = await until(read, (i) => i.status === 'ACTIVE');
+      const rdPolicy = await s.bi.stack.pool.query('SELECT count(*)::int AS n FROM rd_policy_version');
+
+      s.ledger.proxies.get(active.noto)!.implementation = rogue;
+      await until(read, (i) => i.status === 'COMPROMISED');
+      const pause = await until(
+        async () => (await s.bi.stack.pool.query(`SELECT compromise->>'hookPause' AS outcome FROM registry_instance WHERE instance_id = $1`, [active.instanceId])).rows[0]?.outcome,
+        (outcome) => !!outcome,
+      );
+
+      expect(pause).toBe('paused');
+      expect(s.ledger.hooks.get(active.hook)!.paused).toBe(true);
+      expect((await s.bi.stack.pool.query('SELECT count(*)::int AS n FROM rd_policy_version')).rows[0].n).toBe(rdPolicy.rows[0].n);
+    } finally {
+      await s.stop();
+    }
+  }, 60_000);
 });
