@@ -4,16 +4,14 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import { parseOrganizationConfig } from '../src/config.ts';
 import { paladinAdapter } from '../src/paladin.ts';
+import { devnetNodes } from './devnet.ts';
 
-// "bi=<Paladin RPC>,<Besu RPC> bri=..." for every Organization, set by devnet.sh smoke.
-if (!process.env.DEVNET_NODES) throw new Error('Run the S3 tests with pnpm devnet:smoke, which sets DEVNET_NODES');
-const nodes = process.env.DEVNET_NODES
-  .split(' ')
-  .map((entry) => {
-    const [org = '', urls = ''] = entry.split('=');
-    const [paladinUrl = '', besuUrl = ''] = urls.split(',');
-    return { org, besuUrl, adapter: paladinAdapter(paladinUrl), signingIdentities: signingIdentitiesOf(org) };
-  });
+const nodes = devnetNodes.map(({ org, paladinUrl, besuUrl }) => ({
+  org,
+  besuUrl,
+  adapter: paladinAdapter(paladinUrl),
+  signingIdentities: signingIdentitiesOf(org),
+}));
 
 /** One JSON-RPC call to a Besu node. */
 async function besu(url: string, method: string, params: unknown[] = []) {

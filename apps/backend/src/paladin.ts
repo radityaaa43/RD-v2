@@ -128,6 +128,12 @@ const receiptWaitMs = 120_000;
 
 type Receipt = { success: boolean; transactionHash: string; blockNumber: number | string; contractAddress?: string; failureMessage?: string; domainReceipt?: { receipt?: { contractAddress?: string } } };
 
+/** Call outputs carry bytes and addresses as hex without the 0x prefix. */
+const hex = (value: unknown) => {
+  const text = String(value);
+  return text.startsWith('0x') ? text : `0x${text}`;
+};
+
 /** The first output of a call: the node keys unnamed outputs "0". */
 const firstOutput = (result: unknown) => (result && typeof result === 'object' ? ((result as Record<string, unknown>)['0'] ?? Object.values(result)[0]) : result);
 
@@ -187,13 +193,15 @@ export function paladinAdapter(url: string): PaladinAdapter {
     },
 
     async createHookGroup(key, notary) {
-      // The group's name is the key: a group created before a lost reply is found by it, never created twice.
-      const [existing] = (await client.pgroup.queryGroups({ eq: [{ field: 'name', value: key }], limit: 1 })) as { id: string; genesisTransaction: string }[];
+      // The group's name is the key (in the characters a name allows): a group created before a lost reply is found by
+      // it, never created twice.
+      const name = key.replace(/[^a-zA-Z0-9._-]/g, '.');
+      const [existing] = (await client.pgroup.queryGroups({ eq: [{ field: 'name', value: name }], limit: 1 })) as { id: string; genesisTransaction: string }[];
       const group =
         existing ??
         ((await client.pgroup.createGroup({
           domain: 'pente',
-          name: key,
+          name,
           members: [await qualified(notary)],
           configuration: { evmVersion: 'shanghai', externalCallsEnabled: 'true' },
           transactionOptions: { idempotencyKey: key },
@@ -243,15 +251,15 @@ export function paladinAdapter(url: string): PaladinAdapter {
     },
 
     async inspectNoto(noto, deployTransactionHash) {
-      const config = (await callPublic(noto, notoBuildConfig, { data: '0x' })) as string;
+      const config = hex(await callPublic(noto, notoBuildConfig, { data: '0x' }));
       // NotoConfig_V1 behind its 4-byte config id: name, symbol, decimals, notary, variant, data.
       const [name, symbol, , notary] = AbiCoder.defaultAbiCoder().decode(['string', 'string', 'uint8', 'address', 'uint64', 'bytes'], dataSlice(config, 4));
       const events = (await client.bidx.decodeTransactionEvents(deployTransactionHash, [upgradedEvent] as SdkAbi, '')) as { address: string; soliditySignature?: string; data?: { implementation?: string } }[];
       const upgraded = events.find((e) => e.address.toLowerCase() === noto.toLowerCase() && e.data?.implementation);
       if (!upgraded) throw new Error(`no ERC-1967 Upgraded event for ${noto}`);
       const [deployTx] = (await client.bidx.queryIndexedTransactions({ eq: [{ field: 'hash', value: deployTransactionHash }], limit: 1 })) as { to: string }[];
-      const baselineImplementation = (await callPublic(deployTx!.to, factoryGetImplementation, { name: 'default' })) as string;
-      return { name, symbol, notary, implementation: upgraded.data!.implementation!, baselineImplementation };
+      const baselineImplementation = hex(await callPublic(deployTx!.to, factoryGetImplementation, { name: 'default' }));
+      return { name, symbol, notary, implementation: hex(upgraded.data!.implementation), baselineImplementation };
     },
 
     async sendToHook(key, group, hook, from, method, args) {
@@ -302,7 +310,11 @@ export function paladinAdapter(url: string): PaladinAdapter {
         registration: Registration;
         status: string | number;
       };
-      return { status: registryStatuses[Number(entry.status)]!, registration: entry.registration };
+      const r = entry.registration;
+      return {
+        status: registryStatuses[Number(entry.status)]!,
+        registration: { ...r, noto: hex(r.noto), group: hex(r.group), hook: hex(r.hook) },
+      };
     },
 
     async registeredInstances(registry, fromBlock) {
@@ -323,7 +335,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
         }[];
         for (const e of decoded) {
           if (e.address.toLowerCase() === registry.toLowerCase() && e.soliditySignature?.startsWith('event InstanceRegistered') && e.data?.instanceId) {
-            found.push({ instanceId: e.data.instanceId, blockNumber: Number(e.blockNumber) });
+            found.push({ instanceId: hex(e.data.instanceId), blockNumber: Number(e.blockNumber) });
           }
         }
       }

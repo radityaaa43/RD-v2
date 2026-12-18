@@ -16,6 +16,9 @@ CONTEXT=kind-$CLUSTER
 NS=rd-v2-devnet
 read -r -a ORGS <<<"bi ${BANKS:-bri mandiri bca}"
 
+# Private IPFS swarm (spec §2.10): one kubo node per Organization.
+KUBO_IMAGE=ipfs/kubo:v0.38.2@sha256:8bc99f94ea109f27ac408354e92b74f4f6f804fe0b4576f424520a20475dc88e
+
 # Platform baseline (spec §3.6). Images by digest; the tag is kept for readers.
 PALADIN_IMAGE=ghcr.io/radityaaa43/paladin:main-zeto-v1-rsfix-1d600fc6f-prepfix2-smt1@sha256:3c8681149cfa37eb6d4e9312e61a704dbd2c179901f01d2b3ae17713c2711c77
 OPERATOR_IMAGE=docker.io/lfdecentralizedtrust/paladin-operator:v1.0.0@sha256:e778ee8123e0ce1e6a9efea9aacd64e139b0229cd2e112b1d3b30973cefcd9c3
@@ -28,6 +31,10 @@ PALADIN_CHARTS=https://LFDT-Paladin.github.io/paladin
 # Organization i gets Paladin RPC NodePort 31548+100i and Besu RPC NodePort 31545+100i, published on 127.0.0.1 at the same
 # port plus 4000 (BI 35548, Bank BRI 35648, ...): the upstream defaults 315xx-318xx are often held by port-forwards to other clusters.
 paladin_port() { echo $((31548 + 100 * $1)); }
+# IPFS HTTP RPC NodePort 31551+100i. Not published on the host, so a running devnet gains it without a new cluster:
+# reach it at the kind node's address on Docker network kind (kind_node_ip), as the backends do by name.
+ipfs_port() { echo $((31551 + 100 * $1)); }
+kind_node_ip() { docker inspect -f '{{.NetworkSettings.Networks.kind.IPAddress}}' "$CLUSTER-control-plane"; }
 besu_port() { echo $((31545 + 100 * $1)); }
 host_port() { echo $(($1 + 4000)); }
 
@@ -139,6 +146,108 @@ EOF
   done
 }
 
+# One kubo node per Organization in a private swarm: the shared swarm key is the only way in (LIBP2P_FORCE_PNET), no
+# bootstrap or delegated routing to the public network, no gateway. Only the RPC API (5001) leaves the cluster.
+ipfs_nodes() {
+  local i org
+  cat <<'EOF'
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: ipfs-private-swarm}
+data:
+  01-private-swarm.sh: |
+    #!/bin/sh
+    set -e
+    ipfs config --json AutoConf.Enabled false
+    ipfs config --json AutoTLS.Enabled false
+    ipfs bootstrap rm --all
+    ipfs config --json DNS.Resolvers '{}'
+    ipfs config Routing.Type dht
+    ipfs config --json Routing.DelegatedRouters '[]'
+    ipfs config --json Ipns.DelegatedPublishers '[]'
+    ipfs config --json Addresses.Gateway '[]'
+    ipfs config --json Discovery.MDNS.Enabled false
+    ipfs config --json Swarm.RelayClient.Enabled false
+    ipfs config --json Swarm.RelayService.Enabled false
+EOF
+  for i in "${!ORGS[@]}"; do
+    org=${ORGS[$i]}
+    cat <<EOF
+---
+apiVersion: v1
+kind: Service
+metadata: {name: ipfs-$org}
+spec:
+  type: NodePort
+  selector: {app: ipfs-$org}
+  ports:
+    - {name: rpc, port: 5001, nodePort: $(ipfs_port "$i")}
+    - {name: swarm, port: 4001}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: ipfs-$org}
+spec:
+  serviceName: ipfs-$org
+  replicas: 1
+  selector: {matchLabels: {app: ipfs-$org}}
+  template:
+    metadata: {labels: {app: ipfs-$org}}
+    spec:
+      containers:
+        - name: kubo
+          image: $KUBO_IMAGE
+          env:
+            - {name: LIBP2P_FORCE_PNET, value: "1"}
+            - {name: LIBP2P_TCP_MUX, value: "false"}
+            - {name: IPFS_TELEMETRY, value: "off"}
+            - {name: IPFS_SWARM_KEY_FILE, value: /swarm/swarm.key}
+          ports: [{containerPort: 5001}, {containerPort: 4001}]
+          readinessProbe: {tcpSocket: {port: 5001}, periodSeconds: 5}
+          volumeMounts:
+            - {name: data, mountPath: /data/ipfs}
+            - {name: swarm-key, mountPath: /swarm, readOnly: true}
+            # subPath: a file, not the symlink a ConfigMap volume holds, which the image's init runner skips.
+            - {name: init, mountPath: /container-init.d/01-private-swarm.sh, subPath: 01-private-swarm.sh, readOnly: true}
+      volumes:
+        - {name: swarm-key, secret: {secretName: ipfs-swarm-key}}
+        - {name: init, configMap: {name: ipfs-private-swarm, defaultMode: 0755}}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+EOF
+  done
+}
+
+# Every IPFS node peers with every other by peer id: at once, and in its configuration so it holds across restarts.
+ipfs_peer() {
+  local org other peers
+  declare -A ids
+  for org in "${ORGS[@]}"; do ids[$org]=$(k exec "ipfs-$org-0" -- ipfs id -f '<id>'); done
+  for org in "${ORGS[@]}"; do
+    peers=()
+    for other in "${ORGS[@]}"; do
+      [[ $other == "$org" ]] && continue
+      k exec "ipfs-$org-0" -- ipfs swarm peering add "/dns4/ipfs-$other/tcp/4001/p2p/${ids[$other]}" >/dev/null
+      peers+=("{\"ID\":\"${ids[$other]}\",\"Addrs\":[\"/dns4/ipfs-$other/tcp/4001\"]}")
+    done
+    k exec "ipfs-$org-0" -- ipfs config --json Peering.Peers "[$(IFS=,; echo "${peers[*]}")]"
+  done
+}
+
+ipfs_up() {
+  # The swarm key is made once and kept: a new key would cut the running nodes off from each other.
+  if ! k get secret ipfs-swarm-key >/dev/null 2>&1; then
+    k create secret generic ipfs-swarm-key \
+      --from-literal=swarm.key="$(printf '/key/swarm/psk/1.0.0/\n/base16/\n%s\n' "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')")"
+  fi
+  ipfs_nodes | k apply -f -
+  for org in "${ORGS[@]}"; do
+    wait_for "statefulset/ipfs-$org" k rollout status "statefulset/ipfs-$org" --timeout=10s
+  done
+  ipfs_peer
+}
+
 # The Paladin image is private: pass the host's ghcr.io login (and nothing else from ~/.docker/config.json) to the cluster.
 pull_secret() {
   node -e '
@@ -192,9 +301,10 @@ EOF
   for org in "${ORGS[@]}"; do
     wait_for "registration of $org" registered "$org"
   done
+  ipfs_up
   echo "devnet: ready"
   for i in "${!ORGS[@]}"; do
-    echo "  ${ORGS[$i]}: Paladin RPC http://127.0.0.1:$(host_port "$(paladin_port "$i")"), Besu RPC http://127.0.0.1:$(host_port "$(besu_port "$i")")"
+    echo "  ${ORGS[$i]}: Paladin RPC http://127.0.0.1:$(host_port "$(paladin_port "$i")"), Besu RPC http://127.0.0.1:$(host_port "$(besu_port "$i")"), IPFS RPC http://$(kind_node_ip):$(ipfs_port "$i")"
   done
 }
 
@@ -216,7 +326,7 @@ down() { kind delete cluster --name "$CLUSTER"; }
 smoke() {
   local urls=() i
   for i in "${!ORGS[@]}"; do
-    urls+=("${ORGS[$i]}=http://127.0.0.1:$(host_port "$(paladin_port "$i")"),http://127.0.0.1:$(host_port "$(besu_port "$i")")")
+    urls+=("${ORGS[$i]}=http://127.0.0.1:$(host_port "$(paladin_port "$i")"),http://127.0.0.1:$(host_port "$(besu_port "$i")"),http://$(kind_node_ip):$(ipfs_port "$i")")
   done
   # §10.1 on every node, read from the configuration the operator generated for it.
   local org setting block
