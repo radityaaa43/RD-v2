@@ -179,6 +179,27 @@ describe('Recovery Engine', () => {
     expect(script.submitted).toEqual(['lockNoto', 'prepareUnlock', 'prepareUnlock', 'delegateLock', 'spendLock']);
   });
 
+  it('recovers only an attempt its flow already saw in recovery: a poll that crosses the grace period leaves it to the next poll', async () => {
+    // The flow records RECOVERY_PENDING when it sees the recovery phase; recovery ending first would skip that state (T20 flake).
+    const a = await open({ signingIdentities: ['bi.rd.treasury'] });
+    const { lock } = await preparedLock(biNode, a.businessReference, 'bi.rd.treasury', 'bri.rd.settlement@bri');
+    await engine.track(a, { lock });
+    const seen: string[] = [];
+    engine.register({
+      operationType: 'test.flow',
+      async run() {
+        seen.push(engine.phase(await engine.get(a.id)));
+        clock = new Date(a.deadline.getTime() + minutes(5)); // the grace period ends while this poll runs
+      },
+      async ended() {
+        seen.push('ended');
+      },
+    });
+    engine.start();
+    await until(async () => seen, (s) => s.includes('ended'));
+    expect(seen.slice(0, seen.indexOf('ended'))).toEqual(['execution', 'recovery']);
+  });
+
   it('recovers a lock that was never prepared through the matching Noto path: prepare back to the owner, then §9.4', async () => {
     const a = await open({ signingIdentities: ['bi.rd.treasury'] });
     const { lockId } = await biNode.lockNoto(`${a.businessReference}/lock`, rd, 'bi.rd.treasury', '1000');
