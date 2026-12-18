@@ -74,7 +74,7 @@ Evidence: `evidence/109/T35.json`.
 
 ## AC-N06.1: provenance record
 
-`apps/backend/s3/provenance.ts` builds the §3.7 record from what runs: the pods, the operator's SmartContractDeployments and the chain. `provenance.test.ts` checks the record for completeness and against the pinned baseline in `infra/devnet/devnet.sh`. Evidence: `evidence/109/provenance.json`, which lists 30 contracts, 3 proxies, 17 containers and 13 asset bindings.
+`apps/backend/s3/provenance.ts` builds the §3.7 record from what runs: the pods, the operator's SmartContractDeployments and the chain. `provenance.test.ts` checks the record for completeness and against the pinned baseline in `infra/devnet/devnet.sh`. Evidence: `evidence/109/provenance.json`, which lists 30 contracts, 3 proxies, 17 containers and 34 asset bindings.
 
 | §3.7 class | Recorded |
 |---|---|
@@ -83,7 +83,7 @@ Evidence: `evidence/109/T35.json`.
 | contract | for every deployment: source repository and commit, solc version and metadata hash from the bytecode, ABI hash, creation bytecode hash and runtime bytecode hash |
 | deployment | chain id, genesis hash, address, deployment transaction, receipt status, block number and block hash |
 | proxy | `noto-factory-proxy`, `pente-factory-proxy` and `zeto-factory-proxy`: the proxy, the implementation from the ERC-1967 slot and the implementation's bytecode hash. Noto instance proxies: T35 |
-| asset binding | every RD Asset Instance the S3 deployment saga (`s3/deployment.test.ts`) registered: instance id, Series code, registry status, Terms Manifest CID and version, module version; its `AssetRegistry` (address, deployment transaction and block, runtime bytecode hash); the registration transaction; its hook group and Noto, each a proxy with deployment transaction, ERC-1967 implementation and the implementation's bytecode hash; its hook by address, group and module version. Every Noto that is not `COMPROMISED` points at the operator's `noto` implementation; the two `COMPROMISED` ones were upgraded on purpose by B-COMP (`s3/integrity.test.ts`), run on the same devnet |
+| asset binding | every RD Asset Instance the S3 deployment saga (`s3/deployment.test.ts`) registered: instance id, Series code, registry status, Terms Manifest CID and version, module version; its `AssetRegistry` (address, deployment transaction and block, runtime bytecode hash); the registration transaction; its hook group and Noto, each a proxy with deployment transaction, ERC-1967 implementation and the implementation's bytecode hash; its hook by address, group and module version. Every Noto that is not `COMPROMISED` points at the operator's `noto` implementation; the four `COMPROMISED` ones were upgraded on purpose by B-COMP (`s3/integrity.test.ts`), run on the same devnet |
 
 **Limits.**
 

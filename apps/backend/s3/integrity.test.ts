@@ -9,6 +9,8 @@ import { besuAdapter } from '../src/besu.ts';
 import { rdSigningIdentities } from '../src/deployments.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter } from '../src/paladin.ts';
+import { createPeerDirectory } from '../src/peers.ts';
+import { credentials, peerEntry } from '../test/peer-stack.ts';
 import { startStack, type Session } from '../test/stack.ts';
 import { approvedNotoBaseline, besu, deployAssetRegistry, fixture, fn, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 
@@ -60,7 +62,9 @@ describe('implementation integrity monitoring on the devnet', () => {
   beforeAll(async () => {
     registry = await deployAssetRegistry('bi', `${run}/asset-registry`, rdSigningIdentities.registrar);
     const configured = { assetRegistryAddress: registry, registryPollMs: 2000, integrityPollMs: 2000, notoBaseline: await approvedNotoBaseline() };
-    biStack = await startStack('bi', { paladin: biPaladin, ipfs: ipfsAdapter(bi.ipfsUrl), besu: besuAdapter(bi.besuUrl) }, configured);
+    // The banks BI notifies are its peers; none runs here, so each notice stays in the outbox.
+    const peers = createPeerDirectory(['bri', 'mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1')));
+    biStack = await startStack('bi', { paladin: biPaladin, ipfs: ipfsAdapter(bi.ipfsUrl), besu: besuAdapter(bi.besuUrl), peers }, configured);
     bankStack = await startStack('bank', { paladin: paladinAdapter(bri.paladinUrl), besu: besuAdapter(bri.besuUrl) }, configured);
     operator = await biStack.signIn('bi.operator');
     briOperator = await bankStack.signIn('bank.operator');
@@ -123,7 +127,7 @@ describe('implementation integrity monitoring on the devnet', () => {
       to: factoryAddress,
       function: 'create',
       data: {
-        settlement: { kind: 0, seriesInstance: deployed.instanceId, rdInstance: deployed.instanceId, deadline: Math.floor(Date.now() / 1000) + 3600, commitment: keccakText(run) },
+        settlement: { kind: 0, seriesInstance: deployed.instanceId, rdInstance: deployed.instanceId, deadline: Math.floor(Date.now() / 1000) + 3600, tradeCommitment: keccakText(run) },
         legs: [{ contractAddress: atom.lockLedger, callData: ledger.encodeFunctionData('spendLock', [atom.lockId, '0x', '0x']) }],
         releases: [{ contractAddress: atom.lockLedger, lockId: atom.lockId, callData: ledger.encodeFunctionData('cancelLock', [atom.lockId, '0x', '0x']) }],
         executors: [executor, canceller],

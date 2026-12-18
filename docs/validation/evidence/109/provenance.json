@@ -1,5 +1,5 @@
 {
-  "recordedAt": "2026-12-18T05:15:30.211Z",
+  "recordedAt": "2026-12-18T05:27:55.781Z",
   "runtime": {
     "paladinSource": "https://github.com/radityaaa43/paladin/commit/89e34e2c80f76f2001bab6d71e7f84c34c67f0fb",
     "operatorChart": "1.0.0",
@@ -95,7 +95,7 @@
     "sdk": "@lfdecentralizedtrust/paladin-sdk@1.0.0",
     "lockfile": {
       "path": "pnpm-lock.yaml",
-      "hash": "sha256:0a11ec8e2362ccf87403d40d3762c2200b6c3af8ee243d3cd0f573fff048e7d0"
+      "hash": "sha256:3c97f781113e4ac62ad96f385540c41976ceff6ccea819516ba690658adfb32b"
     },
     "compilers": {
       "upstreamPaladin": {
@@ -1759,6 +1759,1308 @@
       "hook": {
         "address": "0x68f94109b963a89d10d370803928d50240f064d0",
         "group": "0xb7ea682b1384bad8ec011c3240f2ff8526c0093e",
+        "moduleVersion": "RdCoreHook@0xd47fd60ae3a0dc06cf29f179f5ab4f4e643cd4d57b929a477b220c1f90647535"
+      }
+    },
+    {
+      "instanceId": "0x3a979dd0ce214d80eab3eb90ca5ce02f42f26e165c511aec5c4772cbff52cb20",
+      "seriesCode": "RD",
+      "status": "ACTIVE",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreidu5qwc5lcdtv7ewu4tjzxtvtn22yfy5bbsahiwnkdrg4qpkhltae",
+      "moduleVersion": "RdCoreHook@0x71cf579aa1ee8352acef3502fd2d0ff4e483c812b1258ea6c0f942a3d956f512",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x570585a4128f7fa3a171518788300900c3a043f3",
+          "transaction": "0xf937307d98e1b4ac8adfeed43403973471eef2edccfe892421473e9738165520",
+          "block": {
+            "number": 1375,
+            "hash": "0x40c83c185f07c9fba3bc35fc7950931364e49a4544928ff781e6852b5c4b5bfe",
+            "timestamp": "2026-12-18T05:15:47Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0xea3f996ae4aa1e7f19bc5a52efb8013a65f5d107e8ee3fc8d63cd2ef1d2a9a05",
+        "block": 1381
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xc9fb7829d2f50f293599ea14caf70e1e42a4aab6",
+          "transaction": "0xe1abbb5766a2a85c2820c83e8e3215b42eb107745a97d319503d61e0085c394c",
+          "block": {
+            "number": 1376,
+            "hash": "0x752a03af254c0fd2a0c74ca08b8cf02dca13ddc898bac75885484e97cea3f90c"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x4a7a65029c49898963b75c123dc2ccc70e7fe630",
+          "transaction": "0x061bf1844b4e7df1e15b6d76d5eb2813704074eb7e3e6dde817ed456922ec7a3",
+          "block": {
+            "number": 1378,
+            "hash": "0x820cb19be45efbb3663e25504b632774aedb96a2ff3d85cf4a9b3ec3010883cc"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+        "implementationBytecodeHash": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0xc9fb7829d2f50f293599ea14caf70e1e42a4aab6",
+        "moduleVersion": "RdCoreHook@0x71cf579aa1ee8352acef3502fd2d0ff4e483c812b1258ea6c0f942a3d956f512"
+      }
+    },
+    {
+      "instanceId": "0x5e146b39c3c3b0a2bc6c222dcec67bae34b92be2aa398f54e9eb0b5c2ee9911d",
+      "seriesCode": "RD",
+      "status": "ACTIVE",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreidu5qwc5lcdtv7ewu4tjzxtvtn22yfy5bbsahiwnkdrg4qpkhltae",
+      "moduleVersion": "RdCoreHook@0x02f0eced295f80c4401ef0ad02d70597cad2d37ad8320d9acb5699f43f77d227",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xa97dc3fe5ce5252e8442e59dbcb36b48b3bf3667",
+          "transaction": "0x041d3dc93322b40eef58b88e1bb5e5919fa7bd7d3d7c365ed77b73d7426e0382",
+          "block": {
+            "number": 1386,
+            "hash": "0x5e236b8abf71e38b2933361767f586f600e095fabb5a270dfa2a155967b59a49",
+            "timestamp": "2026-12-18T05:16:08Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0xbcbab1cbd406a3d98a72a8927f5227963137a349c49c963cd32fb2fb98458c75",
+        "block": 1392
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xeff9aacfd687fbc8fac0725aa8d75fccfbd9f759",
+          "transaction": "0x524ea19e3a1470b368252d77509c8a50f3f4146a14ae24cfbab0b2adc9332da8",
+          "block": {
+            "number": 1387,
+            "hash": "0x2e1e9a6f70140185e10c9e2a803ec734d76bb4825ca3ed1c7c14dc9b2441feb4"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xb9d2f9720b7c85ffa2a0bf727710a56e6e08141a",
+          "transaction": "0x9def8427a13cad8ae873a7c4811690d74a3a3b6c95968a173419be3b1648fccf",
+          "block": {
+            "number": 1389,
+            "hash": "0xf463dba25da1ab08af1b160a15169bf58e0c871b05c5ac86a960f4816079054a"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+        "implementationBytecodeHash": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0xeff9aacfd687fbc8fac0725aa8d75fccfbd9f759",
+        "moduleVersion": "RdCoreHook@0x02f0eced295f80c4401ef0ad02d70597cad2d37ad8320d9acb5699f43f77d227"
+      }
+    },
+    {
+      "instanceId": "0xede8b93e826438d48d1964dbc056c4a93cdd578753fbd4bf308bf2af100279f2",
+      "seriesCode": "RD",
+      "status": "ACTIVE",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreififit35nutjfwnxelebs6jo3al65yco6qxbtxdjmey4pvc36gimm",
+      "moduleVersion": "RdCoreHook@0x02f0eced295f80c4401ef0ad02d70597cad2d37ad8320d9acb5699f43f77d227",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x3b03749ac16f2ecbdba9947c42315b0777097739",
+          "transaction": "0x39f7038d2576d9e804ab5410459dce7632b50f5f94ae5cf58fec07bb1a980f0e",
+          "block": {
+            "number": 1386,
+            "hash": "0x5e236b8abf71e38b2933361767f586f600e095fabb5a270dfa2a155967b59a49",
+            "timestamp": "2026-12-18T05:16:08Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0x43141c8bc8ab4f2c2a09feb2f85c6dbba27e4881c4fdeae5fa7071d29b765a0e",
+        "block": 1393
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x667ce358a06de0e3f9bb8f9d19ebd2d349992342",
+          "transaction": "0x85fe4418bde49f1b8bd7fc2324801490204a234e9def6a72ced19d0bdf1fabfa",
+          "block": {
+            "number": 1388,
+            "hash": "0xd2772ae9ea1336260b32b58e21815afce9275da93ba7aaebe6613fbfa0b29dc8"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xac46800d5cbccd490bde1945a1886c53d31f25d0",
+          "transaction": "0xe09bde97ca53cb904fab03cb979ae273ea51206d0e3d18d1b45785ce67f22a4d",
+          "block": {
+            "number": 1390,
+            "hash": "0x18755a74dec8c443b7fd3aae6579e20a17ab97918cdf3556e78ba5e3335ea94e"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+        "implementationBytecodeHash": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0x667ce358a06de0e3f9bb8f9d19ebd2d349992342",
+        "moduleVersion": "RdCoreHook@0x02f0eced295f80c4401ef0ad02d70597cad2d37ad8320d9acb5699f43f77d227"
+      }
+    },
+    {
+      "instanceId": "0x8f462e62cab9a8c2d9f53dd0d058d90a623f0b912f9566ddf854fc9b5871fb09",
+      "seriesCode": "RD",
+      "status": "ACTIVE",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreidu5qwc5lcdtv7ewu4tjzxtvtn22yfy5bbsahiwnkdrg4qpkhltae",
+      "moduleVersion": "RdCoreHook@0xd47fd60ae3a0dc06cf29f179f5ab4f4e643cd4d57b929a477b220c1f90647535",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xa014746497bea12a0df851a468b044b882eb0e0b",
+          "transaction": "0xb546055b0aa78e146d8ec0b15c6a5d9ce899dd4e9e5cefd38c6e352118703786",
+          "block": {
+            "number": 1400,
+            "hash": "0x1169cba7c516a77ed8bbf8e799bdf35bc88e5f4f10564feda1eec78ec3fb6e77",
+            "timestamp": "2026-12-18T05:16:27Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0x2ce2f7bee98d12fb2f1e8b87b6a1d5efa3af76de1b76e042b8f4143914ba7c2f",
+        "block": 1406
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x81a37abc9ba5f7a9ad89964ba5299940730bde73",
+          "transaction": "0x1d779c29c4dff8966ae0ffbfb406f90cf6851f47293ecbfec04f75db2da4c60c",
+          "block": {
+            "number": 1401,
+            "hash": "0x1a414a5342781c6b157be05ee0595b0ccfee469754f5108421a41ba1019a04e0"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x7da992c49704cd759f1d7e8317e4f80abaddea92",
+          "transaction": "0xf5face49cde0d27ebc35dbb812ad5b9038db838c660a6323b316f5cb59903b89",
+          "block": {
+            "number": 1403,
+            "hash": "0xd4c31fb3c5003214427e83b954e8454f1ae41a515e5d8f07787003b1b29618dd"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+        "implementationBytecodeHash": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0x81a37abc9ba5f7a9ad89964ba5299940730bde73",
+        "moduleVersion": "RdCoreHook@0xd47fd60ae3a0dc06cf29f179f5ab4f4e643cd4d57b929a477b220c1f90647535"
+      }
+    },
+    {
+      "instanceId": "0x50fc9ae3b955f1ea15286f4728bff5c7254d28cdaef6c12f0e716b7f0c7f23c7",
+      "seriesCode": "RD",
+      "status": "ACTIVE",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreidu5qwc5lcdtv7ewu4tjzxtvtn22yfy5bbsahiwnkdrg4qpkhltae",
+      "moduleVersion": "RdCoreHook@0x71cf579aa1ee8352acef3502fd2d0ff4e483c812b1258ea6c0f942a3d956f512",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x552be75ba190789b022514544e7266ffbfefd5c1",
+          "transaction": "0x88ea914a190e69692bef552e22d8b211cbb538de3b133764919a0301c5e9fc3e",
+          "block": {
+            "number": 1414,
+            "hash": "0xeba843dd740d7f449048fc2b147e56023b66861d2e87bee37290a181e07269ed",
+            "timestamp": "2026-12-18T05:16:53Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0x429544a18e2f5a40782596c7afb4e6dc4c35e3d49ea95981385259649c49f2a8",
+        "block": 1420
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xb7b42963c4e45bec3c001bffd39f781c97c047bc",
+          "transaction": "0xd11a947c8f34013a6af0bbf2b5dc46da2c63908f7c598e05d1fb0255fa5b12de",
+          "block": {
+            "number": 1415,
+            "hash": "0x023ba2a0142feca35a8183f3b33ee16bcc479b742318cbddf44e0b8b2c71e2a4"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x1336a26b40bf18c4d085252cba22c9a7663209e2",
+          "transaction": "0x001b01134aa9bf58b674eea4434592b208b33c7665d72807e1c67496f8eaecbe",
+          "block": {
+            "number": 1417,
+            "hash": "0xf7c9668119d61cac190fae6e3bd0c83e0910f075c68b15f6835c4deeb370fe8a"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+        "implementationBytecodeHash": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0xb7b42963c4e45bec3c001bffd39f781c97c047bc",
+        "moduleVersion": "RdCoreHook@0x71cf579aa1ee8352acef3502fd2d0ff4e483c812b1258ea6c0f942a3d956f512"
+      }
+    },
+    {
+      "instanceId": "0x68fed8f18bff175cabc31d40b08c5e1d48ccc26b159c1d1052925983876fcc4c",
+      "seriesCode": "RD",
+      "status": "ACTIVE",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreidu5qwc5lcdtv7ewu4tjzxtvtn22yfy5bbsahiwnkdrg4qpkhltae",
+      "moduleVersion": "RdCoreHook@0x71cf579aa1ee8352acef3502fd2d0ff4e483c812b1258ea6c0f942a3d956f512",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x78e7a8f28b0bf820b58a6727ec25c12ce0b41a88",
+          "transaction": "0xa358be0ce015329795e19f32efef4a015986ee51ad8f839a648ff1c19d5257f1",
+          "block": {
+            "number": 1554,
+            "hash": "0x95fef40663a63d46937c2ba33ac23338517cdf4b799c386fc95830b805a02137",
+            "timestamp": "2026-12-18T05:22:15Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0x1e013f9f1be30f7e1abe48574fd1a3bb60c3e3ca97fcae9c653ca521305e7445",
+        "block": 1560
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xefc7047c7dd15115ab2e75cada0e27e16b2858f3",
+          "transaction": "0x29c831027fb58d26e226367941d568d1887b8c649462060790c810baf6916e03",
+          "block": {
+            "number": 1555,
+            "hash": "0xf56b488fa0b3048fed05bb0797c11ec98172e8d2ee82e349a73a58b36b0d995f"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xaad8a6411d10098a8b9bfb8f6faa467818c7f41d",
+          "transaction": "0x64075553fe2a6fdf5c60af3c426ec31a2687dbdf8c40a3874a07d38f91dce7c4",
+          "block": {
+            "number": 1557,
+            "hash": "0x8ebe1b3f3800912d9293a0f8406ca5bf687948932fb21f2163762eac4ef212fc"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+        "implementationBytecodeHash": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0xefc7047c7dd15115ab2e75cada0e27e16b2858f3",
+        "moduleVersion": "RdCoreHook@0x71cf579aa1ee8352acef3502fd2d0ff4e483c812b1258ea6c0f942a3d956f512"
+      }
+    },
+    {
+      "instanceId": "0x37b7b12fe5e7ee61d0d4965ed34c6d968e774bcd6d9b59321b50a24d5702c8d6",
+      "seriesCode": "RD",
+      "status": "ACTIVE",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreidu5qwc5lcdtv7ewu4tjzxtvtn22yfy5bbsahiwnkdrg4qpkhltae",
+      "moduleVersion": "RdCoreHook@0x71cf579aa1ee8352acef3502fd2d0ff4e483c812b1258ea6c0f942a3d956f512",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x3cf1d23fffa617115d51e5cf380dbef56f1b853e",
+          "transaction": "0x5b4a3afd5e0ce8f3bfc1ffdbeee0bdd5a8b31fdeef9e49b27bafaa4b0ff3cee3",
+          "block": {
+            "number": 1554,
+            "hash": "0x95fef40663a63d46937c2ba33ac23338517cdf4b799c386fc95830b805a02137",
+            "timestamp": "2026-12-18T05:22:15Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0xf5a2df205651c4bc748ec5d898a3684b88da03b70ec5b38f62534060f9a1d33d",
+        "block": 1560
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x1c610adb23a0dcc3d3cccd4f97b4950fbbce08b1",
+          "transaction": "0x8a60f502e86d7b61d35b260e732de3d4614b5a31b830b157d94a70b58e468f06",
+          "block": {
+            "number": 1555,
+            "hash": "0xf56b488fa0b3048fed05bb0797c11ec98172e8d2ee82e349a73a58b36b0d995f"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xd4c21d3f19ac3afa02359183873173fd4eeefeec",
+          "transaction": "0xbfe22d9f7e25cee364f178752207d077b61a3e0e99d8ac60b117e2269fb295e8",
+          "block": {
+            "number": 1557,
+            "hash": "0x8ebe1b3f3800912d9293a0f8406ca5bf687948932fb21f2163762eac4ef212fc"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+        "implementationBytecodeHash": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0x1c610adb23a0dcc3d3cccd4f97b4950fbbce08b1",
+        "moduleVersion": "RdCoreHook@0x71cf579aa1ee8352acef3502fd2d0ff4e483c812b1258ea6c0f942a3d956f512"
+      }
+    },
+    {
+      "instanceId": "0x344c67d4a6a09daa77bd9aae25123beb66622e93236911f52a3120f91acfaef6",
+      "seriesCode": "RD",
+      "status": "ACTIVE",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreidu5qwc5lcdtv7ewu4tjzxtvtn22yfy5bbsahiwnkdrg4qpkhltae",
+      "moduleVersion": "RdCoreHook@0xd47fd60ae3a0dc06cf29f179f5ab4f4e643cd4d57b929a477b220c1f90647535",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x882d57940584c0892ed0d1d0a617d0821bff956b",
+          "transaction": "0x881161c7c78e0a3f02382feff35cd06ac6e17907792ac7cc1adbd91cd3777b75",
+          "block": {
+            "number": 1566,
+            "hash": "0x75c89e3675403f1ef27867834e44ffe0daf7763365e1761fe3130687327b0143",
+            "timestamp": "2026-12-18T05:22:37Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0xa43abca121e28cfb34bea9489ac4644d4e35f980bb3945e9912fa5680dce1d09",
+        "block": 1572
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xd95cb4001968be7a11f32d88b948b0b5c10196d4",
+          "transaction": "0xbbc319fa5130d60f3e8f46238b8b4f16401047a3efced4bfb1f9127d1cb56053",
+          "block": {
+            "number": 1567,
+            "hash": "0x95ded996d22cb1934c09d23db649b359e18e22abc7f799ce62c33c65c6860bce"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xc4041c0a54c607b5f039db5bb8310204739ff10d",
+          "transaction": "0xb410e13aeefb78203f9ac4458508f305f4f97880370bbf82b9ca318ca19f94a4",
+          "block": {
+            "number": 1569,
+            "hash": "0x5bc4ba43d40b3afd2d1202e53a9b825ed06f50797b456b0217095cbe70e56e09"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+        "implementationBytecodeHash": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0xd95cb4001968be7a11f32d88b948b0b5c10196d4",
+        "moduleVersion": "RdCoreHook@0xd47fd60ae3a0dc06cf29f179f5ab4f4e643cd4d57b929a477b220c1f90647535"
+      }
+    },
+    {
+      "instanceId": "0xdc260de91815506fe63adae3d75ce85ea2f11110ec3db2ea5ec35f19fadadb8c",
+      "seriesCode": "RD",
+      "status": "ACTIVE",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreififit35nutjfwnxelebs6jo3al65yco6qxbtxdjmey4pvc36gimm",
+      "moduleVersion": "RdCoreHook@0xd47fd60ae3a0dc06cf29f179f5ab4f4e643cd4d57b929a477b220c1f90647535",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xaaa3d5dde981aadf3b568ca939f1dbe98f547935",
+          "transaction": "0xc493a54fe06587224ffad1c1241b264a5ec2e897c9e13f4e184e239f571facfd",
+          "block": {
+            "number": 1652,
+            "hash": "0x4689963f744ca1bdc83a913d207100cb2de1092a86d4aabfe18154ee1dd84a28",
+            "timestamp": "2026-12-18T05:24:47Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0xa91e5bee0bf9705f74577456ba051e292cde4f2c92223ff0a54f1e6e152a7b63",
+        "block": 1660
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xb0d949bdbdb69d43204e928c8311864af97eb3a3",
+          "transaction": "0x3031507c0832de3b0e98e38d80d4766e47f7513e824695b41aad9d5d3f2fa245",
+          "block": {
+            "number": 1655,
+            "hash": "0xfe1342f633ea6cc37dd6cd7662fa65a3aea643dbea41429dae85e4b77e80d1be"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xf1e41a32298aebf0b3a6317d2799ceb27770e1ec",
+          "transaction": "0x8f73e52079410dc394b40aad1c24a738dccca5be9ce84935d80709191d05ab96",
+          "block": {
+            "number": 1657,
+            "hash": "0x9ede787a554ae70add2f0d22f01e2077b45d507a936b08778e6d7b89fcc7fd6d"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+        "implementationBytecodeHash": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0xb0d949bdbdb69d43204e928c8311864af97eb3a3",
+        "moduleVersion": "RdCoreHook@0xd47fd60ae3a0dc06cf29f179f5ab4f4e643cd4d57b929a477b220c1f90647535"
+      }
+    },
+    {
+      "instanceId": "0x154fd05f9179534a06693af99607e64ed68d3da843aedaa919a63296bd60d360",
+      "seriesCode": "RD",
+      "status": "ACTIVE",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreidu5qwc5lcdtv7ewu4tjzxtvtn22yfy5bbsahiwnkdrg4qpkhltae",
+      "moduleVersion": "RdCoreHook@0x02f0eced295f80c4401ef0ad02d70597cad2d37ad8320d9acb5699f43f77d227",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x4f1d6184e16291673e38f430df36cc486876ac8a",
+          "transaction": "0xedfc35ea247582622a04c0803d474730ad4ed1004c79eb933a4a5bffd59a27a9",
+          "block": {
+            "number": 1678,
+            "hash": "0xcf6eae1026f8cfaf5e76b07cd1065ab262c212df794e7795b5a3d3780aaeecfd",
+            "timestamp": "2026-12-18T05:25:21Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0xc0665e4bc9acb9679d52284ad0c9b687d38362c4148e652e58d5f7108ceebf30",
+        "block": 1684
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xd37c2b4279e3737a56f2d2a04e27c4c17ad32ebd",
+          "transaction": "0x2a082fc4a0a1593c43fe46987a35c2dbfe212e5e92b3ae130d5748988a9fa378",
+          "block": {
+            "number": 1679,
+            "hash": "0xe4356667c35848845be1995aad8576b323514b466f2626b8c796fe7785f8aca3"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x16800f61bf05ee304b4658311a399a5e409dcd24",
+          "transaction": "0x2f71db06d2ed3cbfbb427b5657dd6a30ac25e2e500fa24dd93619df2a3c4f920",
+          "block": {
+            "number": 1681,
+            "hash": "0xe6dff05ca884c21f49fc8658adadc0d8aeec6071d3fdf5f789976ff807664e5d"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+        "implementationBytecodeHash": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0xd37c2b4279e3737a56f2d2a04e27c4c17ad32ebd",
+        "moduleVersion": "RdCoreHook@0x02f0eced295f80c4401ef0ad02d70597cad2d37ad8320d9acb5699f43f77d227"
+      }
+    },
+    {
+      "instanceId": "0xc4fde6cf61b38d90264090c7d91aad73824ade5c627a5c2becd6df182cec6e33",
+      "seriesCode": "RD",
+      "status": "ACTIVE",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreidu5qwc5lcdtv7ewu4tjzxtvtn22yfy5bbsahiwnkdrg4qpkhltae",
+      "moduleVersion": "RdCoreHook@0x02f0eced295f80c4401ef0ad02d70597cad2d37ad8320d9acb5699f43f77d227",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x1b8764934b1070bdee7701cf8842f9901ef41086",
+          "transaction": "0x15a17cfd2093aa01e46ef29c83ed6767f034f47d6fb299f7b0cd8c6e243c3f5f",
+          "block": {
+            "number": 1678,
+            "hash": "0xcf6eae1026f8cfaf5e76b07cd1065ab262c212df794e7795b5a3d3780aaeecfd",
+            "timestamp": "2026-12-18T05:25:21Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0x65f5ac1a1a2f11a086a9fbdcc3b503ffebf78165cbd0ed075af92780199fe7e4",
+        "block": 1684
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x439f092501f12527fa72416ccb7f9983c7c103ce",
+          "transaction": "0x2e27d03d060435ef6e894514f93720c58cd48d7c1219fcfa2e14fed293b32fae",
+          "block": {
+            "number": 1679,
+            "hash": "0xe4356667c35848845be1995aad8576b323514b466f2626b8c796fe7785f8aca3"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x2f83539e9ff866aefbefaef84bb9d1238921cae0",
+          "transaction": "0x4f7b87cee3747b347c83ab393d9c50e866eb6c275a0d6f442a653cb22f5b8d3d",
+          "block": {
+            "number": 1681,
+            "hash": "0xe6dff05ca884c21f49fc8658adadc0d8aeec6071d3fdf5f789976ff807664e5d"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+        "implementationBytecodeHash": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0x439f092501f12527fa72416ccb7f9983c7c103ce",
+        "moduleVersion": "RdCoreHook@0x02f0eced295f80c4401ef0ad02d70597cad2d37ad8320d9acb5699f43f77d227"
+      }
+    },
+    {
+      "instanceId": "0x131c03d7cc1ff0a5b947edec685e07aa5e72fe466e4e97d340acaa162815163d",
+      "seriesCode": "RD",
+      "status": "COMPROMISED",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreififit35nutjfwnxelebs6jo3al65yco6qxbtxdjmey4pvc36gimm",
+      "moduleVersion": "RdCoreHook@0x02f0eced295f80c4401ef0ad02d70597cad2d37ad8320d9acb5699f43f77d227",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xa228a9761c742bfcc5c8a669650d2b9bc4196d29",
+          "transaction": "0x568cfac56ba083d9c1d96a14661af04b36b38b461cd369ea739893b252c772b7",
+          "block": {
+            "number": 1678,
+            "hash": "0xcf6eae1026f8cfaf5e76b07cd1065ab262c212df794e7795b5a3d3780aaeecfd",
+            "timestamp": "2026-12-18T05:25:21Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0xea81461037e5744877765e0fdd54a7fcc2bdb24dacf59e2037f2de8eaf898522",
+        "block": 1684
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x1984022f85cdb398726de2a9bf9707f0394ff3fd",
+          "transaction": "0x1adf6a6507bd3b7b0f064610aaec154a77c20cc8925cf7962cd9304aa30c59cc",
+          "block": {
+            "number": 1679,
+            "hash": "0xe4356667c35848845be1995aad8576b323514b466f2626b8c796fe7785f8aca3"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x134101abb03293231e8702bd90d0bac5207a5966",
+          "transaction": "0x6367e7ef2b0c609b58ff45d569687bf249e02c9666be1c2ed494c67174b012ec",
+          "block": {
+            "number": 1681,
+            "hash": "0xe6dff05ca884c21f49fc8658adadc0d8aeec6071d3fdf5f789976ff807664e5d"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0xa228a9761c742bfcc5c8a669650d2b9bc4196d29",
+        "implementationBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0x1984022f85cdb398726de2a9bf9707f0394ff3fd",
+        "moduleVersion": "RdCoreHook@0x02f0eced295f80c4401ef0ad02d70597cad2d37ad8320d9acb5699f43f77d227"
+      }
+    },
+    {
+      "instanceId": "0x9265fb2fec90fd4210de32fbbb399951b795caef7b0c3e4e1ada21bd4195af84",
+      "seriesCode": "RD",
+      "status": "ACTIVE",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreififit35nutjfwnxelebs6jo3al65yco6qxbtxdjmey4pvc36gimm",
+      "moduleVersion": "RdCoreHook@0x02f0eced295f80c4401ef0ad02d70597cad2d37ad8320d9acb5699f43f77d227",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x4ed2e5b065cf83cbdedcd13083b3d8c9f4621d14",
+          "transaction": "0xd5fc56d5a894d70b28a3938c0a77dbc9df3f272f02f9c0e6272311e86b57801c",
+          "block": {
+            "number": 1678,
+            "hash": "0xcf6eae1026f8cfaf5e76b07cd1065ab262c212df794e7795b5a3d3780aaeecfd",
+            "timestamp": "2026-12-18T05:25:21Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0x3046fbd8455986bc16f047223ffe67b4dce909a68eb0037809d76a2b4048bc13",
+        "block": 1686
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xc09ed0388b0c59ec419f29f699a1db5c7282bc80",
+          "transaction": "0x6ceb32b215b3082084d1eb9ef4a448f90d0fad0e0f624b41dc42ac3a616f9307",
+          "block": {
+            "number": 1681,
+            "hash": "0xe6dff05ca884c21f49fc8658adadc0d8aeec6071d3fdf5f789976ff807664e5d"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xace4489a42112d05e0c3eafee23168c9070c4902",
+          "transaction": "0x88aca0666e836a590a55d33b3363150f42f243b24974b59ceb24a877bd659b44",
+          "block": {
+            "number": 1683,
+            "hash": "0x180950de0d652387a289106b9f24f766f20ac3ecf6f3f9dc948a97a5767d475e"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+        "implementationBytecodeHash": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0xc09ed0388b0c59ec419f29f699a1db5c7282bc80",
+        "moduleVersion": "RdCoreHook@0x02f0eced295f80c4401ef0ad02d70597cad2d37ad8320d9acb5699f43f77d227"
+      }
+    },
+    {
+      "instanceId": "0xe1a57efdddfb4727366b5023fd7fff3d776cfb6e83ea6fafb8868bc56486392d",
+      "seriesCode": "RD",
+      "status": "COMPROMISED",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreififit35nutjfwnxelebs6jo3al65yco6qxbtxdjmey4pvc36gimm",
+      "moduleVersion": "RdCoreHook@0xd47fd60ae3a0dc06cf29f179f5ab4f4e643cd4d57b929a477b220c1f90647535",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xe61b3399a0f17687e631b3c56f4c603548a6bd80",
+          "transaction": "0x07b5a20263af931cc36b4290c8bd4796fdc14fef5848d8fcdee16bda0632b594",
+          "block": {
+            "number": 1701,
+            "hash": "0x871d1ebd7666b042ab645d1207e99248b824103d5e8d0b2fa7be2f65863d94a0",
+            "timestamp": "2026-12-18T05:25:50Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0x3270b4415f5e4ce40a6ab69785c74934f0da8e419f6ef6249e9b4e1f753f46af",
+        "block": 1708
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xe21da9525870df7e2156440e0acdf299b9c0fbc1",
+          "transaction": "0x02a38d7a72a982a6f6ec91547ce6e765bcced6a7a7e0375dde2b1f0b7c22b29f",
+          "block": {
+            "number": 1703,
+            "hash": "0x7e5801c1d682579335d33041d534d6a72545bc2c1ffeb07ded709dd296f2616e"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xc9aea0f24549a3725edb245b9cd65d96c6802e99",
+          "transaction": "0x6af997c717bddd7e3f3e7563c53ae65c03a884bfaf824e7c40c5a9d1b9833cbc",
+          "block": {
+            "number": 1705,
+            "hash": "0xe67e75b54cd8117b2dcd0e20661666c32e99125b4bf6d4d9c4cc42094e24f5fb"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0xe61b3399a0f17687e631b3c56f4c603548a6bd80",
+        "implementationBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0xe21da9525870df7e2156440e0acdf299b9c0fbc1",
+        "moduleVersion": "RdCoreHook@0xd47fd60ae3a0dc06cf29f179f5ab4f4e643cd4d57b929a477b220c1f90647535"
+      }
+    },
+    {
+      "instanceId": "0xa5b850f6f23b9c36c32f2c45eac7e2147a7df659905df312f22dbbf30675bf2d",
+      "seriesCode": "RD",
+      "status": "ACTIVE",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreidu5qwc5lcdtv7ewu4tjzxtvtn22yfy5bbsahiwnkdrg4qpkhltae",
+      "moduleVersion": "RdCoreHook@0xd47fd60ae3a0dc06cf29f179f5ab4f4e643cd4d57b929a477b220c1f90647535",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x0421c347a7f4a420146492f01f6d79f7037752f7",
+          "transaction": "0x963e9b57bf14d6d345c1d80cacfe0cfe961287af26aba40543b9fc48775abaf1",
+          "block": {
+            "number": 1701,
+            "hash": "0x871d1ebd7666b042ab645d1207e99248b824103d5e8d0b2fa7be2f65863d94a0",
+            "timestamp": "2026-12-18T05:25:50Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0x75b0f2163775596d3565934ae3dadbb53c31326d271dc5e21efe99a93f367929",
+        "block": 1708
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x0de1ef11d00a80fdc5423cfce7313b144afa7c12",
+          "transaction": "0x3ca8c01a7e635cfd0159ef2857528e821bac7010a58d83ae0649e26ea180d19a",
+          "block": {
+            "number": 1703,
+            "hash": "0x7e5801c1d682579335d33041d534d6a72545bc2c1ffeb07ded709dd296f2616e"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x610097e891a2dea0d656a4217f66acd01323fe20",
+          "transaction": "0x63a9b531bd70c6611a8bb74e23dea5265606dfb21e7d8cfe5178be7519a1d7f9",
+          "block": {
+            "number": 1705,
+            "hash": "0xe67e75b54cd8117b2dcd0e20661666c32e99125b4bf6d4d9c4cc42094e24f5fb"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+        "implementationBytecodeHash": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0x0de1ef11d00a80fdc5423cfce7313b144afa7c12",
+        "moduleVersion": "RdCoreHook@0xd47fd60ae3a0dc06cf29f179f5ab4f4e643cd4d57b929a477b220c1f90647535"
+      }
+    },
+    {
+      "instanceId": "0x72b75b80788c9260df69812fd7391cbbff1f1e9ee2fd70a2c9fd2ec86cde2ff1",
+      "seriesCode": "RD",
+      "status": "ACTIVE",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreififit35nutjfwnxelebs6jo3al65yco6qxbtxdjmey4pvc36gimm",
+      "moduleVersion": "RdCoreHook@0xd47fd60ae3a0dc06cf29f179f5ab4f4e643cd4d57b929a477b220c1f90647535",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x519f2bd973b193d7d1e79262e25c610c44b749ef",
+          "transaction": "0x1ce20ba1e419ff9e5ab97da017ddbf5fe8acea5583b7d999edd036a76dcd5feb",
+          "block": {
+            "number": 1701,
+            "hash": "0x871d1ebd7666b042ab645d1207e99248b824103d5e8d0b2fa7be2f65863d94a0",
+            "timestamp": "2026-12-18T05:25:50Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0xabcf90d8583bb655712e707b1d0238b61ad1b9500a01dab0608b71821c9c4a2f",
+        "block": 1710
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x79051e6fd1c165b7b960fc05522ddc101b99141d",
+          "transaction": "0xc59e0bdff2f3ca8461f103c1246d7e63333eb1af8532ee59bfea7ec514bf022d",
+          "block": {
+            "number": 1705,
+            "hash": "0xe67e75b54cd8117b2dcd0e20661666c32e99125b4bf6d4d9c4cc42094e24f5fb"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x56c13599fcb82d712be7ce1c72ffb8d428fc086e",
+          "transaction": "0x7d66758cea286c8f16e614d0ee980cc29f70f3ae80f5d7c4729801cfd4353255",
+          "block": {
+            "number": 1707,
+            "hash": "0x5054654e3db5b978719075a789a33e8b7a8d6f88eeb1e97d7799e43bace2c3db"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+        "implementationBytecodeHash": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0x79051e6fd1c165b7b960fc05522ddc101b99141d",
+        "moduleVersion": "RdCoreHook@0xd47fd60ae3a0dc06cf29f179f5ab4f4e643cd4d57b929a477b220c1f90647535"
+      }
+    },
+    {
+      "instanceId": "0x612aaea110661cc3daf5352f2b4743d60f0a741c36569b6215f5591aee73ec2d",
+      "seriesCode": "RD",
+      "status": "ACTIVE",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreidu5qwc5lcdtv7ewu4tjzxtvtn22yfy5bbsahiwnkdrg4qpkhltae",
+      "moduleVersion": "RdCoreHook@0x724a58be2256e28a00f9b808374dae86aaa2d5e3b5cb66e31d2c8914d00add23",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x8c6cd5740ff911906a0ea2774514f7b4e8b8059d",
+          "transaction": "0xfd9677922d1fdc7ccc07b451428808b8c6572db4faf79613bce24f1113932c61",
+          "block": {
+            "number": 1727,
+            "hash": "0x8cf16a8a55488c7af9d28719e09fd5fb280d364c0f8f1d05ed7c1b7567e064f6",
+            "timestamp": "2026-12-18T05:26:18Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0x91cf4a88185c2eb6a51e8f89c25ed50b2fb16319d91cbd1610c4f2b9dc20d3e6",
+        "block": 1734
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xe67f5b256802994ae8807621fb44f566add7ae9a",
+          "transaction": "0xeab40908ca62606b1a6d94b3469231238ce8ae0f8bc378e23a09aecaf0471135",
+          "block": {
+            "number": 1729,
+            "hash": "0x5832d7ab39954c9a42717018f25252bc4872ab1e2528f9d4c83739fea12cb5d1"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xa53eccdad3a37ded7d843b05964cc409bf101db1",
+          "transaction": "0x9e2b4d767626ee0e45968da25bafc00bde1e78e0b5384e8a0cdd8d4f8063ec2c",
+          "block": {
+            "number": 1731,
+            "hash": "0x8539fcd63ad85d753f25ae6a940d2dc98081e8684327121a1249f48a72606c7c"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+        "implementationBytecodeHash": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0xe67f5b256802994ae8807621fb44f566add7ae9a",
+        "moduleVersion": "RdCoreHook@0x724a58be2256e28a00f9b808374dae86aaa2d5e3b5cb66e31d2c8914d00add23"
+      }
+    },
+    {
+      "instanceId": "0x38caded12bdb3210ff64580a479ef8081126e96a54232cb277aadac3a8ea5368",
+      "seriesCode": "RD",
+      "status": "ACTIVE",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreififit35nutjfwnxelebs6jo3al65yco6qxbtxdjmey4pvc36gimm",
+      "moduleVersion": "RdCoreHook@0x724a58be2256e28a00f9b808374dae86aaa2d5e3b5cb66e31d2c8914d00add23",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x801f0b69874c6c3d23bf2383ead51b457c43a34c",
+          "transaction": "0xf5c8e01b8079df2cbc2be063011f28218dc1dd1b17acc27b32b5eb4125cb5354",
+          "block": {
+            "number": 1726,
+            "hash": "0xce2971f4888472728b72e5a008f3347cf4d5bb06d479fbe8dd833b50c65f21a5",
+            "timestamp": "2026-12-18T05:26:18Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0x7122becd6dd6814ab633b0ddb32ba57c8cdb65a921a21d9d2d4c9947da0d7cec",
+        "block": 1734
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xd9d70a069fda986a8d592f45c97a33da51f0d2e8",
+          "transaction": "0x53001bdbe0311e9be59f0877f4b60f6701fa72472d474955dfa06a6e6e0c6583",
+          "block": {
+            "number": 1729,
+            "hash": "0x5832d7ab39954c9a42717018f25252bc4872ab1e2528f9d4c83739fea12cb5d1"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xcda54f36a865aacd1ab777958bf2958d2dc2709d",
+          "transaction": "0x93ec532d50424e10a9886904b5f29c5dc6d08c00090841e2d11507c9a7f22661",
+          "block": {
+            "number": 1731,
+            "hash": "0x8539fcd63ad85d753f25ae6a940d2dc98081e8684327121a1249f48a72606c7c"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+        "implementationBytecodeHash": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0xd9d70a069fda986a8d592f45c97a33da51f0d2e8",
+        "moduleVersion": "RdCoreHook@0x724a58be2256e28a00f9b808374dae86aaa2d5e3b5cb66e31d2c8914d00add23"
+      }
+    },
+    {
+      "instanceId": "0xa2b98b57b1ee6829d6dcc5f7e0cefa473bd41fd0366496a1d2619fdbae3b7d20",
+      "seriesCode": "RD",
+      "status": "ACTIVE",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreififit35nutjfwnxelebs6jo3al65yco6qxbtxdjmey4pvc36gimm",
+      "moduleVersion": "RdCoreHook@0xd47fd60ae3a0dc06cf29f179f5ab4f4e643cd4d57b929a477b220c1f90647535",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xf38bb3e196517cdbe64870ccb44f112bad018195",
+          "transaction": "0x42b45affd148884321b30388a4aba1b5043f2a297cdc0c1f23ece9d1a714a9c3",
+          "block": {
+            "number": 1757,
+            "hash": "0x9630c71006317dabdd227221e70a811915dca126de5cddc6580b5175767ab45f",
+            "timestamp": "2026-12-18T05:27:42Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0x5612c4c7d601f76132c01541a541dd44714c579012c1cc7907aa72de425f725c",
+        "block": 1766
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x0b7b246821d3e33f2b2f1353899188ae97ea1af9",
+          "transaction": "0xefd356b21bab1bea58e50deece2e33e2471a20bcaea67f664ce21ef589350c1f",
+          "block": {
+            "number": 1761,
+            "hash": "0xf98067fd0dd3955271d6cc92879e3e1fb65dde0d3adbeeb424c9551f54aad654"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xa3883384ccae8c211a66bafd4df543dd10adb5a4",
+          "transaction": "0x9dd40ea0862c36ad7d95874345856946682d640e2d8442504087222a410efa6a",
+          "block": {
+            "number": 1763,
+            "hash": "0xce3e2560b5a4150f2216bdc5e80a1f39f8d69281ded47040352328891a34c17d"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+        "implementationBytecodeHash": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0x0b7b246821d3e33f2b2f1353899188ae97ea1af9",
+        "moduleVersion": "RdCoreHook@0xd47fd60ae3a0dc06cf29f179f5ab4f4e643cd4d57b929a477b220c1f90647535"
+      }
+    },
+    {
+      "instanceId": "0xe6a27d9f1e28e2cfdb59231c8fe55ed282f770d503f35707db25683d729df09f",
+      "seriesCode": "RD",
+      "status": "ACTIVE",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreidu5qwc5lcdtv7ewu4tjzxtvtn22yfy5bbsahiwnkdrg4qpkhltae",
+      "moduleVersion": "RdCoreHook@0xd47fd60ae3a0dc06cf29f179f5ab4f4e643cd4d57b929a477b220c1f90647535",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0xae99efb4bc5b78ffe8bda887b1267ada6b0bf609",
+          "transaction": "0x3af3adddd09d977b3c45bd0d1ccedadfe7edb8f20a1a3978bfe61e974a85cfb3",
+          "block": {
+            "number": 1756,
+            "hash": "0xf1958c2c829eb27deb83c5c496b638d4ede835fb8b08e5607b8835c51ba665a5",
+            "timestamp": "2026-12-18T05:27:41Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0x2f5a9b5e9e4e3b22a3ae219a008081eab444c98bb321cffd847ab9f4c83ac473",
+        "block": 1766
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x2f6b5de78af4a73489b54a77a25992bc5bd99a48",
+          "transaction": "0xebacae67c484a68ccce88973d8b884abe7be4a1b2ede0df089f71f29c66c8c25",
+          "block": {
+            "number": 1761,
+            "hash": "0xf98067fd0dd3955271d6cc92879e3e1fb65dde0d3adbeeb424c9551f54aad654"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x90c15a22d2e951539c26c12ebb3ae1697596a497",
+          "transaction": "0xf18d3a7bc3fdd9eebc18f0be88ba78ab8d795d7b7f436b2b191b67dfce0f79a5",
+          "block": {
+            "number": 1763,
+            "hash": "0xce3e2560b5a4150f2216bdc5e80a1f39f8d69281ded47040352328891a34c17d"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+        "implementationBytecodeHash": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0x2f6b5de78af4a73489b54a77a25992bc5bd99a48",
+        "moduleVersion": "RdCoreHook@0xd47fd60ae3a0dc06cf29f179f5ab4f4e643cd4d57b929a477b220c1f90647535"
+      }
+    },
+    {
+      "instanceId": "0x60e08563793e84bc719a8a8156db1cbabf02c53ebe93da62d1eb10f7f2c13ed5",
+      "seriesCode": "RD",
+      "status": "ACTIVE",
+      "termsVersion": "1",
+      "termsManifestCid": "bafkreififit35nutjfwnxelebs6jo3al65yco6qxbtxdjmey4pvc36gimm",
+      "moduleVersion": "RdCoreHook@0xd47fd60ae3a0dc06cf29f179f5ab4f4e643cd4d57b929a477b220c1f90647535",
+      "registry": {
+        "source": "contracts/src/AssetRegistry.sol",
+        "runtimeBytecodeHash": "0x0a729ecd5825614e713d80a60d3f251d0e826280b5e2c317c5dba80d20aa0d27",
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x58c095d6029079135c9a8ef173f6c298f176087b",
+          "transaction": "0x4ea59cd4aa12e2343997be6a9fc020fdbfc985248fa43ff0ab40e9ea752e8f1c",
+          "block": {
+            "number": 1756,
+            "hash": "0xf1958c2c829eb27deb83c5c496b638d4ede835fb8b08e5607b8835c51ba665a5",
+            "timestamp": "2026-12-18T05:27:41Z"
+          }
+        }
+      },
+      "registration": {
+        "transaction": "0x1cc0951f8d48fc9be5da4aa8e2a0971590739e43761501fb26ad2e78f691506f",
+        "block": 1767
+      },
+      "group": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x9b646a5a04f6eb8605dc4302ceb17265e984a4e0",
+          "transaction": "0xed3708c02723b7aab85f5c48feab8f5a903d25d66cc953f3cb34280359c681b9",
+          "block": {
+            "number": 1761,
+            "hash": "0xf98067fd0dd3955271d6cc92879e3e1fb65dde0d3adbeeb424c9551f54aad654"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x7bee7d056588bab4389d741c0957bb267f368dd6",
+        "implementationBytecodeHash": "0xe77d9c5e851a529f597007ffd0ca5ff62b6eaa7a04e25a2fd7c29f529dbff52e"
+      },
+      "noto": {
+        "deployment": {
+          "chainId": 1337,
+          "genesisHash": "0x32ddfcd42c2223a4438aef3c10c32adf55854945c9001957b6db3cfd77b2bc52",
+          "address": "0x4cb15827538ceaad86405fd2f162d9aa470fd50f",
+          "transaction": "0xf9594a227ad9ad99e62c79251b559e399f9650927d5b7e0feddd1af37b3f4d3c",
+          "block": {
+            "number": 1763,
+            "hash": "0xce3e2560b5a4150f2216bdc5e80a1f39f8d69281ded47040352328891a34c17d"
+          }
+        },
+        "runtimeBytecodeHash": "0xdd5f3402233c52b683e834f45184d0d5bfbc3e89753209f5d0051b59d8b2d49f",
+        "implementation": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+        "implementationBytecodeHash": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+      },
+      "hook": {
+        "address": "0x68f94109b963a89d10d370803928d50240f064d0",
+        "group": "0x9b646a5a04f6eb8605dc4302ceb17265e984a4e0",
         "moduleVersion": "RdCoreHook@0xd47fd60ae3a0dc06cf29f179f5ab4f4e643cd4d57b929a477b220c1f90647535"
       }
     }
