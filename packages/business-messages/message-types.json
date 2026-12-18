@@ -116,7 +116,7 @@
   "conversion.result": {
     "1": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "title": "conversion.result v1: the outcome of a conversion.request, BI to the bank; ISSUED only after ledger finality",
+      "title": "conversion.result v1: the outcome of a conversion.request, BI to the bank; ISSUED only after ledger finality, COMPENSATED only after the void is confirmed on the ledger and Mock RTGS reversed the debit",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -150,7 +150,8 @@
         "status": {
           "enum": [
             "ISSUED",
-            "REJECTED"
+            "REJECTED",
+            "COMPENSATED"
           ]
         },
         "conversionReference": {
@@ -160,7 +161,7 @@
         "reason": {
           "type": "string",
           "maxLength": 200,
-          "description": "Why BI refused the request"
+          "description": "Why BI refused or compensated the request"
         },
         "ledger": {
           "type": "object",
@@ -180,6 +181,23 @@
             }
           }
         }
+      }
+    }
+  },
+  "conversion.status": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "conversion.status v1: a conversion that is not settled yet changed in a way the bank must see, BI to the bank (spec §5.2): OVERDUE, past the conversion settlement time limit and escalated, never a failure; VOIDED, the Conversion Reference is void on the ledger and the debit will be reversed",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "conversionType", "wallet", "amount", "conversionReference", "status"],
+      "properties": {
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "conversionType": { "const": "ISSUANCE" },
+        "wallet": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "amount": { "type": "string", "pattern": "^[1-9][0-9]*00$", "maxLength": 78 },
+        "conversionReference": { "type": "string", "maxLength": 100 },
+        "status": { "enum": ["OVERDUE", "VOIDED"] }
       }
     }
   }

@@ -6,7 +6,7 @@ import type pg from 'pg';
 import { loggerOptions } from './app.ts';
 import { audit } from './audit.ts';
 import { calendarPeerRoutes, receiveCalendarAcknowledgement, receiveCalendarVersion } from './calendar.ts';
-import { receiveConversionRequest, receiveConversionResult } from './conversions.ts';
+import { receiveConversionRequest, receiveConversionResult, receiveConversionStatus } from './conversions.ts';
 import { receiveInstanceCompromised } from './integrity.ts';
 import { fingerprint, isEnvelope, payloadProblem, signEnvelope, verifyEnvelope, type Envelope } from './business-message.ts';
 import type { Peer, PeerDirectory } from './peers.ts';
@@ -99,6 +99,7 @@ const handlers: Record<string, (db: pg.PoolClient, e: Envelope) => Promise<void>
   'calendar.acknowledgement': (db, e) => receiveCalendarAcknowledgement(db, e),
   'conversion.request': (db, e) => receiveConversionRequest(db, e),
   'conversion.result': (db, e) => receiveConversionResult(db, e),
+  'conversion.status': (db, e) => receiveConversionStatus(db, e),
   'instance.compromised': (db, e) => receiveInstanceCompromised(db, e),
 };
 

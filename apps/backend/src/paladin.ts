@@ -60,7 +60,17 @@ export interface NotoInspection {
 }
 
 /** `setPaused` is the hook pause; the DFABI core hook has it, the RD core hook gains it with #83 and refuses it until then. */
-export type HookMethod = 'bindNoto' | 'initializePolicy' | 'activate' | 'registerConversionReference' | 'setPaused' | 'setConversionPaused';
+export type HookMethod = 'bindNoto' | 'initializePolicy' | 'activate' | 'registerConversionReference' | 'voidConversionReference' | 'setPaused' | 'setConversionPaused';
+
+/** A Conversion Reference in the RD hook's private state (RdCoreHook.ReferenceStatus). */
+export const referenceStatuses = ['NONE', 'REGISTERED', 'USED', 'VOIDED'] as const;
+export type ReferenceStatus = (typeof referenceStatuses)[number];
+
+/**
+ * What this node knows of the transaction submitted under an idempotency key: still pending, reverted, or confirmed with
+ * its receipt. A receipt locates the transaction; it is progress, never finality (spec §7.4).
+ */
+export type TransactionState = { status: 'pending' } | { status: 'failed'; failure: string } | { status: 'success'; receipt: LedgerReceipt };
 
 /** Raw-unit amounts as decimal strings; owners are ledger addresses, lowercase. */
 export interface Supply {
@@ -113,6 +123,10 @@ export interface PaladinAdapter {
   /** One of the hook's deployment-time methods, from a BI Signing Identity. */
   sendToHook(key: string, group: HookGroup, hook: string, from: string, method: HookMethod, args: unknown[]): Promise<LedgerReceipt>;
   hookActive(group: HookGroup, hook: string): Promise<boolean>;
+  /** A Conversion Reference's status in the RD hook, from the hook group's confirmed private state on this node. */
+  conversionReferenceStatus(group: HookGroup, hook: string, key: string): Promise<ReferenceStatus>;
+  /** The transaction under an idempotency key, without waiting; null when this node never received it. */
+  transaction(key: string): Promise<TransactionState | null>;
   deployAssetRegistry(key: string, registrar: string): Promise<LedgerReceipt>;
   registerInstance(key: string, registry: string, registrar: string, instanceId: string, registration: Registration): Promise<LedgerReceipt>;
   /** One of the registrar's authorized status changes (`TRADING_CLOSED`, `MATURED`, `RETIRED`, `COMPROMISED`). */
@@ -342,6 +356,24 @@ export function paladinAdapter(url: string): PaladinAdapter {
     async hookActive(group, hook) {
       const result = await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, 'active'), input: [] });
       return String(firstOutput(result)) === 'true';
+    },
+
+    async conversionReferenceStatus(group, hook, key) {
+      const result = await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, 'conversionReference'), input: [key] });
+      return referenceStatuses[Number((firstOutput(result) as { status: string | number }).status)]!;
+    },
+
+    async transaction(key) {
+      try {
+        const existing = (await client.ptx.getTransactionByIdempotencyKey(key)) as { id: string } | null;
+        if (!existing) return null;
+        const receipt = (await client.ptx.getTransactionReceipt(existing.id)) as Receipt | null;
+        if (!receipt) return { status: 'pending' };
+        return receipt.success ? { status: 'success', receipt: ledgerReceipt(existing.id, receipt) } : { status: 'failed', failure: receipt.failureMessage ?? 'reverted' };
+      } catch (err) {
+        // eslint-disable-next-line preserve-caught-error -- the cause is an SDK error, a shape that stays inside the adapter
+        throw new Error(`${key}: ${problemOf(err)}`);
+      }
     },
 
     async deployAssetRegistry(key, registrar) {
