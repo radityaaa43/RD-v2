@@ -22,7 +22,7 @@ test('a BI Operator approves nothing, so has no Approvals', () => {
 test('the Issuer Representative sees only what it may use; empty groups are left out', () => {
   assert.deepEqual(labels(sidebar(bi, ['bi.issuer-rep'])), [
     ['Workspace', ['Dashboard', 'Approvals']],
-    ['DFABI', ['Products & series']],
+    ['DFABI', ['Products & series', 'Asset servicing']],
   ]);
 });
 

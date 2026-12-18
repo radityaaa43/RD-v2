@@ -72,6 +72,14 @@ const statusTone: Record<string, string> = {
   REFUSED: 'danger',
   EXPIRED: 'neutral',
   SNAPSHOT_FAILED: 'danger',
+  PAID: 'success',
+  AUTHORIZED: 'success',
+  PAYMENT_BLOCKED: 'danger',
+  RETRY_PENDING: 'danger',
+  DISPUTED: 'danger',
+  FUNDED: 'success',
+  CONSUMED: 'success',
+  RELEASED: 'neutral',
 };
 
 /** The backend's own status value, as dot and word (DESIGN.md §4, Status pills). */

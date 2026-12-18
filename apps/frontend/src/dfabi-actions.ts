@@ -116,6 +116,7 @@ export const instructionCheckers: Record<string, string> = {
   'rd.conversion-pause.lift': 'bi.approver',
   'rd.issuance.void': 'bi.approver',
   'rd.issuance.reversal': 'bi.approver',
+  'coupon-event.retry': 'bi.approver',
 };
 
 export type TradeAction = 'accept' | 'reject' | 'revise' | 'cancel';
@@ -177,15 +178,31 @@ export function awardsFrom(
 }
 
 /**
- * A BI Operator takes the Record Date snapshot of a coupon once its Checkpoint has passed (spec §5.9), again after a failed
- * or rejected one, never while one awaits approval or is approved.
+ * A BI Operator asks for the maker-checker override of a held Coupon Event (spec §5.9): a failed snapshot, a refused funding
+ * step or a reverted Coupon Payment. A blocked beneficiary is not held for an override: it is a correction.
  */
-export function canTakeSnapshot(entry: { checkpointAt: string | null; couponEvent: { status: string } | null }, user: User, now: Date): boolean {
-  const live = entry.couponEvent?.status === 'PENDING_APPROVAL' || entry.couponEvent?.status === 'APPROVED';
-  return user.roles.includes('bi.operator') && entry.checkpointAt !== null && Date.parse(entry.checkpointAt) <= now.getTime() && !live;
+export function canRequestCouponOverride(
+  event: { status: string; paymentStatus: string | null; paymentFailure: string | null; entitlements: { status: string }[] },
+  user: User,
+): boolean {
+  if (!user.roles.includes('bi.operator')) return false;
+  if (event.status === 'SNAPSHOT_FAILED') return true;
+  const funding = event.paymentStatus === 'FUNDED' || event.paymentStatus === 'MINT_PENDING' || event.paymentStatus === 'AUTHORIZATION_PENDING';
+  return event.entitlements.some((n) => n.status === 'RETRY_PENDING') || (funding && /refused|reverted/.test(event.paymentFailure ?? ''));
 }
 
-/** A BI Approver, never the maker, approves or rejects a Coupon Event's Entitlements. */
-export function decidesCouponEvent(event: { status: string; makerId: string | null }, user: User): boolean {
-  return user.roles.includes('bi.approver') && event.status === 'PENDING_APPROVAL' && event.makerId !== user.id;
+/**
+ * The decision a User may take on a Redemption Event: a BI Approver, never its maker, approves or rejects it first; for a
+ * Series that needs it, the Issuer Representative, neither maker nor checker, then decides. The backend still decides.
+ */
+export function redemptionEventActions(event: { status: string; makerId: string | null; checkerId: string | null }, user: User): ('approve' | 'issuer-approve' | 'reject')[] {
+  const has = (role: string) => user.roles.includes(role);
+  if (event.status === 'PENDING_APPROVAL') return has('bi.approver') && event.makerId !== user.id ? ['approve', 'reject'] : [];
+  if (event.status === 'PENDING_ISSUER_APPROVAL') return has('bi.issuer-rep') && ![event.makerId, event.checkerId].includes(user.id) ? ['issuer-approve', 'reject'] : [];
+  return [];
+}
+
+/** A Bank Operator redeems its bank's open Redemption: its own holding is burn-locked for one Settlement Attempt. */
+export function redeems(redemption: { status: string }, user: User): boolean {
+  return user.roles.includes('bank.operator') && redemption.status === 'OPEN';
 }

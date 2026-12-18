@@ -34,3 +34,6 @@ CREATE TABLE dfabi_policy_change (
 
 -- The Primary Award's atom, likewise proved by its factory's AtomDeployed event before either party delegates.
 ALTER TABLE primary_award ADD COLUMN atom_transaction text;
+
+-- The Redemption atom (#101), likewise proved before either party delegates.
+ALTER TABLE redemption ADD COLUMN atom_transaction text;

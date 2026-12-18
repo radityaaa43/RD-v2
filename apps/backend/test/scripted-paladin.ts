@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { hexlify, Interface, keccak256, toUtf8Bytes, toUtf8String } from 'ethers';
 import { atomCommitment, restrictedAtomCodeHash } from '../src/atoms.ts';
-import { entitlementBatchCommitment, type Entitlement } from '../src/commitments.ts';
+import { couponPaymentKey, entitlementBatchCommitment, type Entitlement } from '../src/commitments.ts';
 import type {
   Atom,
   AtomSettlement,
+  AuthorizationStatus,
   HookGroup,
   LedgerReceipt,
   NodeHealth,
@@ -42,11 +43,15 @@ interface Hook {
   deployer: string;
   notary: string;
   policyAdmin: string;
+  /** `bi.coupon.servicer`: Coupon Events, Entitlement payments and coupon Payment Authorizations. */
+  couponServicer: string;
   minter: string;
   /** RD only. */
   conversionRegistrar?: string;
   /** RD only: `bi.rd.redemption`, the only delegate of a burn-lock. */
   redemptionDelegate?: string;
+  /** RD only: `bi.rd.treasury`, whose locks pay out only under a payment authorization (#101). */
+  treasury?: string;
   registry: string;
   instanceId: string;
   noto?: string;
@@ -66,12 +71,22 @@ interface Hook {
   module?: string;
   denomination?: string;
   /** Conversion References by the commitment a mint carries as its data. */
-  references: Map<string, { wallet: string; amount: string; rtgsConfirmation: string; status: 'REGISTERED' | 'USED' | 'VOIDED' }>;
+  references: Map<string, { wallet: string; amount: string; rtgsConfirmation: string; status: 'REGISTERED' | 'USED' | 'VOIDED'; eventId?: string }>;
+  /** RD (#100): each Coupon Event's funding, reserved in the Treasury Wallet until paid; its authorizations' commitment. */
+  couponFundings: Map<string, { treasury: string; amount: bigint; reserved: bigint; commitment: string }>;
+  /** RD (#100): single-use Payment Authorizations by Entitlement id, and the payment key each COUPON transfer carries. */
+  /** Payment Authorizations by id (#100 COUPON, #101 REDEMPTION); a Treasury lock reserves a REDEMPTION one while it lasts. */
+  authorizations: Map<string, { paymentType: number; eventId: string; beneficiary: string; amount: bigint; status: AuthorizationStatus; lockId: string }>;
+  paymentKeys: Map<string, string>;
+  /** RD (#100): Wallets that received coupon funding: they pay only under a Payment Authorization. */
+  treasuries: Set<string>;
   conversionPaused: boolean;
   /** The hook's mirror, moved only by its own callbacks; Noto balances on the ledger stay canonical. */
   mirror: Map<string, bigint>;
   /** Lock ids the mirror holds as delegated (spec §9.6); tests script them. */
   delegated: string[];
+  /** DFABI only: the lifecycle status in the hook's private state (spec §5.11). */
+  status?: RegistryStatus;
 }
 
 /** A Contract Module in a group, with the Discount Module's Tranche rules (#90). */
@@ -89,6 +104,8 @@ interface Module {
   minted: Set<string>;
   /** Fixed Coupon Module (#98): each Coupon Event registered, with its Entitlement list. */
   couponEvents: Map<string, { checkpoint: number; termsReference: string; batchVersion: number; commitment: string; entitlements: Entitlement[] }>;
+  /** `<eventId>/<entitlementId>` of each Entitlement recorded paid. */
+  paid: Set<string>;
 }
 
 /** The `VERSION` of each exported module artifact the double can deploy. */
@@ -147,7 +164,18 @@ export class ScriptedLedger {
    */
   readonly locks = new Map<
     string,
-    { noto: string; owner: string; amount: bigint; spender: string; recipients?: { to: string; amount: bigint }[]; outputs?: string[]; active: boolean; burn?: boolean }
+    {
+      noto: string;
+      owner: string;
+      amount: bigint;
+      spender: string;
+      recipients?: { to: string; amount: bigint }[];
+      outputs?: string[];
+      active: boolean;
+      burn?: boolean;
+      /** The Payment Authorization a Treasury lock reserves (#101). */
+      authorization?: string;
+    }
   >();
   /** Each lock's end on Besu (LockSpent, LockCancelled). While `indexing` is false, none is in a confirmed block a node indexed. */
   readonly lockEvents: NotoLockEvent[] = [];
@@ -182,6 +210,17 @@ export class ScriptedLedger {
     // A spend confirms the outputs prepared for its recipients.
     if (how === 'spend') for (const id of lock.outputs ?? []) this.states.get(id)!.confirmed = true;
     for (const { to, amount } of how === 'spend' ? lock.recipients! : [{ to: lock.owner, amount: lock.amount }]) this.fund(lock.noto, to, amount);
+    // The hook's handleDelegateUnlock, unless the callback fails: a burn drops the mirror by what nobody received, and a
+    // Treasury lock's Payment Authorization is consumed by the spend or released by the return.
+    const hook = [...this.hooks.values()].find((h) => h.noto === lock.noto);
+    if (!hook || this.callbacksFail) return;
+    if (lock.burn && how === 'spend') hook.mirror.set(lock.owner, (hook.mirror.get(lock.owner) ?? 0n) - lock.amount);
+    if (hook.kind === 'rd' && !lock.burn && how === 'spend') {
+      hook.mirror.set(lock.owner, (hook.mirror.get(lock.owner) ?? 0n) - lock.amount);
+      for (const { to, amount } of lock.recipients!) hook.mirror.set(to, (hook.mirror.get(to) ?? 0n) + amount);
+    }
+    const authorization = lock.authorization && hook.authorizations?.get(lock.authorization);
+    if (authorization) Object.assign(authorization, { status: how === 'spend' ? 'CONSUMED' : 'RELEASED', lockId: zero });
   }
 
   /** A mint on Noto that bypasses the hook (T7 c): canonical Noto supply grows, the hook's mirror does not. */
@@ -213,6 +252,7 @@ export const scriptedGuard = '0x00000000000000000000000000000000000000a1';
 export const scriptedFactory = '0x00000000000000000000000000000000000000fa';
 const noMetadata: RegistryMetadata = { tradingCutoff: 0, maturityDate: 0, freezeWindowStart: 0, freezeWindowEnd: 0, paused: false };
 const hash = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex')}`;
+const zero = `0x${'0'.repeat(64)}`;
 /** A lock's prepared spend or cancel: opaque calldata the double alone reads back. */
 const lockCall = (how: 'spend' | 'cancel', lockId: string) => hexlify(toUtf8Bytes(`${how}:${lockId}`));
 const guardCheck = new Interface(['function checkAtom(uint8 kind, bytes32 seriesInstance, bytes32 rdInstance, uint64 deadline, uint64 createdAt)']);
@@ -320,7 +360,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
 
     deployCoreHook: (key, group, args) =>
       write('deployCoreHook', key, (receipt) => {
-        const ids = [args.deployer, args.notary, args.minter, args.conversionRegistrar, args.policyAdmin, args.redemptionDelegate];
+        const ids = [args.deployer, args.notary, args.minter, args.conversionRegistrar, args.policyAdmin, args.redemptionDelegate, args.couponServicer, args.treasury];
         if (new Set(ids).size !== ids.length) refuse('InvalidConfiguration');
         const hook = address(`hook/${key}`);
         ledger.hooks.set(hook, {
@@ -329,9 +369,11 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           deployer: resolve(args.deployer),
           notary: resolve(args.notary),
           policyAdmin: resolve(args.policyAdmin),
+          couponServicer: resolve(args.couponServicer),
           minter: resolve(args.minter),
           conversionRegistrar: resolve(args.conversionRegistrar),
           redemptionDelegate: resolve(args.redemptionDelegate),
+          treasury: resolve(args.treasury),
           registry: args.registry,
           instanceId: args.instanceId,
           active: false,
@@ -340,6 +382,10 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           frozen: new Set(),
           eligible: new Set(),
           references: new Map(),
+          couponFundings: new Map(),
+          authorizations: new Map(),
+          paymentKeys: new Map(),
+          treasuries: new Set(),
           conversionPaused: false,
           mirror: new Map(),
           delegated: [],
@@ -362,13 +408,14 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           authorized: new Map(),
           minted: new Set(),
           couponEvents: new Map(),
+          paid: new Set(),
         });
         return { ...receipt, contractAddress: module };
       }),
 
     deployDfabiHook: (key, group, args) =>
       write('deployDfabiHook', key, (receipt) => {
-        const ids = [args.deployer, args.notary, args.minter, args.custodian, args.policyAdmin];
+        const ids = [args.deployer, args.notary, args.minter, args.custodian, args.policyAdmin, args.couponServicer];
         if (new Set(ids).size !== ids.length || BigInt(args.denomination) === 0n) refuse('InvalidConfiguration');
         const hook = address(`hook/${key}`);
         ledger.hooks.set(hook, {
@@ -379,17 +426,23 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           minter: resolve(args.minter),
           custodian: resolve(args.custodian),
           policyAdmin: resolve(args.policyAdmin),
+          couponServicer: resolve(args.couponServicer),
           registry: args.registry,
           guard: args.guard,
           instanceId: args.instanceId,
           module: args.module,
           denomination: args.denomination,
+          status: 'DEPLOYED',
           active: false,
           paused: false,
           marketOpen: true,
           frozen: new Set(),
           eligible: new Set(),
           references: new Map(),
+          couponFundings: new Map(),
+          authorizations: new Map(),
+          paymentKeys: new Map(),
+          treasuries: new Set(),
           conversionPaused: false,
           mirror: new Map(),
           delegated: [],
@@ -494,7 +547,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         } else if (method === 'registerCouponEvent') {
           // The Fixed Coupon Module's rules (#98), batch version 1 only: the module recomputes the commitment.
           if (hook.kind !== 'dfabi') refuse('no such method');
-          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
+          if (resolve(from) !== hook.couponServicer) refuse('Unauthorized');
           if (!hook.active) refuse('NotActive');
           const bound = ledger.modules.get(hook.module!)!;
           if (bound.version !== 'fixed-coupon-module/1.0.0') refuse('no such method');
@@ -503,6 +556,56 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (entitlementBatchCommitment(1337, { eventId: ev.eventId, entitlements: list, salt: ev.salt }) !== ev.commitment) refuse('InvalidCommitment');
           if (ev.batchVersion !== 1 || bound.couponEvents.has(ev.eventId)) refuse('InvalidBatchVersion');
           bound.couponEvents.set(ev.eventId, { checkpoint: ev.checkpoint, termsReference: ev.termsReference, batchVersion: ev.batchVersion, commitment: ev.commitment, entitlements: list });
+        } else if (method === 'registerPaymentAuthorization') {
+          // The RD core hook (#101): bi.policy.admin, once per id, a whole-sen payment to a Wallet other than the Treasury.
+          if (hook.kind !== 'rd') refuse('no such method');
+          if (!hook.active) refuse('NotActive');
+          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
+          const [authorizationId, paymentType, eventId, beneficiary, amount] = args as [string, number, string, string, string];
+          const identities = [hook.notary, hook.minter, hook.conversionRegistrar, hook.policyAdmin, hook.redemptionDelegate, hook.couponServicer, hook.deployer, hook.treasury];
+          if (paymentType !== 1 || identities.includes(beneficiary.toLowerCase()) || BigInt(amount) === 0n || BigInt(amount) % 100n !== 0n) refuse('InvalidAuthorization');
+          if (hook.authorizations.has(authorizationId)) refuse('AlreadyRegistered');
+          hook.authorizations.set(authorizationId, { paymentType, eventId, beneficiary: beneficiary.toLowerCase(), amount: BigInt(amount), status: 'AUTHORIZED', lockId: zero });
+        } else if (method === 'setStatus') {
+          // The DFABI core hook's lifecycle (spec §5.11): bi.policy.admin, once active, never back to ACTIVE or out of RETIRED.
+          if (hook.kind !== 'dfabi') refuse('no such method');
+          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
+          const to = (['NONE', 'DEPLOYED', 'ACTIVE', 'TRADING_CLOSED', 'MATURED', 'RETIRED', 'COMPROMISED'] as const)[args[0] as number]!;
+          const from_ = hook.status!;
+          if (from_ === 'DEPLOYED' || from_ === 'RETIRED' || (from_ === 'COMPROMISED' && to !== 'RETIRED') || ['NONE', 'DEPLOYED', 'ACTIVE'].includes(to)) refuse('InvalidStatus');
+          hook.status = to;
+        } else if (method === 'recordEntitlementPayment') {
+          if (hook.kind !== 'dfabi') refuse('no such method');
+          if (resolve(from) !== hook.couponServicer) refuse('Unauthorized');
+          const bound = ledger.modules.get(hook.module!)!;
+          const [eventId, entitlementId] = args as [string, string];
+          if (!bound.couponEvents.get(eventId)?.entitlements.some((e) => e.entitlementId === entitlementId)) refuse('UnknownEntitlement');
+          if (bound.paid.has(`${eventId}/${entitlementId}`)) refuse('EntitlementAlreadyPaid');
+          bound.paid.add(`${eventId}/${entitlementId}`);
+        } else if (method === 'registerCouponFundingReference') {
+          // RdCoreHook (#100): one funding reference per Coupon Event, to its Treasury Wallet.
+          if (!hook.active) refuse('NotActive');
+          if (resolve(from) !== hook.conversionRegistrar) refuse('Unauthorized');
+          const [key, eventId, wallet, amount, rtgsConfirmation] = args as [string, string, string, string, string];
+          if (BigInt(eventId) === 0n || BigInt(amount) <= 0n || /^0x0*$/.test(rtgsConfirmation)) refuse('InvalidReference');
+          if (hook.couponFundings.has(eventId)) refuse('AlreadyFunded');
+          if (hook.references.has(key)) refuse('AlreadyRegistered');
+          hook.references.set(key, { wallet, amount, rtgsConfirmation, status: 'REGISTERED', eventId });
+        } else if (method === 'authorizeCouponPayments') {
+          if (!hook.active) refuse('NotActive');
+          if (resolve(from) !== hook.couponServicer) refuse('Unauthorized');
+          const [eventId, salt, commitment, list] = args as [string, string, string, Entitlement[]];
+          const funding = hook.couponFundings.get(eventId) ?? refuse('NotFunded');
+          if (funding.commitment) refuse('AlreadyAuthorized');
+          if (!list.length || list.some((e, i) => i > 0 && BigInt(e.entitlementId) <= BigInt(list[i - 1]!.entitlementId))) refuse('InvalidEntitlements');
+          if (entitlementBatchCommitment(1337, { eventId, entitlements: list, salt }) !== commitment) refuse('InvalidCommitment');
+          if (list.reduce((sum, e) => sum + BigInt(e.amount), 0n) !== funding.amount) refuse('FundingMismatch');
+          for (const e of list) {
+            if (hook.authorizations.has(e.entitlementId)) refuse('AlreadyAuthorized');
+            hook.authorizations.set(e.entitlementId, { paymentType: 0, eventId, beneficiary: e.beneficiary.toLowerCase(), amount: BigInt(e.amount), status: 'AUTHORIZED', lockId: zero });
+            hook.paymentKeys.set(couponPaymentKey(e.entitlementId, salt), e.entitlementId);
+          }
+          funding.commitment = commitment;
         } else if (method === 'registerConversionReference') {
           if (!hook.active) refuse('NotActive');
           if (resolve(from) !== hook.conversionRegistrar) refuse('Unauthorized');
@@ -534,6 +637,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (entry!.status !== 'DEPLOYED') refuse('InvalidStatus (registry)');
           entry!.status = 'ACTIVE';
           hook.active = true;
+          if (hook.kind === 'dfabi') hook.status = 'ACTIVE';
         } else {
           refuse('no such method');
         }
@@ -555,9 +659,21 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       return { owner: lock.owner, amount: String(lock.amount), burn: !!lock.burn, delegate: lock.spender };
     },
 
+    async paymentAuthorization(_group, hook, authorizationId) {
+      up();
+      const a = hookAt(hook).authorizations?.get(authorizationId);
+      return a ? { status: a.status, beneficiary: a.beneficiary, amount: String(a.amount), lockId: a.lockId } : { status: 'NONE', beneficiary: `0x${'0'.repeat(40)}`, amount: '0', lockId: zero };
+    },
+
     async conversionReferenceStatus(_group, hook, key) {
       up();
       return hookAt(hook).references.get(key)?.status ?? 'NONE';
+    },
+
+    async couponFunding(_group, hook, eventId) {
+      up();
+      const f = hookAt(hook).couponFundings.get(eventId);
+      return { treasury: f?.treasury ?? `0x${'0'.repeat(40)}`, amount: String(f?.amount ?? 0n), reserved: String(f?.reserved ?? 0n), commitment: f?.commitment || `0x${'0'.repeat(64)}` };
     },
 
     async transaction(key): Promise<TransactionState | null> {
@@ -660,6 +776,11 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         if (exceeds(BigInt(amount), hook.limits!.perIssuance)) refuse('IssuanceLimitExceeded');
         if (exceeds(supply + BigInt(amount), hook.limits!.totalCirculation)) refuse('CirculationLimitExceeded');
         if (exceeds((balances.get(resolve(to)) ?? 0n) + BigInt(amount), hook.limits!.maximumBalance)) refuse('MaximumBalanceExceeded');
+        if (reference!.eventId) {
+          if (hook.couponFundings.has(reference!.eventId)) refuse('AlreadyFunded');
+          hook.couponFundings.set(reference!.eventId, { treasury: resolve(to), amount: BigInt(amount), reserved: BigInt(amount), commitment: '' });
+          hook.treasuries.add(resolve(to));
+        }
         reference!.status = 'USED';
         ledger.balances.set(noto, balances);
         balances.set(resolve(to), (balances.get(resolve(to)) ?? 0n) + BigInt(amount));
@@ -702,7 +823,21 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           const exceeds = (v: bigint, limit: string) => limit !== '0' && v > BigInt(limit);
           if (exceeds(value, hook.limits!.perTransfer)) refuse('TransferLimitExceeded');
           if (exceeds((balances.get(recipient) ?? 0n) + value, hook.limits!.maximumBalance)) refuse('MaximumBalanceExceeded');
-          if (held < value + BigInt(hook.limits!.minimumBalance)) refuse(held < value ? 'insufficient funds' : 'BelowMinimumBalance');
+          // #100: a COUPON transfer consumes its Payment Authorization; a Treasury Wallet pays nothing else.
+          const entitlementId = hook.paymentKeys.get(data);
+          const a = entitlementId ? hook.authorizations.get(entitlementId)! : undefined;
+          if (a) {
+            if (a.status === 'CONSUMED') refuse('AuthorizationConsumed');
+            const funding = hook.couponFundings.get(a.eventId)!;
+            if (funding.treasury !== sender || a.beneficiary !== recipient || a.amount !== value) refuse('AuthorizationMismatch');
+          } else if (hook.treasuries.has(sender)) refuse('PaymentNotAuthorized');
+          const reserved = [...hook.couponFundings.values()].filter((f) => f.treasury === sender).reduce((sum, f) => sum + f.reserved, 0n) - (a ? value : 0n);
+          if (held < value + reserved) refuse(held < value ? 'insufficient funds' : 'ReservedFunds');
+          if (held < value + reserved + BigInt(hook.limits!.minimumBalance)) refuse(held < value ? 'insufficient funds' : 'BelowMinimumBalance');
+          if (a) {
+            a.status = 'CONSUMED';
+            hook.couponFundings.get(a.eventId)!.reserved -= value;
+          }
         }
         balances.set(sender, held - value);
         balances.set(recipient, (balances.get(recipient) ?? 0n) + value);
@@ -818,6 +953,14 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       write('createBurnLock', key, (receipt) => {
         const balances = ledger.balances.get(noto) ?? new Map<string, bigint>();
         const held = balances.get(resolve(owner)) ?? 0n;
+        const dfabi = [...ledger.hooks.values()].find((h) => h.kind === 'dfabi' && h.noto === noto);
+        if (dfabi) {
+          // The DFABI core hook (#101): the holder's own Redemption burn-lock, once the Series is TRADING_CLOSED or MATURED.
+          if (dfabi.status !== 'TRADING_CLOSED' && dfabi.status !== 'MATURED') refuse('StatusForbids');
+          if (dfabi.paused) refuse('SeriesPaused');
+          if (dfabi.frozen.has(resolve(owner))) refuse('WalletFrozen');
+          if (BigInt(amount) === 0n || BigInt(amount) % BigInt(dfabi.denomination!) !== 0n) refuse('NotDenominationMultiple');
+        }
         const hook = rdHookOf(noto);
         if (hook) {
           if (!hook.active) refuse('NotActive');
@@ -836,17 +979,25 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         return { noto, lockId, spendCall: lockCall('spend', lockId), cancelCall: lockCall('cancel', lockId), receipt };
       }),
 
-    prepareUnlock: (key, noto, owner, lockId, recipients) =>
+    prepareUnlock: (key, noto, owner, lockId, recipients, data = '0x') =>
       write('prepareUnlock', key, (receipt) => {
         const lock = ledger.locks.get(lockId);
         if (!lock?.active || lock.noto !== noto) refuse('LockNotActive');
         if (lock!.owner !== resolve(owner)) refuse('NotLockOwner');
         if (lock!.spender !== (ledger.notos.get(noto)?.notary ?? address(`notary/${noto}`))) refuse('LockDelegated');
         if (recipients.reduce((sum, r) => sum + BigInt(r.amount), 0n) !== lock!.amount) refuse('AmountMismatch');
-        if (lock!.burn && rdHookOf(noto) && recipients.some((r) => resolve(r.to) !== lock!.owner)) refuse('InvalidDelegate');
         const hook = [...ledger.hooks.values()].find((h) => h.noto === noto);
         const toOwner = recipients.every((r) => resolve(r.to) === lock!.owner);
+        if (lock!.burn && hook && !toOwner) refuse(hook.kind === 'rd' ? 'InvalidDelegate' : 'InvalidRecipient');
         if (hook && !toOwner && [lock!.owner, ...recipients.map((r) => resolve(r.to))].some((a) => !hook.eligible.has(a))) refuse('NotEligible');
+        if (hook?.kind === 'rd' && lock!.owner === hook.treasury && !toOwner) {
+          // The RD core hook (#101): the Treasury lock pays exactly one beneficiary, reserving the REDEMPTION authorization `data` names.
+          const authorization = hook.authorizations!.get(data);
+          if (lock!.authorization || !authorization || !['AUTHORIZED', 'RELEASED'].includes(authorization.status) || authorization.paymentType !== 1) refuse('InvalidAuthorization');
+          if (recipients.length !== 1 || resolve(recipients[0]!.to) !== authorization!.beneficiary || BigInt(recipients[0]!.amount) !== authorization!.amount) refuse('InvalidAuthorization');
+          Object.assign(authorization!, { status: 'RESERVED', lockId });
+          lock!.authorization = data;
+        }
         lock!.burn = false;
         lock!.recipients = recipients.map((r) => ({ to: resolve(r.to), amount: BigInt(r.amount) }));
         // Each recipient's output is prepared on its own node (and the notary's), unconfirmed until the spend.
@@ -882,9 +1033,6 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         if (lock!.burn && how === 'spend' && ledger.burnsRevert) refuse('burn refused (scripted)');
         ledger.unlock(lockId, how);
         ledger.lockEvents.push({ noto: lock!.noto, transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber, logIndex: 0, lockId, spender: lock!.spender, outcome: how === 'spend' ? 'spent' : 'cancelled' });
-        // handleDelegateUnlock after the burn: the mirror drops by what nobody received, unless the callback fails.
-        const hook = rdHookOf(lock!.noto);
-        if (hook && lock!.burn && how === 'spend' && !ledger.callbacksFail) hook.mirror.set(lock!.owner, (hook.mirror.get(lock!.owner) ?? 0n) - lock!.amount);
         return receipt;
       }),
 
@@ -939,14 +1087,19 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         // The settlement guard, operation 0: no execution at or past the deadline (Besu time).
         const deadline = ledger.atomSettlements.get(atomAddress)?.deadline;
         if (deadline && ledger.now() / 1000 >= deadline) refuse('DeadlinePassed');
-        if (atom.legs.some((l) => ledger.locks.get(l.lockId)?.spender !== atomAddress || !ledger.locks.get(l.lockId)?.active)) refuse('NotLockSpender');
-        // The settlement guard, the atom's first operation, on Besu time (spec §4.6).
+        // A Redemption atom's guard (spec §4.6, T23) also needs t_maturity ≤ t_exec, from AssetRegistry.
         const settlement = ledger.atomSettlements.get(atomAddress);
-        if (settlement?.deadline) {
-          const besuNow = Math.floor(Date.now() / 1000);
-          if (besuNow >= settlement.deadline) refuse('DeadlinePassed');
+        if (settlement?.kind === 'REDEMPTION') {
+          const series = [...ledger.hooks.values()].find((h) => h.instanceId.toLowerCase() === settlement.seriesInstance.toLowerCase());
+          const entry = series && ledger.registries.get(series.registry)?.entries.get(series.instanceId);
+          if (!entry?.metadata.maturityDate || ledger.now() / 1000 < entry.metadata.maturityDate) refuse('NotMatured');
+        }
+        if (atom.legs.some((l) => ledger.locks.get(l.lockId)?.spender !== atomAddress || !ledger.locks.get(l.lockId)?.active)) refuse('NotLockSpender');
+        // A secondary atom's guard (spec §4.6, #97) also refuses past the Series' trading cutoff and inside a freeze window.
+        if (settlement?.kind === 'SECONDARY') {
+          const besuNow = ledger.now() / 1000;
           const entry = [...ledger.registries.values()].flatMap((r) => [...r.entries]).find(([id]) => id.toLowerCase() === settlement.seriesInstance.toLowerCase())?.[1];
-          if (settlement.kind === 'SECONDARY' && entry) {
+          if (entry) {
             const { tradingCutoff, freezeWindowStart, freezeWindowEnd } = entry.metadata;
             if (tradingCutoff !== 0 && besuNow >= tradingCutoff) refuse('TradingCutoffPassed');
             if (freezeWindowStart !== 0 && besuNow >= freezeWindowStart && besuNow < freezeWindowEnd) refuse('InsideFreezeWindow');

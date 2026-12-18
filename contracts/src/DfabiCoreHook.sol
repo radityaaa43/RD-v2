@@ -16,10 +16,10 @@ import {TransferLocks} from "./TransferLocks.sol";
 /// @dev Security standard §4.7: every Noto entry point checks `msg.sender == notary`, activation and the bound Noto;
 ///      the only external calls are the prepared Noto call (Noto address and expected selector), the public settlement
 ///      guard, the lease guard before every new operation (§9.6) and the registry's activation. The transfer-lock
-///      path of a DvP leg (spec §5.0) is open: policy gates each new step, never the return of a lock to its owner
-///      (§6.4). The inventory burn of `bi.custodian` is open (§5.6); other burn, mint-lock, burn-lock and direct unlock
-///      paths are refused until they are delivered; those that name an owner check the owner's own Signing Identity
-///      first, so nothing ever burns or moves a holding for its owner.
+///      path of a DvP leg (spec §5.0) and the holder's Redemption burn-lock (§5.10) are open: policy gates each new
+///      step, never the return of a lock to its owner (§6.4). The inventory burn of `bi.custodian` is open (§5.6); other
+///      burn, mint-lock and direct unlock paths are refused until they are delivered; those that name an owner check
+///      the owner's own Signing Identity first, so nothing ever burns or moves a holding for its owner.
 contract DfabiCoreHook is INotoHooks {
     using TransferLocks for TransferLocks.Book;
 
@@ -64,6 +64,8 @@ contract DfabiCoreHook is INotoHooks {
         address custodian;
         /// `bi.policy.admin`: private policy, Tranche approval and the lifecycle status.
         address policyAdmin;
+        /// `bi.coupon.servicer`: registers Coupon Events and records Entitlement payments from approved terms; nothing else.
+        address couponServicer;
         address registry;
         address guard;
         /// The lease guard (spec §9.6), checked before the Noto call of every new operation.
@@ -94,6 +96,7 @@ contract DfabiCoreHook is INotoHooks {
     address public immutable minter;
     address public immutable custodian;
     address public immutable policyAdmin;
+    address public immutable couponServicer;
     /// @notice The deployment identity: binds Noto and activates, orchestrated by BI's deployment saga.
     address public immutable deployer;
     address public immutable registry;
@@ -126,6 +129,8 @@ contract DfabiCoreHook is INotoHooks {
     mapping(address wallet => uint256) public balanceOf;
     uint256 public totalSupply;
     TransferLocks.Book internal _locks;
+    /// @dev The Redemption burn-locks not yet settled (spec §5.10): their prepared spend is the burn of the holding.
+    mapping(bytes32 lockId => bool) internal _burnLocks;
 
     constructor(Configuration memory c) {
         if (
@@ -134,7 +139,7 @@ contract DfabiCoreHook is INotoHooks {
         ) {
             revert InvalidConfiguration();
         }
-        address[5] memory ids = [msg.sender, c.notary, c.minter, c.custodian, c.policyAdmin];
+        address[6] memory ids = [msg.sender, c.notary, c.minter, c.custodian, c.policyAdmin, c.couponServicer];
         for (uint256 i; i < ids.length; i++) {
             if (ids[i] == address(0)) revert InvalidConfiguration();
             for (uint256 j = i + 1; j < ids.length; j++) {
@@ -145,6 +150,7 @@ contract DfabiCoreHook is INotoHooks {
         minter = c.minter;
         custodian = c.custodian;
         policyAdmin = c.policyAdmin;
+        couponServicer = c.couponServicer;
         deployer = msg.sender;
         registry = c.registry;
         guard = c.guard;
@@ -162,6 +168,11 @@ contract DfabiCoreHook is INotoHooks {
 
     modifier onlyPolicyAdmin() {
         if (msg.sender != policyAdmin) revert Unauthorized();
+        _;
+    }
+
+    modifier onlyCouponServicer() {
+        if (msg.sender != couponServicer) revert Unauthorized();
         _;
     }
 
@@ -289,7 +300,7 @@ contract DfabiCoreHook is INotoHooks {
         _setStatus(to);
     }
 
-    // ---- Coupon Events (`bi.policy.admin`; coupon-bearing modules only, spec §5.9) ----
+    // ---- Coupon Events (`bi.coupon.servicer`; coupon-bearing modules only, spec §5.9) ----
 
     /// @notice Registers a Coupon Event's batch version in the Fixed Coupon Module, which checks the commitment against
     ///         the Entitlement list. Not before activation, nor once the Series is `RETIRED` or `COMPROMISED`. A module
@@ -297,7 +308,7 @@ contract DfabiCoreHook is INotoHooks {
     function registerCouponEvent(
         ICouponModule.CouponEvent calldata ev,
         ICouponModule.Entitlement[] calldata entitlements
-    ) external onlyPolicyAdmin {
+    ) external onlyCouponServicer {
         if (status == AssetRegistry.Status.DEPLOYED) {
             revert NotActive();
         }
@@ -310,7 +321,7 @@ contract DfabiCoreHook is INotoHooks {
 
     /// @notice Records, once, that an Entitlement was paid by its RD Treasury transfer. A payment that settled stays
     ///         recordable on a `COMPROMISED` Series, so payment history is never lost; nothing is recorded once `RETIRED`.
-    function recordEntitlementPayment(bytes32 eventId, bytes32 entitlementId) external onlyPolicyAdmin {
+    function recordEntitlementPayment(bytes32 eventId, bytes32 entitlementId) external onlyCouponServicer {
         if (status == AssetRegistry.Status.DEPLOYED) revert NotActive();
         if (status == AssetRegistry.Status.RETIRED) revert StatusForbids();
         ICouponModule(address(module)).recordEntitlementPayment(eventId, entitlementId);
@@ -420,16 +431,25 @@ contract DfabiCoreHook is INotoHooks {
         revert Unsupported();
     }
 
+    /// @notice The Redemption atom's DFABI leg (spec §5.10): a holder burn-locks its own spendable DFABI, with the burn
+    ///         prepared, only once the Series is `TRADING_CLOSED` or `MATURED`. The public settlement guard keeps the
+    ///         burn from executing before Maturity; nobody but the holder's own Signing Identity ever burn-locks it.
     function onCreateBurnLock(
         address sender,
-        bytes32,
+        bytes32 lockId,
         address from,
-        uint256,
+        uint256 amount,
         bytes calldata,
         PreparedTransaction calldata prepared
-    ) external view fromNoto(prepared) {
+    ) external fromNoto(prepared) {
         if (sender != from) revert Unauthorized();
-        revert Unsupported();
+        _checkRedemption(from);
+        _checkDenomination(amount);
+        if (balanceOf[from] < amount) revert InsufficientBalance();
+        _locks.open(balanceOf, lockId, from, amount);
+        _locks.locks[lockId].spend = keccak256(abi.encode(new UnlockRecipient[](0)));
+        _burnLocks[lockId] = true;
+        _submitNew(prepared, NOTO_CREATE_LOCK);
     }
 
     function onPrepareBurnUnlock(
@@ -483,7 +503,13 @@ contract DfabiCoreHook is INotoHooks {
         bytes calldata,
         PreparedTransaction calldata prepared
     ) external fromNoto(prepared) {
-        if (!_locks.prepare(lockId, sender, recipients)) {
+        bool toOwner = _locks.prepare(lockId, sender, recipients);
+        if (_burnLocks[lockId]) {
+            // A burn-lock never becomes a transfer: only its return to the owner, which ends it as a burn-lock.
+            if (!toOwner) revert InvalidRecipient();
+            delete _burnLocks[lockId];
+        }
+        if (!toOwner) {
             _checkNewOperation(sender);
             for (uint256 i; i < recipients.length; i++) {
                 address to = recipients[i].to;
@@ -504,20 +530,29 @@ contract DfabiCoreHook is INotoHooks {
         fromNoto(prepared)
     {
         if (!_locks.delegate(lockId, sender, delegate)) {
-            _checkNewOperation(sender);
+            if (_burnLocks[lockId]) _checkRedemption(sender);
+            else _checkNewOperation(sender);
             _checkLease();
         }
         _submit(prepared, NOTO_DELEGATE_LOCK);
     }
 
     /// @notice After the delegate spent or cancelled a lock on Besu: updates the mirror, if the outcome is the prepared
-    ///         spend or the return to the owner (spec §4.7 rule 7). No policy applies: the ledger already settled.
+    ///         spend or the return to the owner (spec §4.7 rule 7). No policy applies: the ledger already settled. A
+    ///         Redemption burn reduces the supply by what nobody received.
     function handleDelegateUnlock(address sender, bytes32 lockId, UnlockRecipient[] calldata recipients, bytes calldata)
         external
     {
         if (msg.sender != notary) revert Unauthorized();
         if (status == AssetRegistry.Status.DEPLOYED) revert NotActive();
+        uint256 locked = _locks.locks[lockId].amount;
         _locks.settle(balanceOf, lockId, sender, recipients);
+        uint256 received;
+        for (uint256 i; i < recipients.length; i++) {
+            received += recipients[i].amount;
+        }
+        totalSupply -= locked - received;
+        delete _burnLocks[lockId];
     }
 
     // ---- internal ----
@@ -535,13 +570,24 @@ contract DfabiCoreHook is INotoHooks {
         if (frozen[wallet]) revert WalletFrozen();
     }
 
+    /// @dev A Redemption step of the holder (spec §5.11): `TRADING_CLOSED` or `MATURED`, unpaused, unfrozen. Eligibility is
+    ///      for trading; it never takes away the right to be repaid.
+    function _checkRedemption(address wallet) internal view {
+        if (status != AssetRegistry.Status.TRADING_CLOSED && status != AssetRegistry.Status.MATURED) {
+            revert StatusForbids();
+        }
+        if (paused) revert SeriesPaused();
+        if (frozen[wallet]) revert WalletFrozen();
+    }
+
     function _checkDenomination(uint256 amount) internal view {
         if (amount == 0 || amount % denomination != 0) revert NotDenominationMultiple();
     }
 
     /// @dev The hook's Signing Identities never hold DFABI (spec §2.3); `bi.custodian` is a Wallet, not one of them.
     function _isSigningIdentity(address account) internal view returns (bool) {
-        return account == notary || account == minter || account == policyAdmin || account == deployer;
+        return account == notary || account == minter || account == policyAdmin || account == couponServicer
+            || account == deployer;
     }
 
     /// @dev A new operation: the lease guard first, then the Noto call, in one transition.

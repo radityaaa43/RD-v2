@@ -3,6 +3,7 @@ import { bidPayload, checkBid, submitBid } from './auctions.ts';
 import type { OrganizationConfig } from './config.ts';
 import type { IpfsAdapter } from './ipfs.ts';
 import { requestIssuance, startCompensation } from './conversions.ts';
+import { couponEventRetry } from './coupon-payments.ts';
 import { dfabiSigningIdentities, rdSigningIdentities } from './deployments.ts';
 import { approveDfabiPolicyChange, checkDfabiPolicyChange, eligibilityPayload, marketStatusPayload, type DfabiPolicyChange } from './dfabi-policy.ts';
 import { liftConversionPause } from './reconciliation.ts';
@@ -181,6 +182,23 @@ export const operations = {
     payload: eligibilityPayload,
     check: (db, payload) => checkDfabiPolicyChange(db, { ...payload, change: 'eligibility' } as DfabiPolicyChange),
     approved: (db, instruction) => approveDfabiPolicyChange(db, instruction, 'eligibility'),
+  },
+  // Releasing a held coupon (spec §5.9, control by exception): an anomaly holds a Coupon Event's snapshot, funding or a
+  // payment and never pays it; a BI Operator makes the override, a BI Approver checks it. It signs nothing itself: the
+  // coupon scheduler then retakes or retries, under the same funding and single-use authorizations.
+  'coupon-event.retry': {
+    makers: ['bi.operator'],
+    checkers: ['bi.approver'],
+    signingIdentity: null,
+    method: 'coupon-event.retry',
+    payload: {
+      type: 'object',
+      required: ['couponEventId'],
+      additionalProperties: false,
+      properties: { couponEventId: { type: 'string', format: 'uuid', description: 'The held Coupon Event' } },
+    },
+    check: (db, payload) => couponEventRetry(db, (payload as { couponEventId: string }).couponEventId, false),
+    approved: (db, instruction) => couponEventRetry(db, (instruction.payload as { couponEventId: string }).couponEventId, true),
   },
   // Void-before-compensate (spec §5.2, AC-03.3): BI owns Mock RTGS compensation; each step needs its own approval. The
   // void runs as bi.rd.conversion.registrar in the RD hook; the reversal signs nothing on the ledger.

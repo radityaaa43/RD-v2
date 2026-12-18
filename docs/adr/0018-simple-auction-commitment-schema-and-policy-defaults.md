@@ -14,3 +14,6 @@ Every commitment (Noto data, Award, Record Date snapshot, Entitlement batch, con
 
 - EIP-712 gives no replay protection; single-use enforcement stays in the hooks.
 - Default denominations and the RD circulation cap are sandbox values, not official BI or Government terms.
+
+## Amendments
+- 2026-12-18, [Coupon payment and Treasury funding](https://github.com/radityaaa43/RD-v2/issues/100): the `EntitlementBatch` commitment is unchanged. The RD hook, not only BI's backend, recomputes it from the authorization list `bi.coupon.servicer` registers, and refuses a list that does not produce it or does not sum to the funded total. Each Payment Authorization is keyed by `keccak256(abi.encode(uint8(0), entitlementId, salt))`, single use.

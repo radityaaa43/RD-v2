@@ -1,6 +1,6 @@
 // Commitments (spec §2.8, ADR-0018): unsigned EIP-712 hashes in one canonical domain, integer ledger amounts and a 32-byte
 // CSPRNG salt. A hash binds data and grants no authority; hooks verify against approved private data.
-import { getAddress, keccak256, toUtf8Bytes, TypedDataEncoder } from 'ethers';
+import { AbiCoder, getAddress, keccak256, toUtf8Bytes, TypedDataEncoder } from 'ethers';
 
 /**
  * `verifyingContract` is fixed per commitment kind, never the contract that stores the commitment. The chain id is the
@@ -25,8 +25,8 @@ const conversionReferenceTypes = {
   ],
 };
 
-/** The issuance enum value of the RD core hook's `ConversionType`. */
-export const conversionTypes = { ISSUANCE: 0, REDEMPTION: 1 } as const;
+/** The RD core hook's `ConversionType`: `COUPON_FUNDING` is a Coupon Event's funding, minted to the Treasury Wallet. */
+export const conversionTypes = { ISSUANCE: 0, REDEMPTION: 1, COUPON_FUNDING: 2 } as const;
 
 export interface ConversionReferencePreimage {
   reference: string;
@@ -194,3 +194,10 @@ export function tradeCommitment(chainId: number, p: TradeProposalPreimage): stri
     ...{ tradeId, version, seller, buyer, seriesInstance, rdInstance, settlementMode, nominal, cleanPrice, accruedInterest, settlementAmount, settlementDate, deadline, calendarVersion, salt },
   });
 }
+
+/**
+ * The opaque `data` of a Coupon Payment (RdCoreHook.couponPaymentKey): keccak256 of the `COUPON` payment type, the
+ * Entitlement id and the EntitlementBatch salt, which stays with BI. Neither the Entitlement nor the type is on the ledger.
+ */
+export const couponPaymentKey = (entitlementId: string, salt: string) =>
+  keccak256(AbiCoder.defaultAbiCoder().encode(['uint8', 'bytes32', 'bytes32'], [0, entitlementId, salt]));
