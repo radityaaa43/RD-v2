@@ -37,6 +37,8 @@ export interface CoreHookArguments {
   policyAdmin: string;
   /** `bi.rd.redemption`: the only delegate of an RD Redemption burn-lock. */
   redemptionDelegate: string;
+  /** `bi.coupon.servicer`: the coupon Payment Authorizations, nothing else. */
+  couponServicer: string;
   registry: string;
   /** The lease guard on Besu (spec §9.6), checked before every new operation. */
   leaseGuard: string;
@@ -53,6 +55,7 @@ export interface DfabiHookArguments {
   minter: string;
   custodian: string;
   policyAdmin: string;
+  couponServicer: string;
   registry: string;
   guard: string;
   leaseGuard: string;
@@ -566,8 +569,8 @@ export function paladinAdapter(url: string): PaladinAdapter {
     },
 
     async deployCoreHook(key, group, args) {
-      const [notary, minter, conversionRegistrar, policyAdmin, redemptionDelegate] = await Promise.all(
-        [args.notary, args.minter, args.conversionRegistrar, args.policyAdmin, args.redemptionDelegate].map(resolve),
+      const [notary, minter, conversionRegistrar, policyAdmin, redemptionDelegate, couponServicer] = await Promise.all(
+        [args.notary, args.minter, args.conversionRegistrar, args.policyAdmin, args.redemptionDelegate, args.couponServicer].map(resolve),
       );
       const { id, receipt } = await submit(key, () =>
         client.pgroup.sendTransaction({
@@ -583,6 +586,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
             conversionRegistrar_: conversionRegistrar,
             policyAdmin_: policyAdmin,
             redemptionDelegate_: redemptionDelegate,
+            couponServicer_: couponServicer,
             registry_: args.registry,
             leaseGuard_: args.leaseGuard,
             instanceId_: args.instanceId,
@@ -609,7 +613,9 @@ export function paladinAdapter(url: string): PaladinAdapter {
     },
 
     async deployDfabiHook(key, group, args) {
-      const [notary, minter, custodian, policyAdmin] = await Promise.all([args.notary, args.minter, args.custodian, args.policyAdmin].map(resolve));
+      const [notary, minter, custodian, policyAdmin, couponServicer] = await Promise.all(
+        [args.notary, args.minter, args.custodian, args.policyAdmin, args.couponServicer].map(resolve),
+      );
       const { registry, guard, leaseGuard, instanceId, module, denomination } = args;
       const { id, receipt } = await submit(key, () =>
         client.pgroup.sendTransaction({
@@ -619,7 +625,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
           from: args.deployer,
           bytecode: dfabiHook.bytecode,
           function: fragment(dfabiHook.abi, 'constructor'),
-          input: { c: { notary, minter, custodian, policyAdmin, registry, guard, leaseGuard, instanceId, module, denomination } },
+          input: { c: { notary, minter, custodian, policyAdmin, couponServicer, registry, guard, leaseGuard, instanceId, module, denomination } },
         }),
       );
       return ledgerReceipt(id, receipt, receipt.domainReceipt?.receipt?.contractAddress);

@@ -21,8 +21,8 @@ import { outboxRoutes } from './messaging.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
 import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { primaryAwardRoutes, primaryAwards } from './primary-awards.ts';
-import { couponEventRoutes } from './coupon-events.ts';
-import { couponPaymentRoutes, couponPayments } from './coupon-payments.ts';
+import { couponEventRoutes, couponEventScheduler } from './coupon-events.ts';
+import { couponPayments } from './coupon-payments.ts';
 import { defaultConversionTimeLimitMs } from './conversions.ts';
 import { productRoutes } from './products.ts';
 import { rdPolicyRoutes } from './rd-policy.ts';
@@ -177,7 +177,6 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   const engine = recoveryEngine({ pool, paladin, barrier, pollMs: config.ledgerPollMs ?? 2000, recoveryGracePeriodMs: config.recoveryGracePeriodMs, now, log: app.log });
   app.addHook('onReady', async () => engine.start());
   app.addHook('onClose', async () => engine.stop());
-  let couponPaying: ReturnType<typeof couponPayments> | undefined;
   if (config.organization.role === 'bi') {
     const custodian = config.organization.wallets.find((w) => w.function === 'custodian')!.signingIdentity;
     const deployments = createDeployments({
@@ -202,7 +201,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     app.addHook('onReady', async () => issuing.start());
     app.addHook('onClose', async () => issuing.stop());
     // Coupon funding and Coupon Payments (spec §5.9 steps 6, 7 and 9); issuing's listener indexes the RD Noto events they wait on.
-    couponPaying = couponPayments({
+    const couponPaying = couponPayments({
       pool,
       engine,
       paladin,
@@ -213,7 +212,20 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       now,
       log: app.log,
     });
-    app.addHook('onReady', async () => couponPaying!.start());
+    app.addHook('onReady', async () => couponPaying.start());
+    // The Coupon Event scheduler: snapshot and registration from approved terms, with no human step (spec §5.9).
+    const couponScheduler = couponEventScheduler({
+      pool,
+      paladin,
+      besu,
+      peers,
+      chainId: config.chainId,
+      custodian,
+      checkpointOf: recordDateCheckpoint,
+      now,
+      log: app.log,
+    });
+    app.addHook('onReady', async () => engine.register({ operationType: 'coupon-event', run: () => couponScheduler.run() }));
     app.register(reconciliationRoutes, { pool });
     const reconciling = reconciliation({
       pool,
@@ -268,17 +280,8 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     app.addHook('onReady', async () => trading.start());
   }
   app.register(secondaryTradeRoutes, { pool, organization: config.organization });
-  // Coupon Events (spec §5.9): BI takes the Record Date snapshot and approves Entitlements; each bank reads its own.
-  app.register(couponEventRoutes, {
-    pool,
-    paladin,
-    besu,
-    peers,
-    chainId: config.chainId,
-    custodian: config.organization.wallets.find((w) => w.function === 'custodian')?.signingIdentity,
-    checkpointOf: recordDateCheckpoint,
-  });
-  app.register(couponPaymentRoutes, { pool, payments: couponPaying });
+  // Coupon Events (spec §5.9): BI's scheduler takes, registers and pays them (below); each bank reads its own.
+  app.register(couponEventRoutes, { pool, checkpointOf: recordDateCheckpoint });
   app.register(supervisionRoutes, { pool, paladin, organization: config.organization, peers });
   app.register(calendarChangeRoutes, { pool, now, peers });
   app.register(calendarVersionRoutes, {

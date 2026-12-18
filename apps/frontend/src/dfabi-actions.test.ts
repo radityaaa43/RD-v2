@@ -7,9 +7,7 @@ import {
   canProposeMint,
   canProposeTranche,
   canSetAwards,
-  canTakeSnapshot,
-  canRetryCouponPayment,
-  decidesCouponEvent,
+  canRequestCouponOverride,
   decidesAwards,
   decidesInstruction,
   decidesMint,
@@ -163,32 +161,19 @@ test('a Bank Approver decides Trade Proposals, Acceptances and Rejections, never
   }
 });
 
-test('a BI Operator takes the Record Date snapshot once the Checkpoint has passed, unless the coupon has a live Coupon Event', () => {
-  const now = new Date('2027-07-14T00:00:00Z');
-  const entry = (checkpointAt: string | null, status?: string) => ({ checkpointAt, couponEvent: status ? { id: 'e', status } : null });
-  assert.equal(canTakeSnapshot(entry('2027-07-13T17:00:00Z'), operator, now), true);
-  assert.equal(canTakeSnapshot(entry('2027-07-14T17:00:00Z'), operator, now), false);
-  assert.equal(canTakeSnapshot(entry(null), operator, now), false);
-  assert.equal(canTakeSnapshot(entry('2027-07-13T17:00:00Z'), approver, now), false);
-  // A failed or rejected snapshot is taken again; one awaiting approval or approved is not.
-  assert.equal(canTakeSnapshot(entry('2027-07-13T17:00:00Z', 'SNAPSHOT_FAILED'), operator, now), true);
-  assert.equal(canTakeSnapshot(entry('2027-07-13T17:00:00Z', 'REJECTED'), operator, now), true);
-  assert.equal(canTakeSnapshot(entry('2027-07-13T17:00:00Z', 'PENDING_APPROVAL'), operator, now), false);
-  assert.equal(canTakeSnapshot(entry('2027-07-13T17:00:00Z', 'APPROVED'), operator, now), false);
-});
-
-test("a BI Approver decides a Coupon Event's Entitlements, never its maker", () => {
-  assert.equal(decidesCouponEvent({ status: 'PENDING_APPROVAL', makerId: operator.id }, approver), true);
-  assert.equal(decidesCouponEvent({ status: 'PENDING_APPROVAL', makerId: approver.id }, approver), false);
-  assert.equal(decidesCouponEvent({ status: 'APPROVED', makerId: operator.id }, approver), false);
-  assert.equal(decidesCouponEvent({ status: 'PENDING_APPROVAL', makerId: operator.id }, operator), false);
-});
-
-test('a BI Operator retries a reverted Coupon Payment or funding mint; nothing else is retried', () => {
-  const event = (statuses: string[], paymentStatus = 'PAYING', paymentFailure: string | null = null) => ({ paymentStatus, paymentFailure, entitlements: statuses.map((status) => ({ status })) });
-  assert.equal(canRetryCouponPayment(event(['PAID', 'RETRY_PENDING']), operator), true);
-  assert.equal(canRetryCouponPayment(event(['PAID', 'RETRY_PENDING']), approver), false);
-  assert.equal(canRetryCouponPayment(event(['PAID', 'PAYMENT_BLOCKED']), operator), false);
-  assert.equal(canRetryCouponPayment(event(['AUTHORIZED'], 'MINT_PENDING', 'the funding mint reverted: LeaseLapsed'), operator), true);
-  assert.equal(canRetryCouponPayment(event(['APPROVED'], 'MINT_PENDING', 'the funding mint is not confirmed: submitted'), operator), false);
+test('a BI Operator asks to release a held Coupon Event; nothing on the happy path, and a blocked beneficiary is not released', () => {
+  const event = (statuses: string[], paymentStatus: string | null = 'PAYING', paymentFailure: string | null = null, status = 'REGISTERED') => ({
+    status,
+    paymentStatus,
+    paymentFailure,
+    entitlements: statuses.map((status) => ({ status })),
+  });
+  assert.equal(canRequestCouponOverride(event(['PAID', 'RETRY_PENDING']), operator), true);
+  assert.equal(canRequestCouponOverride(event(['PAID', 'RETRY_PENDING']), approver), false);
+  assert.equal(canRequestCouponOverride(event(['PAID', 'PAYMENT_BLOCKED']), operator), false);
+  assert.equal(canRequestCouponOverride(event([], null, null, 'SNAPSHOT_FAILED'), operator), true);
+  assert.equal(canRequestCouponOverride(event(['AUTHORIZED'], 'MINT_PENDING', 'the funding mint reverted: LeaseLapsed'), operator), true);
+  assert.equal(canRequestCouponOverride(event(['APPROVED'], 'AUTHORIZATION_PENDING', 'the RD hook refused the Payment Authorizations: InvalidCommitment'), operator), true);
+  assert.equal(canRequestCouponOverride(event(['APPROVED'], 'MINT_PENDING', 'the funding mint is not confirmed: submitted'), operator), false);
+  assert.equal(canRequestCouponOverride(event(['APPROVED'], 'SCHEDULED'), operator), false);
 });

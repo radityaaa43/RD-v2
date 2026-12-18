@@ -1,5 +1,5 @@
 // S1: a Coupon Event's Record Date snapshot and Entitlements (#99, spec §5.9 steps 1 to 5 and 8), then its funding and
-// Coupon Payments (#100, steps 6, 7 and 9). BI's and Bank BRI's
+// Coupon Payments on the payment date (#100, steps 6, 7 and 9). BI's and Bank BRI's
 // backends with their peer listeners and scripted Paladin and Besu nodes on one shared ledger. An SBN Series whose Product
 // has a Record Date freeze window is deployed; its Noto history and hook mirror are scripted: Bank BRI and Bank Mandiri
 // hold it, one through a final DvP, one with part of its holding locked for an unsettled trade.
@@ -7,6 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { couponPaymentKey } from '../src/commitments.ts';
 import type { NotoCoinEvent } from '../src/paladin.ts';
 import { startIssuanceStacks, until } from './issuance-stacks.ts';
+import { clock } from './peer-stack.ts';
 import { scriptedPaladin } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
 
@@ -22,7 +23,9 @@ type Stacks = Awaited<ReturnType<typeof startIssuanceStacks>>;
 interface CouponEvent {
   id: string;
   eventId: string;
+  couponDate: string;
   status: string;
+  makerId: string | null;
   checkpoint: { blockNumber: number } | null;
   commitment: string | null;
   total: string | null;
@@ -38,7 +41,6 @@ let checkpointBlock: number;
 const biPost = (url: string, session: Session, payload?: object) => s.bi.stack.app.inject({ method: 'POST', url, ...session, payload });
 const events = async (side: 'bi' | 'bri') =>
   (await (side === 'bi' ? s.bi : s.bri).stack.app.inject({ method: 'GET', url: '/v1/coupon-events', cookies: (side === 'bi' ? s.biOperator : s.briOperator).cookies })).json() as CouponEvent[];
-const takeSnapshot = () => biPost('/v1/coupon-events', s.biOperator, { assetInstanceId: instance.id, couponDate: '2027-07-15' });
 
 beforeAll(async () => {
   s = await startIssuanceStacks((a) => a, {}, { settlementGuardAddress: '0x00000000000000000000000000000000000000a1', reconciliationIntervalMs: 50 });
@@ -89,80 +91,117 @@ beforeAll(async () => {
   ]);
   checkpointBlock = base + 5;
   s.ledger.block = base + 10;
-  s.biScript.blockHeight = s.ledger.block;
+  // BI's node reports the ledger's head as it grows: reconciliation runs past each Coupon Payment's block.
+  Object.defineProperty(s.biScript, 'blockHeight', { get: () => s.ledger.block });
 }, 60_000);
 
-afterAll(() => s.stop());
+afterAll(async () => {
+  clock.offsetMs = 0;
+  await s.stop();
+});
 
-describe('a Coupon Event of an SBN Series', () => {
+/** Lets the scheduler run several times. */
+const schedulerRuns = () => new Promise((r) => setTimeout(r, 400));
+/** Moves both Organizations' clock to an instant. */
+const payAt = (iso: string) => {
+  clock.offsetMs = Date.parse(iso) - Date.now();
+};
+/** Besu block timestamps for a Checkpoint instant: block checkpointBlock is the last before it. */
+const checkpointAt = (instant: number) => {
+  s.ledger.timestampOf = (n) => instant + (n - checkpointBlock - 1);
+};
+const override = async (couponEventId: string) => {
+  const made = await biPost('/v1/instructions', s.biOperator, { operation: 'coupon-event.retry', payload: { couponEventId } });
+  expect(made.statusCode).toBe(201);
+  return made.json().id as string;
+};
+const auditTrail = async (target: string) => {
+  const supervisor = await s.bi.stack.signIn('bi.supervisor');
+  const all: { action: string; target: string; actorId: string | null; outcome: string }[] = [];
+  for (let cursor = ''; ; ) {
+    const page = (await s.bi.stack.app.inject({ method: 'GET', url: `/v1/audit-events?limit=100${cursor}`, cookies: supervisor.cookies })).json();
+    all.push(...page.items);
+    if (!page.nextCursor) break;
+    cursor = `&cursor=${encodeURIComponent(page.nextCursor)}`;
+  }
+  return all.filter((a) => a.target === target).map((a) => [a.action, a.outcome, a.actorId]);
+};
+
+describe('a Coupon Event of an SBN Series, run from its approved terms with no human step', () => {
   it('gives the first coupon its Record Date freeze window at deployment when the Product has one', async () => {
     expect(registryEntry().metadata).toMatchObject({ freezeWindowStart: checkpointInstant, freezeWindowEnd: Date.parse('2027-07-14T17:00:00Z') / 1000 });
   });
 
-  it('refuses the snapshot before the Checkpoint is final, and records nothing', async () => {
+  it('takes no snapshot before the Checkpoint is final, and records nothing', async () => {
+    await schedulerRuns();
+    expect(await events('bi')).toEqual([]);
+    payAt('2027-07-13T17:01:00Z'); // the Checkpoint instant has passed, but no final block after it yet
     s.ledger.timestampOf = () => checkpointInstant - 1;
-    const res = await takeSnapshot();
-    expect(res.statusCode).toBe(409);
-    expect(res.json()).toMatchObject({ type: 'urn:rd-v2:problem:checkpoint-not-reached' });
+    await schedulerRuns();
     expect(await events('bi')).toEqual([]);
   });
 
-  it('finalizes no Entitlement when the hook mirror disagrees with the replayed ledger (T18-A)', async () => {
-    // Block checkpointBlock is the last before 00:00 WIB on the day after the Record Date.
-    s.ledger.timestampOf = (n) => checkpointInstant + (n - checkpointBlock - 1);
+  it('holds a snapshot whose hook mirror disagrees with the replayed ledger: SNAPSHOT_FAILED finalizes nothing and is never retaken by itself (T18-A)', async () => {
     const mirror = s.ledger.hooks.get(instance.hook)!.mirror;
     const mandiri = s.ledger.addressOf('mandiri', 'mandiri.dfabi.holding');
     mirror.set(mandiri, raw(2_000_000));
+    checkpointAt(checkpointInstant);
 
-    const res = await takeSnapshot();
+    const failed = await until(() => events('bi'), (list) => list.length > 0);
 
-    expect(res.statusCode).toBe(409);
-    expect(res.json()).toMatchObject({ type: 'urn:rd-v2:problem:mirror-mismatch' });
-    expect(await events('bi')).toMatchObject([{ status: 'SNAPSHOT_FAILED', failure: { code: 'mirror-mismatch' }, entitlements: [] }]);
+    expect(failed).toMatchObject([{ status: 'SNAPSHOT_FAILED', failure: { code: 'mirror-mismatch' }, entitlements: [] }]);
     mirror.set(mandiri, raw(3_000_000));
+    await schedulerRuns();
+    expect(await events('bi')).toHaveLength(1);
+    expect(await auditTrail(`coupon-event ${failed[0]!.id}`)).toContainEqual(['take-record-date-snapshot', 'refused', null]);
+  });
+
+  it('releases a hold only by an override a BI Operator makes and a different BI Approver approves', async () => {
+    const [failed] = await events('bi');
+    const instruction = await override(failed!.id);
+    expect((await biPost(`/v1/instructions/${instruction}/approve`, s.biOperator)).statusCode).toBe(403);
+    expect((await biPost(`/v1/instructions/${instruction}/approve`, s.biApprover)).statusCode).toBe(200);
+    // Once released, there is nothing left to override.
+    const again = await biPost('/v1/instructions', s.biOperator, { operation: 'coupon-event.retry', payload: { couponEventId: failed!.id } });
+    expect(again.statusCode).toBe(409);
   });
 
   let event: CouponEvent;
-  it('calculates each beneficiary bank its Entitlement from ownership at the Checkpoint', async () => {
-    const res = await takeSnapshot();
+  it("calculates each bank's Entitlement from ownership at the Checkpoint and registers it in the Fixed Coupon Module from bi.policy.admin, with no approval", async () => {
+    const registered = await until(() => events('bi'), (list) => list.some((e) => e.status === 'REGISTERED'));
+    event = registered.find((e) => e.status === 'REGISTERED')!;
 
-    expect(res.statusCode).toBe(201);
-    event = res.json();
-    expect(event).toMatchObject({ status: 'PENDING_APPROVAL', checkpoint: { blockNumber: checkpointBlock }, recordDate: '2027-07-13', total: String(raw(162_500)) });
+    expect(event).toMatchObject({
+      status: 'REGISTERED',
+      makerId: null,
+      checkerId: null,
+      checkpoint: { blockNumber: checkpointBlock },
+      recordDate: '2027-07-13',
+      total: String(raw(162_500)),
+      registration: { transactionHash: expect.any(String) },
+    });
     // BRI: Rp2m unlocked and Rp1m locked for its unsettled trade → Rp3m × 6.5% / 2 = Rp97,500. Mandiri: Rp2m from its final
     // DvP → Rp65,000. The custodian's unsold Rp5m earns nothing.
     expect(Object.fromEntries(event.entitlements.map((e) => [e.organizationId, [e.nominal, e.amount, e.status]]))).toEqual({
-      bri: [String(raw(3_000_000)), String(raw(97_500)), 'CALCULATED'],
-      mandiri: [String(raw(2_000_000)), String(raw(65_000)), 'CALCULATED'],
+      bri: [String(raw(3_000_000)), String(raw(97_500)), 'APPROVED'],
+      mandiri: [String(raw(2_000_000)), String(raw(65_000)), 'APPROVED'],
     });
     expect(event.entitlements.find((e) => e.organizationId === 'bri')!.beneficiary).toBe(s.ledger.addressOf('bri', 'bri.rd.settlement'));
-  });
-
-  it('keeps one live Coupon Event per coupon', async () => {
-    const res = await takeSnapshot();
-    expect(res.statusCode).toBe(409);
-    expect(res.json()).toMatchObject({ type: 'urn:rd-v2:problem:coupon-event-exists' });
-  });
-
-  it('is approved by a BI Approver, never its maker', async () => {
-    const res = await biPost(`/v1/coupon-events/${event.id}/approve`, s.biOperator);
-    expect(res.statusCode).toBe(403);
-  });
-
-  it('registers the EntitlementBatch commitment in the Fixed Coupon Module on approval; the freeze window stays until the coupon is paid', async () => {
-    const res = await biPost(`/v1/coupon-events/${event.id}/approve`, s.biApprover);
-
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ status: 'APPROVED', registration: { transactionHash: expect.any(String) } });
-    expect(res.json().entitlements.map((e: { status: string }) => e.status)).toEqual(['APPROVED', 'APPROVED']);
     // The double's module recomputes the commitment from the list, as the Fixed Coupon Module does.
     const module = s.ledger.modules.get(s.ledger.hooks.get(instance.hook)!.module!)!;
     expect(module.couponEvents.get(event.eventId)).toMatchObject({ checkpoint: checkpointBlock, batchVersion: 1, commitment: event.commitment });
     // The window runs from the Record Date checkpoint to the payment date (spec §2.6): it moves only once the coupon is paid.
     expect(registryEntry().metadata).toMatchObject({ freezeWindowStart: checkpointInstant, freezeWindowEnd: Date.parse('2027-07-14T17:00:00Z') / 1000 });
+    // Every automatic step is in the audit trail, as the system (no actor).
+    expect(await auditTrail(`coupon-event ${event.id}`)).toEqual(
+      expect.arrayContaining([
+        ['take-record-date-snapshot', 'allowed', null],
+        ['register-coupon-event', 'allowed', null],
+      ]),
+    );
   });
 
-  it('tells each bank only its own Entitlements, with the Checkpoint and the commitment', async () => {
+  it("tells each bank only its own Entitlement's calculation: eligible Nominal, rate, period, amount and Checkpoint", async () => {
     const received = await until(
       async () => {
         for (const p of [s.bi, s.bri]) await p.deliver();
@@ -171,7 +210,15 @@ describe('a Coupon Event of an SBN Series', () => {
       },
       (list) => list.length > 0,
     );
-    expect(received).toMatchObject([{ eventId: event.eventId, status: 'APPROVED', checkpoint: { blockNumber: checkpointBlock }, commitment: event.commitment, couponDate: '2027-07-15' }]);
+    expect(received).toMatchObject([
+      {
+        eventId: event.eventId,
+        status: 'REGISTERED',
+        checkpoint: { blockNumber: checkpointBlock },
+        couponDate: '2027-07-15',
+        calculation: { couponRate: '6.5', periodStart: '2027-01-15', periodEnd: '2027-07-15' },
+      },
+    ]);
     expect(received[0]!.entitlements).toEqual([
       expect.objectContaining({ organizationId: 'bri', nominal: String(raw(3_000_000)), amount: String(raw(97_500)), status: 'APPROVED' }),
     ]);
@@ -206,6 +253,7 @@ interface PaidCouponEvent extends CouponEvent {
 const paidEvent = async (eventId: string) => (await events('bi')).find((e) => e.eventId === eventId) as PaidCouponEvent;
 const untilEvent = (eventId: string, done: (e: PaidCouponEvent) => boolean) => until(() => paidEvent(eventId), (e) => !!e && done(e));
 const entitlementOf = (e: PaidCouponEvent, organizationId: string) => e.entitlements.find((n) => n.organizationId === organizationId)!;
+const byCouponDate = (couponDate: string) => async () => (await events('bi')).find((e) => e.couponDate === couponDate && e.status === 'REGISTERED') as PaidCouponEvent | undefined;
 
 describe('paying a Coupon Event', () => {
   let event: PaidCouponEvent;
@@ -217,11 +265,11 @@ describe('paying a Coupon Event', () => {
 
   beforeAll(async () => {
     policyAdmin = await s.bi.stack.signIn('bi.policy-admin');
-    event = (await events('bi')).find((e) => e.status === 'APPROVED') as PaidCouponEvent;
+    event = (await events('bi')).find((e) => e.status === 'REGISTERED') as PaidCouponEvent;
   });
 
   it('funds the approved total once from the Government account and mints it to the Treasury Wallet under one funding Conversion Reference (AC-10.1)', async () => {
-    const funded = await untilEvent(event.eventId, (e) => e.paymentStatus === 'PAYING');
+    const funded = await untilEvent(event.eventId, (e) => e.paymentStatus === 'SCHEDULED');
 
     expect(funded.funding).toMatchObject({ conversionReference: expect.stringMatching(/^CR-/), rtgsConfirmation: { account: 'government.rkun', amount: String(raw(162_500)) } });
     expect(await s.mockRtgs.find('debit', funded.funding!.conversionReference)).toMatchObject({ account: 'government.rkun', amount: String(raw(162_500)) });
@@ -237,7 +285,21 @@ describe('paying a Coupon Event', () => {
     expect(rdHook().couponFundings.get(event.eventId)!.commitment).toBe(event.commitment);
   });
 
+  it('pays nothing before the payment date: the scheduler fires on the payment date, WIB, on the BI calendar', async () => {
+    await new Promise((r) => setTimeout(r, 500)); // several scheduler runs
+    const scheduled = await paidEvent(event.eventId);
+    expect(scheduled.paymentStatus).toBe('SCHEDULED');
+    expect(scheduled.entitlements.map((n) => n.status)).toEqual(['AUTHORIZED', 'AUTHORIZED']);
+    expect(rdBalance('bi', 'bi.rd.treasury')).toBe(raw(162_500));
+    expect(rdBalance('bri', 'bri.rd.settlement')).toBe(0n);
+    // 23:59 WIB the day before: still not.
+    payAt('2027-07-14T16:59:00Z');
+    await new Promise((r) => setTimeout(r, 300));
+    expect((await paidEvent(event.eventId)).paymentStatus).toBe('SCHEDULED');
+  });
+
   it('pays each Entitlement by a COUPON transfer to its RD Settlement Wallet; a blocked one stays an obligation with its funds reserved, and the event stays open (AC-10.3)', async () => {
+    payAt('2027-07-14T17:00:00Z'); // 00:00 WIB on Thursday 15 July 2027, the payment date
     // Nobody is eligible yet: every Entitlement is held, nothing leaves the Treasury Wallet.
     await untilEvent(event.eventId, (e) => e.entitlements.every((n) => n.status === 'PAYMENT_BLOCKED'));
     await eligible('bi', 'bi.rd.treasury');
@@ -258,6 +320,21 @@ describe('paying a Coupon Event', () => {
     expect(registryEntry().metadata).toMatchObject({ freezeWindowStart: checkpointInstant });
   });
 
+  it("refuses a COUPON transfer to another beneficiary or of another amount than the Entitlement's authorization", async () => {
+    const { rows } = await s.bi.stack.pool.query<{ salt: string }>('SELECT salt FROM coupon_event WHERE id = $1', [event.id]);
+    const mandiri = entitlementOf(await paidEvent(event.eventId), 'mandiri');
+    const key = couponPaymentKey(mandiri.entitlementId, rows[0]!.salt);
+    const paladin = scriptedPaladin(s.biScript, s.ledger);
+    await expect(paladin.transferNoto('wrong-beneficiary', s.noto, 'bi.rd.treasury', 'bri.rd.settlement@bri', mandiri.amount, key)).rejects.toThrow(/AuthorizationMismatch/);
+    // Mandiri's RD Settlement Wallet eligible in the hook only, so the amount is what is refused; BI still holds its payment.
+    const mandiriWallet = s.ledger.addressOf('mandiri', 'mandiri.rd.settlement');
+    rdHook().eligible.add(mandiriWallet);
+    await expect(paladin.transferNoto('wrong-amount', s.noto, 'bi.rd.treasury', 'mandiri.rd.settlement@mandiri', String(raw(65_001)), key)).rejects.toThrow(/AuthorizationMismatch/);
+    rdHook().eligible.delete(mandiriWallet);
+    expect(rdBalance('bi', 'bi.rd.treasury')).toBe(raw(65_000));
+    expect(rdHook().authorizations.get(mandiri.entitlementId)).toMatchObject({ consumed: false });
+  });
+
   it('tells the paid bank its Entitlement is paid, with the ledger evidence', async () => {
     const received = await until(
       async () => {
@@ -276,10 +353,14 @@ describe('paying a Coupon Event', () => {
     const failed = await untilEvent(event.eventId, (e) => entitlementOf(e, 'mandiri').status === 'RETRY_PENDING');
     expect(entitlementOf(failed, 'mandiri').failure).toMatch(/WalletFrozen/);
     expect(rdHook().couponFundings.get(event.eventId)!.reserved).toBe(raw(65_000));
+    // An anomaly holds the payment and never pays it by itself.
+    await schedulerRuns();
+    expect(entitlementOf(await paidEvent(event.eventId), 'mandiri').status).toBe('RETRY_PENDING');
+    expect(rdBalance('mandiri', 'mandiri.rd.settlement')).toBe(0n);
 
-    expect((await biPost(`/v1/coupon-events/${event.id}/retry`, s.biApprover)).statusCode).toBe(403);
     rdHook().frozen.delete(treasuryAddress());
-    expect((await biPost(`/v1/coupon-events/${event.id}/retry`, s.biOperator)).statusCode).toBe(200);
+    const instruction = await override(event.id);
+    expect((await biPost(`/v1/instructions/${instruction}/approve`, s.biApprover)).statusCode).toBe(200);
 
     const closed = await untilEvent(event.eventId, (e) => e.paymentStatus === 'CLOSED');
     expect(closed.entitlements.map((n) => n.status)).toEqual(['PAID', 'PAID']);
@@ -300,15 +381,54 @@ describe('paying a Coupon Event', () => {
     expect(registryEntry().metadata).toMatchObject({ freezeWindowStart: Date.parse('2028-01-13T17:00:00Z') / 1000, freezeWindowEnd: Date.parse('2028-01-14T17:00:00Z') / 1000 });
   });
 
-  it('pays the final coupon as an independent Coupon Event, with no Redemption Event; the supply invariant holds through its funding (AC-11.2, AC-03.4)', async () => {
+  it('pays a later coupon on its own payment date, rolled to the next business day on the BI calendar', async () => {
+    // Saturday 15 January 2028: Record Date Thursday 13 January; paid on Monday 17 January.
+    checkpointAt(Date.parse('2028-01-13T17:00:00Z') / 1000);
+    payAt('2028-01-15T05:00:00Z');
+    const scheduled = await until(byCouponDate('2028-01-15'), (e) => e?.paymentStatus === 'SCHEDULED');
+    await schedulerRuns();
+    expect((await paidEvent(scheduled!.eventId)).paymentStatus).toBe('SCHEDULED');
+    payAt('2028-01-16T17:00:00Z');
+    const closed = await untilEvent(scheduled!.eventId, (e) => e.paymentStatus === 'CLOSED');
+    expect(closed.entitlements.map((n) => n.status)).toEqual(['PAID', 'PAID']);
+    expect(rdMints()).toHaveLength(2);
+  });
+
+  it('holds the whole Coupon Event on a commitment mismatch, even on its payment date, until an override releases it', async () => {
+    s.biScript.queue = 'mintNoto';
+    checkpointAt(Date.parse('2028-07-13T17:00:00Z') / 1000);
+    payAt('2028-07-16T17:00:00Z'); // Monday 17 July, WIB: the payment date
+    const funding = await until(byCouponDate('2028-07-15'), (e) => e?.paymentStatus === 'MINT_PENDING' && s.ledger.queued.size === 1);
+    const { rows } = await s.bi.stack.pool.query<{ commitment: string }>('SELECT commitment FROM coupon_event WHERE id = $1', [funding!.id]);
+    await s.bi.stack.pool.query('UPDATE coupon_event SET commitment = $2 WHERE id = $1', [funding!.id, `0x${'ee'.repeat(32)}`]);
+    s.biScript.queue = undefined;
+    s.ledger.flush();
+
+    const held = await untilEvent(funding!.eventId, (e) => e.paymentStatus === 'AUTHORIZATION_PENDING' && /InvalidCommitment/.test(e.paymentFailure ?? ''));
+    expect(held.entitlements.map((n) => n.status)).toEqual(['APPROVED', 'APPROVED']);
+    expect(rdBalance('bi', 'bi.rd.treasury')).toBe(raw(162_500));
+    // Corrected, it still stays held: nothing resumes without the override.
+    await s.bi.stack.pool.query('UPDATE coupon_event SET commitment = $2 WHERE id = $1', [funding!.id, rows[0]!.commitment]);
+    await schedulerRuns();
+    expect((await paidEvent(funding!.eventId)).paymentStatus).toBe('AUTHORIZATION_PENDING');
+    expect(rdBalance('bi', 'bi.rd.treasury')).toBe(raw(162_500));
+
+    const instruction = await override(funding!.id);
+    expect((await biPost(`/v1/instructions/${instruction}/approve`, s.biApprover)).statusCode).toBe(200);
+    const closed = await untilEvent(funding!.eventId, (e) => e.paymentStatus === 'CLOSED');
+    expect(closed.entitlements.map((n) => n.status)).toEqual(['PAID', 'PAID']);
+    expect(rdMints()).toHaveLength(3);
+  });
+
+  it('pays the final coupon as an independent Coupon Event, with no Redemption Event; on the payment date, funding not yet available holds the whole event; the supply invariant holds through its funding (AC-11.2, AC-03.4)', async () => {
     // Its Record Date: Thursday 11 January 2029, two business days before Maturity on Monday 15 January.
-    const finalCheckpoint = Date.parse('2029-01-11T17:00:00Z') / 1000;
-    s.ledger.timestampOf = (n) => finalCheckpoint + (n - checkpointBlock - 1);
-    const taken = await biPost('/v1/coupon-events', s.biOperator, { assetInstanceId: instance.id, couponDate: '2029-01-15' });
-    expect(taken.statusCode).toBe(201);
     s.biScript.queue = 'mintNoto'; // the funding mint waits in BI's node: debited, not minted
-    expect((await biPost(`/v1/coupon-events/${taken.json().id}/approve`, s.biApprover)).statusCode).toBe(200);
-    await untilEvent(taken.json().eventId, (e) => e.paymentStatus === 'MINT_PENDING' && s.ledger.queued.size === 1);
+    checkpointAt(Date.parse('2029-01-11T17:00:00Z') / 1000);
+    payAt('2029-01-15T01:00:00Z'); // the payment date has come
+    const held = await until(byCouponDate('2029-01-15'), (e) => e?.paymentStatus === 'MINT_PENDING' && s.ledger.queued.size === 1);
+    await schedulerRuns();
+    expect((await paidEvent(held!.eventId)).entitlements.map((n) => n.status)).toEqual(['APPROVED', 'APPROVED']);
+    expect(rdBalance('bi', 'bi.rd.treasury')).toBe(0n);
 
     // T = S + I_p + R_p mid-funding: the Government's debit is in T, its mint not yet in S.
     const run = await until(
@@ -319,15 +439,49 @@ describe('paying a Coupon Event', () => {
 
     s.biScript.queue = undefined;
     s.ledger.flush();
-    const closed = await untilEvent(taken.json().eventId, (e) => e.paymentStatus === 'CLOSED');
+    const closed = await untilEvent(held!.eventId, (e) => e.paymentStatus === 'CLOSED');
     expect(closed.entitlements.map((n) => n.status)).toEqual(['PAID', 'PAID']);
-    expect(rdMints()).toHaveLength(2);
+    expect(rdMints()).toHaveLength(4);
     // After the last coupon the freeze window closes.
     expect(registryEntry().metadata).toMatchObject({ freezeWindowStart: 0, freezeWindowEnd: 0 });
     const after = await until(
       async () => (await s.bi.stack.app.inject({ method: 'GET', url: '/v1/reconciliation/runs?limit=1', cookies: s.biOperator.cookies })).json().items[0],
-      (r: Run | undefined) => r?.iP === '0' && r.s === String(raw(325_000)),
+      (r: Run | undefined) => r?.iP === '0' && r.s === String(raw(650_000)),
     );
-    expect(after).toMatchObject({ t: String(raw(325_000)), rP: '0' });
+    expect(after).toMatchObject({ t: String(raw(650_000)), rP: '0' });
+  });
+
+  it('never registers a Coupon Event twice, mints its funding twice or pays an Entitlement twice, whatever is resent', async () => {
+    const final = (await byCouponDate('2029-01-15')())!;
+    const { rows } = await s.bi.stack.pool.query<{ salt: string; funding: { commitment: string } }>('SELECT salt, funding FROM coupon_event WHERE id = $1', [final.id]);
+    const paladin = scriptedPaladin(s.biScript, s.ledger);
+    const dfabi = s.ledger.hooks.get(instance.hook)!;
+    const registered = s.ledger.modules.get(dfabi.module!)!.couponEvents.get(final.eventId)!;
+    const ev = { eventId: final.eventId, checkpoint: registered.checkpoint, termsReference: registered.termsReference, batchVersion: 1, commitment: final.commitment, salt: rows[0]!.salt };
+
+    await expect(paladin.sendToHook('resent-registration', dfabi.group, instance.hook, 'bi.coupon.servicer', 'registerCouponEvent', [ev, registered.entitlements])).rejects.toThrow(
+      /InvalidBatchVersion/,
+    );
+    await expect(paladin.mintNoto('resent-mint', s.noto, 'bi.rd.minter', 'bi.rd.treasury', final.total!, rows[0]!.funding.commitment)).rejects.toThrow(/InvalidReference/);
+    for (const n of final.entitlements) {
+      await expect(
+        paladin.transferNoto(`resent-${n.entitlementId}`, s.noto, 'bi.rd.treasury', `${n.organizationId}.rd.settlement@${n.organizationId}`, n.amount, couponPaymentKey(n.entitlementId, rows[0]!.salt)),
+      ).rejects.toThrow(/AuthorizationConsumed/);
+    }
+    // The scheduler keeps running: nothing more is taken, minted or paid.
+    await schedulerRuns();
+    expect((await events('bi')).filter((e) => e.couponDate === '2029-01-15')).toHaveLength(1);
+    expect(rdMints()).toHaveLength(4);
+    expect(rdBalance('bri', 'bri.rd.settlement')).toBe(raw(4 * 97_500));
+    expect(rdBalance('mandiri', 'mandiri.rd.settlement')).toBe(raw(4 * 65_000));
+  });
+
+  it('gives bi.policy.admin no coupon authority: only bi.coupon.servicer registers, authorizes and records', async () => {
+    const paladin = scriptedPaladin(s.biScript, s.ledger);
+    const dfabi = s.ledger.hooks.get(instance.hook)!;
+    await expect(paladin.sendToHook('policy-admin-record', dfabi.group, instance.hook, 'bi.policy.admin', 'recordEntitlementPayment', [id(1), id(2)])).rejects.toThrow(/Unauthorized/);
+    await expect(paladin.sendToHook('policy-admin-authorize', rdHook().group, s.hook, 'bi.policy.admin', 'authorizeCouponPayments', [id(3), id(4), id(5), []])).rejects.toThrow(
+      /Unauthorized/,
+    );
   });
 });

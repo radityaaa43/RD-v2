@@ -163,8 +163,10 @@ export interface CouponEvent {
   makerId: string | null;
   checkerId: string | null;
   registration: LedgerEvidence | null;
+  /** How the Entitlements were calculated: the annual rate in percent and the coupon period. */
+  calculation: { couponRate: string; periodStart: string; periodEnd: string } | null;
   /** BI: funding, authorization and payment of an APPROVED Coupon Event; CLOSED once every Entitlement is paid. */
-  paymentStatus: 'FUNDING_PENDING' | 'FUNDED' | 'MINT_PENDING' | 'AUTHORIZATION_PENDING' | 'PAYING' | 'CLOSED' | null;
+  paymentStatus: 'FUNDING_PENDING' | 'FUNDED' | 'MINT_PENDING' | 'AUTHORIZATION_PENDING' | 'SCHEDULED' | 'PAYING' | 'CLOSED' | null;
   paymentFailure: string | null;
   funding: { conversionReference: string; rtgsConfirmation: { confirmationId: string; account: string; amount: string } | null; mint: LedgerEvidence | null } | null;
   authorization: (LedgerEvidence & { commitment: string }) | null;
@@ -373,6 +375,7 @@ export interface Instruction {
     amount?: string;
     reason?: string;
     conversionId?: string;
+    couponEventId?: string;
     recipient?: string;
     auctionId?: string;
     nominal?: string;
