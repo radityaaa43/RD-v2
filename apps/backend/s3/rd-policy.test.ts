@@ -123,10 +123,34 @@ describe('RD policy administration on the devnet', () => {
     saveEvidence('83-rd-policy', { runId: run, hook, noto, history, mint: minted });
   }, minutes(10));
 
+  test('a Wallet freeze blocks a new mint to Bank BRI only; Bank Mandiri still receives RD on its own node', async () => {
+    const mint = async (bank: string, label: string) => {
+      const owner = `${bank}.rd.settlement@${bank}`;
+      const key = keccakText(`${run}/rd-policy/${label}`);
+      await paladin.sendToHook(`${run}/rd-policy/register-${label}`, group, hook, rdSigningIdentities.conversionRegistrar, 'registerConversionReference', [
+        key,
+        0,
+        await paladin.resolveSigningIdentity(owner),
+        '500000000',
+        keccakText(`${run}/rd-policy/rtgs-${label}`),
+      ]);
+      return paladin.mintNoto(`${run}/rd-policy/mint-${label}`, noto, rdSigningIdentities.minter, owner, '500000000', key);
+    };
+    const frozen = await change({ change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: true });
+    expect(frozen.json()).toMatchObject({ version: 5, policy: { frozenWallets: [{ organizationId: 'bri', wallet: 'bri.rd.settlement' }] } });
+
+    await expect(mint('bri', 'frozen-bri')).rejects.toThrow(reverted('WalletFrozen'));
+    await mint('mandiri', 'open-mandiri');
+    const balance = await until(() => paladinAdapter(nodeOf('mandiri').paladinUrl).notoBalance(noto, 'mandiri.rd.settlement'), (b) => b === '500000000', minutes(2));
+    expect(balance).toBe('500000000');
+
+    expect((await change({ change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: false })).json()).toMatchObject({ version: 6 });
+  }, minutes(10));
+
   test('every other BI Signing Identity is refused a policy change on the hook (T31 subset)', async () => {
     const others = [rdSigningIdentities.notary, rdSigningIdentities.minter, rdSigningIdentities.conversionRegistrar, rdSigningIdentities.deployment, rdSigningIdentities.registrar];
     for (const from of others) {
-      await expect(paladin.sendToHook(`${run}/rd-policy/unauthorized/${from}`, group, hook, from, 'setPaused', [5, true])).rejects.toThrow(reverted('Unauthorized'));
+      await expect(paladin.sendToHook(`${run}/rd-policy/unauthorized/${from}`, group, hook, from, 'setPaused', [7, true])).rejects.toThrow(reverted('Unauthorized'));
     }
     expect(String(Object.values(await view('paused'))[0])).toBe('false');
   }, minutes(10));
