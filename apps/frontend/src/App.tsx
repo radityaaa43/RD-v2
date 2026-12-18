@@ -44,6 +44,7 @@ import {
   businessDate,
   businessTime,
   middleTruncate,
+  organizationName,
   OrganizationMark,
   PageHeader,
   ProblemNotice,
@@ -251,8 +252,6 @@ function DashboardPage({ organization }: { organization: Organization }) {
         <dl className="facts">
           <dt>Organization</dt>
           <dd>{organization.name}</dd>
-          <dt>Identifier</dt>
-          <dd className="mono">{organization.id}</dd>
           <dt>Role</dt>
           <dd>{organization.role === 'bi' ? 'BI' : 'Bank'}</dd>
         </dl>
@@ -284,7 +283,7 @@ function DiscoveredInstances({ accountsEnabled }: { accountsEnabled: boolean }) 
         rows={rows}
         problem={problem}
         empty="No Asset Instance discovered yet"
-        helper="Asset Instances appear here once BI registers them in AssetRegistry."
+        helper="Asset Instances appear here once BI registers them on the ledger."
         selected={selected}
         onSelect={setSelected}
       />
@@ -293,10 +292,10 @@ function DiscoveredInstances({ accountsEnabled }: { accountsEnabled: boolean }) 
   );
 }
 
-/** Mock RTGS account names by id, BI only; elsewhere an id stands for itself. */
+/** Mock RTGS account names by id, BI only; elsewhere an account reads as "Mock RTGS account", never its id. */
 function useAccountNames(enabled: boolean) {
   const { data } = usePoll<RtgsAccount[]>(enabled ? '/v1/rtgs/accounts' : null);
-  return (id: string) => data?.find((a) => a.id === id)?.name ?? id;
+  return (id: string) => data?.find((a) => a.id === id)?.name ?? 'Mock RTGS account';
 }
 
 
@@ -433,7 +432,7 @@ function RdWalletPage() {
             <tbody>
               {wallets.data.map((w) => (
                 <tr key={w.id}>
-                  <td>{walletFunctions[w.function] ?? w.function}</td>
+                  <td>{walletFunctions[w.function] ?? 'Unknown Wallet'}</td>
                   <td className="mono">{w.id}</td>
                 </tr>
               ))}
@@ -457,7 +456,7 @@ function RdBalanceCard() {
 }
 
 const conversionTypeNames: Record<Conversion['conversionType'], string> = { ISSUANCE: 'RD Issuance', REDEMPTION: 'RD Redemption' };
-const requestNames = { 'rd.issuance': 'RD issuance', 'rd.redemption': 'RD Redemption' } as const;
+const requestNames = { 'rd.issuance': 'RD Issuance', 'rd.redemption': 'RD Redemption' } as const;
 
 /** A Bank Operator's RD Issuance or RD Redemption request; a Bank Approver approves it below. */
 function ConversionRequestCard({ session, operation }: { session: Session; operation: keyof typeof requestNames }) {
@@ -494,7 +493,7 @@ function ConversionRequestCard({ session, operation }: { session: Session; opera
       </label>
       {problem && <ProblemNotice problem={problem} />}
       {sent && <p className="helper">Sent for approval by a Bank Approver.</p>}
-      <button type="submit" className="primary" disabled={busy}>
+      <button type="submit" className={operation === 'rd.issuance' ? 'primary' : 'quiet'} disabled={busy}>
         Request {requestNames[operation]}
       </button>
     </form>
@@ -753,7 +752,7 @@ function TransferRequestCard({ session, counterparties, onSent }: { session: Ses
 
 const scopeNames: Record<ReconciliationRun['findings'][number]['scope'], string> = {
   RD_SUPPLY: 'RD supply against Mock RTGS',
-  RD_MIRROR: 'Hook mirror against Noto',
+  RD_MIRROR: 'RD policy balances against the ledger',
 };
 const triggerNames: Record<ReconciliationRun['trigger'], string> = { RESTART: 'Backend start', INTERVAL: 'Interval' };
 
@@ -1111,7 +1110,7 @@ function SupplyPage({ session, focus }: { session: Session; focus?: string }) {
   const [cursors, setCursors] = useState<string[]>([]);
   const cursor = cursors.at(-1);
   const entries = usePoll<Page<RtgsEntry>>(`/v1/rtgs/entries?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
-  const nameOf = (id: string) => accounts.data?.find((a) => a.id === id)?.name ?? id;
+  const nameOf = (id: string) => accounts.data?.find((a) => a.id === id)?.name ?? 'Mock RTGS account';
   const [creating, setCreating] = useState(false);
   const instances = usePoll<Page<AssetInstance>>('/v1/asset-instances?limit=50');
   const [selected, setSelected] = useState<InstanceRow | undefined>(
@@ -1342,7 +1341,7 @@ const rdWalletsOf = (names: Record<string, string>) =>
       : { organizationId, wallet: `${organizationId}.rd.settlement`, name: `${name} · RD Settlement Wallet` },
   );
 const walletName = (names: Record<string, string>, w: { organizationId: string; wallet: string }) =>
-  rdWalletsOf(names).find((r) => r.organizationId === w.organizationId && r.wallet === w.wallet)?.name ?? `${names[w.organizationId] ?? w.organizationId} · ${w.wallet}`;
+  rdWalletsOf(names).find((r) => r.organizationId === w.organizationId && r.wallet === w.wallet)?.name ?? `${organizationName(names, w.organizationId)} · Unknown Wallet`;
 const formatLimit = (raw: string) => (raw === '0' ? 'Not active' : formatRupiah(raw));
 
 /** One policy change in words, for the history. */

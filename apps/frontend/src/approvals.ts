@@ -59,7 +59,7 @@ const instructionKinds: Record<string, { what: string; view?: View; subject: (p:
   },
   'trade.proposal': { what: 'Trade Proposal', view: 'secondary', subject: (p) => `${p.seriesCode} · Nominal ${formatNominal(p.nominal ?? '0')}` },
   'trade.acceptance': { what: 'Trade Acceptance', view: 'secondary', subject: (p) => `Version ${p.version}` },
-  'trade.rejection': { what: 'Trade Rejection', view: 'secondary', subject: (p) => `Version ${p.version}` },
+  'trade.rejection': { what: 'Trade rejection', view: 'secondary', subject: (p) => `Version ${p.version}` },
   'rd.conversion-pause.lift': { what: 'Lift of the conversion pause', view: 'reconciliation', subject: (p) => p.reason ?? '' },
   'rd.issuance.void': { what: 'Void of an RD Issuance', view: 'conversions', subject: () => 'Compensation step' },
   'rd.issuance.reversal': { what: 'Reversal of an RD Issuance', view: 'conversions', subject: () => 'Compensation step' },

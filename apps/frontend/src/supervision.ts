@@ -52,7 +52,7 @@ const walletFunctions: Record<string, string> = {
 };
 
 /** A Wallet as people name it (GLOSSARY.md): `bri.rd.settlement` is Bank BRI's RD Settlement Wallet. */
-export const walletName = (p: Party) => (p.wallet && walletFunctions[p.wallet.slice(`${p.organizationId}.`.length)]) ?? p.wallet ?? '';
+export const walletName = (p: Party) => (p.wallet && walletFunctions[p.wallet.slice(`${p.organizationId}.`.length)]) || (p.wallet ? 'Unknown Wallet' : '');
 
 const holdingOf = (p: Party | null) => !!p?.organizationId && p.wallet === `${p.organizationId}.dfabi.holding`;
 

@@ -9,7 +9,7 @@ import { formatNominal, formatRupiah, nominalFromText } from './format.ts';
 import { secondarySettlements, type SupervisedLedger } from './supervision.ts';
 import { Bank, businessDate, businessTime, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, time, useOrganizationNames } from './ui.tsx';
 
-const operationNames: Record<string, string> = { 'trade.proposal': 'Trade Proposal', 'trade.acceptance': 'Trade Acceptance', 'trade.rejection': 'Trade Rejection' };
+const operationNames: Record<string, string> = { 'trade.proposal': 'Trade Proposal', 'trade.acceptance': 'Trade Acceptance', 'trade.rejection': 'Trade rejection' };
 
 export function SecondaryMarketPage({ organization, session }: { organization: Organization; session: Session }) {
   return organization.role === 'bank' ? <BankSecondaryMarket organization={organization} session={session} /> : <BiSecondarySettlements />;
@@ -192,7 +192,7 @@ function PendingTradeInstructions({ session }: { session: Session }) {
       {instructions.problem ? (
         <ProblemNotice problem={instructions.problem} />
       ) : pending.length === 0 ? (
-        <Empty line="Nothing awaiting approval" helper="Trade Proposals, Acceptances and Rejections wait here for a Bank Approver." />
+        <Empty line="Nothing awaiting approval" helper="Trade Proposals, Trade Acceptances and trade rejections wait here for a Bank Approver." />
       ) : (
         <table>
           <thead>
@@ -331,7 +331,7 @@ function TradeDetail({ trade: t, organization, session, names, onChanged }: { tr
               <input name="reason" maxLength={500} required autoComplete="off" />
             </label>
             <button type="submit" className="quiet">
-              Send Trade Rejection for approval
+              Send trade rejection for approval
             </button>
           </form>
         )}

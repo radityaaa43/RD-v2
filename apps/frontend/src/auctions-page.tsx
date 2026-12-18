@@ -22,7 +22,7 @@ import {
 } from './api.ts';
 import { awardsFrom, bidWindow, canProposeInventoryBurn, canProposeMint, canSetAwards, decidesAwards, decidesInstruction, decidesInventoryBurn, decidesMint } from './dfabi-actions.ts';
 import { formatNominal, formatRupiah, nominalFromText } from './format.ts';
-import { Bank, businessTime, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, time, useOrganizationNames } from './ui.tsx';
+import { Bank, businessTime, Empty, formatDate, middleTruncate, organizationName, PageHeader, ProblemNotice, StatusPill, time, useOrganizationNames } from './ui.tsx';
 
 const methodNames: Record<Auction['method'], string> = { MULTIPLE_PRICE: 'Multiple price', UNIFORM_PRICE: 'Uniform price' };
 const quoteNames: Record<Auction['quote'], string> = { PRICE: 'Price', YIELD: 'Yield' };
@@ -108,7 +108,7 @@ function AuctionFacts({ auction }: { auction: Auction }) {
       {auction.participants && (
         <>
           <dt>Eligible banks</dt>
-          <dd>{auction.participants.map((p) => names[p] ?? p).join(', ')}</dd>
+          <dd>{auction.participants.map((p) => organizationName(names, p)).join(', ')}</dd>
         </>
       )}
     </dl>
