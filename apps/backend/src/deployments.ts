@@ -27,6 +27,8 @@ export const rdSigningIdentities = {
   redemption: 'bi.rd.redemption',
   policyAdmin: 'bi.policy.admin',
   registrar: 'bi.asset.registrar',
+  /** Coupon servicing only: the Payment Authorizations of a Coupon Event (spec §4.3, §5.9). */
+  couponServicer: 'bi.coupon.servicer',
 } as const;
 
 /** BI's Signing Identities for a DFABI Series (spec §2.3); the notary is the Asset Instance's own, the custodian a configured Wallet. */
@@ -35,6 +37,8 @@ export const dfabiSigningIdentities = {
   minter: 'bi.dfabi.minter',
   policyAdmin: 'bi.policy.admin',
   registrar: 'bi.asset.registrar',
+  /** Coupon servicing only: registers Coupon Events and records Entitlement payments (spec §4.3, §5.9). */
+  couponServicer: 'bi.coupon.servicer',
 } as const;
 
 /**
@@ -360,6 +364,7 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
             conversionRegistrar: rdSigningIdentities.conversionRegistrar,
             policyAdmin,
             redemptionDelegate: rdSigningIdentities.redemption,
+            couponServicer: rdSigningIdentities.couponServicer,
             treasury,
             registry,
             leaseGuard: leaseGuard!,
@@ -426,6 +431,7 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
               minter: dfabiSigningIdentities.minter,
               custodian,
               policyAdmin,
+              couponServicer: dfabiSigningIdentities.couponServicer,
               registry,
               guard: guard!,
               leaseGuard: leaseGuard!,

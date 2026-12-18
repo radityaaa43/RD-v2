@@ -316,7 +316,7 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
       const beneficiary = (await paladin.resolveSigningIdentity(`${x.organizationId}.rd.settlement@${x.organizationId}`)).toLowerCase();
       beneficiaries.set(x.organizationId, beneficiary);
       const sent = await engine.submit(attempt, `authorize/${x.organizationId}`, (key) =>
-        paladin.sendToHook(key, rd.group, rd.hook, rdSigningIdentities.policyAdmin, 'registerPaymentAuthorization', [x.entitlementId, paymentTypes.REDEMPTION, beneficiary, x.nominal]),
+        paladin.sendToHook(key, rd.group, rd.hook, rdSigningIdentities.policyAdmin, 'registerPaymentAuthorization', [x.entitlementId, paymentTypes.REDEMPTION, e.event_id, beneficiary, x.nominal]),
       );
       if (sent.status !== 'success') throw new Error(`the Payment Authorization is not registered: ${sent.status === 'failed' ? sent.failure : 'submitted, not confirmed'}`);
     }

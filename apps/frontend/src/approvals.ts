@@ -1,6 +1,6 @@
 // The Approvals queue (DESIGN.md sidebar): every pending maker-checker decision the signed-in User may take, across
 // modules, read from each module's own list. The rules are the ones the record pages offer; the backend still decides.
-import { decidesAwards, decidesCouponEvent, decidesInstruction, decidesInventoryBurn, decidesMint, decidesTranche, redemptionEventActions, seriesActions, type User } from './dfabi-actions.ts';
+import { decidesAwards, decidesInstruction, decidesInventoryBurn, decidesMint, decidesTranche, redemptionEventActions, seriesActions, type User } from './dfabi-actions.ts';
 import { instanceActions } from './asset-instance-actions.ts';
 import { formatDate, formatNominal, formatRupiah } from './format.ts';
 
@@ -63,6 +63,7 @@ const instructionKinds: Record<string, { what: string; view?: View; subject: (p:
   'rd.conversion-pause.lift': { what: 'Lift of the conversion pause', view: 'reconciliation', subject: (p) => p.reason ?? '' },
   'rd.issuance.void': { what: 'Void of an RD Issuance', view: 'conversions', subject: () => 'Compensation step' },
   'rd.issuance.reversal': { what: 'Reversal of an RD Issuance', view: 'conversions', subject: () => 'Compensation step' },
+  'coupon-event.retry': { what: 'Release of a held Coupon Event', view: 'asset-servicing', subject: () => 'Manual payment override' },
 };
 
 /** Every item of a paged list. ponytail: walks every page on each poll; a sandbox holds few records, add a status filter if not. */
@@ -198,23 +199,6 @@ export async function pendingApprovals(get: Get, organization: { role: 'bi' | 'b
             subject: `${b.trancheReference} · unsold Nominal ${formatNominal(b.amount)}`,
             requestedAt: b.createdAt,
             view: 'auctions' as const,
-          })),
-      ),
-    );
-  }
-
-  if (products && has('bi.approver')) {
-    sources.push(
-      get<{ id: string; seriesCode: string; couponDate: string; total: string | null; status: string; makerId: string | null; createdAt: string }[]>('/v1/coupon-events').then((events) =>
-        events
-          .filter((e) => decidesCouponEvent(e, user))
-          .map((e) => ({
-            key: `coupon-event/${e.id}`,
-            what: 'Coupon Entitlements',
-            subject: `${e.seriesCode} coupon of ${formatDate(e.couponDate)} · ${formatRupiah(e.total ?? '0')}`,
-            requestedAt: e.createdAt,
-            view: 'asset-servicing' as const,
-            focus: e.id,
           })),
       ),
     );

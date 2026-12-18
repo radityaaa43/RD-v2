@@ -221,7 +221,7 @@ export async function receiveConversionResult(db: pg.PoolClient, e: Envelope) {
 
 
 /** A Mock RTGS confirmation id (a UUID) as the hook's `bytes32 rtgsConfirmation`: its 16 bytes, left-padded. */
-const confirmationBytes32 = (confirmationId: string) => `0x${confirmationId.replaceAll('-', '').padStart(64, '0')}`;
+export const confirmationBytes32 = (confirmationId: string) => `0x${confirmationId.replaceAll('-', '').padStart(64, '0')}`;
 
 /** The default conversion settlement time limit (spec §6.2): 15 minutes, an escalation limit. */
 export const defaultConversionTimeLimitMs = 15 * 60_000;

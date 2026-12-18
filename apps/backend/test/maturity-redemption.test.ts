@@ -192,7 +192,7 @@ describe('the Redemption of an SBN Series at Maturity', () => {
     expect(s.ledger.balances.get(s.noto)!.get(treasury())).toBe(held);
     expect(mints() - mintsBefore).toBe(1);
     const rdHook = s.ledger.hooks.get(s.hook)!;
-    expect([...rdHook.authorizations!.values()]).toMatchObject([{ status: 'AUTHORIZED', beneficiary: settlement(), amount: held, paymentType: 1 }]);
+    expect([...rdHook.authorizations.values()]).toMatchObject([{ status: 'AUTHORIZED', beneficiary: settlement(), amount: held, paymentType: 1 }]);
     // After the trading cutoff only Redemption remains.
     expect(s.ledger.hooks.get(instance.hook)!.status).toBe('TRADING_CLOSED');
     // T = S + I_p + R_p after funding (AC-03.4).
@@ -266,7 +266,7 @@ describe('the Redemption of an SBN Series at Maturity', () => {
     expect(bri.attemptNumber).toBe(3);
     expect(bi.authorizationStatus).toBe('CONSUMED');
     expect(bi.history.map((h) => h.status).slice(-4)).toEqual(['DELEGATED', 'EXECUTING', 'LEDGER_SETTLED', 'SETTLED']);
-    expect([...s.ledger.hooks.get(s.hook)!.authorizations!.values()][0]!.status).toBe('CONSUMED');
+    expect([...s.ledger.hooks.get(s.hook)!.authorizations.values()][0]!.status).toBe('CONSUMED');
     // The DFABI mirror and supply drop by the burned holding; the custodian's inventory stays.
     expect(s.ledger.hooks.get(instance.hook)!.mirror.get(s.ledger.addressOf('bri', 'bri.dfabi.holding'))).toBe(0n);
     const balances = (await biGet('/v1/dfabi/balances')).json() as { seriesCode: string; issuerInventory: string; circulatingSupply: string }[];
@@ -307,7 +307,7 @@ describe('the Redemption Event of an SRBI Series', () => {
 
     expect(bi.failure).toMatch(/callback is incomplete/);
     expect(bi.authorizationStatus).toBe('RESERVED');
-    expect(s.ledger.hooks.get(s.hook)!.authorizations!.get(open.entitlementId)!.status).toBe('RESERVED');
+    expect(s.ledger.hooks.get(s.hook)!.authorizations.get(open.entitlementId)!.status).toBe('RESERVED');
     // Past D_redemption nothing reopens it: the atom is final, and no second attempt starts.
     clock.offsetMs = 120 * minute;
     const atoms = s.ledger.atoms.size;

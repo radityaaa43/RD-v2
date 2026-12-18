@@ -10,6 +10,7 @@ import {RdCoreHookBase} from "./RdCoreHookBase.sol";
 /// `handleDelegateUnlock` callback consumes it when the atom spent the lock, or releases it when the lock came back.
 contract RdCoreHookPaymentAuthorizationTest is RdCoreHookBase {
     bytes32 constant FUNDING = keccak256("redemption funding");
+    bytes32 constant EVENT = keccak256("redemption event");
     bytes32 constant AUTH = keccak256("redemption entitlement bri");
     bytes32 constant LOCK = keccak256("treasury lock 1");
     bytes32 constant LOCK_2 = keccak256("treasury lock 2");
@@ -33,7 +34,7 @@ contract RdCoreHookPaymentAuthorizationTest is RdCoreHookBase {
 
     function _authorize(bytes32 id, RdCoreHook.PaymentType paymentType, address beneficiary, uint256 amount) internal {
         vm.prank(policyAdmin);
-        hook.registerPaymentAuthorization(id, paymentType, beneficiary, amount);
+        hook.registerPaymentAuthorization(id, paymentType, EVENT, beneficiary, amount);
     }
 
     function _lock(bytes32 lockId) internal {
@@ -70,13 +71,14 @@ contract RdCoreHookPaymentAuthorizationTest is RdCoreHookBase {
     function test_onlyThePolicyAdministratorRegistersAnAuthorizationAndEachIdOnce() public {
         vm.expectRevert(RdCoreHook.Unauthorized.selector);
         vm.prank(conversionRegistrar);
-        hook.registerPaymentAuthorization(AUTH, RdCoreHook.PaymentType.REDEMPTION, bri, AMOUNT);
+        hook.registerPaymentAuthorization(AUTH, RdCoreHook.PaymentType.REDEMPTION, EVENT, bri, AMOUNT);
 
         _authorize(AUTH, RdCoreHook.PaymentType.REDEMPTION, bri, AMOUNT);
         RdCoreHook.PaymentAuthorization memory a = hook.paymentAuthorization(AUTH);
         assertEq(uint8(a.status), uint8(RdCoreHook.AuthorizationStatus.AUTHORIZED));
         assertEq(a.beneficiary, bri);
         assertEq(a.amount, AMOUNT);
+        assertEq(a.eventId, EVENT);
 
         vm.expectRevert(RdCoreHook.AlreadyRegistered.selector);
         _authorize(AUTH, RdCoreHook.PaymentType.REDEMPTION, mandiri, AMOUNT);
@@ -87,6 +89,9 @@ contract RdCoreHookPaymentAuthorizationTest is RdCoreHookBase {
         _authorize(keccak256("y"), RdCoreHook.PaymentType.REDEMPTION, treasury, AMOUNT);
         vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
         _authorize(keccak256("z"), RdCoreHook.PaymentType.REDEMPTION, bri, AMOUNT + 1);
+        // A coupon is authorized only against its funded event, by `bi.coupon.servicer` (#100).
+        vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
+        _authorize(keccak256("coupon entitlement"), RdCoreHook.PaymentType.COUPON, bri, AMOUNT);
     }
 
     /// T21 at S2: AUTHORIZED → RESERVED by the lock, → CONSUMED by the callback of the atom's spend.
@@ -139,8 +144,6 @@ contract RdCoreHookPaymentAuthorizationTest is RdCoreHookBase {
     /// under a `COUPON` authorization (paid by transfer, never by a lock), the prepared spend is refused.
     function test_aTreasuryLockPaysOutOnlyUnderAMatchingRedemptionAuthorization() public {
         _authorize(AUTH, RdCoreHook.PaymentType.REDEMPTION, bri, AMOUNT);
-        bytes32 coupon = keccak256("coupon entitlement");
-        _authorize(coupon, RdCoreHook.PaymentType.COUPON, bri, AMOUNT);
         _lock(LOCK);
         vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
         _prepare(LOCK, _to(bri, AMOUNT), "");
@@ -148,8 +151,6 @@ contract RdCoreHookPaymentAuthorizationTest is RdCoreHookBase {
         _prepare(LOCK, _to(bri, AMOUNT), abi.encode(keccak256("unregistered")));
         vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
         _prepare(LOCK, _to(mandiri, AMOUNT), abi.encode(AUTH));
-        vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
-        _prepare(LOCK, _to(bri, AMOUNT), abi.encode(coupon));
         // A lock of the event's whole funds cannot pay one beneficiary a partial amount and keep the rest.
         INotoHooks.UnlockRecipient[] memory split = new INotoHooks.UnlockRecipient[](2);
         split[0] = INotoHooks.UnlockRecipient(bri, AMOUNT / 2);

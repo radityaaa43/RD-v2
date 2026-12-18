@@ -21,8 +21,10 @@ import { outboxRoutes } from './messaging.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
 import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { primaryAwardRoutes, primaryAwards } from './primary-awards.ts';
+import { couponEventRoutes, couponEventScheduler } from './coupon-events.ts';
+import { couponPayments } from './coupon-payments.ts';
+import { defaultConversionTimeLimitMs } from './conversions.ts';
 import { maturityRedemptionRoutes, maturityRedemptions } from './maturity-redemptions.ts';
-import { couponEventRoutes } from './coupon-events.ts';
 import { productRoutes } from './products.ts';
 import { rdPolicyRoutes } from './rd-policy.ts';
 import { reconciliation, reconciliationRoutes } from './reconciliation.ts';
@@ -203,6 +205,32 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     const issuing = issuances({ pool, engine, paladin, mockRtgs, pollMs: config.ledgerPollMs ?? 2000, timeLimitMs: config.conversionSettlementLimitMs, now, log: app.log });
     app.addHook('onReady', async () => issuing.start());
     app.addHook('onClose', async () => issuing.stop());
+    // Coupon funding and Coupon Payments (spec §5.9 steps 6, 7 and 9); issuing's listener indexes the RD Noto events they wait on.
+    const couponPaying = couponPayments({
+      pool,
+      engine,
+      paladin,
+      mockRtgs,
+      chainId: config.chainId,
+      registry: config.assetRegistryAddress,
+      timeLimitMs: config.conversionSettlementLimitMs ?? defaultConversionTimeLimitMs,
+      now,
+      log: app.log,
+    });
+    app.addHook('onReady', async () => couponPaying.start());
+    // The Coupon Event scheduler: snapshot and registration from approved terms, with no human step (spec §5.9).
+    const couponScheduler = couponEventScheduler({
+      pool,
+      paladin,
+      besu,
+      peers,
+      chainId: config.chainId,
+      custodian,
+      checkpointOf: recordDateCheckpoint,
+      now,
+      log: app.log,
+    });
+    app.addHook('onReady', async () => engine.register({ operationType: 'coupon-event', run: () => couponScheduler.run() }));
     app.register(reconciliationRoutes, { pool });
     const reconciling = reconciliation({
       pool,
@@ -258,17 +286,8 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     app.addHook('onReady', async () => trading.start());
   }
   app.register(secondaryTradeRoutes, { pool, organization: config.organization });
-  // Coupon Events (spec §5.9): BI takes the Record Date snapshot and approves Entitlements; each bank reads its own.
-  app.register(couponEventRoutes, {
-    pool,
-    paladin,
-    besu,
-    peers,
-    chainId: config.chainId,
-    registry: config.assetRegistryAddress,
-    custodian: config.organization.wallets.find((w) => w.function === 'custodian')?.signingIdentity,
-    checkpointOf: recordDateCheckpoint,
-  });
+  // Coupon Events (spec §5.9): BI's scheduler takes, registers and pays them (below); each bank reads its own.
+  app.register(couponEventRoutes, { pool, checkpointOf: recordDateCheckpoint });
   // Maturity and Redemption (spec §5.10): BI funds each Redemption Event once and pays each holder by atom from Maturity.
   const redeemingAtMaturity = maturityRedemptions({
     pool,

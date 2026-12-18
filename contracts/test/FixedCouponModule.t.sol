@@ -63,12 +63,12 @@ contract FixedCouponModuleTest is DfabiCoreHookBase {
     }
 
     function _register(ICouponModule.CouponEvent memory ev, ICouponModule.Entitlement[] memory list) internal {
-        vm.prank(policyAdmin);
+        vm.prank(couponServicer);
         hook.registerCouponEvent(ev, list);
     }
 
     function _pay(bytes32 entitlementId) internal {
-        vm.prank(policyAdmin);
+        vm.prank(couponServicer);
         hook.recordEntitlementPayment(EVENT, entitlementId);
     }
 
@@ -86,6 +86,18 @@ contract FixedCouponModuleTest is DfabiCoreHookBase {
     }
 
     // ---- what the Discount Module does ----
+
+    /// The coupon servicer is limited to coupon servicing: no policy, Tranche or lifecycle change.
+    function test_theCouponServicerHasNoOtherAuthority() public {
+        vm.startPrank(couponServicer);
+        vm.expectRevert(DfabiCoreHook.Unauthorized.selector);
+        hook.approveTranche(TRANCHE, SBN_DENOMINATION, SBN_DENOMINATION);
+        vm.expectRevert(DfabiCoreHook.Unauthorized.selector);
+        hook.setEligible(bri, true);
+        vm.expectRevert(DfabiCoreHook.Unauthorized.selector);
+        hook.setStatus(AssetRegistry.Status.COMPROMISED);
+        vm.stopPrank();
+    }
 
     function test_theHookServesTheFixedCouponModule() public view {
         assertEq(hook.moduleVersion(), "fixed-coupon-module/1.0.0");
@@ -252,8 +264,9 @@ contract FixedCouponModuleTest is DfabiCoreHookBase {
 
     // ---- authority ----
 
-    function test_onlyThePolicyAdministratorRegistersThroughTheHook() public {
-        address[5] memory others = [notary, deployer, minter, custodian, bri];
+    /// `bi.coupon.servicer` alone registers Coupon Events and records payments; `bi.policy.admin` no longer can.
+    function test_onlyTheCouponServicerRegistersAndRecordsThroughTheHook() public {
+        address[6] memory others = [policyAdmin, notary, deployer, minter, custodian, bri];
         for (uint256 i; i < others.length; i++) {
             vm.startPrank(others[i]);
             vm.expectRevert(DfabiCoreHook.Unauthorized.selector);
@@ -265,7 +278,7 @@ contract FixedCouponModuleTest is DfabiCoreHookBase {
     }
 
     function test_theModuleAnswersOnlyItsHook() public {
-        address[3] memory others = [policyAdmin, notary, deployer];
+        address[4] memory others = [policyAdmin, couponServicer, notary, deployer];
         for (uint256 i; i < others.length; i++) {
             vm.startPrank(others[i]);
             vm.expectRevert(TrancheModule.Unauthorized.selector);
@@ -305,7 +318,7 @@ contract DiscountSeriesHasNoCouponEventsTest is DfabiCoreHookBase {
         _deployActive();
         ICouponModule.Entitlement[] memory none = new ICouponModule.Entitlement[](0);
         ICouponModule.CouponEvent memory ev;
-        vm.prank(policyAdmin);
+        vm.prank(couponServicer);
         vm.expectRevert();
         hook.registerCouponEvent(ev, none);
     }
@@ -320,7 +333,7 @@ contract CouponEventBeforeActivationTest is DfabiCoreHookBase {
     function test_noCouponEventBeforeActivation() public {
         ICouponModule.Entitlement[] memory none = new ICouponModule.Entitlement[](0);
         ICouponModule.CouponEvent memory ev;
-        vm.startPrank(policyAdmin);
+        vm.startPrank(couponServicer);
         vm.expectRevert(DfabiCoreHook.NotActive.selector);
         hook.registerCouponEvent(ev, none);
         vm.expectRevert(DfabiCoreHook.NotActive.selector);
