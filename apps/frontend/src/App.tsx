@@ -35,6 +35,7 @@ import { sidebar } from './navigation.ts';
 import { ProductsPage } from './products-page.tsx';
 import { SettlementsPage } from './settlements-page.tsx';
 import { AssetServicingPage } from './asset-servicing-page.tsx';
+import { SupervisionPage } from './supervision-page.tsx';
 import {
   bankMarkLetters,
   Bank,
@@ -124,6 +125,8 @@ export function App() {
             <ReconciliationPage session={session.data} />
           ) : view === 'policy' && can('policy') ? (
             <PolicyPage session={session.data} />
+          ) : view === 'supervision' && can('supervision') ? (
+            <SupervisionPage organization={organization} />
           ) : (
             <DashboardPage organization={organization} />
           )}

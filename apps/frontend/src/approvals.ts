@@ -16,7 +16,8 @@ export type View =
   | 'settlements'
   | 'asset-servicing'
   | 'reconciliation'
-  | 'policy';
+  | 'policy'
+  | 'supervision';
 
 export interface Approval {
   key: string;
