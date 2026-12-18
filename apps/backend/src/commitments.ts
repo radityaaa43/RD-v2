@@ -98,3 +98,40 @@ export function entitlementBatchCommitment(chainId: number, p: { eventId: string
   const entitlements = [...p.entitlements].sort((a, b) => (BigInt(a.entitlementId) < BigInt(b.entitlementId) ? -1 : 1));
   return TypedDataEncoder.hash(domain(chainId, 'EntitlementBatch'), entitlementBatchTypes, { schemaVersion: 1, eventId: p.eventId, entitlements, salt: p.salt });
 }
+
+const awardTypes = {
+  Award: [
+    { name: 'schemaVersion', type: 'uint16' },
+    { name: 'awardReference', type: 'string' },
+    { name: 'seriesInstance', type: 'bytes32' },
+    { name: 'rdInstance', type: 'bytes32' },
+    { name: 'bank', type: 'string' },
+    { name: 'nominal', type: 'uint256' },
+    { name: 'settlementAmount', type: 'uint256' },
+    { name: 'settlementDate', type: 'string' },
+    { name: 'salt', type: 'bytes32' },
+  ],
+};
+
+export interface AwardPreimage {
+  awardReference: string;
+  /** Both Asset Instance ids, bytes32. */
+  seriesInstance: string;
+  rdInstance: string;
+  /** The winning bank's Organization id. */
+  bank: string;
+  /** DFABI, raw ledger units. */
+  nominal: string;
+  /** RD, raw ledger units. */
+  settlementAmount: string;
+  settlementDate: string;
+  salt: string;
+}
+
+/**
+ * The `Award` commitment of a Primary Award (spec §5.6, ADR-0008): the trade commitment its atom binds to the operations,
+ * so the winning bank can check, before it delegates, that the atom settles this Award between these instances and parties.
+ */
+export function awardCommitment(chainId: number, p: AwardPreimage): string {
+  return TypedDataEncoder.hash(domain(chainId, 'Award'), awardTypes, { schemaVersion: 1, ...p });
+}

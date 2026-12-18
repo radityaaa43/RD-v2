@@ -1,6 +1,7 @@
 // Per-atom Signing Identities (spec §8.6) and the check every party runs before it delegates a lock to an atom (§5.0:
 // "A party never delegates before verifying the atom"; T15).
-import type { PaladinAdapter, PreparedLock } from './paladin.ts';
+import { AbiCoder, keccak256 } from 'ethers';
+import type { Atom, AtomSettlement, PaladinAdapter, PreparedLock } from './paladin.ts';
 
 /**
  * The Signing Identity through which an Organization takes part in one atom: unique to that atom, never reused, never a
@@ -12,12 +13,36 @@ export interface AtomExpectation {
   /** What this party receives: outputs on `noto` addressed to `owner` (a ledger address), totalling `amount`. */
   receive: { noto: string; owner: string; amount: string }[];
   /** The legs this party prepared: the atom must spend and release each exactly as Noto prepared it. */
-  give: PreparedLock[];
+  give: Pick<PreparedLock, 'noto' | 'lockId' | 'spendCall' | 'cancelCall'>[];
   /** This party's per-atom Signing Identity address, which must both execute and cancel. */
   identity: string;
+  /**
+   * What the guard must check and the trade commitment the atom must bind (spec §4.5): the atom's commitment is recomputed
+   * from its operations, and its deadline may be no later than agreed. `guard`, when known, is the settlement guard's address.
+   */
+  settlement?: AtomSettlement & { guard?: string };
 }
 
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/**
+ * `RestrictedAtomFactory.commitmentOf`: the trade commitment bound to the atom's operations (guard call first), releases and
+ * authority sets, as the factory derived the atom's `commitment` at creation.
+ */
+export function atomCommitment(tradeCommitment: string, atom: Omit<Atom, 'address' | 'status' | 'commitment'>): string {
+  return keccak256(
+    AbiCoder.defaultAbiCoder().encode(
+      ['bytes32', 'tuple(address,bytes)[]', 'tuple(address,bytes32,bytes)[]', 'address[]', 'address[]'],
+      [
+        tradeCommitment,
+        [[atom.guard.address, atom.guard.call], ...atom.legs.map((l) => [l.noto, l.call])],
+        atom.releases.map((r) => [r.noto, r.lockId, r.call]),
+        atom.executors,
+        atom.cancellers,
+      ],
+    ),
+  );
+}
 
 /**
  * Checks an atom against what this party agreed, from its own node only: the prepared outputs addressed to it must be
@@ -40,5 +65,15 @@ export async function verifyAtom(paladin: PaladinAdapter, address: string, expec
   }
   if (!atom.executors.some((e) => same(e, expected.identity))) problems.push('this party cannot execute the atom');
   if (!atom.cancellers.some((c) => same(c, expected.identity))) problems.push('this party cannot cancel the atom');
+  const agreed = expected.settlement;
+  if (agreed) {
+    const { guard } = atom;
+    if (guard.kind !== agreed.kind || !same(guard.seriesInstance, agreed.seriesInstance) || !same(guard.rdInstance, agreed.rdInstance)) {
+      problems.push('the guard checks another kind of settlement or other Asset Instances');
+    }
+    if (guard.deadline > agreed.deadline) problems.push('the atom deadline is later than agreed');
+    if (agreed.guard && !same(guard.address, agreed.guard)) problems.push('the first operation is not the settlement guard');
+    if (problems.length === 0 && !same(atomCommitment(agreed.tradeCommitment, atom), atom.commitment)) problems.push('the atom does not bind the agreed commitment');
+  }
   return problems;
 }

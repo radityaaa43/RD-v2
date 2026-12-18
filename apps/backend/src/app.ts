@@ -20,6 +20,7 @@ import { instructionRoutes } from './instructions.ts';
 import { outboxRoutes } from './messaging.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
 import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
+import { primaryAwardRoutes, primaryAwards } from './primary-awards.ts';
 import { productRoutes } from './products.ts';
 import { rdPolicyRoutes } from './rd-policy.ts';
 import { reconciliation, reconciliationRoutes } from './reconciliation.ts';
@@ -197,6 +198,22 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   app.register(conversionRoutes, { pool, paladin, organization: config.organization });
   app.register(rtgsRoutes, { mockRtgs });
   app.register(auctionRoutes, { pool, organization: config.organization, mockDetp, peers });
+  // Primary Award settlement on both sides (spec §5.6): BI mints and creates the atom, the winning bank verifies and delegates.
+  const awarding = primaryAwards({
+    pool,
+    engine,
+    organization: config.organization,
+    chainId: config.chainId,
+    paladin,
+    mockDetp,
+    factory: config.atomFactoryAddress,
+    guard: config.settlementGuardAddress,
+    atomDeadlineMs: config.atomDeadlineMs,
+    now,
+    log: app.log,
+  });
+  app.addHook('onReady', async () => awarding.start());
+  app.register(primaryAwardRoutes, { pool, paladin, organization: config.organization });
   app.register(calendarChangeRoutes, { pool, now, peers });
   app.register(calendarVersionRoutes, {
     pool,

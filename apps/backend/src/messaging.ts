@@ -11,6 +11,7 @@ import { calendarPeerRoutes, receiveCalendarAcknowledgement, receiveCalendarVers
 import { receiveConversionRequest, receiveConversionResult, receiveConversionStatus } from './conversions.ts';
 import { receiveConversionCancel, receiveConversionLock, receiveRedemptionResult, receiveRedemptionStatus } from './redemptions.ts';
 import { receiveInstanceCompromised } from './integrity.ts';
+import { receiveAwardAtom, receiveAwardNotification, receiveAwardPrepared } from './primary-awards.ts';
 import { fingerprint, isEnvelope, payloadProblem, signEnvelope, verifyEnvelope, type Envelope } from './business-message.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
 import { peerTrustChanges, type Peer, type PeerDirectory } from './peers.ts';
@@ -114,6 +115,9 @@ const handlers: Record<string, (db: pg.PoolClient, e: Envelope, m: Messaging) =>
   'auction.announcement': (db, e) => receiveAuctionAnnouncement(db, e),
   'auction.bid': (db, e, m) => receiveAuctionBid(db, e, m),
   'auction.bid.result': (db, e) => receiveBidResult(db, e),
+  'award.notification': (db, e, m) => receiveAwardNotification(db, e, m),
+  'award.prepared': (db, e) => receiveAwardPrepared(db, e),
+  'award.atom': (db, e) => receiveAwardAtom(db, e),
 };
 
 /** The listener other Organizations' backends deliver Business Messages to: mTLS with per-peer pinned certificates. */

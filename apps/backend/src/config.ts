@@ -50,6 +50,10 @@ export interface Config {
   assetRegistryAddress?: string;
   /** The public settlement guard on Besu (spec §4.6), bound into every DFABI core hook at deployment. */
   settlementGuardAddress?: string;
+  /** The `RestrictedAtomFactory` on Besu (spec §4.5): BI creates every Primary Award atom through it. */
+  atomFactoryAddress?: string;
+  /** The atom deadline `D_trade` (spec §6.2: 30 minutes), locked into each Primary Award's Settlement Attempt. */
+  atomDeadlineMs?: number;
   /** How often the registry listener polls for events; every tenth poll also reconciles from the first block. */
   registryPollMs?: number;
   /** The DLT platform identifier written into BDT documents (spec §2.5); the devnet's QBFT chain when absent. */
@@ -163,6 +167,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       : undefined,
     assetRegistryAddress: env.ASSET_REGISTRY_ADDRESS || undefined,
     settlementGuardAddress: env.SETTLEMENT_GUARD_ADDRESS || undefined,
+    atomFactoryAddress: env.ATOM_FACTORY_ADDRESS || undefined,
+    atomDeadlineMs: env.ATOM_DEADLINE_MS ? Number(env.ATOM_DEADLINE_MS) : undefined,
     dltPlatformIdentifier: env.DLT_PLATFORM_IDENTIFIER || undefined,
     reconciliationIntervalMs: env.RECONCILIATION_INTERVAL_MS ? Number(env.RECONCILIATION_INTERVAL_MS) : undefined,
     conversionSettlementLimitMs: env.CONVERSION_SETTLEMENT_LIMIT_MS ? Number(env.CONVERSION_SETTLEMENT_LIMIT_MS) : undefined,

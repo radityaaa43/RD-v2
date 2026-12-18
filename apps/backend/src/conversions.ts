@@ -705,14 +705,15 @@ export async function conversionRoutes(app: FastifyInstance, { pool, paladin, or
     },
   );
 
-  if (organization.role !== 'bank') return;
-  const wallet = organization.wallets.find((w) => w.function === 'rd.settlement')!;
+  // A bank's RD Settlement Wallet; BI's Treasury Wallet, which receives Primary Award proceeds (spec §2.3).
+  const bank = organization.role === 'bank';
+  const wallet = organization.wallets.find((w) => w.function === (bank ? 'rd.settlement' : 'rd.treasury'))!;
   app.get(
     '/v1/rd/balance',
     {
-      config: { access: ['bank.operator', 'bank.approver', 'bank.viewer'] },
+      config: { access: bank ? ['bank.operator', 'bank.approver', 'bank.viewer'] : ['bi.operator', 'bi.approver', 'bi.supervisor'] },
       schema: {
-        summary: "The RD Settlement Wallet's RD balance, read from canonical Noto state on this Organization's node",
+        summary: "The RD balance of a bank's RD Settlement Wallet or BI's Treasury Wallet, read from canonical Noto state on this Organization's node",
         response: {
           200: { type: 'object', required: ['wallet', 'balance'], properties: { wallet: { type: 'string' }, balance: { type: 'string', description: 'Raw ledger units (scale 4)' } } },
           ...errors,
