@@ -37,6 +37,9 @@ export interface Conversion {
   attempt: {
     attemptNumber: number;
     status: string;
+    parties: string[];
+    policy: { dTradeMs: number | null; recoveryGracePeriodMs: number };
+    escalatedAt: string | null;
     deadline: string;
     idempotencyKeys: Record<string, string>;
     transactions: Record<string, { transactionHash: string }>;
