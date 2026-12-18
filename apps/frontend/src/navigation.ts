@@ -41,11 +41,8 @@ const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
       items: [
         { view: 'products', label: 'Products & series', roles: [...biReaders, 'bi.issuer-rep'], modules: ['product-series'] },
         { view: 'auctions', label: 'Auctions', roles: biReaders, modules: ['mock-detp'] },
-<<<<<<< HEAD
         { view: 'secondary', label: 'Secondary market', roles: ['bi.supervisor'] },
-=======
         { view: 'asset-servicing', label: 'Asset servicing', roles: biReaders, modules: ['product-series'] },
->>>>>>> origin/feat/99-coupon-event
       ],
     },
     {
@@ -84,11 +81,8 @@ const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
       label: 'DFABI',
       items: [
         { view: 'auctions', label: 'Auctions', roles: bankReaders },
-<<<<<<< HEAD
         { view: 'secondary', label: 'Secondary market', roles: bankReaders },
-=======
         { view: 'asset-servicing', label: 'Asset servicing', roles: bankReaders },
->>>>>>> origin/feat/99-coupon-event
       ],
     },
     { label: 'Operations', items: [{ view: 'settlements', label: 'Settlements', roles: bankReaders }] },

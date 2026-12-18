@@ -33,19 +33,11 @@ test('a BI Policy Administrator reaches Reconciliation for the conversion pause'
   ]);
 });
 
-<<<<<<< HEAD
-test('a bank gets the bank stack: RD wallet, Conversions, Transfers, Auctions, Secondary market and Settlements, no BI-only module', () => {
+test('a bank gets the bank stack: RD wallet, Conversions, Transfers, Auctions, Secondary market, Asset servicing and Settlements, no BI-only module', () => {
   assert.deepEqual(labels(sidebar(bank, ['bank.approver'])), [
     ['Workspace', ['Dashboard', 'Approvals']],
     ['Rupiah Digital', ['RD wallet', 'Conversions', 'Transfers']],
-    ['DFABI', ['Auctions', 'Secondary market']],
-=======
-test('a bank gets the bank stack: RD wallet, Conversions, Transfers, Auctions, Asset servicing and Settlements, no BI-only module', () => {
-  assert.deepEqual(labels(sidebar(bank, ['bank.approver'])), [
-    ['Workspace', ['Dashboard', 'Approvals']],
-    ['Rupiah Digital', ['RD wallet', 'Conversions', 'Transfers']],
-    ['DFABI', ['Auctions', 'Asset servicing']],
->>>>>>> origin/feat/99-coupon-event
+    ['DFABI', ['Auctions', 'Secondary market', 'Asset servicing']],
     ['Operations', ['Settlements']],
   ]);
   assert.deepEqual(labels(sidebar(bank, ['bank.user-admin'])), [['Workspace', ['Dashboard']]]);
@@ -75,7 +67,7 @@ test('a BI module the backend reports disabled is not offered', () => {
 });
 
 test("BI's Secondary market is the BI Supervisor's: Secondary Settlements as BI's notary node sees them", () => {
-  assert.deepEqual(labels(sidebar(bi, ['bi.supervisor'])).find(([g]) => g === 'DFABI'), ['DFABI', ['Products & series', 'Auctions', 'Secondary market']]);
+  assert.deepEqual(labels(sidebar(bi, ['bi.supervisor'])).find(([g]) => g === 'DFABI'), ['DFABI', ['Products & series', 'Auctions', 'Secondary market', 'Asset servicing']]);
   assert.ok(!sidebar(bi, ['bi.operator']).some((g) => g.items.some((i) => i.view === 'secondary')));
 });
 

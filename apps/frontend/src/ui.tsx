@@ -70,11 +70,8 @@ const statusTone: Record<string, string> = {
   AWARDED: 'success',
   ACCEPTED: 'success',
   REFUSED: 'danger',
-<<<<<<< HEAD
   EXPIRED: 'neutral',
-=======
   SNAPSHOT_FAILED: 'danger',
->>>>>>> origin/feat/99-coupon-event
 };
 
 /** The backend's own status value, as dot and word (DESIGN.md §4, Status pills). */
