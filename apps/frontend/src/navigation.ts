@@ -42,6 +42,8 @@ const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
         { view: 'products', label: 'Products & series', roles: [...biReaders, 'bi.issuer-rep'], modules: ['product-series'] },
         { view: 'auctions', label: 'Auctions', roles: biReaders, modules: ['mock-detp'] },
         { view: 'secondary', label: 'Secondary market', roles: ['bi.supervisor'] },
+        // The Treasury Wallet and the proceeds sweep (navigation decision 2026-12-18).
+        { view: 'servicing', label: 'Asset servicing', roles: biReaders, modules: ['product-series'] },
       ],
     },
     {

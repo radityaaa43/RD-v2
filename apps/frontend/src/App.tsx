@@ -34,6 +34,7 @@ import { nextStep } from './conversion-steps.ts';
 import { sidebar } from './navigation.ts';
 import { ProductsPage } from './products-page.tsx';
 import { SecondaryMarketPage } from './secondary-page.tsx';
+import { AssetServicingPage } from './asset-servicing-page.tsx';
 import { SettlementsPage } from './settlements-page.tsx';
 import { SupervisionPage } from './supervision-page.tsx';
 import {
@@ -117,6 +118,8 @@ export function App() {
             <AuctionsPage key={focus} session={session.data} isBank={organization.role === 'bank'} focus={focus} />
           ) : view === 'secondary' && can('secondary') ? (
             <SecondaryMarketPage organization={organization} session={session.data} />
+          ) : view === 'servicing' && can('servicing') ? (
+            <AssetServicingPage session={session.data} />
           ) : view === 'supply' && can('supply') ? (
             <SupplyPage key={focus} session={session.data} focus={focus} />
           ) : view === 'settlements' && can('settlements') ? (

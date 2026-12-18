@@ -184,6 +184,31 @@ export interface PrimaryAward {
   } | null;
 }
 
+/**
+ * A Tranche's Primary Award proceeds sweep (spec §5.11): the RD its settled Awards paid into the Treasury Wallet, burned
+ * under ISSUANCE_PROCEEDS_SWEEP and then credited to the issuer's account in Mock RTGS.
+ */
+export interface ProceedsSweep {
+  id: string;
+  trancheId: string;
+  trancheReference: string;
+  seriesCode: string;
+  conversionReference: string;
+  /** Raw ledger units. */
+  amount: string;
+  issuerAccount: 'bi.monetary-operations' | 'government.rkun';
+  status: 'PENDING_APPROVAL' | 'REJECTED' | 'APPROVED' | 'CREDIT_PENDING' | 'SWEPT';
+  makerId: string;
+  checkerId: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+  authorization: LedgerEvidence | null;
+  /** The burn from the Treasury Wallet, once final. */
+  burned: LedgerEvidence | null;
+  credit: { confirmationId: string; confirmedAt: string } | null;
+  failure: string | null;
+}
+
 /** DFABI of one Series from canonical Noto state, raw ledger units: a bank's holding, or BI's issuer inventory and circulating supply. */
 export interface DfabiBalance {
   seriesCode: string;
