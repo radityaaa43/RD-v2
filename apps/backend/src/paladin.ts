@@ -94,6 +94,7 @@ export type HookMethod =
   | 'authorizeMint'
   | 'registerConversionReference'
   | 'voidConversionReference'
+  | 'authorizePayment'
   | 'setLimits'
   | 'setPaused'
   | 'setMarketOpen'

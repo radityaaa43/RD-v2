@@ -25,8 +25,11 @@ const conversionReferenceTypes = {
   ],
 };
 
-/** The issuance enum value of the RD core hook's `ConversionType`. */
-export const conversionTypes = { ISSUANCE: 0, REDEMPTION: 1 } as const;
+/**
+ * The commitment's conversion type: the RD core hook's `ConversionType` for an issuance or a redemption, and for the proceeds
+ * sweep its `PaymentType.ISSUANCE_PROCEEDS_SWEEP`, the typed authorization the commitment keys.
+ */
+export const conversionTypes = { ISSUANCE: 0, REDEMPTION: 1, ISSUANCE_PROCEEDS_SWEEP: 2 } as const;
 
 export interface ConversionReferencePreimage {
   reference: string;
