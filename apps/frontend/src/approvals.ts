@@ -1,6 +1,6 @@
 // The Approvals queue (DESIGN.md sidebar): every pending maker-checker decision the signed-in User may take, across
 // modules, read from each module's own list. The rules are the ones the record pages offer; the backend still decides.
-import { decidesAwards, decidesCouponEvent, decidesInstruction, decidesMint, decidesTranche, seriesActions, type User } from './dfabi-actions.ts';
+import { decidesAwards, decidesCouponEvent, decidesInstruction, decidesMint, decidesTranche, redemptionEventActions, seriesActions, type User } from './dfabi-actions.ts';
 import { instanceActions } from './asset-instance-actions.ts';
 import { formatDate, formatNominal, formatRupiah } from './format.ts';
 
@@ -200,6 +200,23 @@ export async function pendingApprovals(get: Get, organization: { role: 'bi' | 'b
             what: 'Coupon Entitlements',
             subject: `${e.seriesCode} coupon of ${formatDate(e.couponDate)} · ${formatRupiah(e.total ?? '0')}`,
             requestedAt: e.createdAt,
+            view: 'asset-servicing' as const,
+            focus: e.id,
+          })),
+      ),
+    );
+  }
+
+  if (products && (has('bi.approver') || has('bi.issuer-rep'))) {
+    sources.push(
+      get<{ id: string; seriesCode: string; total: string | null; status: string; makerId: string | null; checkerId: string | null; createdAt: string; decidedAt: string | null }[]>('/v1/redemption-events').then((events) =>
+        events
+          .filter((e) => redemptionEventActions(e, user).length > 0)
+          .map((e) => ({
+            key: `redemption-event/${e.id}`,
+            what: e.status === 'PENDING_ISSUER_APPROVAL' ? "Issuer's approval of Redemption Entitlements" : 'Redemption Entitlements',
+            subject: `${e.seriesCode} Redemption · ${formatRupiah(e.total ?? '0')}`,
+            requestedAt: e.decidedAt ?? e.createdAt,
             view: 'asset-servicing' as const,
             focus: e.id,
           })),

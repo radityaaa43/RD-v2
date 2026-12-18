@@ -1,17 +1,34 @@
-// Asset servicing (DESIGN.md sidebar, DFABI; spec §5.9): Coupon Events. BI sees each coupon of its fixed coupon Series with
-// its Record Date and Checkpoint; a BI Operator takes the Record Date snapshot once the Checkpoint has passed, and a BI
-// Approver, never the maker, approves the Entitlements. A bank sees the Coupon Events BI notified it of, with only its own
-// Entitlements. Ledger evidence (Checkpoint block, commitment, registration) appears on the Coupon Event's detail.
-import { useState } from 'react';
-import { send, usePoll, type CouponEvent, type CouponScheduleEntry, type Problem, type Session } from './api.ts';
-import { canTakeSnapshot, decidesCouponEvent } from './dfabi-actions.ts';
+// Asset servicing (DESIGN.md sidebar, DFABI; spec §5.9, §5.10): Coupon Events and Redemption. BI sees each coupon of its
+// fixed coupon Series with its Record Date and Checkpoint; a BI Operator takes the Record Date snapshot once the Checkpoint
+// has passed, and a BI Approver, never the maker, approves the Entitlements. A bank sees the Coupon Events BI notified it
+// of, with only its own Entitlements. Ledger evidence (Checkpoint block, commitment, registration) appears on the detail.
+// Redemption: a BI Operator takes a Series' snapshot at its trading cutoff; a BI Approver, then for SBN the Issuer
+// Representative, approve; BI funds it once. Each holder bank's Operator redeems its own holding; BI pays from Maturity.
+import { useState, type FormEvent } from 'react';
+import { send, usePoll, type AssetInstance, type CouponEvent, type CouponScheduleEntry, type Page, type Problem, type Redemption, type RedemptionEvent, type Session } from './api.ts';
+import { canTakeSnapshot, decidesCouponEvent, redeems, redemptionEventActions } from './dfabi-actions.ts';
 import { formatNominal, formatRupiah } from './format.ts';
 import { Bank, businessTime, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, useOrganizationNames } from './ui.tsx';
 
 /** Raw DFABI units as Nominal in rupiah. */
 const nominal = (raw: string) => formatNominal((BigInt(raw) / 10_000n).toString());
 
+const biReaders = ['bi.operator', 'bi.approver', 'bi.supervisor'];
+
 export function AssetServicingPage({ session, isBank, focus }: { session: Session; isBank: boolean; focus?: string }) {
+  // The Issuer Representative decides Redemption Events only; Coupon Events and Redemptions are BI's business roles'.
+  const reader = isBank || session.user.roles.some((r) => biReaders.includes(r));
+  return (
+    <>
+      <PageHeader crumb="DFABI" title="Asset servicing" />
+      {reader && <CouponEvents session={session} isBank={isBank} focus={focus} />}
+      {!isBank && <RedemptionEvents session={session} focus={focus} />}
+      {reader && <Redemptions session={session} isBank={isBank} />}
+    </>
+  );
+}
+
+function CouponEvents({ session, isBank, focus }: { session: Session; isBank: boolean; focus?: string }) {
   const events = usePoll<CouponEvent[]>('/v1/coupon-events');
   const names = useOrganizationNames();
   const [selected, setSelected] = useState<string | undefined>(focus);
@@ -19,7 +36,6 @@ export function AssetServicingPage({ session, isBank, focus }: { session: Sessio
 
   return (
     <>
-      <PageHeader crumb="DFABI" title="Asset servicing" />
       {!isBank && <CouponSchedule session={session} onTaken={(id) => (events.reload(), setSelected(id))} />}
       <section className="card" aria-live="polite">
         <h2>Coupon Events</h2>
@@ -235,6 +251,272 @@ function CouponEventDetail({ event: e, session, isBank, names, onDecided }: { ev
             <span className="helper">Awaiting a BI Approver</span>
           )}
         </div>
+      )}
+      {problem && <ProblemNotice problem={problem} />}
+    </section>
+  );
+}
+
+/** BI's Redemption Events: the snapshot at the trading cutoff, the approvals and the one funding. */
+function RedemptionEvents({ session, focus }: { session: Session; focus?: string }) {
+  const events = usePoll<RedemptionEvent[]>('/v1/redemption-events');
+  const operator = session.user.roles.includes('bi.operator');
+  const instances = usePoll<Page<AssetInstance>>(operator ? '/v1/asset-instances?limit=100' : null);
+  const names = useOrganizationNames();
+  const [selected, setSelected] = useState<string | undefined>(focus);
+  const [problem, setProblem] = useState<Problem>();
+  const [busy, setBusy] = useState(false);
+  const chosen = events.data?.find((e) => e.id === selected);
+  const series = (instances.data?.items ?? []).filter((i) => i.seriesId && i.status === 'ACTIVE');
+
+  const take = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const assetInstanceId = new FormData(event.currentTarget).get('assetInstanceId');
+    setBusy(true);
+    const result = await send<RedemptionEvent>('POST', '/v1/redemption-events', { assetInstanceId }, session.csrfToken);
+    setBusy(false);
+    setProblem(result.problem);
+    events.reload();
+    if (result.data) setSelected(result.data.id);
+  };
+
+  return (
+    <>
+      <section className="card" aria-live="polite">
+        <h2>Redemption Events</h2>
+        {operator && series.length > 0 && (
+          <form className="request-form" onSubmit={take}>
+            <label>
+              Series
+              <select name="assetInstanceId">
+                {series.map((i) => (
+                  <option key={i.id} value={i.id}>
+                    {i.seriesCode}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button type="submit" className="quiet" disabled={busy}>
+              Take Redemption snapshot
+            </button>
+          </form>
+        )}
+        {problem && <ProblemNotice problem={problem} />}
+        {events.problem ? (
+          <ProblemNotice problem={events.problem} />
+        ) : !events.data ? (
+          <div className="skeleton" />
+        ) : events.data.length === 0 ? (
+          <Empty line="No Redemption Events yet" helper="Take a Series' Redemption snapshot once its trading cutoff has passed." />
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Series</th>
+                <th scope="col" className="num">Trading cutoff</th>
+                <th scope="col" className="num">Maturity</th>
+                <th scope="col" className="num">Total</th>
+                <th scope="col">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {events.data.map((e) => (
+                <tr
+                  key={e.id}
+                  className="selectable"
+                  aria-selected={selected === e.id}
+                  tabIndex={0}
+                  onClick={() => setSelected(e.id)}
+                  onKeyDown={(event) => (event.key === 'Enter' || event.key === ' ') && setSelected(e.id)}
+                >
+                  <td>{e.seriesCode}</td>
+                  <td className="num">{businessTime.format(new Date(e.tradingCutoff))}</td>
+                  <td className="num">{businessTime.format(new Date(e.maturityDate))}</td>
+                  <td className="num">{e.total ? formatRupiah(e.total) : '—'}</td>
+                  <td>
+                    <StatusPill status={e.status} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+      {chosen && <RedemptionEventDetail event={chosen} session={session} names={names} onDecided={events.reload} />}
+    </>
+  );
+}
+
+const issuerAccounts: Record<string, string> = { 'government.rkun': "the Government's RKUN", 'bi.monetary-operations': 'BI Monetary Operations' };
+const decisionLabels = { approve: 'Approve Entitlements', 'issuer-approve': "Give the Issuer's approval", reject: 'Reject' } as const;
+
+function RedemptionEventDetail({ event: e, session, names, onDecided }: { event: RedemptionEvent; session: Session; names: Record<string, string>; onDecided: () => void }) {
+  const [problem, setProblem] = useState<Problem>();
+  const [busy, setBusy] = useState(false);
+  const actions = redemptionEventActions(e, session.user);
+
+  const decide = async (decision: (typeof actions)[number]) => {
+    setBusy(true);
+    const result = await send('POST', `/v1/redemption-events/${e.id}/${decision}`, undefined, session.csrfToken);
+    setBusy(false);
+    setProblem(result.problem);
+    onDecided();
+  };
+
+  return (
+    <section className="card">
+      <h2>
+        Redemption Event <StatusPill status={e.status} />
+      </h2>
+      <dl className="facts">
+        <dt>Series</dt>
+        <dd>{e.seriesCode}</dd>
+        <dt>Checkpoint</dt>
+        <dd>
+          {e.checkpoint ? (
+            <>
+              Block {e.checkpoint.blockNumber}, the last before the trading cutoff of {businessTime.format(new Date(e.tradingCutoff))}
+            </>
+          ) : (
+            '—'
+          )}
+        </dd>
+        <dt>Maturity</dt>
+        <dd>{businessTime.format(new Date(e.maturityDate))}</dd>
+        <dt>Funded from</dt>
+        <dd>{issuerAccounts[e.issuerAccount] ?? e.issuerAccount}</dd>
+        {e.funding?.mint && (
+          <>
+            <dt>Minted to the Treasury Wallet</dt>
+            <dd>
+              <span className="mono" title={e.funding.mint.transactionHash}>
+                {middleTruncate(e.funding.mint.transactionHash)}
+              </span>{' '}
+              in block {e.funding.mint.blockNumber}
+            </dd>
+          </>
+        )}
+        {e.failure && (
+          <>
+            <dt>{e.status === 'SNAPSHOT_FAILED' ? 'Why the snapshot failed' : 'Last funding problem'}</dt>
+            <dd>{e.failure.message}</dd>
+          </>
+        )}
+      </dl>
+      {e.holdings && e.holdings.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Bank</th>
+              <th scope="col" className="num">Nominal at the Checkpoint</th>
+              <th scope="col" className="num">Principal</th>
+            </tr>
+          </thead>
+          <tbody>
+            {e.holdings.map((h) => {
+              const held = (BigInt(h.unlocked) + BigInt(h.locked)).toString();
+              return (
+                <tr key={h.organizationId}>
+                  <td>
+                    <Bank id={h.organizationId} names={names} />
+                  </td>
+                  <td className="num">{nominal(held)}</td>
+                  <td className="num">{formatRupiah(held)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      {(e.status === 'PENDING_APPROVAL' || e.status === 'PENDING_ISSUER_APPROVAL') && (
+        <div className="actions">
+          {actions.length > 0 ? (
+            actions.map((a) => (
+              <button key={a} type="button" className={a === 'reject' ? 'quiet' : 'primary'} disabled={busy} onClick={() => decide(a)}>
+                {decisionLabels[a]}
+              </button>
+            ))
+          ) : (
+            <span className="helper">{e.status === 'PENDING_APPROVAL' ? 'Awaiting a BI Approver' : 'Awaiting the Issuer Representative'}</span>
+          )}
+        </div>
+      )}
+      {problem && <ProblemNotice problem={problem} />}
+    </section>
+  );
+}
+
+/** Redemptions: BI sees every holder's with its Payment Authorization; a bank sees its own and redeems it. */
+function Redemptions({ session, isBank }: { session: Session; isBank: boolean }) {
+  const redemptions = usePoll<Redemption[]>('/v1/redemptions');
+  const names = useOrganizationNames();
+  const [problem, setProblem] = useState<Problem>();
+  const [busy, setBusy] = useState(false);
+
+  const redeem = async (r: Redemption) => {
+    setBusy(true);
+    const result = await send('POST', `/v1/redemptions/${r.entitlementId}/redeem`, undefined, session.csrfToken);
+    setBusy(false);
+    setProblem(result.problem);
+    redemptions.reload();
+  };
+
+  return (
+    <section className="card" aria-live="polite">
+      <h2>Redemptions</h2>
+      {redemptions.problem ? (
+        <ProblemNotice problem={redemptions.problem} />
+      ) : !redemptions.data ? (
+        <div className="skeleton" />
+      ) : redemptions.data.length === 0 ? (
+        <Empty
+          line="No Redemptions yet"
+          helper={isBank ? 'A Redemption appears here once BI funds the Redemption Event of a Series your bank holds.' : 'Each holder bank appears here once its Redemption Event is funded.'}
+        />
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Series</th>
+              {!isBank && <th scope="col">Bank</th>}
+              <th scope="col" className="num">Nominal</th>
+              <th scope="col" className="num">Principal</th>
+              <th scope="col" className="num">Maturity</th>
+              <th scope="col">Status</th>
+              {!isBank && <th scope="col">Payment Authorization</th>}
+              <th scope="col">
+                <span className="visually-hidden">Action</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {redemptions.data.map((r) => (
+              <tr key={r.entitlementId} title={r.failure ?? undefined}>
+                <td>{r.seriesCode}</td>
+                {!isBank && (
+                  <td>
+                    <Bank id={r.organizationId} names={names} />
+                  </td>
+                )}
+                <td className="num">{nominal(r.nominal)}</td>
+                <td className="num">{formatRupiah(r.amount)}</td>
+                <td className="num">{businessTime.format(new Date(r.maturityDate))}</td>
+                <td>
+                  <StatusPill status={r.status} />
+                  {r.failure && <p className="helper">{r.failure}</p>}
+                </td>
+                {!isBank && <td>{r.authorizationStatus ? <StatusPill status={r.authorizationStatus} /> : '—'}</td>}
+                <td className="num">
+                  {redeems(r, session.user) && (
+                    <button type="button" className="quiet" disabled={busy} onClick={() => redeem(r)}>
+                      Redeem
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
       )}
       {problem && <ProblemNotice problem={problem} />}
     </section>

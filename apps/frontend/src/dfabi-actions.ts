@@ -156,3 +156,19 @@ export function canTakeSnapshot(entry: { checkpointAt: string | null; couponEven
 export function decidesCouponEvent(event: { status: string; makerId: string | null }, user: User): boolean {
   return user.roles.includes('bi.approver') && event.status === 'PENDING_APPROVAL' && event.makerId !== user.id;
 }
+
+/**
+ * The decision a User may take on a Redemption Event: a BI Approver, never its maker, approves or rejects it first; for a
+ * Series that needs it, the Issuer Representative, neither maker nor checker, then decides. The backend still decides.
+ */
+export function redemptionEventActions(event: { status: string; makerId: string | null; checkerId: string | null }, user: User): ('approve' | 'issuer-approve' | 'reject')[] {
+  const has = (role: string) => user.roles.includes(role);
+  if (event.status === 'PENDING_APPROVAL') return has('bi.approver') && event.makerId !== user.id ? ['approve', 'reject'] : [];
+  if (event.status === 'PENDING_ISSUER_APPROVAL') return has('bi.issuer-rep') && ![event.makerId, event.checkerId].includes(user.id) ? ['issuer-approve', 'reject'] : [];
+  return [];
+}
+
+/** A Bank Operator redeems its bank's open Redemption: its own holding is burn-locked for one Settlement Attempt. */
+export function redeems(redemption: { status: string }, user: User): boolean {
+  return user.roles.includes('bank.operator') && redemption.status === 'OPEN';
+}

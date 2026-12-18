@@ -22,7 +22,7 @@ test('a BI Operator approves nothing, so has no Approvals', () => {
 test('the Issuer Representative sees only what it may use; empty groups are left out', () => {
   assert.deepEqual(labels(sidebar(bi, ['bi.issuer-rep'])), [
     ['Workspace', ['Dashboard', 'Approvals']],
-    ['DFABI', ['Products & series']],
+    ['DFABI', ['Products & series', 'Asset servicing']],
   ]);
 });
 
@@ -67,7 +67,7 @@ test('a BI module the backend reports disabled is not offered', () => {
 });
 
 test("BI's Secondary market is the BI Supervisor's: Secondary Settlements as BI's notary node sees them", () => {
-  assert.deepEqual(labels(sidebar(bi, ['bi.supervisor'])).find(([g]) => g === 'DFABI'), ['DFABI', ['Products & series', 'Auctions', 'Secondary market']]);
+  assert.deepEqual(labels(sidebar(bi, ['bi.supervisor'])).find(([g]) => g === 'DFABI'), ['DFABI', ['Products & series', 'Auctions', 'Secondary market', 'Asset servicing']]);
   assert.ok(!sidebar(bi, ['bi.operator']).some((g) => g.items.some((i) => i.view === 'secondary')));
 });
 
