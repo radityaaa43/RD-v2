@@ -2,7 +2,10 @@
 // returns, renews the lease only while it is READY, and its Recovery Engine holds new operations until then; recovery is
 // never held. Scripted nodes on one shared ledger, the real Mock RTGS.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { startupBarrier } from '../src/startup-barrier.ts';
 import { leaseGuardAddress, startIssuanceStacks, until } from './issuance-stacks.ts';
+import { scriptedPaladin, ScriptedLedger } from './scripted-paladin.ts';
+import { startStack } from './stack.ts';
 
 interface Barrier {
   state: string;
@@ -66,5 +69,42 @@ describe('the startup barrier in BI’s backend', { timeout: 30_000 }, () => {
     expect(ready.transitions.slice(-4).map((t) => t.state)).toEqual(['RECONCILIATION_PENDING', 'EVENT_CATCH_UP', 'STATE_RECONCILIATION', 'READY']);
     await env.biUntil(requestId, (c) => c.status === 'ISSUED');
     expect(mints()).toBe(before + 1);
+  });
+});
+
+describe('the lease renewal condition (spec §9.6)', { timeout: 30_000 }, () => {
+  let stack: Awaited<ReturnType<typeof startStack>>;
+  beforeAll(async () => {
+    stack = await startStack('bi');
+  });
+  afterAll(async () => stack?.stop());
+
+  const guard = `0x${'1e'.repeat(20)}`;
+  const run = (ageMs: number) => stack.pool.query("INSERT INTO reconciliation_run (organization_id, trigger, started_at) VALUES ('bi', 'INTERVAL', $1)", [new Date(Date.now() - ageMs)]);
+
+  async function walk(reconcile?: () => Promise<boolean>) {
+    const ledger = new ScriptedLedger();
+    const barrier = startupBarrier({ pool: stack.pool, paladin: scriptedPaladin({ node: 'bi', blockHeight: 1 }, ledger), leaseGuard: guard, pollMs: 10, renewMs: 0, validMs: 60_000, reconcile, log: stack.app.log });
+    barrier.start();
+    await new Promise((r) => setTimeout(r, 300));
+    return { barrier, ledger };
+  }
+
+  it('renews only on a clean reconciliation run within the lease period, never on a stale one', async () => {
+    await run(120_000);
+    const { barrier, ledger } = await walk(async () => true);
+    expect(barrier.state()).toBe('READY');
+    expect(ledger.leases.get(guard)).toBeUndefined(); // the last clean run is older than the lease: a stalled reconciler
+    await run(0);
+    await until(async () => ledger.leases.get(guard), (l) => !!l);
+    await barrier.stop();
+  });
+
+  it('treats a missing reconciler as not clean: never READY, never renewed', async () => {
+    await run(0);
+    const { barrier, ledger } = await walk();
+    expect(barrier.state()).toBe('STATE_RECONCILIATION');
+    expect(ledger.leases.get(guard)).toBeUndefined();
+    await barrier.stop();
   });
 });

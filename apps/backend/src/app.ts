@@ -163,7 +163,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
           pollMs: config.ledgerPollMs ?? 2000,
           renewMs: config.leaseRenewMs,
           validMs: config.leaseValidMs,
-          reconcile: () => reconcile?.() ?? Promise.resolve(true),
+          reconcile: () => reconcile?.() ?? Promise.resolve(false), // no reconciler is never clean
           log: app.log,
         })
       : undefined;

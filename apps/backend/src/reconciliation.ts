@@ -332,10 +332,10 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     },
     /**
      * A run now, after any run in progress, for the startup barrier's STATE_RECONCILIATION (spec §9.6): whether it is clean.
-     * Without Paladin or Mock RTGS there is no RD supply to reconcile.
+     * Without Paladin or Mock RTGS nothing can be reconciled, which is never clean.
      */
     async reconcile(): Promise<boolean> {
-      if (!paladin || !mockRtgs) return true;
+      if (!paladin || !mockRtgs) return false;
       while (running) await running;
       const thisRun = run('RESTART', paladin, mockRtgs);
       running = thisRun.catch(() => undefined).finally(() => (running = undefined));

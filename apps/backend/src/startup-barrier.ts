@@ -27,7 +27,7 @@ export interface StartupBarrierOptions {
   pollMs: number;
   renewMs?: number;
   validMs?: number;
-  /** Runs an RD reconciliation now and says whether it is clean; absent when this backend cannot reconcile RD supply. */
+  /** Runs a reconciliation now and says whether it is clean; absent when this backend cannot reconcile, which is never clean. */
   reconcile?: () => Promise<boolean>;
   log: FastifyBaseLogger;
 }
@@ -49,13 +49,18 @@ async function activeInstances(pool: pg.Pool): Promise<Instance[]> {
   return rows.map((r) => ({ instanceId: r.instance_id, group: { id: r.group_id, address: r.group_address }, hook: r.hook_address, noto: r.noto_address }));
 }
 
-/** Whether the latest RD reconciliation run read the ledger and found no unexplained mismatch; no run yet found none. */
-async function reconciliationClean(pool: pg.Pool) {
+/**
+ * Whether the latest reconciliation run (RD and DFABI distribution) read the ledger, found no unexplained mismatch, and
+ * started within the last `withinMs`: a stalled reconciler is not clean, and neither is no run at all.
+ */
+async function reconciliationClean(pool: pg.Pool, withinMs: number) {
   const { rows } = await pool.query<{ clean: boolean }>(
-    `SELECT r.failure IS NULL AND NOT EXISTS (SELECT 1 FROM reconciliation_finding f WHERE f.run_id = r.id AND f.class = 'MISMATCH') AS clean
+    `SELECT r.failure IS NULL AND r.started_at > $1
+            AND NOT EXISTS (SELECT 1 FROM reconciliation_finding f WHERE f.run_id = r.id AND f.class = 'MISMATCH') AS clean
        FROM reconciliation_run r ORDER BY r.started_at DESC, r.id DESC LIMIT 1`,
+    [new Date(Date.now() - withinMs)],
   );
-  return rows[0]?.clean ?? true;
+  return rows[0]?.clean ?? false;
 }
 
 export function startupBarrier({ pool, paladin, leaseGuard, pollMs, renewMs = defaultLeaseRenewMs, validMs = defaultLeaseValidMs, reconcile, log }: StartupBarrierOptions) {
@@ -93,7 +98,7 @@ export function startupBarrier({ pool, paladin, leaseGuard, pollMs, renewMs = de
   }
 
   async function renew() {
-    if (Date.now() - renewedAt < renewMs || !(await reconciliationClean(pool))) return;
+    if (Date.now() - renewedAt < renewMs || !(await reconciliationClean(pool, validMs))) return;
     const receipt = await paladin.renewLease(`lease/${leaseGuard}/${Date.now()}`, leaseGuard, leaseKeeper, Math.round(validMs / 1000));
     renewedAt = Date.now();
     const validUntil = await paladin.leaseValidUntil(leaseGuard);
@@ -116,7 +121,7 @@ export function startupBarrier({ pool, paladin, leaseGuard, pollMs, renewMs = de
     }
     if (state === 'STATE_RECONCILIATION') {
       const differing = await differingMirrors(await activeInstances(pool));
-      if (differing.length > 0 || (reconcile && !(await reconcile()))) return;
+      if (differing.length > 0 || !reconcile || !(await reconcile())) return; // no reconciler is not clean
       await enter('READY');
     }
     await renew();
