@@ -39,6 +39,8 @@ export interface CoreHookArguments {
   redemptionDelegate: string;
   /** `bi.coupon.servicer`: the coupon Payment Authorizations, nothing else. */
   couponServicer: string;
+  /** The recovery identity: mirror correction only (spec §9.7). */
+  recovery: string;
   /** `bi.rd.treasury`: the Treasury Wallet, whose locks pay out only under a payment authorization (spec §5.10). */
   treasury: string;
   registry: string;
@@ -58,6 +60,7 @@ export interface DfabiHookArguments {
   custodian: string;
   policyAdmin: string;
   couponServicer: string;
+  recovery: string;
   registry: string;
   guard: string;
   leaseGuard: string;
@@ -111,7 +114,8 @@ export type HookMethod =
   | 'registerPaymentAuthorization'
   | 'setStatus'
   | 'registerCouponFundingReference'
-  | 'authorizeCouponPayments';
+  | 'authorizeCouponPayments'
+  | 'correctMirror';
 
 /** A Coupon Event's funding in the RD hook (RdCoreHook.CouponFunding): raw units; `commitment` zero until authorized. */
 export interface CouponFunding {
@@ -399,6 +403,11 @@ export interface PaladinAdapter {
   hookMirror(group: HookGroup, hook: string, owners: string[]): Promise<{ totalSupply: string; balances: Record<string, string> }>;
   /** The locks a core hook's mirror holds as delegated (spec §9.6), from the group's confirmed private state on this node. */
   delegatedLocks(group: HookGroup, hook: string): Promise<string[]>;
+  /**
+   * The events a private transaction in a hook group emitted, each with the contract that emitted it (spec §7.4, T34-B),
+   * decoded by the hook group's ABI; `name` is null for an event no group contract declares.
+   */
+  hookEvents(transactionId: string): Promise<{ address: string; name: string | null }[]>;
 
   // The lease guard (spec §9.6).
   /** BI's lease Signing Identity renews the lease for `validForSeconds` from Besu time now. */
@@ -416,6 +425,8 @@ const assetRegistry = artifact('AssetRegistry');
 const leaseGuard = artifact('LeaseGuard');
 /** Every contract a hook group holds; a method name shared by several has the same signature in each. */
 const groupAbi = [...coreHook.abi, ...dfabiHook.abi, ...artifact('DiscountModule').abi];
+/** Every event a hook group's contracts declare, once per signature. */
+const groupEvents = new Interface([...new Map(groupAbi.filter((e) => e.type === 'event').map((e) => [`${e.name}(${(e.inputs ?? []).map((i) => i.type).join(',')})`, e])).values()]);
 const atomFactory = artifact('RestrictedAtomFactory');
 const restrictedAtom = artifact('RestrictedAtom');
 /** SettlementDeadlineGuard.checkAtom, the operation the factory writes first into every atom. */
@@ -506,7 +517,7 @@ type Receipt = {
   blockNumber: number | string;
   contractAddress?: string;
   failureMessage?: string;
-  domainReceipt?: { receipt?: { contractAddress?: string }; lockInfo?: { lockId: string; unlockCall?: string; cancelCall?: string } };
+  domainReceipt?: { receipt?: { contractAddress?: string; logs?: { address: string; topics: string[]; data: string }[] }; lockInfo?: { lockId: string; unlockCall?: string; cancelCall?: string } };
 };
 
 /** Call outputs carry bytes and addresses as hex without the 0x prefix. */
@@ -612,8 +623,8 @@ export function paladinAdapter(url: string): PaladinAdapter {
     },
 
     async deployCoreHook(key, group, args) {
-      const [notary, minter, conversionRegistrar, policyAdmin, redemptionDelegate, couponServicer, treasury] = await Promise.all(
-        [args.notary, args.minter, args.conversionRegistrar, args.policyAdmin, args.redemptionDelegate, args.couponServicer, args.treasury].map(resolve),
+      const [notary, minter, conversionRegistrar, policyAdmin, redemptionDelegate, couponServicer, recovery, treasury] = await Promise.all(
+        [args.notary, args.minter, args.conversionRegistrar, args.policyAdmin, args.redemptionDelegate, args.couponServicer, args.recovery, args.treasury].map(resolve),
       );
       const { id, receipt } = await submit(key, () =>
         client.pgroup.sendTransaction({
@@ -630,6 +641,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
             policyAdmin_: policyAdmin,
             redemptionDelegate_: redemptionDelegate,
             couponServicer_: couponServicer,
+            recovery_: recovery,
             treasury_: treasury,
             registry_: args.registry,
             leaseGuard_: args.leaseGuard,
@@ -658,8 +670,8 @@ export function paladinAdapter(url: string): PaladinAdapter {
     },
 
     async deployDfabiHook(key, group, args) {
-      const [notary, minter, custodian, policyAdmin, couponServicer] = await Promise.all(
-        [args.notary, args.minter, args.custodian, args.policyAdmin, args.couponServicer].map(resolve),
+      const [notary, minter, custodian, policyAdmin, couponServicer, recovery] = await Promise.all(
+        [args.notary, args.minter, args.custodian, args.policyAdmin, args.couponServicer, args.recovery].map(resolve),
       );
       const { registry, guard, leaseGuard, instanceId, module, denomination } = args;
       const { id, receipt } = await submit(key, () =>
@@ -670,7 +682,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
           from: args.deployer,
           bytecode: dfabiHook.bytecode,
           function: fragment(dfabiHook.abi, 'constructor'),
-          input: { c: { notary, minter, custodian, policyAdmin, couponServicer, registry, guard, leaseGuard, instanceId, module, denomination } },
+          input: { c: { notary, minter, custodian, policyAdmin, couponServicer, recovery, registry, guard, leaseGuard, instanceId, module, denomination } },
         }),
       );
       return ledgerReceipt(id, receipt, receipt.domainReceipt?.receipt?.contractAddress);
@@ -733,6 +745,19 @@ export function paladinAdapter(url: string): PaladinAdapter {
     async delegatedLocks(group, hook) {
       const result = await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, 'delegatedLocks'), input: [] });
       return (firstOutput(result) as string[]).map(hex);
+    },
+
+    async hookEvents(transactionId) {
+      const receipt = (await client.pollForReceipt(transactionId, receiptWaitMs, true)) as Receipt | undefined;
+      return (receipt?.domainReceipt?.receipt?.logs ?? []).map((log) => {
+        let name: string | null = null;
+        try {
+          name = groupEvents.parseLog({ topics: log.topics, data: log.data })?.name ?? null;
+        } catch {
+          // an event no group contract declares
+        }
+        return { address: lower(log.address), name };
+      });
     },
 
     async renewLease(key, guard, keeper, validForSeconds) {

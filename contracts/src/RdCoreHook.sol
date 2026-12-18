@@ -68,6 +68,7 @@ contract RdCoreHook is INotoHooks {
     error AuthorizationMismatch();
     error AuthorizationConsumed();
     error ReservedFunds();
+    error NotInReconciliationOrPause();
 
     /// @dev `COUPON_FUNDING`: the Government's funding of one Coupon Event, minted to the Treasury Wallet (spec §5.9 step 6).
     enum ConversionType {
@@ -152,6 +153,8 @@ contract RdCoreHook is INotoHooks {
     event PolicyChanged(uint256 policyVersion, bytes change);
     event ConversionPauseSet(bool paused);
     event PaymentAuthorizationChanged(bytes32 indexed authorizationId, AuthorizationStatus status);
+    /// @notice The private audit trail of a mirror correction (spec §9.7 control 6).
+    event MirrorCorrected(bytes32[] settledLocks, TransferLocks.Adjustment[] adjustments);
 
     /// @notice The instance's notary Signing Identity (`rd.notary`): the only caller of the Noto entry points.
     address public immutable notary;
@@ -168,6 +171,8 @@ contract RdCoreHook is INotoHooks {
     /// @notice `bi.coupon.servicer` (spec §4.3): registers coupon Payment Authorizations from approved terms, and nothing
     ///         else; it never holds RD. The `COUPON` transfers themselves are the Treasury Wallet's, under its authorizations.
     address public immutable couponServicer;
+    /// @notice The recovery identity (spec §2.3, §9.7): mirror correction only, under BI's maker-checker; it holds no RD.
+    address public immutable recovery;
     /// @notice `bi.rd.treasury`: the Treasury Wallet. A lock of its RD pays out only under a payment authorization.
     address public immutable treasury;
     /// @notice The deployment identity: binds Noto and activates, orchestrated by BI's deployment saga.
@@ -231,13 +236,14 @@ contract RdCoreHook is INotoHooks {
         address policyAdmin_,
         address redemptionDelegate_,
         address couponServicer_,
+        address recovery_,
         address treasury_,
         address registry_,
         address leaseGuard_,
         bytes32 instanceId_
     ) {
         if (registry_ == address(0) || leaseGuard_ == address(0)) revert InvalidConfiguration();
-        address[8] memory ids = [
+        address[9] memory ids = [
             msg.sender,
             notary_,
             minter_,
@@ -245,6 +251,7 @@ contract RdCoreHook is INotoHooks {
             policyAdmin_,
             redemptionDelegate_,
             couponServicer_,
+            recovery_,
             treasury_
         ];
         for (uint256 i; i < ids.length; i++) {
@@ -259,6 +266,7 @@ contract RdCoreHook is INotoHooks {
         policyAdmin = policyAdmin_;
         redemptionDelegate = redemptionDelegate_;
         couponServicer = couponServicer_;
+        recovery = recovery_;
         treasury = treasury_;
         deployer = msg.sender;
         registry = registry_;
@@ -655,7 +663,7 @@ contract RdCoreHook is INotoHooks {
     ///      which is checked at registration.
     function _isSigningIdentity(address account) internal view returns (bool) {
         return account == notary || account == minter || account == conversionRegistrar || account == policyAdmin
-            || account == redemptionDelegate || account == couponServicer || account == deployer;
+            || account == redemptionDelegate || account == couponServicer || account == recovery || account == deployer;
     }
 
     /// @dev Passes the prepared Noto call on, only if it is the call this hook path expects.
@@ -878,6 +886,38 @@ contract RdCoreHook is INotoHooks {
             _settleAuthorization(id, returned ? AuthorizationStatus.RELEASED : AuthorizationStatus.CONSUMED);
             delete _reservations[lockId];
         }
+    }
+
+    /// @notice Mirror correction (spec §9.7, AC-14.3): a failed `handleDelegateUnlock` callback is final, so the recovery
+    ///         identity, under BI's maker-checker, brings the mirror back to canonical Noto. It drops delegated locks Noto
+    ///         has already ended (the lease guard checks each on Besu), then moves mirrored balances by the differences BI
+    ///         read from Noto. It never calls Noto: canonical ownership and supply stay as they are. Only while the instance
+    ///         is in reconciliation (a dropped lock is an unapplied unlock, so the startup barrier is closed) or paused (the
+    ///         hook pause or the conversion pause). BI's backend reruns reconciliation afterwards.
+    function correctMirror(bytes32[] calldata settledLocks, TransferLocks.Adjustment[] calldata adjustments)
+        external
+        onlyActive
+    {
+        if (msg.sender != recovery) revert Unauthorized();
+        if (settledLocks.length == 0 && !paused && !conversionPaused) revert NotInReconciliationOrPause();
+        for (uint256 i; i < settledLocks.length; i++) {
+            bytes32 lockId = settledLocks[i];
+            _releaseIncoming(lockId);
+            delete _burnLocks[lockId];
+            bytes32 id = _reservations[lockId];
+            if (id != bytes32(0)) {
+                // ponytail: a Treasury lock whose callback failed is taken as paid (fails closed: never paid twice); a
+                // return to the Treasury then needs a new authorization for the beneficiary.
+                _settleAuthorization(id, AuthorizationStatus.CONSUMED);
+                delete _reservations[lockId];
+            }
+            totalSupply -= _locks.drop(lockId);
+        }
+        totalSupply = TransferLocks.adjust(balanceOf, totalSupply, adjustments);
+        if (settledLocks.length > 0) {
+            emit PenteExternalCall(leaseGuard, abi.encodeCall(LeaseGuard.requireUnlocked, (noto, settledLocks)));
+        }
+        emit MirrorCorrected(settledLocks, adjustments);
     }
 
     /// @dev Reserves an `AUTHORIZED` or `RELEASED` `REDEMPTION` authorization for a Treasury lock paying exactly its

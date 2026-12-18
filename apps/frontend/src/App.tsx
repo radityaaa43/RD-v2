@@ -41,6 +41,7 @@ import { SecondaryMarketPage } from './secondary-page.tsx';
 import { SettlementsPage } from './settlements-page.tsx';
 import { AssetServicingPage } from './asset-servicing-page.tsx';
 import { SupervisionPage } from './supervision-page.tsx';
+import { MirrorCorrectionCard, SeriesPauseCard } from './mirror-correction-section.tsx';
 import {
   bankMarkLetters,
   Bank,
@@ -751,10 +752,15 @@ function TransferRequestCard({ session, counterparties, onSent }: { session: Ses
 const scopeNames: Record<ReconciliationRun['findings'][number]['scope'], string> = {
   RD_SUPPLY: 'RD supply against Mock RTGS',
   RD_MIRROR: 'RD policy balances against the ledger',
+  DFABI_DISTRIBUTION: 'Tranche distribution',
+  DFABI_MIRROR: 'Series policy balances against the ledger',
+  DFABI_SERIES: 'Series supply against Awards and Redemptions',
+  PAYMENT_AUTHORIZATION: 'Payment authorization',
+  SETTLEMENT_ATTEMPT: 'Settlement Attempt against its locks and atom',
 };
-const triggerNames: Record<ReconciliationRun['trigger'], string> = { RESTART: 'Backend start', INTERVAL: 'Interval' };
+const triggerNames: Record<ReconciliationRun['trigger'], string> = { RESTART: 'Backend start', INTERVAL: 'Interval', CHECKPOINT: 'Before a Checkpoint', CORRECTION: 'After a mirror correction' };
 
-/** RD supply reconciliation (spec §5.4, §9.5) and the conversion pause, BI only. */
+/** Reconciliation (spec §5.4, §9.5), the conversion pause, Series pauses and mirror correction, BI only. */
 function ReconciliationPage({ session }: { session: Session }) {
   const runs = usePoll<Page<ReconciliationRun>>('/v1/reconciliation/runs?limit=20');
   const organizationNames = useOrganizationNames();
@@ -764,6 +770,8 @@ function ReconciliationPage({ session }: { session: Session }) {
     <>
       <PageHeader crumb="Operations" title="Reconciliation" />
       <ConversionPauseCard session={session} />
+      <SeriesPauseCard session={session} runs={runs.data?.items ?? []} />
+      {['bi.operator', 'bi.approver', 'bi.supervisor'].some((r) => session.user.roles.includes(r)) && <MirrorCorrectionCard session={session} runs={runs.data?.items ?? []} />}
       <section className="card" aria-live="polite">
         <h2>Findings</h2>
         {runs.problem ? (
@@ -773,7 +781,7 @@ function ReconciliationPage({ session }: { session: Session }) {
         ) : findings.length === 0 ? (
           <div className="empty">
             <p>No findings in the latest runs</p>
-            <p className="helper">Differences between Mock RTGS, Noto and the hook mirror appear here with their class.</p>
+            <p className="helper">Differences between Mock RTGS, the ledger, policy balances and BI's records appear here with their class.</p>
           </div>
         ) : (
           <table>
@@ -782,7 +790,7 @@ function ReconciliationPage({ session }: { session: Session }) {
                 <th scope="col" className="num">Time</th>
                 <th scope="col">Scope</th>
                 <th scope="col">Organization</th>
-                <th scope="col">Conversion Reference</th>
+                <th scope="col">Subject</th>
                 <th scope="col">Class</th>
                 <th scope="col">Incident</th>
               </tr>
@@ -817,7 +825,7 @@ function ReconciliationPage({ session }: { session: Session }) {
         ) : runs.data.items.length === 0 ? (
           <div className="empty">
             <p>No runs yet</p>
-            <p className="helper">Reconciliation runs when the backend starts and then on its interval.</p>
+            <p className="helper">Reconciliation runs when the backend starts, on its interval, before every Checkpoint and after a mirror correction.</p>
           </div>
         ) : (
           <table>

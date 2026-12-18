@@ -28,7 +28,15 @@ library TransferLocks {
         mapping(bytes32 lockId => uint256) delegatedSlot; // index in `delegated` plus one; zero when not there
     }
 
+    /// @notice A mirror correction (spec §9.7): `amount` added to (or, negative, taken from) a Wallet's mirrored
+    ///         unlocked balance and the mirrored supply.
+    struct Adjustment {
+        address wallet;
+        int256 amount;
+    }
+
     error DuplicateLock();
+    error NotDelegated();
     error UnknownLock();
     error NotLockOwner();
     error AmountMismatch();
@@ -113,6 +121,41 @@ library TransferLocks {
         for (uint256 i; i < recipients.length; i++) {
             balances[recipients[i].to] += recipients[i].amount;
         }
+    }
+
+    /// @notice Mirror correction (spec §9.7): forgets a delegated lock whose `handleDelegateUnlock` callback failed. Its
+    ///         amount leaves the owner's locked balance; the caller takes it out of the mirrored supply, and adjustments
+    ///         credit whoever Noto shows received it.
+    /// @return amount the dropped lock's amount
+    function drop(Book storage book, bytes32 lockId) internal returns (uint256 amount) {
+        if (book.delegatedSlot[lockId] == 0) revert NotDelegated();
+        Lock memory lock = book.locks[lockId];
+        delete book.locks[lockId];
+        _undelegated(book, lockId);
+        book.lockedBalanceOf[lock.owner] -= lock.amount;
+        return lock.amount;
+    }
+
+    /// @notice Mirror correction (spec §9.7): applies each adjustment to the mirrored balances.
+    /// @return supply the mirrored supply after the adjustments
+    function adjust(mapping(address => uint256) storage balances, uint256 supply, Adjustment[] calldata adjustments)
+        internal
+        returns (uint256)
+    {
+        for (uint256 i; i < adjustments.length; i++) {
+            int256 a = adjustments[i].amount;
+            // casting to uint256 is safe because each branch casts a non-negative value
+            // forge-lint: disable-next-line(unsafe-typecast)
+            uint256 magnitude = a >= 0 ? uint256(a) : uint256(-a);
+            if (a >= 0) {
+                balances[adjustments[i].wallet] += magnitude;
+                supply += magnitude;
+            } else {
+                balances[adjustments[i].wallet] -= magnitude;
+                supply -= magnitude;
+            }
+        }
+        return supply;
     }
 
     /// @dev Drops a settled lock from `delegated`, moving the last entry into its place.

@@ -57,7 +57,8 @@ async function activeInstances(pool: pg.Pool): Promise<Instance[]> {
 async function reconciliationClean(pool: pg.Pool, withinMs: number) {
   const { rows } = await pool.query<{ clean: boolean }>(
     `SELECT r.failure IS NULL AND r.started_at > $1
-            AND NOT EXISTS (SELECT 1 FROM reconciliation_finding f WHERE f.run_id = r.id AND f.class = 'MISMATCH') AS clean
+            AND NOT EXISTS (SELECT 1 FROM reconciliation_finding f
+                             WHERE f.run_id = r.id AND f.class = 'MISMATCH' AND f.detail->>'evidence' IS DISTINCT FROM 'true') AS clean
        FROM reconciliation_run r ORDER BY r.started_at DESC, r.id DESC LIMIT 1`,
     [new Date(Date.now() - withinMs)],
   );

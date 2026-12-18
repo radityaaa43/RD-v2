@@ -151,6 +151,10 @@ describe('a Coupon Event of an SBN Series, run from its approved terms with no h
     const failed = await until(() => events('bi'), (list) => list.length > 0);
 
     expect(failed).toMatchObject([{ status: 'SNAPSHOT_FAILED', failure: { code: 'mirror-mismatch' }, entitlements: [] }]);
+    // Reconciled before the Checkpoint was read (spec §9.5, AC-14.1).
+    const supervisor = await s.bi.stack.signIn('bi.supervisor');
+    const runs = (await s.bi.stack.app.inject({ method: 'GET', url: '/v1/reconciliation/runs?limit=100', cookies: supervisor.cookies })).json().items;
+    expect(runs.map((r: { trigger: string }) => r.trigger)).toContain('CHECKPOINT');
     mirror.set(mandiri, raw(3_000_000));
     await schedulerRuns();
     expect(await events('bi')).toHaveLength(1);

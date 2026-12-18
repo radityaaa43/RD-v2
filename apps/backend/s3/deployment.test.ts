@@ -154,6 +154,7 @@ describe('RD Asset Instance deployment on the devnet', () => {
         policyAdmin: rdSigningIdentities.policyAdmin,
         redemptionDelegate: rdSigningIdentities.redemption,
         couponServicer: rdSigningIdentities.couponServicer,
+        recovery: rdSigningIdentities.recovery,
         treasury: 'bi.rd.treasury',
         registry,
         leaseGuard,

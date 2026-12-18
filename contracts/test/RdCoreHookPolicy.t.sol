@@ -238,6 +238,7 @@ contract RdCoreHookPolicyTest is RdCoreHookBase {
             policyAdmin,
             redemptionDelegate,
             couponServicer,
+            recovery,
             treasury,
             address(registry),
             address(lease),

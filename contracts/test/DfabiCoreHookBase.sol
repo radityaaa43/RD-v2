@@ -36,6 +36,7 @@ abstract contract DfabiCoreHookBase is Test {
     address custodian = makeAddr("bi.custodian");
     address policyAdmin = makeAddr("bi.policy.admin");
     address couponServicer = makeAddr("bi.coupon.servicer");
+    address recovery = makeAddr("bi.recovery");
     address registrar = makeAddr("bi.asset.registrar");
     address leaseKeeper = makeAddr("bi.lease.keeper");
     address group = makeAddr("srbi-2027-01 group");
@@ -75,6 +76,7 @@ abstract contract DfabiCoreHookBase is Test {
             custodian: custodian,
             policyAdmin: policyAdmin,
             couponServicer: couponServicer,
+            recovery: recovery,
             registry: address(registry),
             guard: address(guard),
             leaseGuard: address(lease),

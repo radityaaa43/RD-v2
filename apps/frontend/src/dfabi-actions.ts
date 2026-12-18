@@ -141,6 +141,8 @@ export const instructionCheckers: Record<string, string> = {
   'rd.issuance.void': 'bi.approver',
   'rd.issuance.reversal': 'bi.approver',
   'coupon-event.retry': 'bi.approver',
+  'mirror.correction': 'bi.approver',
+  'dfabi.pause.lift': 'bi.approver',
 };
 
 /** Each Instruction operation as people name it (GLOSSARY.md). */
@@ -159,6 +161,8 @@ export const operationNames: Record<string, string> = {
   'rd.issuance.void': 'Void of an RD Issuance',
   'rd.issuance.reversal': 'Reversal of an RD Issuance',
   'coupon-event.retry': 'Release of a held Coupon Event',
+  'mirror.correction': 'Mirror correction',
+  'dfabi.pause.lift': 'Lift of a Series pause',
 };
 
 export type TradeAction = 'accept' | 'reject' | 'revise' | 'cancel';

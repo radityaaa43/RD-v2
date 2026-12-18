@@ -545,10 +545,10 @@ export interface RdPolicyVersion {
   createdAt: string;
 }
 
-/** One RD supply reconciliation run at a Besu checkpoint, with its findings (spec §9.5). Amounts are raw ledger units. */
+/** One reconciliation run at a Besu checkpoint, with its findings (spec §9.5). Amounts are raw ledger units. */
 export interface ReconciliationRun {
   id: string;
-  trigger: 'RESTART' | 'INTERVAL';
+  trigger: 'RESTART' | 'INTERVAL' | 'CHECKPOINT' | 'CORRECTION';
   checkpointBlock: number | null;
   t: string | null;
   s: string | null;
@@ -558,7 +558,7 @@ export interface ReconciliationRun {
   startedAt: string;
   findings: {
     organizationId: string;
-    scope: 'RD_SUPPLY' | 'RD_MIRROR';
+    scope: 'RD_SUPPLY' | 'RD_MIRROR' | 'DFABI_DISTRIBUTION' | 'DFABI_MIRROR' | 'DFABI_SERIES' | 'PAYMENT_AUTHORIZATION' | 'SETTLEMENT_ATTEMPT';
     subject: string | null;
     class: 'EXPECTED' | 'OVERDUE' | 'UNKNOWN' | 'MISMATCH';
     incidentId: string | null;

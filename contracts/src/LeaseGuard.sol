@@ -24,6 +24,7 @@ contract LeaseGuard {
     error InvalidTerm();
     error LeaseLapsed();
     error UnprocessedUnlock(bytes32 lockId);
+    error LockStillActive(bytes32 lockId);
 
     event LeaseRenewed(uint64 validUntil);
 
@@ -58,6 +59,14 @@ contract LeaseGuard {
             if (!ILockableCapability(noto).isLockActive(delegatedLocks[i])) {
                 revert UnprocessedUnlock(delegatedLocks[i]);
             }
+        }
+    }
+
+    /// @notice Reverts while one of `lockIds` is still active on Noto. Mirror correction (§9.7) calls it before it drops
+    ///         a delegated lock from a hook's mirror: only a lock Noto has already ended, whose callback failed.
+    function requireUnlocked(address noto, bytes32[] calldata lockIds) external view {
+        for (uint256 i; i < lockIds.length; i++) {
+            if (ILockableCapability(noto).isLockActive(lockIds[i])) revert LockStillActive(lockIds[i]);
         }
     }
 }

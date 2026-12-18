@@ -8,7 +8,8 @@ import { dfabiSigningIdentities, rdSigningIdentities } from './deployments.ts';
 import { approveDfabiPolicyChange, checkDfabiPolicyChange, eligibilityPayload, marketStatusPayload, type DfabiPolicyChange } from './dfabi-policy.ts';
 import type { PeerDirectory } from './peers.ts';
 import { approveRdPolicyChange, changeSchema, checkRdPolicyChange, type RdPolicyChange } from './rd-policy.ts';
-import { checkPauseLift, liftConversionPause, type PauseLift } from './reconciliation.ts';
+import { approveCorrection, checkCorrectionRequest, correctionPayload, type CorrectionRequest } from './mirror-corrections.ts';
+import { checkDfabiPauseLift, checkPauseLift, liftConversionPause, liftDfabiPause, type DfabiPauseLift, type PauseLift } from './reconciliation.ts';
 import { requestRedemption } from './redemptions.ts';
 import { approveProposal, approveResponse, checkProposal, checkResponse, proposalPayload, responsePayload, type ProposalPayload } from './secondary-trades.ts';
 import { approveTransfer, checkTransfer, type TransferPayload } from './transfers.ts';
@@ -175,6 +176,38 @@ export const operations = {
     },
     check: (db, payload) => checkPauseLift(db, payload as PauseLift),
     approved: (db, instruction) => liftConversionPause(db, instruction as { id: string; payload: PauseLift }),
+  },
+  // Lifting a Series' hook pause that reconciliation set on an unexplained mirror difference (spec §9.5): a BI Policy
+  // Administrator makes it, a BI Approver checks it; `bi.policy.admin` then clears the pause on the Series' DFABI core hook.
+  'dfabi.pause.lift': {
+    makers: ['bi.policy-admin'],
+    checkers: ['bi.approver'],
+    signingIdentity: dfabiSigningIdentities.policyAdmin,
+    method: 'setPaused',
+    payload: {
+      type: 'object',
+      required: ['seriesCode', 'reason', 'incidentId'],
+      additionalProperties: false,
+      properties: {
+        seriesCode: { type: 'string', minLength: 1, maxLength: 100 },
+        reason: { type: 'string', minLength: 1, maxLength: 500 },
+        incidentId: { type: 'string', format: 'uuid', description: 'The incident whose pause this lifts' },
+      },
+    },
+    check: (db, payload) => checkDfabiPauseLift(db, payload as DfabiPauseLift),
+    approved: (db, instruction) => liftDfabiPause(db, instruction as { id: string; payload: DfabiPauseLift }),
+  },
+  // Mirror correction (spec §9.7, AC-14.3, ADR-0013, ADR-0024): a Recovery Console manual action. A BI Operator asks for
+  // the correction BI read from canonical Noto, a different BI Approver checks it; the recovery identity then applies it to
+  // the instance's core hook (src/mirror-corrections.ts). A recovery operation: it names its instance in its payload.
+  'mirror.correction': {
+    makers: ['bi.operator'],
+    checkers: ['bi.approver'],
+    signingIdentity: rdSigningIdentities.recovery,
+    method: 'correctMirror',
+    payload: correctionPayload,
+    check: (db, payload) => checkCorrectionRequest(db, payload as CorrectionRequest),
+    approved: (db, instruction) => approveCorrection(db, instruction),
   },
   // RD policy (spec §6.2 to §6.4, FR-13): a BI Policy Administrator makes the change, a BI Approver checks it; once approved
   // `bi.policy.admin` sends it to the RD core hook as the next policyVersion (src/rd-policy.ts).
