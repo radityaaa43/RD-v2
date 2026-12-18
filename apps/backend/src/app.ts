@@ -17,17 +17,20 @@ export interface AppOptions {
   logStream?: { write(line: string): void };
 }
 
+/** Logger options of every listener of this backend. */
+export const loggerOptions = (level: string, stream?: AppOptions['logStream']) => ({
+  level,
+  stream,
+  // Allow-list only (spec §7.7): never the raw URL, headers, body or error message, which can carry forbidden data.
+  serializers: {
+    req: (req: FastifyRequest) => ({ method: req.method, route: req.routeOptions.url ?? 'unmatched' }),
+    err: (err: FastifyError) => ({ type: err.code ?? err.name, message: '[redacted]', stack: '[redacted]' }),
+  },
+});
+
 export async function buildApp({ config, pool, logStream }: AppOptions) {
   const app = Fastify({
-    logger: {
-      level: config.logLevel,
-      stream: logStream,
-      // Allow-list only (spec §7.7): never the raw URL, headers, body or error message, which can carry forbidden data.
-      serializers: {
-        req: (req: FastifyRequest) => ({ method: req.method, route: req.routeOptions.url ?? 'unmatched' }),
-        err: (err: FastifyError) => ({ type: err.code ?? err.name, message: '[redacted]', stack: '[redacted]' }),
-      },
-    },
+    logger: loggerOptions(config.logLevel, logStream),
     genReqId: () => randomUUID(),
     // Unknown fields are refused, not silently dropped: a request cannot carry a field the API does not define.
     ajv: { customOptions: { removeAdditional: false } },
