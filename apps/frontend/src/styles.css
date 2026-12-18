@@ -522,6 +522,18 @@ tr[aria-selected='true'] {
   justify-self: start;
 }
 
+.request-pair {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  align-items: start;
+  margin-bottom: 24px;
+}
+
+.request-pair .request-form {
+  flex: 1 1 320px;
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;

@@ -23,6 +23,7 @@ import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { productRoutes } from './products.ts';
 import { rdPolicyRoutes } from './rd-policy.ts';
 import { reconciliation, reconciliationRoutes } from './reconciliation.ts';
+import { redemptionRoutes, redemptions } from './redemptions.ts';
 import { recoveryEngine } from './recovery.ts';
 import { registryListener, registryRoutes } from './registry.ts';
 import { seriesRoutes } from './series.ts';
@@ -165,6 +166,11 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     app.addHook('onReady', async () => reconciling.start());
     app.addHook('onClose', async () => reconciling.stop());
   }
+  // RD Redemption on both sides (spec §5.4): the bank burn-locks and delegates, BI burns and credits.
+  const redeeming = redemptions({ pool, engine, organization: config.organization, paladin, mockRtgs, pollMs: config.ledgerPollMs ?? 2000, timeLimitMs: config.conversionSettlementLimitMs, now, log: app.log });
+  app.addHook('onReady', async () => redeeming.start());
+  app.addHook('onClose', async () => redeeming.stop());
+  app.register(redemptionRoutes, { pool, organization: config.organization });
   app.register(conversionRoutes, { pool, paladin, organization: config.organization });
   app.register(rtgsRoutes, { mockRtgs });
   app.register(auctionRoutes, { pool, organization: config.organization, mockDetp });

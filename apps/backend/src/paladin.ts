@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import type paladinSdk from '@lfdecentralizedtrust/paladin-sdk';
 import { Algorithms, notoConstructorABI, TransactionType, Verifiers } from '@lfdecentralizedtrust/paladin-sdk';
 import type { ITransactionInput } from '@lfdecentralizedtrust/paladin-sdk';
-import { AbiCoder, dataSlice, id as eventTopic, Interface, type JsonFragment } from 'ethers';
+import { AbiCoder, dataSlice, id as eventTopic, Interface, keccak256, type JsonFragment } from 'ethers';
 
 // The SDK is CommonJS exporting its client as `exports.default`. Node and Vitest disagree on what a default import of it
 // gives; require gives the same everywhere.
@@ -257,6 +257,12 @@ export interface PaladinAdapter {
   /** One of the hook's deployment-time methods, from a BI Signing Identity. */
   sendToHook(key: string, group: HookGroup, hook: string, from: string, method: HookMethod, args: unknown[]): Promise<LedgerReceipt>;
   hookActive(group: HookGroup, hook: string, kind?: HookKind): Promise<boolean>;
+  /**
+   * The RD core hook's record of a lock (TransferLocks), from the hook group's private state on this node: its owner and
+   * amount as the notary validated them, whether its prepared spend is the burn of an RD Redemption burn-lock, and the
+   * delegate the hook accepted. Null for a lock the hook does not hold (never made, or already settled).
+   */
+  hookLock(group: HookGroup, hook: string, lockId: string): Promise<{ owner: string; amount: string; burn: boolean; delegate: string } | null>;
   /** A Conversion Reference's status in the RD hook, from the hook group's confirmed private state on this node. */
   conversionReferenceStatus(group: HookGroup, hook: string, key: string): Promise<ReferenceStatus>;
   /** The transaction under an idempotency key, without waiting; null when this node never received it. */
@@ -378,6 +384,8 @@ const lockEndEvent = (name: 'LockSpent' | 'LockCancelled') => ({
   ],
 });
 const lockEndEvents = [lockEndEvent('LockSpent'), lockEndEvent('LockCancelled')];
+/** The RD core hook's recorded spend of a burn-lock: the hash of no recipients (RdCoreHook.onCreateBurnLock). */
+const burnSpend = keccak256(AbiCoder.defaultAbiCoder().encode(['tuple(address to,uint256 amount)[]'], [[]]));
 
 /** The SDK's ABI type, from its CommonJS copy of ethers. */
 type SdkAbi = NonNullable<ITransactionInput['abi']>;
@@ -614,6 +622,17 @@ export function paladinAdapter(url: string): PaladinAdapter {
       );
       // A DFABI hook leaves DEPLOYED only by its activation.
       return kind === 'rd' ? String(result) === 'true' : registryStatuses[Number(result)] !== 'DEPLOYED';
+    },
+
+    async hookLock(group, hook, lockId) {
+      const lock = firstOutput(await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, 'lockOf'), input: [lockId] })) as {
+        owner: string;
+        amount: string | number;
+        spend: string;
+        delegate: string;
+      };
+      if (/^(0x)?0*$/.test(String(lock.owner))) return null;
+      return { owner: lower(lock.owner), amount: BigInt(lock.amount).toString(), burn: lower(lock.spend) === burnSpend, delegate: lower(lock.delegate) };
     },
 
     async conversionReferenceStatus(group, hook, key) {

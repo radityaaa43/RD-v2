@@ -115,6 +115,7 @@ export interface Conversion {
   id: string;
   organizationId: string;
   requestId: string;
+  conversionType: 'ISSUANCE' | 'REDEMPTION';
   wallet: string;
   /** Raw ledger units, decimal string. */
   amount: string;
@@ -123,10 +124,10 @@ export interface Conversion {
   failure: string | null;
   /** When it passed the conversion settlement time limit and escalated. */
   overdueAt: string | null;
-  /** BI only: the Settlement Attempt the issuance runs as. */
+  /** The Settlement Attempt the conversion runs as in this Organization. */
   attempt: { status: string; attemptNumber: number } | null;
-  /** What this Organization may start now, under maker-checker. */
-  actions: ('request-void' | 'request-reversal')[];
+  /** What this Organization may start now: a void or reversal under maker-checker (BI), a redemption cancel (bank). */
+  actions: ('request-void' | 'request-reversal' | 'cancel')[];
   createdAt: string;
 }
 

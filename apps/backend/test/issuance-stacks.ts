@@ -57,7 +57,7 @@ export async function until<T>(read: () => Promise<T>, done: (value: T) => boole
   return value;
 }
 
-export async function startIssuanceStacks(wrapRtgs: (adapter: MockRtgsAdapter) => MockRtgsAdapter = (a) => a) {
+export async function startIssuanceStacks(wrapRtgs: (adapter: MockRtgsAdapter) => MockRtgsAdapter = (a) => a, biConfig: Record<string, unknown> = {}) {
   const biCreds = credentials('bi');
   const briCreds = credentials('bri');
   const ledger = new ScriptedLedger();
@@ -68,9 +68,10 @@ export async function startIssuanceStacks(wrapRtgs: (adapter: MockRtgsAdapter) =
   await rtgs.app.listen({ host: '127.0.0.1', port: 0 });
   const mockRtgs = mockRtgsAdapter(`http://127.0.0.1:${(rtgs.app.server.address() as AddressInfo).port}`, apiToken);
   const polling = { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20 };
+  const briScript: PaladinScript = { node: 'bri', blockHeight: 1, submitted: [] };
   const [bi, bri] = await Promise.all([
-    startPeerStack('bi', biCreds, { paladin: biPaladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs: wrapRtgs(mockRtgs) }, { ...polling, notoBaseline: ledger.baseline }),
-    startPeerStack('bank', briCreds, { paladin: scriptedPaladin({ node: 'bri', blockHeight: 1 }, ledger) }, polling),
+    startPeerStack('bi', biCreds, { paladin: biPaladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs: wrapRtgs(mockRtgs) }, { ...polling, notoBaseline: ledger.baseline, ...biConfig }),
+    startPeerStack('bank', briCreds, { paladin: scriptedPaladin(briScript, ledger) }, polling),
   ]);
   bi.reloadPeers([peerEntry(briCreds, bri.url)]);
   bri.reloadPeers([peerEntry(biCreds, bi.url)]);
@@ -102,7 +103,9 @@ export async function startIssuanceStacks(wrapRtgs: (adapter: MockRtgsAdapter) =
   return {
     ledger,
     biScript,
+    briScript,
     hook: instance.hook as string,
+    noto: instance.noto as string,
     rtgs,
     mockRtgs,
     bi,

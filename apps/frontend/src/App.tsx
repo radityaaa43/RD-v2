@@ -396,8 +396,9 @@ function SeriesTable() {
 const bankNames: Record<string, string> = { bri: 'Bank BRI', mandiri: 'Bank Mandiri', bca: 'Bank BCA' };
 
 /**
- * RD Issuance (spec §5.2). A bank: its RD balance, read from the ledger by its backend; a request form for the Bank
- * Operator; requests awaiting a Bank Approver; its conversions with BI's outcome. BI: the conversions banks asked for.
+ * RD Issuance and RD Redemption (spec §5.2, §5.4). A bank: its RD balance, read from the ledger by its backend; request
+ * forms for the Bank Operator; requests awaiting a Bank Approver; its conversions with BI's outcome, and a cancel of a
+ * redemption still with BI. BI: the conversions banks asked for.
  */
 function ConversionsPage({ organization, session }: { organization: Organization; session: Session }) {
   const isBank = organization.role === 'bank';
@@ -410,11 +411,16 @@ function ConversionsPage({ organization, session }: { organization: Organization
     <>
       <PageHeader crumb="Rupiah Digital" title="Conversions" />
       {isBank && <RdBalanceCard />}
-      {isBank && roles.includes('bank.operator') && <IssuanceRequestCard session={session} />}
+      {isBank && roles.includes('bank.operator') && (
+        <div className="request-pair">
+          <ConversionRequestCard session={session} operation="rd.issuance" />
+          <ConversionRequestCard session={session} operation="rd.redemption" />
+        </div>
+      )}
       {isBank && (roles.includes('bank.approver') || roles.includes('bank.operator')) && <PendingIssuancesCard session={session} />}
       {!isBank && (roles.includes('bi.approver') || roles.includes('bi.operator')) && <PendingCompensationsCard session={session} />}
       <section className="card" aria-live="polite">
-        <h2>RD Issuance</h2>
+        <h2>RD conversions</h2>
         {conversions.problem ? (
           <ProblemNotice problem={conversions.problem} />
         ) : !conversions.data ? (
@@ -422,7 +428,7 @@ function ConversionsPage({ organization, session }: { organization: Organization
         ) : conversions.data.items.length === 0 && cursors.length === 0 ? (
           <div className="empty">
             <p>No conversions yet</p>
-            <p className="helper">{isBank ? 'An approved RD Issuance request appears here.' : 'RD Issuance requests from banks appear here.'}</p>
+            <p className="helper">{isBank ? 'An approved RD Issuance or RD Redemption request appears here.' : 'RD Issuance and RD Redemption requests from banks appear here.'}</p>
           </div>
         ) : (
           <>
@@ -431,11 +437,12 @@ function ConversionsPage({ organization, session }: { organization: Organization
                 <tr>
                   <th scope="col" className="num">Date</th>
                   {!isBank && <th scope="col">Bank</th>}
+                  <th scope="col">Type</th>
                   <th scope="col">Conversion Reference</th>
                   <th scope="col">Wallet</th>
                   <th scope="col" className="num">Amount</th>
                   <th scope="col">Status</th>
-                  {!isBank && <th scope="col">Settlement Attempt</th>}
+                  <th scope="col">Settlement Attempt</th>
                   <th scope="col">Next step</th>
                 </tr>
               </thead>
@@ -449,6 +456,7 @@ function ConversionsPage({ organization, session }: { organization: Organization
                         {bankNames[c.organizationId] ?? c.organizationId}
                       </td>
                     )}
+                    <td>{conversionTypeNames[c.conversionType]}</td>
                     <td className="mono" title={c.conversionReference ?? undefined}>
                       {c.conversionReference ? middleTruncate(c.conversionReference) : '—'}
                     </td>
@@ -457,10 +465,11 @@ function ConversionsPage({ organization, session }: { organization: Organization
                     <td>
                       <StatusPill status={c.status} /> {c.overdueAt && <StatusPill status="OVERDUE" />}
                     </td>
-                    {!isBank && <td>{c.attempt ? <StatusPill status={c.attempt.status} /> : '—'}</td>}
+                    <td>{c.attempt ? <StatusPill status={c.attempt.status} /> : '—'}</td>
                     <td>
                       {nextStep(c, organization.role)}{' '}
                       {roles.includes('bi.operator') && c.actions.length > 0 && <CompensationButton conversion={c} session={session} onDone={conversions.reload} />}
+                      {roles.includes('bank.operator') && c.actions.includes('cancel') && <CancelRedemptionButton conversion={c} session={session} onDone={conversions.reload} />}
                     </td>
                   </tr>
                 ))}
@@ -500,7 +509,11 @@ function RdBalanceCard() {
   );
 }
 
-function IssuanceRequestCard({ session }: { session: Session }) {
+const conversionTypeNames: Record<Conversion['conversionType'], string> = { ISSUANCE: 'RD Issuance', REDEMPTION: 'RD Redemption' };
+const requestNames = { 'rd.issuance': 'RD issuance', 'rd.redemption': 'RD redemption' } as const;
+
+/** A Bank Operator's RD Issuance or RD Redemption request; a Bank Approver approves it below. */
+function ConversionRequestCard({ session, operation }: { session: Session; operation: keyof typeof requestNames }) {
   const [problem, setProblem] = useState<Problem>();
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
@@ -515,7 +528,7 @@ function IssuanceRequestCard({ session }: { session: Session }) {
       return;
     }
     setBusy(true);
-    const result = await send('POST', '/v1/instructions', { operation: 'rd.issuance', payload: { amount } }, session.csrfToken);
+    const result = await send('POST', '/v1/instructions', { operation, payload: { amount } }, session.csrfToken);
     setBusy(false);
     setProblem(result.problem);
     if (!result.problem) {
@@ -526,7 +539,8 @@ function IssuanceRequestCard({ session }: { session: Session }) {
 
   return (
     <form className="card request-form" onSubmit={submit}>
-      <h2>Request RD issuance</h2>
+      <h2>Request {requestNames[operation]}</h2>
+      {operation === 'rd.redemption' && <p className="helper">Burns RD from your RD Settlement Wallet; BI credits your Giro Account after the burn is final.</p>}
       <label>
         Amount (Rp)
         <input name="amount" inputMode="decimal" placeholder="100.000" autoComplete="off" required />
@@ -534,17 +548,17 @@ function IssuanceRequestCard({ session }: { session: Session }) {
       {problem && <ProblemNotice problem={problem} />}
       {sent && <p className="helper">Sent for approval by a Bank Approver.</p>}
       <button type="submit" className="primary" disabled={busy}>
-        Request RD issuance
+        Request {requestNames[operation]}
       </button>
     </form>
   );
 }
 
-/** RD Issuance requests awaiting a Bank Approver; nobody is offered Approve on their own request. */
+/** RD Issuance and RD Redemption requests awaiting a Bank Approver; nobody is offered Approve on their own request. */
 function PendingIssuancesCard({ session }: { session: Session }) {
   const instructions = usePoll<Page<Instruction>>('/v1/instructions?limit=100');
   const [problem, setProblem] = useState<Problem>();
-  const pending = instructions.data?.items.filter((i) => i.operation === 'rd.issuance' && i.status === 'pending') ?? [];
+  const pending = instructions.data?.items.filter((i) => i.operation in requestNames && i.status === 'pending') ?? [];
   const canDecide = session.user.roles.includes('bank.approver');
 
   const decide = async (id: string, decision: 'approve' | 'reject') => {
@@ -562,13 +576,14 @@ function PendingIssuancesCard({ session }: { session: Session }) {
       ) : pending.length === 0 ? (
         <div className="empty">
           <p>Nothing awaiting approval</p>
-          <p className="helper">RD Issuance requests wait here for a Bank Approver.</p>
+          <p className="helper">RD Issuance and RD Redemption requests wait here for a Bank Approver.</p>
         </div>
       ) : (
         <table>
           <thead>
             <tr>
               <th scope="col" className="num">Requested</th>
+              <th scope="col">Type</th>
               <th scope="col" className="num">Amount</th>
               <th scope="col">
                 <span className="visually-hidden">Decision</span>
@@ -581,6 +596,7 @@ function PendingIssuancesCard({ session }: { session: Session }) {
                 <td className="num">
                   {businessDate.format(new Date(i.createdAt))} {time.format(new Date(i.createdAt))}
                 </td>
+                <td>{i.operation === 'rd.redemption' ? 'RD Redemption' : 'RD Issuance'}</td>
                 <td className="num">{i.payload.amount ? formatRupiah(i.payload.amount) : '—'}</td>
                 <td className="num">
                   {canDecide && i.makerId !== session.user.id ? (
@@ -842,7 +858,7 @@ const compensations = {
 /** A BI Operator asks for the next void-before-compensate step; a BI Approver approves it below (spec §5.2). */
 function CompensationButton({ conversion, session, onDone }: { conversion: Conversion; session: Session; onDone: () => void }) {
   const [problem, setProblem] = useState<Problem>();
-  const { operation, label } = compensations[conversion.actions[0]!];
+  const { operation, label } = compensations[conversion.actions[0] as keyof typeof compensations];
   const ask = async () => {
     const result = await send('POST', '/v1/instructions', { operation, payload: { conversionId: conversion.id } }, session.csrfToken);
     setProblem(result.problem);
@@ -852,6 +868,24 @@ function CompensationButton({ conversion, session, onDone }: { conversion: Conve
     <>
       <button type="button" className="quiet" onClick={ask}>
         {label}
+      </button>
+      {problem && <ProblemNotice problem={problem} />}
+    </>
+  );
+}
+
+/** A Bank Operator asks BI to cancel an RD Redemption before its burn is final; BI returns the RD through the lock (spec §5.4). */
+function CancelRedemptionButton({ conversion, session, onDone }: { conversion: Conversion; session: Session; onDone: () => void }) {
+  const [problem, setProblem] = useState<Problem>();
+  const cancel = async () => {
+    const result = await send('POST', `/v1/conversions/${conversion.id}/cancel`, undefined, session.csrfToken);
+    setProblem(result.problem);
+    onDone();
+  };
+  return (
+    <>
+      <button type="button" className="quiet" onClick={cancel}>
+        Cancel redemption
       </button>
       {problem && <ProblemNotice problem={problem} />}
     </>
@@ -1415,6 +1449,7 @@ function PolicyHistory() {
 const statusTone: Record<string, string> = {
   ACTIVE: 'success',
   ISSUED: 'success',
+  REDEEMED: 'success',
   REJECTED: 'danger',
   SETTLED: 'success',
   FAILED: 'danger',

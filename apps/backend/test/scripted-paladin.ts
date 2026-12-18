@@ -129,8 +129,10 @@ export class ScriptedLedger {
   >();
   /** Each lock's end on Besu (LockSpent, LockCancelled). While `indexing` is false, none is in a confirmed block a node indexed. */
   readonly lockEvents: NotoLockEvent[] = [];
-  /** Burn-locks whose `handleDelegateUnlock` callback fails (T13-B): the burn is final, the hook's mirror keeps it. */
-  readonly failingCallbacks = new Set<string>();
+  /** While set, the `handleDelegateUnlock` callback of a burn fails (T13-B): the burn is final, the hook's mirror keeps it. */
+  callbacksFail = false;
+  /** While set, a delegate's burn of a burn-lock reverts: the burn cannot land, the lock stays. */
+  burnsRevert = false;
   /** RestrictedAtoms by address (executors and cancellers are addresses). */
   readonly atoms = new Map<string, Omit<Atom, 'address' | 'commitment'>>();
   /** Locks whose release by an atom fails (LegReleaseFailed): the atom's transaction still succeeds. */
@@ -445,6 +447,14 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       return found.active;
     },
 
+    async hookLock(_group, hookAddress, lockId) {
+      up();
+      hookAt(hookAddress);
+      const lock = ledger.locks.get(lockId);
+      if (!lock?.active) return null;
+      return { owner: lock.owner, amount: String(lock.amount), burn: !!lock.burn, delegate: lock.spender };
+    },
+
     async conversionReferenceStatus(_group, hook, key) {
       up();
       return hookAt(hook).references.get(key)?.status ?? 'NONE';
@@ -652,11 +662,12 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         const lock = ledger.locks.get(lockId);
         if (!lock?.active) refuse('LockNotActive');
         if (lock!.spender !== resolve(delegate)) refuse('NotLockSpender');
+        if (lock!.burn && how === 'spend' && ledger.burnsRevert) refuse('burn refused (scripted)');
         ledger.unlock(lockId, how);
         ledger.lockEvents.push({ noto: lock!.noto, transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber, logIndex: 0, lockId, spender: lock!.spender, outcome: how === 'spend' ? 'spent' : 'cancelled' });
         // handleDelegateUnlock after the burn: the mirror drops by what nobody received, unless the callback fails.
         const hook = rdHookOf(lock!.noto);
-        if (hook && lock!.burn && how === 'spend' && !ledger.failingCallbacks.has(lockId)) hook.mirror.set(lock!.owner, (hook.mirror.get(lock!.owner) ?? 0n) - lock!.amount);
+        if (hook && lock!.burn && how === 'spend' && !ledger.callbacksFail) hook.mirror.set(lock!.owner, (hook.mirror.get(lock!.owner) ?? 0n) - lock!.amount);
         return receipt;
       }),
 
