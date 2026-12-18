@@ -1,6 +1,7 @@
 import { Fragment, useState, type FormEvent, type ReactNode } from 'react';
 import {
   getJson,
+  decideInstruction,
   send,
   usePoll,
   usePollTask,
@@ -27,6 +28,8 @@ import {
 } from './api.ts';
 import { ApprovalsPage } from './approvals-page.tsx';
 import { pendingApprovals, type View } from './approvals.ts';
+import { decidesInstruction, operationNames } from './dfabi-actions.ts';
+import { walletFunctions } from './supervision.ts';
 import { InstanceDetail } from './asset-instance.tsx';
 import { AuctionsPage } from './auctions-page.tsx';
 import { formatRupiah, limitToRaw, rupiahToRaw } from './format.ts';
@@ -44,6 +47,7 @@ import {
   businessDate,
   businessTime,
   middleTruncate,
+  organizationName,
   OrganizationMark,
   PageHeader,
   ProblemNotice,
@@ -251,8 +255,6 @@ function DashboardPage({ organization }: { organization: Organization }) {
         <dl className="facts">
           <dt>Organization</dt>
           <dd>{organization.name}</dd>
-          <dt>Identifier</dt>
-          <dd className="mono">{organization.id}</dd>
           <dt>Role</dt>
           <dd>{organization.role === 'bi' ? 'BI' : 'Bank'}</dd>
         </dl>
@@ -284,7 +286,7 @@ function DiscoveredInstances({ accountsEnabled }: { accountsEnabled: boolean }) 
         rows={rows}
         problem={problem}
         empty="No Asset Instance discovered yet"
-        helper="Asset Instances appear here once BI registers them in AssetRegistry."
+        helper="Asset Instances appear here once BI registers them on the ledger."
         selected={selected}
         onSelect={setSelected}
       />
@@ -293,10 +295,10 @@ function DiscoveredInstances({ accountsEnabled }: { accountsEnabled: boolean }) 
   );
 }
 
-/** Mock RTGS account names by id, BI only; elsewhere an id stands for itself. */
+/** Mock RTGS account names by id, BI only; elsewhere an account reads as "Mock RTGS account", never its id. */
 function useAccountNames(enabled: boolean) {
   const { data } = usePoll<RtgsAccount[]>(enabled ? '/v1/rtgs/accounts' : null);
-  return (id: string) => data?.find((a) => a.id === id)?.name ?? id;
+  return (id: string) => data?.find((a) => a.id === id)?.name ?? 'Mock RTGS account';
 }
 
 
@@ -365,7 +367,7 @@ function ConversionsPage({ organization, session }: { organization: Organization
                         {organizationNames[c.organizationId] ?? c.organizationId}
                       </td>
                     )}
-                    <td>{conversionTypeNames[c.conversionType]}</td>
+                    <td>{operationNames[c.conversionType === 'ISSUANCE' ? 'rd.issuance' : 'rd.redemption']}</td>
                     <td className="mono" title={c.conversionReference ?? undefined}>
                       {c.conversionReference ? middleTruncate(c.conversionReference) : '—'}
                     </td>
@@ -407,8 +409,6 @@ function ConversionsPage({ organization, session }: { organization: Organization
   );
 }
 
-const walletFunctions: Record<string, string> = { 'rd.settlement': 'RD Settlement Wallet', 'dfabi.holding': 'DFABI Holding Wallet' };
-
 /** A bank's RD wallet: its RD Settlement Wallet balance, read from the ledger, and the Wallets it holds. */
 function RdWalletPage() {
   const wallets = usePoll<{ id: string; function: string }[]>('/v1/wallets');
@@ -433,7 +433,7 @@ function RdWalletPage() {
             <tbody>
               {wallets.data.map((w) => (
                 <tr key={w.id}>
-                  <td>{walletFunctions[w.function] ?? w.function}</td>
+                  <td>{walletFunctions[w.function] ?? 'Unknown Wallet'}</td>
                   <td className="mono">{w.id}</td>
                 </tr>
               ))}
@@ -456,11 +456,9 @@ function RdBalanceCard() {
   );
 }
 
-const conversionTypeNames: Record<Conversion['conversionType'], string> = { ISSUANCE: 'RD Issuance', REDEMPTION: 'RD Redemption' };
-const requestNames = { 'rd.issuance': 'RD issuance', 'rd.redemption': 'RD Redemption' } as const;
 
 /** A Bank Operator's RD Issuance or RD Redemption request; a Bank Approver approves it below. */
-function ConversionRequestCard({ session, operation }: { session: Session; operation: keyof typeof requestNames }) {
+function ConversionRequestCard({ session, operation }: { session: Session; operation: 'rd.issuance' | 'rd.redemption' }) {
   const [problem, setProblem] = useState<Problem>();
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
@@ -486,7 +484,7 @@ function ConversionRequestCard({ session, operation }: { session: Session; opera
 
   return (
     <form className="card request-form" onSubmit={submit}>
-      <h2>Request {requestNames[operation]}</h2>
+      <h2>Request {operationNames[operation]}</h2>
       {operation === 'rd.redemption' && <p className="helper">Burns RD from your RD Settlement Wallet; BI credits your Giro Account after the burn is final.</p>}
       <label>
         Amount (Rp)
@@ -494,8 +492,8 @@ function ConversionRequestCard({ session, operation }: { session: Session; opera
       </label>
       {problem && <ProblemNotice problem={problem} />}
       {sent && <p className="helper">Sent for approval by a Bank Approver.</p>}
-      <button type="submit" className="primary" disabled={busy}>
-        Request {requestNames[operation]}
+      <button type="submit" className={operation === 'rd.issuance' ? 'primary' : 'quiet'} disabled={busy}>
+        Request {operationNames[operation]}
       </button>
     </form>
   );
@@ -510,11 +508,9 @@ function PendingInstructionsCard({ session, operation, helper }: { session: Sess
   const pending = instructions.data?.items.filter((i) => operations.includes(i.operation) && i.status === 'pending') ?? [];
   const showPayee = pending.some((i) => i.payload.recipient);
   const showType = operations.length > 1;
-  const canDecide = session.user.roles.includes('bank.approver');
 
   const decide = async (id: string, decision: 'approve' | 'reject') => {
-    const result = await send('POST', `/v1/instructions/${id}/${decision}`, undefined, session.csrfToken);
-    setProblem(result.problem);
+    setProblem(await decideInstruction(id, decision, session.csrfToken));
     instructions.reload();
   };
 
@@ -548,11 +544,11 @@ function PendingInstructionsCard({ session, operation, helper }: { session: Sess
                 <td className="num">
                   {businessDate.format(new Date(i.createdAt))} {time.format(new Date(i.createdAt))}
                 </td>
-                {showType && <td>{i.operation === 'rd.redemption' ? 'RD Redemption' : 'RD Issuance'}</td>}
+                {showType && <td>{operationNames[i.operation]}</td>}
                 {showPayee && <td>{i.payload.recipient ? <Bank id={i.payload.recipient} names={names} /> : '—'}</td>}
                 <td className="num">{i.payload.amount ? formatRupiah(i.payload.amount) : '—'}</td>
                 <td className="num">
-                  {canDecide && i.makerId !== session.user.id ? (
+                  {decidesInstruction(i, session.user) ? (
                     <>
                       <button type="button" className="quiet" onClick={() => decide(i.id, 'reject')}>
                         Reject
@@ -753,7 +749,7 @@ function TransferRequestCard({ session, counterparties, onSent }: { session: Ses
 
 const scopeNames: Record<ReconciliationRun['findings'][number]['scope'], string> = {
   RD_SUPPLY: 'RD supply against Mock RTGS',
-  RD_MIRROR: 'Hook mirror against Noto',
+  RD_MIRROR: 'RD policy balances against the ledger',
 };
 const triggerNames: Record<ReconciliationRun['trigger'], string> = { RESTART: 'Backend start', INTERVAL: 'Interval' };
 
@@ -884,8 +880,7 @@ function ConversionPauseCard({ session }: { session: Session }) {
     instructions.reload();
   };
   const decide = async (id: string, decision: 'approve' | 'reject') => {
-    const result = await send('POST', `/v1/instructions/${id}/${decision}`, undefined, session.csrfToken);
-    setProblem(result.problem);
+    setProblem(await decideInstruction(id, decision, session.csrfToken));
     pause.reload();
     instructions.reload();
   };
@@ -956,7 +951,7 @@ function ConversionPauseCard({ session }: { session: Session }) {
                 <td className="num">{businessTime.format(new Date(i.createdAt))}</td>
                 <td>{i.payload.reason}</td>
                 <td className="num">
-                  {roles.includes('bi.approver') && i.makerId !== session.user.id ? (
+                  {decidesInstruction(i, session.user) ? (
                     <>
                       <button type="button" className="quiet" onClick={() => decide(i.id, 'reject')}>
                         Reject
@@ -1021,18 +1016,16 @@ function CancelRedemptionButton({ conversion, session, onDone }: { conversion: C
   );
 }
 
-const compensationNames: Record<string, string> = { 'rd.issuance.void': 'Void', 'rd.issuance.reversal': 'Reversal' };
+const compensationOperations = ['rd.issuance.void', 'rd.issuance.reversal'];
 
 /** Void and reversal requests awaiting a BI Approver; nobody is offered Approve on their own request. */
 function PendingCompensationsCard({ session }: { session: Session }) {
   const instructions = usePoll<Page<Instruction>>('/v1/instructions?limit=100');
   const [problem, setProblem] = useState<Problem>();
-  const pending = instructions.data?.items.filter((i) => i.operation in compensationNames && i.status === 'pending') ?? [];
-  const canDecide = session.user.roles.includes('bi.approver');
+  const pending = instructions.data?.items.filter((i) => compensationOperations.includes(i.operation) && i.status === 'pending') ?? [];
 
   const decide = async (id: string, decision: 'approve' | 'reject') => {
-    const result = await send('POST', `/v1/instructions/${id}/${decision}`, undefined, session.csrfToken);
-    setProblem(result.problem);
+    setProblem(await decideInstruction(id, decision, session.csrfToken));
     instructions.reload();
   };
 
@@ -1065,12 +1058,12 @@ function PendingCompensationsCard({ session }: { session: Session }) {
                 <td className="num">
                   {businessDate.format(new Date(i.createdAt))} {time.format(new Date(i.createdAt))}
                 </td>
-                <td>{compensationNames[i.operation]}</td>
+                <td>{operationNames[i.operation]}</td>
                 <td className="mono" title={i.payload.conversionId}>
                   {i.payload.conversionId ? middleTruncate(i.payload.conversionId) : '—'}
                 </td>
                 <td className="num">
-                  {canDecide && i.makerId !== session.user.id ? (
+                  {decidesInstruction(i, session.user) ? (
                     <>
                       <button type="button" className="quiet" onClick={() => decide(i.id, 'reject')}>
                         Reject
@@ -1111,7 +1104,7 @@ function SupplyPage({ session, focus }: { session: Session; focus?: string }) {
   const [cursors, setCursors] = useState<string[]>([]);
   const cursor = cursors.at(-1);
   const entries = usePoll<Page<RtgsEntry>>(`/v1/rtgs/entries?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
-  const nameOf = (id: string) => accounts.data?.find((a) => a.id === id)?.name ?? id;
+  const nameOf = (id: string) => accounts.data?.find((a) => a.id === id)?.name ?? 'Mock RTGS account';
   const [creating, setCreating] = useState(false);
   const instances = usePoll<Page<AssetInstance>>('/v1/asset-instances?limit=50');
   const [selected, setSelected] = useState<InstanceRow | undefined>(
@@ -1342,7 +1335,7 @@ const rdWalletsOf = (names: Record<string, string>) =>
       : { organizationId, wallet: `${organizationId}.rd.settlement`, name: `${name} · RD Settlement Wallet` },
   );
 const walletName = (names: Record<string, string>, w: { organizationId: string; wallet: string }) =>
-  rdWalletsOf(names).find((r) => r.organizationId === w.organizationId && r.wallet === w.wallet)?.name ?? `${names[w.organizationId] ?? w.organizationId} · ${w.wallet}`;
+  rdWalletsOf(names).find((r) => r.organizationId === w.organizationId && r.wallet === w.wallet)?.name ?? `${organizationName(names, w.organizationId)} · Unknown Wallet`;
 const formatLimit = (raw: string) => (raw === '0' ? 'Not active' : formatRupiah(raw));
 
 /** One policy change in words, for the history. */

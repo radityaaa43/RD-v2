@@ -555,6 +555,11 @@ export async function send<T>(method: 'POST' | 'PUT' | 'DELETE', path: string, b
   }
 }
 
+/** Approve or reject an Instruction as its checker; the result is the backend's refusal, if any. */
+export async function decideInstruction(id: string, decision: 'approve' | 'reject', csrfToken: string): Promise<Problem | undefined> {
+  return (await send('POST', `/v1/instructions/${id}/${decision}`, undefined, csrfToken)).problem;
+}
+
 /** Fetches `path` now and every few seconds while mounted, nothing while it is null; `reload` fetches again at once. */
 export function usePoll<T>(path: string | null): State<T> & { reload: () => void } {
   const [state, setState] = useState<State<T>>({});

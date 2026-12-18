@@ -131,9 +131,9 @@ test("a Bank Approver sees its bank's pending Instructions with what they ask", 
     queue.map((a) => [a.what, a.subject, a.view]),
     [
       ['Auction bid', 'Nominal Rp 1.000.000.000 at price 98.5%', 'auctions'],
-      ['RD Issuance request', 'Rp 100.000', 'conversions'],
+      ['RD Issuance', 'Rp 100.000', 'conversions'],
       ['RD transfer', 'Rp 250', 'transfers'],
-      ['RD Redemption request', 'Rp 500', 'conversions'],
+      ['RD Redemption', 'Rp 500', 'conversions'],
     ],
   );
 });

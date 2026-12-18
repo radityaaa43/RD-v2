@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import {
   getJson,
+  decideInstruction,
   send,
   usePoll,
   usePollTask,
@@ -22,7 +23,7 @@ import {
 } from './api.ts';
 import { awardsFrom, bidWindow, canProposeInventoryBurn, canProposeMint, canSetAwards, decidesAwards, decidesInstruction, decidesInventoryBurn, decidesMint } from './dfabi-actions.ts';
 import { formatNominal, formatRupiah, nominalFromText } from './format.ts';
-import { Bank, businessTime, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, time, useOrganizationNames } from './ui.tsx';
+import { Bank, businessTime, Empty, formatDate, middleTruncate, organizationName, PageHeader, ProblemNotice, StatusPill, time, useOrganizationNames } from './ui.tsx';
 
 const methodNames: Record<Auction['method'], string> = { MULTIPLE_PRICE: 'Multiple price', UNIFORM_PRICE: 'Uniform price' };
 const quoteNames: Record<Auction['quote'], string> = { PRICE: 'Price', YIELD: 'Yield' };
@@ -108,7 +109,7 @@ function AuctionFacts({ auction }: { auction: Auction }) {
       {auction.participants && (
         <>
           <dt>Eligible banks</dt>
-          <dd>{auction.participants.map((p) => names[p] ?? p).join(', ')}</dd>
+          <dd>{auction.participants.map((p) => organizationName(names, p)).join(', ')}</dd>
         </>
       )}
     </dl>
@@ -629,8 +630,7 @@ function BankAuctions({ session, focus }: { session: Session; focus?: string }) 
   const rate = (r: { price?: string | null; yield?: string | null }) => (r.price ? `price ${r.price}%` : `yield ${r.yield}%`);
 
   const decide = async (id: string, decision: 'approve' | 'reject') => {
-    const result = await send('POST', `/v1/instructions/${id}/${decision}`, undefined, session.csrfToken);
-    setProblem(result.problem);
+    setProblem(await decideInstruction(id, decision, session.csrfToken));
     instructions.reload();
     bids.reload();
   };

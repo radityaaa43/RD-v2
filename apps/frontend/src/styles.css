@@ -508,7 +508,7 @@ tr[aria-selected='true'] {
 .kpi-value {
   margin: 0;
   font-size: 32px;
-  font-weight: 300;
+  font-weight: 480;
   font-variant-numeric: tabular-nums;
 }
 
@@ -518,7 +518,8 @@ tr[aria-selected='true'] {
   max-width: 420px;
 }
 
-.request-form .primary {
+.request-form .primary,
+.request-form .quiet {
   justify-self: start;
 }
 
@@ -659,5 +660,5 @@ label.check input {
   margin: 0 0 12px;
   text-align: left;
   font-size: 20px;
-  font-weight: 300;
+  font-weight: 480;
 }
