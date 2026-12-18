@@ -15,6 +15,7 @@ import { registerProblemHandlers } from './problem.ts';
 import { instructionRoutes } from './instructions.ts';
 import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { productRoutes } from './products.ts';
+import { rdPolicyRoutes } from './rd-policy.ts';
 import { registryListener, registryRoutes } from './registry.ts';
 import { seriesRoutes } from './series.ts';
 import { userRoutes } from './users.ts';
@@ -102,6 +103,7 @@ export async function buildApp({ config, pool, paladin, ipfs, mockRtgs, logStrea
   if (config.organization.role === 'bi') {
     const deployments = createDeployments({ pool, paladin, ipfs, registry: config.assetRegistryAddress, log: app.log });
     app.register(assetInstanceRoutes, { pool, deployments });
+    app.register(rdPolicyRoutes, { pool, paladin });
     // A restart interrupts deployments; they resume from their last recorded step.
     app.addHook('onReady', () => deployments.resumeAll());
     const issuing = issuances({ pool, paladin, mockRtgs, pollMs: config.ledgerPollMs ?? 2000, log: app.log });

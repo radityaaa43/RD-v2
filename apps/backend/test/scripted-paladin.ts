@@ -9,6 +9,7 @@ import type {
   RegistryEntry,
   RegistryStatus,
 } from '../src/paladin.ts';
+import type { RdLimits } from '../src/rd-policy.ts';
 
 /** What a scripted node answers. Tests change it between calls: set `down` to take the node away. */
 export interface PaladinScript {
@@ -32,6 +33,11 @@ interface Hook {
   instanceId: string;
   noto?: string;
   policyVersion?: number;
+  /** RD policy (#83): the Garuda limits, raw units, '0' not active; the flags; frozen Wallet addresses. */
+  limits?: RdLimits;
+  paused: boolean;
+  marketOpen: boolean;
+  frozen: Set<string>;
   active: boolean;
   /** Conversion References by the commitment a mint carries as its data. */
   references: Map<string, { wallet: string; amount: string; rtgsConfirmation: string; status: 'REGISTERED' | 'USED' }>;
@@ -143,6 +149,9 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           registry: args.registry,
           instanceId: args.instanceId,
           active: false,
+          paused: false,
+          marketOpen: false,
+          frozen: new Set(),
           references: new Map(),
         });
         return { ...receipt, contractAddress: hook };
@@ -174,6 +183,21 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         } else if (method === 'initializePolicy') {
           if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
           if (hook.policyVersion) refuse('AlreadyInitialized');
+          hook.policyVersion = args[0] as number;
+          hook.limits = { ...(args[1] as RdLimits) };
+          hook.marketOpen = true;
+        } else if (method === 'setLimits' || method === 'setPaused' || method === 'setMarketOpen' || method === 'setFrozen') {
+          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
+          if (!hook.policyVersion) refuse('PolicyNotInitialized');
+          if (args[0] !== hook.policyVersion! + 1) refuse('StalePolicyVersion');
+          if (method === 'setLimits') {
+            const l = args[1] as RdLimits;
+            if (l.minimumBalance !== '0' && l.maximumBalance !== '0' && BigInt(l.minimumBalance) > BigInt(l.maximumBalance)) refuse('InvalidConfiguration');
+            hook.limits = { ...l };
+          } else if (method === 'setPaused') hook.paused = args[1] as boolean;
+          else if (method === 'setMarketOpen') hook.marketOpen = args[1] as boolean;
+          else if (args[2]) hook.frozen.add(args[1] as string);
+          else hook.frozen.delete(args[1] as string);
           hook.policyVersion = args[0] as number;
         } else if (method === 'registerConversionReference') {
           if (!hook.active) refuse('NotActive');
@@ -236,17 +260,26 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       return (ledger.registries.get(registry)?.registered ?? []).filter((e) => e.blockNumber >= fromBlock);
     },
 
-    // The RD core hook's onMint (#76): only the minter, only against a registered reference bound to `to` and `amount`.
+    // The RD core hook's onMint (#76, #83): only the minter, while open, within the limits, only against a registered
+    // reference bound to `to` and `amount`.
     mintNoto: (key, noto, from, to, amount, data) =>
       write('mintNoto', key, (receipt) => {
         const [hookAddress, hook] = [...ledger.hooks].find(([, h]) => h.noto === noto) ?? refuse('no hook for this Noto');
         if (!hook.active) refuse('NotActive');
         if (resolve(from) !== hook.minter) refuse('Unauthorized');
+        if (hook.paused) refuse('TokenPaused');
+        if (!hook.marketOpen) refuse('MarketClosed');
+        if (hook.frozen.has(resolve(to))) refuse('WalletFrozen');
         const reference = hook.references.get(data);
         if (reference?.status !== 'REGISTERED') refuse('InvalidReference');
         if (reference!.wallet !== resolve(to) || reference!.amount !== amount) refuse('ReferenceMismatch');
-        reference!.status = 'USED';
         const balances = ledger.balances.get(noto) ?? new Map<string, bigint>();
+        const exceeds = (value: bigint, limit: string) => limit !== '0' && value > BigInt(limit);
+        const supply = [...balances.values()].reduce((a, b) => a + b, 0n);
+        if (exceeds(BigInt(amount), hook.limits!.perIssuance)) refuse('IssuanceLimitExceeded');
+        if (exceeds(supply + BigInt(amount), hook.limits!.totalCirculation)) refuse('CirculationLimitExceeded');
+        if (exceeds((balances.get(resolve(to)) ?? 0n) + BigInt(amount), hook.limits!.maximumBalance)) refuse('MaximumBalanceExceeded');
+        reference!.status = 'USED';
         ledger.balances.set(noto, balances);
         balances.set(resolve(to), (balances.get(resolve(to)) ?? 0n) + BigInt(amount));
         ledger.minters.set(hookAddress, [...(ledger.minters.get(hookAddress) ?? []), resolve(from)]);

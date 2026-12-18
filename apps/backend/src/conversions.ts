@@ -15,6 +15,7 @@ import { enqueueMessage, markSettlementFinalized } from './messaging.ts';
 import type { Confirmation, MockRtgsAdapter } from './mock-rtgs.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import type { HookGroup, NotoTransfer, PaladinAdapter } from './paladin.ts';
+import { currentRdPolicy, issuanceRefusal } from './rd-policy.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 
 const statuses = ['ISSUANCE_REQUESTED', 'FUNDING_PENDING', 'FUNDED', 'MINT_PENDING', 'ISSUED', 'REJECTED'] as const;
@@ -134,16 +135,16 @@ export async function receiveConversionResult(db: pg.PoolClient, e: Envelope) {
 }
 
 /** BI's active RD Asset Instance, as its deployment saga recorded it. */
-async function rdInstance(db: pg.Pool | pg.PoolClient) {
-  const { rows } = await db.query<{ group_id: string; group_address: string; hook_address: string; noto_address: string; noto_block: string }>(
-    `SELECT g.verification->>'groupId' AS group_id, a.group_address, a.hook_address, a.noto_address, n.receipt->>'blockNumber' AS noto_block
+export async function rdInstance(db: pg.Pool | pg.PoolClient) {
+  const { rows } = await db.query<{ instance_id: string; group_id: string; group_address: string; hook_address: string; noto_address: string; noto_block: string }>(
+    `SELECT a.instance_id, g.verification->>'groupId' AS group_id, a.group_address, a.hook_address, a.noto_address, n.receipt->>'blockNumber' AS noto_block
        FROM asset_instance a
        JOIN deployment_step g ON g.asset_instance_id = a.id AND g.step = 'create-hook-group'
        JOIN deployment_step n ON n.asset_instance_id = a.id AND n.step = 'deploy-noto'
       WHERE a.series_code = 'RD' AND a.status = 'ACTIVE'`,
   );
   const r = rows[0];
-  return r && { group: { id: r.group_id, address: r.group_address } satisfies HookGroup, hook: r.hook_address, noto: r.noto_address, notoBlock: Number(r.noto_block) };
+  return r && { instanceId: r.instance_id, group: { id: r.group_id, address: r.group_address } satisfies HookGroup, hook: r.hook_address, noto: r.noto_address, notoBlock: Number(r.noto_block) };
 }
 
 const transfersOf = (noto: string) => `noto-transfer:${noto.toLowerCase()}`;
@@ -179,7 +180,7 @@ export function issuances({ pool, paladin, mockRtgs, pollMs, log }: IssuancesOpt
   async function precheck(c: ConversionRow): Promise<string | null> {
     if (c.wallet !== settlementWallet(c.organization_id)) return 'The wallet is not the RD Settlement Wallet of the requesting bank';
     if (!(await rdInstance(pool))) return 'RD has no active Asset Instance';
-    return null;
+    return issuanceRefusal(await currentRdPolicy(pool), c);
   }
 
   /** Performs the step of the conversion's status; returns false when it must wait. */

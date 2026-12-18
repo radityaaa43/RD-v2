@@ -59,7 +59,15 @@ export interface NotoInspection {
   baselineImplementation: string;
 }
 
-export type HookMethod = 'bindNoto' | 'initializePolicy' | 'activate' | 'registerConversionReference';
+export type HookMethod =
+  | 'bindNoto'
+  | 'initializePolicy'
+  | 'activate'
+  | 'registerConversionReference'
+  | 'setLimits'
+  | 'setPaused'
+  | 'setMarketOpen'
+  | 'setFrozen';
 
 /** A Noto `Transfer` event (mint, transfer or burn) in a confirmed block this node indexed: canonical ledger state, not a receipt. */
 export interface NotoTransfer {
@@ -103,7 +111,7 @@ export interface PaladinAdapter {
   /** Deploys a Noto in hooks mode whose notary authority on Besu is the group. */
   deployNoto(key: string, args: NotoArguments): Promise<LedgerReceipt>;
   inspectNoto(noto: string, deployTransactionHash: string): Promise<NotoInspection>;
-  /** One of the hook's deployment-time methods, from a BI Signing Identity. */
+  /** One of the hook's deployment, conversion or policy methods, from a BI Signing Identity. */
   sendToHook(key: string, group: HookGroup, hook: string, from: string, method: HookMethod, args: unknown[]): Promise<LedgerReceipt>;
   hookActive(group: HookGroup, hook: string): Promise<boolean>;
   deployAssetRegistry(key: string, registrar: string): Promise<LedgerReceipt>;

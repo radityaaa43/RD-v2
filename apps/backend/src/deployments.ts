@@ -8,6 +8,7 @@ import { readFileSync } from 'node:fs';
 import { pinVerified, type IpfsAdapter } from './ipfs.ts';
 import type { HookGroup, LedgerReceipt, PaladinAdapter } from './paladin.ts';
 import { Problem } from './problem.ts';
+import { defaultRdPolicy, recordInitialPolicy } from './rd-policy.ts';
 
 /** BI's Signing Identities for RD deployment (spec §2.3). Names in BI's key manager; the keys never leave the node. */
 export const rdSigningIdentities = {
@@ -23,7 +24,7 @@ const coreHookArtifact = JSON.parse(readFileSync(new URL('../contracts/RdCoreHoo
 /** Module version on the registry: the contract and its artifact hash, so the binding is traceable (spec §4.2). */
 export const coreHookModuleVersion = `RdCoreHook@${keccak256(coreHookArtifact.bytecode)}`;
 
-/** First RD policy version; #83 extends initializePolicy with the RD policy parameters. */
+/** First RD policy version: the §6.2 defaults (#83). */
 const rdPolicyVersion = 1;
 
 export interface RdTerms {
@@ -211,11 +212,14 @@ export function deployments({ pool, paladin, ipfs, registry, log }: DeploymentsO
       ],
       [
         'initialize-policy',
-        async () => ({
-          reference: key('initialize-policy'),
-          receipt: await paladin.sendToHook(key('initialize-policy'), group(), contract('deploy-core-hook'), ids.policyAdmin, 'initializePolicy', [rdPolicyVersion]),
-          verification: { policyVersion: rdPolicyVersion },
-        }),
+        async () => {
+          const receipt = await paladin.sendToHook(key('initialize-policy'), group(), contract('deploy-core-hook'), ids.policyAdmin, 'initializePolicy', [
+            rdPolicyVersion,
+            defaultRdPolicy.limits,
+          ]);
+          await recordInitialPolicy(pool, instance.instance_id, rdPolicyVersion, receipt.transactionHash);
+          return { reference: key('initialize-policy'), receipt, verification: { policyVersion: rdPolicyVersion, limits: defaultRdPolicy.limits } };
+        },
       ],
       [
         'register-instance',
