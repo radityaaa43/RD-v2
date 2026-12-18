@@ -3,14 +3,15 @@ pragma solidity ^0.8.28;
 
 import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
 import {AssetRegistry} from "./AssetRegistry.sol";
+import {LeaseGuard} from "./LeaseGuard.sol";
 import {TransferLocks} from "./TransferLocks.sol";
 
 /// @title RdCoreHook
 /// @notice The only policy entry point for RD (spec §4.2, §4.3). Runs privately in RD's BI-only Pente group as the
 ///         hook of RD's Noto token. Noto stays canonical for ownership; the mirror here is derived from hook callbacks.
 /// @dev Security standard §4.7: every Noto entry point checks `msg.sender == notary`, activation and the bound Noto;
-///      the only external calls are the prepared Noto call (Noto address and expected selector) and the registry's
-///      activation; no upstream `NotoLocks` is used. The transfer-lock path of a DvP leg (spec §5.0) is open; burn,
+///      the only external calls are the prepared Noto call (Noto address and expected selector), the lease guard's check
+///      before it on every new operation (§9.6) and the registry's activation; no upstream `NotoLocks` is used. The transfer-lock path of a DvP leg (spec §5.0) is open; burn,
 ///      mint-lock, burn-lock and direct unlock paths are refused until they are delivered.
 contract RdCoreHook is INotoHooks {
     using TransferLocks for TransferLocks.Book;
@@ -97,6 +98,8 @@ contract RdCoreHook is INotoHooks {
     /// @notice The deployment identity: binds Noto and activates, orchestrated by BI's deployment saga.
     address public immutable deployer;
     address public immutable registry;
+    /// @notice The lease guard on Besu (spec §9.6), checked before the Noto call of every new operation.
+    address public immutable leaseGuard;
     bytes32 public immutable instanceId;
 
     address public noto;
@@ -133,9 +136,10 @@ contract RdCoreHook is INotoHooks {
         address conversionRegistrar_,
         address policyAdmin_,
         address registry_,
+        address leaseGuard_,
         bytes32 instanceId_
     ) {
-        if (registry_ == address(0)) revert InvalidConfiguration();
+        if (registry_ == address(0) || leaseGuard_ == address(0)) revert InvalidConfiguration();
         address[5] memory ids = [msg.sender, notary_, minter_, conversionRegistrar_, policyAdmin_];
         for (uint256 i; i < ids.length; i++) {
             if (ids[i] == address(0)) revert InvalidConfiguration();
@@ -149,6 +153,7 @@ contract RdCoreHook is INotoHooks {
         policyAdmin = policyAdmin_;
         deployer = msg.sender;
         registry = registry_;
+        leaseGuard = leaseGuard_;
         instanceId = instanceId_;
     }
 
@@ -252,6 +257,11 @@ contract RdCoreHook is INotoHooks {
         return _locks.locks[lockId];
     }
 
+    /// @notice The locks the mirror holds as delegated: BI's backend checks them during post-restart event catch-up.
+    function delegatedLocks() external view returns (bytes32[] memory) {
+        return _locks.delegated;
+    }
+
     /// @notice Sets or lifts the conversion pause. BI's backend sets it on an unexplained supply difference and lifts it
     ///         only after maker-checker (spec §5.4, §9.5); setting the value it already has changes nothing.
     function setConversionPaused(bool paused_) external {
@@ -312,7 +322,7 @@ contract RdCoreHook is INotoHooks {
 
         totalSupply += amount;
         balanceOf[to] += amount;
-        _submit(prepared, NOTO_MINT);
+        _submitNew(prepared, NOTO_MINT);
     }
 
     /// @notice A Wallet moves only its own RD, unpaused, on an open market, between unfrozen Wallets, within BI's
@@ -334,7 +344,7 @@ contract RdCoreHook is INotoHooks {
         _checkMinimumBalance(from, amount);
         balanceOf[from] -= amount;
         balanceOf[to] += amount;
-        _submit(prepared, NOTO_TRANSFER);
+        _submitNew(prepared, NOTO_TRANSFER);
     }
 
     /// @dev Pause, market close and freeze block new operations only (spec §6.4): never on a cancellation, a lock
@@ -385,6 +395,17 @@ contract RdCoreHook is INotoHooks {
         emit PenteExternalCall(prepared.contractAddress, prepared.encodedCall);
     }
 
+    /// @dev A new operation: the lease guard first, then the Noto call, in one transition.
+    function _submitNew(PreparedTransaction calldata prepared, bytes4 selector) internal {
+        _checkLease();
+        _submit(prepared, selector);
+    }
+
+    /// @dev The lease and the startup barrier (spec §9.6): reverts the whole transition on Besu while either is closed.
+    function _checkLease() internal {
+        emit PenteExternalCall(leaseGuard, abi.encodeCall(LeaseGuard.check, (noto, _locks.delegated)));
+    }
+
     function onBurn(address, address, uint256, bytes calldata, PreparedTransaction calldata prepared)
         external
         view
@@ -407,7 +428,7 @@ contract RdCoreHook is INotoHooks {
         _requireOpen(from);
         _checkMinimumBalance(from, amount);
         _locks.open(balanceOf, lockId, from, amount);
-        _submit(prepared, NOTO_CREATE_LOCK);
+        _submitNew(prepared, NOTO_CREATE_LOCK);
     }
 
     function onPrepareMintUnlock(
@@ -499,6 +520,7 @@ contract RdCoreHook is INotoHooks {
                 outgoing += r.amount;
             }
             if (_exceeds(outgoing, _limits.perTransfer)) revert TransferLimitExceeded();
+            _checkLease();
         }
         _submit(prepared, NOTO_UPDATE_LOCK);
     }
@@ -509,7 +531,10 @@ contract RdCoreHook is INotoHooks {
         external
         fromNoto(prepared)
     {
-        if (!_locks.delegate(lockId, sender, delegate)) _requireOpen(sender);
+        if (!_locks.delegate(lockId, sender, delegate)) {
+            _requireOpen(sender);
+            _checkLease();
+        }
         _submit(prepared, NOTO_DELEGATE_LOCK);
     }
 

@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
 import {AssetRegistry} from "../src/AssetRegistry.sol";
+import {LeaseGuard} from "../src/LeaseGuard.sol";
 import {RdCoreHook} from "../src/RdCoreHook.sol";
 import {RdCoreHookBase} from "./RdCoreHookBase.sol";
 
@@ -14,8 +15,9 @@ contract RdCoreHookRedemptionCheck is RdCoreHook {
         address registrar_,
         address policyAdmin_,
         address registry_,
+        address lease_,
         bytes32 id
-    ) RdCoreHook(notary_, minter_, registrar_, policyAdmin_, registry_, id) {}
+    ) RdCoreHook(notary_, minter_, registrar_, policyAdmin_, registry_, lease_, id) {}
 
     function checkRedemption(address wallet, uint256 amount) external view {
         _checkRedemption(wallet, amount);
@@ -34,9 +36,13 @@ contract RdCoreHookPolicyTest is RdCoreHookBase {
 
     function setUp() public override {
         registry = new AssetRegistry(registrar);
+        lease = new LeaseGuard(leaseKeeper);
+        vm.prank(leaseKeeper);
+        lease.renew(600);
         vm.prank(deployer);
-        redemption =
-            new RdCoreHookRedemptionCheck(notary, minter, conversionRegistrar, policyAdmin, address(registry), RD);
+        redemption = new RdCoreHookRedemptionCheck(
+            notary, minter, conversionRegistrar, policyAdmin, address(registry), address(lease), RD
+        );
         hook = redemption;
         _deployActive();
     }
@@ -247,7 +253,8 @@ contract RdCoreHookPolicyTest is RdCoreHookBase {
 
     function test_noPolicyChangeBeforePolicyIsInitialized() public {
         vm.prank(deployer);
-        RdCoreHook fresh = new RdCoreHook(notary, minter, conversionRegistrar, policyAdmin, address(registry), RD);
+        RdCoreHook fresh =
+            new RdCoreHook(notary, minter, conversionRegistrar, policyAdmin, address(registry), address(lease), RD);
         vm.expectRevert(RdCoreHook.PolicyNotInitialized.selector);
         vm.prank(policyAdmin);
         fresh.setPaused(1, true);

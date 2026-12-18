@@ -16,7 +16,7 @@ contract RdCoreHookActivationTest is RdCoreHookBase {
                 cfg[j] = cfg[i];
                 vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
                 vm.prank(cfg[0]);
-                new RdCoreHook(cfg[1], cfg[2], cfg[3], cfg[4], address(registry), RD);
+                new RdCoreHook(cfg[1], cfg[2], cfg[3], cfg[4], address(registry), address(lease), RD);
             }
         }
     }
@@ -24,13 +24,15 @@ contract RdCoreHookActivationTest is RdCoreHookBase {
     function test_noSigningIdentityIsZero() public {
         vm.startPrank(deployer);
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
-        new RdCoreHook(address(0), minter, conversionRegistrar, policyAdmin, address(registry), RD);
+        new RdCoreHook(address(0), minter, conversionRegistrar, policyAdmin, address(registry), address(lease), RD);
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
-        new RdCoreHook(notary, address(0), conversionRegistrar, policyAdmin, address(registry), RD);
+        new RdCoreHook(notary, address(0), conversionRegistrar, policyAdmin, address(registry), address(lease), RD);
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
-        new RdCoreHook(notary, minter, address(0), policyAdmin, address(registry), RD);
+        new RdCoreHook(notary, minter, address(0), policyAdmin, address(registry), address(lease), RD);
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
-        new RdCoreHook(notary, minter, conversionRegistrar, address(0), address(registry), RD);
+        new RdCoreHook(notary, minter, conversionRegistrar, address(0), address(registry), address(lease), RD);
+        vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
+        new RdCoreHook(notary, minter, conversionRegistrar, policyAdmin, address(registry), address(0), RD);
         vm.stopPrank();
     }
 
