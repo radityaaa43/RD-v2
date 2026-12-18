@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { pendingApprovals } from './approvals.ts';
+
+const bi = { role: 'bi' as const, modules: ['product-series', 'mock-rtgs', 'mock-detp'] };
+const bank = { role: 'bank' as const, modules: [] };
+const approver = { id: 'approver', roles: ['bi.approver'] };
+const issuerRep = { id: 'issuer-rep', roles: ['bi.issuer-rep'] };
+const operator = { id: 'operator', roles: ['bi.operator'] };
+const page = (items: unknown[], nextCursor: string | null = null) => ({ items, nextCursor });
+
+/** BI with one record of every kind awaiting a decision, and records nobody may decide. */
+const biData: Record<string, unknown> = {
+  '/v1/instructions?limit=100': page(
+    [
+      { id: 'i1', operation: 'rd.issuance.void', payload: { conversionId: 'c1' }, status: 'pending', makerId: 'operator', createdAt: '2026-12-18T01:00:00Z' },
+      { id: 'i2', operation: 'rd.issuance.void', payload: { conversionId: 'c2' }, status: 'approved', makerId: 'operator', createdAt: '2026-12-18T01:01:00Z' },
+    ],
+    'next',
+  ),
+  '/v1/instructions?limit=100&cursor=next': page([
+    { id: 'i3', operation: 'rd.conversion-pause.lift', payload: { reason: 'Incident closed' }, status: 'pending', makerId: 'policy-admin', createdAt: '2026-12-18T05:00:00Z' },
+  ]),
+  '/v1/series?limit=100': page([
+    { id: 's1', seriesCode: 'SRBI-001', status: 'PENDING_APPROVAL', termsVersion: 1, terms: { name: 'SRBI 001' } },
+    { id: 's2', seriesCode: 'SBN-SIM-001', status: 'PENDING_ISSUER_APPROVAL', termsVersion: 2, terms: { name: 'SBN Simulasi 001' } },
+    { id: 's3', seriesCode: 'SRBI-002', status: 'APPROVED', termsVersion: 1, terms: { name: 'SRBI 002' } },
+  ]),
+  '/v1/series/s1': { versions: [{ termsVersion: 1, makerId: 'operator', checkerId: null, createdAt: '2026-12-18T02:00:00Z' }] },
+  '/v1/series/s2': { versions: [{ termsVersion: 2, makerId: 'operator', checkerId: 'approver', createdAt: '2026-12-18T03:00:00Z' }] },
+  '/v1/asset-instances?limit=100': page([
+    { id: 'a1', seriesId: null, seriesCode: 'RD', status: 'PENDING_APPROVAL', makerId: 'operator', createdAt: '2026-12-18T00:30:00Z' },
+    { id: 'a2', seriesId: 's3', seriesCode: 'SRBI-002', status: 'ACTIVE', makerId: 'operator', createdAt: '2026-12-17T00:00:00Z' },
+  ]),
+  '/v1/series/s3/tranches?limit=100': page([
+    { id: 't1', trancheReference: 'SRBI-002-T1', cap: '5000000000', status: 'PENDING_APPROVAL', makerId: 'operator', createdAt: '2026-12-18T04:00:00Z' },
+  ]),
+  '/v1/auctions': [
+    { id: 'au1', seriesCode: 'SRBI-002', date: '2026-12-21', status: 'AWARDS_PROPOSED', createdAt: '2026-12-18T06:00:00Z' },
+    { id: 'au2', seriesCode: 'SRBI-002', date: '2026-12-22', status: 'OPEN', createdAt: '2026-12-18T07:00:00Z' },
+  ],
+  '/v1/auctions/au1/awards': { status: 'PROPOSED', makerId: 'operator', checkerId: null, awards: [] },
+};
+
+function fakeGet(data: Record<string, unknown>) {
+  const asked: string[] = [];
+  const get = async <T>(path: string) => {
+    asked.push(path);
+    if (!(path in data)) throw new Error(`unexpected ${path}`);
+    return data[path] as T;
+  };
+  return { get, asked };
+}
+
+test('a BI Approver sees every pending decision across modules, oldest first, each linked to its record', async () => {
+  const { get } = fakeGet(biData);
+  const queue = await pendingApprovals(get, bi, approver);
+  assert.deepEqual(
+    queue.map((a) => [a.what, a.view, a.focus]),
+    [
+      ['Asset Instance deployment', 'supply', 'a1'],
+      ['Void of an RD Issuance', 'conversions', undefined],
+      ['Series terms', 'products', 's1'],
+      ['Tranche', 'products', 's3'],
+      ['Lift of the conversion pause', 'reconciliation', undefined],
+      ['Awards', 'auctions', 'au1'],
+    ],
+  );
+  assert.equal(queue.find((a) => a.what === 'Tranche')?.subject, 'SRBI-002-T1 · cap Rp 5.000.000.000');
+});
+
+test("the Issuer Representative sees only the Issuer's approvals, and reads nothing else", async () => {
+  const { get, asked } = fakeGet(biData);
+  const queue = await pendingApprovals(get, bi, issuerRep);
+  assert.deepEqual(
+    queue.map((a) => [a.what, a.subject, a.focus]),
+    [["Issuer's approval of Series terms", 'SBN Simulasi 001 · terms version 2', 's2']],
+  );
+  assert.deepEqual(asked, ['/v1/series?limit=100', '/v1/series/s2']);
+});
+
+test('nobody is queued their own submission', async () => {
+  const { get } = fakeGet({
+    ...biData,
+    '/v1/series/s1': { versions: [{ termsVersion: 1, makerId: 'approver', checkerId: null, createdAt: '2026-12-18T02:00:00Z' }] },
+    '/v1/auctions/au1/awards': { status: 'PROPOSED', makerId: 'approver', checkerId: null, awards: [] },
+  });
+  const queue = await pendingApprovals(get, bi, approver);
+  assert.equal(queue.some((a) => a.focus === 's1' || a.focus === 'au1'), false);
+});
+
+test('a maker approves nothing and reads nothing', async () => {
+  const { get, asked } = fakeGet(biData);
+  assert.deepEqual(await pendingApprovals(get, bi, operator), []);
+  assert.deepEqual(asked, []);
+});
+
+test("a Bank Approver sees its bank's pending Instructions with what they ask", async () => {
+  const { get } = fakeGet({
+    '/v1/instructions?limit=100': page([
+      { id: 'b1', operation: 'auction.bid', payload: { auctionId: 'au1', nominal: '1000000000', price: '98.5' }, status: 'pending', makerId: 'bank-operator', createdAt: '2026-12-18T01:00:00Z' },
+      { id: 'b2', operation: 'rd.issuance', payload: { amount: '1000000000' }, status: 'pending', makerId: 'bank-operator', createdAt: '2026-12-18T02:00:00Z' },
+    ]),
+  });
+  const queue = await pendingApprovals(get, bank, { id: 'bank-approver', roles: ['bank.approver'] });
+  assert.deepEqual(
+    queue.map((a) => [a.what, a.subject, a.view]),
+    [
+      ['Auction bid', 'Nominal Rp 1.000.000.000 at price 98.5%', 'auctions'],
+      ['RD Issuance request', 'Rp 100.000', 'conversions'],
+    ],
+  );
+});

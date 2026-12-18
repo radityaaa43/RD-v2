@@ -530,3 +530,82 @@ tr[aria-selected='true'] {
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* Sidebar count badge (DESIGN.md §4): an indigo numeral on a lavender wash, only for things that need action. */
+.nav-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.badge {
+  min-width: 22px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--lavender);
+  color: var(--indigo);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.nav-row[aria-current='page'] .badge {
+  background: var(--surface);
+}
+
+fieldset {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+legend {
+  margin-bottom: 6px;
+  padding: 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+label.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  color: var(--ink);
+}
+
+label.check input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--indigo);
+}
+
+/* An input inside a table row: rows stay 52px. */
+.cell-input {
+  width: 160px;
+  height: 36px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.page-header .actions {
+  margin: 0;
+}
+
+.award-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.award-form .helper {
+  flex-basis: 100%;
+  margin: 0;
+}

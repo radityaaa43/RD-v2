@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 // The frontend talks only to its own backend, by relative /v1 URLs and polling (spec §7.8).
 const pollMs = 5000;
@@ -18,20 +18,107 @@ export interface Page<T> {
 export interface Product {
   id: string;
   name: string;
+  preset: 'SRBI' | 'SBN';
   contractModuleName: string;
-  configuration: { issuer: 'BI' | 'GOVERNMENT' };
+  configuration: { issuer: 'BI' | 'GOVERNMENT'; interestType: 'ZERO_COUPON' | 'FIXED'; defaultDenomination: string };
   createdAt: string;
+}
+
+/** The terms a BI Operator enters for one terms version; Denomination in rupiah, dates as business dates. */
+export interface SeriesTermsInput {
+  name: string;
+  tokenSymbol: string;
+  issueDate: string;
+  maturityDate: string;
+  denomination?: string;
+  couponRate?: string;
+  firstCouponDate?: string;
 }
 
 /** A Series with its latest terms version and the approved version in force (spec §2.5). */
 export interface Series {
   id: string;
+  productId: string;
   productName: string;
   seriesCode: string;
   status: string;
   termsVersion: number;
-  terms: { name: string };
+  terms: SeriesTermsInput & { denomination: string };
   inForce: { termsVersion: number; bdtCid: string; termsManifestCid: string } | null;
+  createdAt: string;
+  /** One Series only: every terms version, oldest first. */
+  versions?: {
+    termsVersion: number;
+    status: string;
+    makerId: string;
+    checkerId: string | null;
+    issuerRepresentativeId: string | null;
+    bdtCid: string | null;
+    termsManifestCid: string | null;
+    createdAt: string;
+    decidedAt: string | null;
+  }[];
+}
+
+/** The Tranche of a deployed Series; cap is Nominal in rupiah. */
+export interface Tranche {
+  id: string;
+  assetInstanceId: string;
+  trancheReference: string;
+  cap: string;
+  status: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
+  makerId: string;
+  checkerId: string | null;
+  createdAt: string;
+}
+
+/** An Auction in Mock D-ETP (BI), or as BI announced it to a bank (no status, supply cap or participants there). */
+export interface Auction {
+  id: string;
+  seriesCode: string;
+  trancheReference: string;
+  /** The settlement date of its Awards. */
+  date: string;
+  targetNominal: string;
+  denomination: string;
+  windowStart: string;
+  windowEnd: string;
+  method: 'MULTIPLE_PRICE' | 'UNIFORM_PRICE';
+  quote: 'PRICE' | 'YIELD';
+  supplyCap?: string;
+  participants?: string[];
+  status?: 'SCHEDULED' | 'OPEN' | 'CLOSED' | 'AWARDS_PROPOSED' | 'AWARDED';
+  createdAt?: string;
+}
+
+/** A bid as BI sees it in Mock D-ETP, ranked best first. */
+export interface RankedBid {
+  id: string;
+  bidder: string;
+  nominal: string;
+  price: string | null;
+  yield: string | null;
+  receivedAt: string;
+  rank: number;
+}
+
+export interface Awards {
+  status: 'PROPOSED' | 'APPROVED' | null;
+  makerId: string | null;
+  checkerId: string | null;
+  awards: { awardReference: string; bidId: string; bidder: string; nominal: string; price: string; yield: string | null; settlementAmount: string; settlementDate: string }[];
+}
+
+/** A bank's own bid, with BI's answer from Mock D-ETP. */
+export interface OwnBid {
+  id: string;
+  auctionId: string;
+  nominal: string;
+  price: string | null;
+  yield: string | null;
+  status: 'SUBMITTED' | 'ACCEPTED' | 'REFUSED';
+  reason: string | null;
+  createdAt: string;
 }
 
 /** A Mock RTGS account, read through BI's backend; amounts are raw ledger units as decimal strings. */
@@ -68,7 +155,11 @@ export interface AssetInstance {
   id: string;
   instanceId: string;
   seriesCode: string;
+  /** The Series it represents, with its bound terms version; null for RD. */
+  seriesId: string | null;
+  termsVersion: number | null;
   terms: RdTerms;
+  createdAt: string;
   status: string;
   makerId: string;
   termsManifestCid: string | null;
@@ -134,7 +225,7 @@ export interface Conversion {
 export interface Instruction {
   id: string;
   operation: string;
-  payload: { amount?: string; reason?: string; conversionId?: string };
+  payload: { amount?: string; reason?: string; conversionId?: string; auctionId?: string; nominal?: string; price?: string; yield?: string };
   status: 'pending' | 'approved' | 'rejected';
   makerId: string;
   createdAt: string;
@@ -192,6 +283,43 @@ async function toState<T>(res: Response): Promise<State<T>> {
 }
 
 const unreachable: State<never> = { problem: { title: 'Backend unreachable', status: 0 } };
+
+/** A read for a loader that makes several: the body, or the Problem thrown. */
+export async function getJson<T>(path: string): Promise<T> {
+  const state = await fetch(path, { headers: { accept: 'application/json' } }).then(toState<T>, () => unreachable);
+  if (state.problem) throw state.problem;
+  return state.data as T;
+}
+
+/** Like usePoll, for a loader that makes several reads (it throws a Problem); `key` names what it loads, null loads nothing. */
+export function usePollTask<T>(key: string | null, task: () => Promise<T>): State<T> & { reload: () => void } {
+  const [state, setState] = useState<State<T>>({});
+  const [reloads, setReloads] = useState(0);
+  const latest = useRef(task);
+  useEffect(() => {
+    latest.current = task;
+  });
+
+  useEffect(() => {
+    if (key === null) return;
+    let active = true;
+    const load = async () => {
+      const next: State<T> = await latest.current().then(
+        (data) => ({ data }),
+        (problem: Problem) => ({ problem }),
+      );
+      if (active) setState(next);
+    };
+    void load();
+    const timer = setInterval(load, pollMs);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [key, reloads]);
+
+  return { ...state, reload: () => setReloads((n) => n + 1) };
+}
 
 /** A write to this Organization's backend; the session cookie travels on its own, the CSRF token as a header. */
 export async function send<T>(method: 'POST' | 'PUT' | 'DELETE', path: string, body?: object, csrfToken?: string): Promise<State<T>> {

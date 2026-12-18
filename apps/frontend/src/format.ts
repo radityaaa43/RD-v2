@@ -20,3 +20,14 @@ export function rupiahToRaw(text: string): string | null {
   const raw = BigInt(`${match[1]!.replaceAll('.', '')}${(match[2] ?? '').padEnd(2, '0')}00`);
   return raw > 0n ? raw.toString() : null;
 }
+
+/** A Nominal typed with Indonesian grouping ("1.000.000") as whole rupiah, or null when it is not a positive whole amount. */
+export function nominalFromText(text: string): string | null {
+  const raw = rupiahToRaw(text);
+  return raw?.endsWith('0000') ? raw.slice(0, -4) : null;
+}
+
+/** A Nominal (whole rupiah, as the backend gives it) in full form. */
+export function formatNominal(rupiah: string): string {
+  return formatRupiah(`${rupiah}0000`);
+}
