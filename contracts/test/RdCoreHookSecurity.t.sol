@@ -29,6 +29,14 @@ contract RdCoreHookSecurityTest is RdCoreHookBase {
         assertEq(hook.totalSupply(), AMOUNT);
     }
 
+    function test_noSigningIdentityReceivesRd() public {
+        address[5] memory ids = [notary, minter, conversionRegistrar, policyAdmin, deployer];
+        for (uint256 i; i < ids.length; i++) {
+            vm.expectRevert(RdCoreHook.InvalidRecipient.selector);
+            _transfer(bri, bri, ids[i], 1);
+        }
+    }
+
     function test_aForgedSenderCannotTransfer() public {
         vm.expectRevert(RdCoreHook.Unauthorized.selector);
         _transfer(mandiri, bri, mandiri, 1);

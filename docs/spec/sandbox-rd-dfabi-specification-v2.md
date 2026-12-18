@@ -694,7 +694,7 @@ The canonical directory of Asset Instances, on Besu, listened to by every backen
 | the instance's bound Pente group address | only `DEPLOYED → ACTIVE` for its own instance, in the transaction that activates the hook |
 | `bi.policy.admin` | nothing here; it administers policy in the private hook |
 
-Rules: one active Asset Instance per Series, so a Series gets a new instance only once its latest one is `RETIRED` or `COMPROMISED`; `RETIRED` is final; the registry is never a source of ownership truth; a Series freeze window may be public, a per-Wallet freeze stays private.
+Rules: one active Asset Instance per Series, so a Series gets a new instance only once its latest one is `RETIRED` or `COMPROMISED`; `RETIRED` is final and a `COMPROMISED` instance only moves to `RETIRED`, so a replaced instance never comes back; the registry is never a source of ownership truth; a Series freeze window may be public, a per-Wallet freeze stays private.
 
 Immutable once registered: Asset Instance id, Series code, terms version, `termsManifestCid`, module version, and the bound Noto, group and hook addresses. A metadata update carries only the metadata fields, so it cannot change them or the status.
 

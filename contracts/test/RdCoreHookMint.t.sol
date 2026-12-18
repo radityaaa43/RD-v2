@@ -121,6 +121,17 @@ contract RdCoreHookMintTest is RdCoreHookBase {
         }
     }
 
+    function test_noSigningIdentityIsAReferenceWallet() public {
+        address[5] memory ids = [notary, minter, conversionRegistrar, policyAdmin, deployer];
+        for (uint256 i; i < ids.length; i++) {
+            vm.expectRevert(RdCoreHook.InvalidReference.selector);
+            vm.prank(conversionRegistrar);
+            hook.registerConversionReference(
+                keccak256(abi.encode(i)), RdCoreHook.ConversionType.ISSUANCE, ids[i], RP_1M, keccak256("rtgs")
+            );
+        }
+    }
+
     function test_theMinterCannotFundItsOwnMint() public {
         vm.expectRevert(RdCoreHook.Unauthorized.selector);
         vm.prank(minter);

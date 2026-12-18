@@ -104,12 +104,16 @@ contract AssetRegistry {
     }
 
     /// @notice The registrar's authorized status changes; it can never make an instance `DEPLOYED` or `ACTIVE`, and
-    ///         `RETIRED` is final. The lifecycle order between the other statuses arrives with the Series lifecycle.
+    ///         `RETIRED` is final and a `COMPROMISED` instance only retires, so a replaced instance never comes back.
+    ///         The lifecycle order between the other statuses arrives with the Series lifecycle.
     function setStatus(bytes32 instanceId, Status to) external onlyRegistrar {
         AssetInstance storage assetInstance = _instances[instanceId];
         Status from = assetInstance.status;
         if (from == Status.NONE) revert NotRegistered();
-        if (from == Status.RETIRED || to == Status.NONE || to == Status.DEPLOYED || to == Status.ACTIVE) {
+        if (
+            from == Status.RETIRED || (from == Status.COMPROMISED && to != Status.RETIRED) || to == Status.NONE
+                || to == Status.DEPLOYED || to == Status.ACTIVE
+        ) {
             revert InvalidStatus();
         }
         assetInstance.status = to;

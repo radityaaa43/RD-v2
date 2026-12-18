@@ -96,6 +96,25 @@ contract AssetRegistryTest is Test {
         registry.register(keccak256("rd-2"), _registration());
     }
 
+    function test_aCompromisedInstanceOnlyRetires() public {
+        _register();
+        vm.prank(registrar);
+        registry.setStatus(RD, AssetRegistry.Status.COMPROMISED);
+        vm.prank(registrar);
+        registry.register(keccak256("rd-2"), _registration());
+
+        AssetRegistry.Status[2] memory revival = [AssetRegistry.Status.TRADING_CLOSED, AssetRegistry.Status.MATURED];
+        for (uint256 i; i < revival.length; i++) {
+            vm.expectRevert(AssetRegistry.InvalidStatus.selector);
+            vm.prank(registrar);
+            registry.setStatus(RD, revival[i]);
+        }
+
+        vm.prank(registrar);
+        registry.setStatus(RD, AssetRegistry.Status.RETIRED);
+        assertEq(uint8(registry.instance(RD).status), uint8(AssetRegistry.Status.RETIRED));
+    }
+
     function test_retiredIsFinal() public {
         _register();
         vm.prank(registrar);

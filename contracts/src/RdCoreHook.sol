@@ -28,6 +28,7 @@ contract RdCoreHook is INotoHooks {
     error ReferenceMismatch();
     error PolicyNotInitialized();
     error AlreadyInitialized();
+    error InvalidRecipient();
 
     enum ConversionType {
         ISSUANCE,
@@ -167,7 +168,7 @@ contract RdCoreHook is INotoHooks {
         uint256 amount,
         bytes32 rtgsConfirmation
     ) external onlyActive onlyConversionRegistrar {
-        if (wallet == address(0) || amount == 0 || rtgsConfirmation == bytes32(0)) {
+        if (wallet == address(0) || _isSigningIdentity(wallet) || amount == 0 || rtgsConfirmation == bytes32(0)) {
             revert InvalidReference();
         }
         if (_references[key].status != ReferenceStatus.NONE) revert AlreadyRegistered();
@@ -215,9 +216,17 @@ contract RdCoreHook is INotoHooks {
         PreparedTransaction calldata prepared
     ) external fromNoto(prepared) {
         if (sender != from) revert Unauthorized();
+        if (_isSigningIdentity(to)) revert InvalidRecipient();
         balanceOf[from] -= amount;
         balanceOf[to] += amount;
         _submit(prepared, NOTO_TRANSFER);
+    }
+
+    /// @dev The hook's Signing Identities never hold RD (spec §2.3). A mint reaches only a registered reference's Wallet,
+    ///      which is checked at registration.
+    function _isSigningIdentity(address account) internal view returns (bool) {
+        return account == notary || account == minter || account == conversionRegistrar || account == policyAdmin
+            || account == deployer;
     }
 
     /// @dev Passes the prepared Noto call on, only if it is the call this hook path expects.
