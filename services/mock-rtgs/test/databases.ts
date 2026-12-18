@@ -13,7 +13,11 @@ export default function setup() {
   return async () => {
     const admin = new pg.Pool({ connectionString: process.env.TEST_DATABASE_URL ?? 'postgres://postgres:postgres@localhost:55432/postgres', max: 10 });
     try {
-      const { rows } = await admin.query<{ datname: string }>('SELECT datname FROM pg_database WHERE starts_with(datname, $1)', [prefix]);
+      const { rows } = await admin.query<{ datname: string }>('SELECT datname FROM pg_database WHERE starts_with(datname, $1)', [prefix]).catch((err) => {
+        // A run that needs no test server (S4) may have none: no database of this run is on a server that is not there.
+        if (err.code === 'ECONNREFUSED') return { rows: [] };
+        throw err;
+      });
       // Dropped together, the drops share checkpoints.
       await Promise.all(rows.map(({ datname }) => admin.query(`DROP DATABASE ${datname} WITH (FORCE)`)));
     } finally {
