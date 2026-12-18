@@ -8,6 +8,7 @@ import {
   canProposeTranche,
   canSetAwards,
   canTakeSnapshot,
+  canRetryCouponPayment,
   decidesCouponEvent,
   decidesAwards,
   decidesInstruction,
@@ -181,4 +182,13 @@ test("a BI Approver decides a Coupon Event's Entitlements, never its maker", () 
   assert.equal(decidesCouponEvent({ status: 'PENDING_APPROVAL', makerId: approver.id }, approver), false);
   assert.equal(decidesCouponEvent({ status: 'APPROVED', makerId: operator.id }, approver), false);
   assert.equal(decidesCouponEvent({ status: 'PENDING_APPROVAL', makerId: operator.id }, operator), false);
+});
+
+test('a BI Operator retries a reverted Coupon Payment or funding mint; nothing else is retried', () => {
+  const event = (statuses: string[], paymentStatus = 'PAYING', paymentFailure: string | null = null) => ({ paymentStatus, paymentFailure, entitlements: statuses.map((status) => ({ status })) });
+  assert.equal(canRetryCouponPayment(event(['PAID', 'RETRY_PENDING']), operator), true);
+  assert.equal(canRetryCouponPayment(event(['PAID', 'RETRY_PENDING']), approver), false);
+  assert.equal(canRetryCouponPayment(event(['PAID', 'PAYMENT_BLOCKED']), operator), false);
+  assert.equal(canRetryCouponPayment(event(['AUTHORIZED'], 'MINT_PENDING', 'the funding mint reverted: LeaseLapsed'), operator), true);
+  assert.equal(canRetryCouponPayment(event(['APPROVED'], 'MINT_PENDING', 'the funding mint is not confirmed: submitted'), operator), false);
 });

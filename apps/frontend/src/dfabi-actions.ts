@@ -152,6 +152,12 @@ export function canTakeSnapshot(entry: { checkpointAt: string | null; couponEven
   return user.roles.includes('bi.operator') && entry.checkpointAt !== null && Date.parse(entry.checkpointAt) <= now.getTime() && !live;
 }
 
+/** A BI Operator retries a Coupon Event's reverted Coupon Payments (or its reverted funding mint, which shows as its failure). */
+export function canRetryCouponPayment(event: { paymentStatus: string | null; paymentFailure: string | null; entitlements: { status: string }[] }, user: User): boolean {
+  if (!user.roles.includes('bi.operator')) return false;
+  return event.entitlements.some((n) => n.status === 'RETRY_PENDING') || (event.paymentStatus === 'MINT_PENDING' && !!event.paymentFailure?.includes('reverted'));
+}
+
 /** A BI Approver, never the maker, approves or rejects a Coupon Event's Entitlements. */
 export function decidesCouponEvent(event: { status: string; makerId: string | null }, user: User): boolean {
   return user.roles.includes('bi.approver') && event.status === 'PENDING_APPROVAL' && event.makerId !== user.id;
