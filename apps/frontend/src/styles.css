@@ -638,3 +638,26 @@ label.check input {
   flex-basis: 100%;
   margin: 0;
 }
+
+/* Bank positions (DESIGN.md §4): one column per bank, hairline dividers, labelled tabular values. */
+.positions {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  margin: 16px 0 24px;
+}
+
+.positions > div {
+  padding: 0 24px;
+}
+
+.positions > div + div {
+  border-left: 1px solid var(--hairline);
+}
+
+.positions .num {
+  margin: 0 0 12px;
+  text-align: left;
+  font-size: 20px;
+  font-weight: 300;
+}
