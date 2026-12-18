@@ -11,6 +11,12 @@ export const attemptStatuses = ['PENDING', 'UNKNOWN', 'SETTLED', 'FAILED', 'CANC
 export type AttemptStatus = (typeof attemptStatuses)[number];
 const endStatuses: readonly AttemptStatus[] = ['SETTLED', 'FAILED', 'CANCELLED'];
 
+/**
+ * The ledger barrier's revert (`LeaseGuard.UnprocessedUnlock`, by name or selector): a "not yet", never a failure (spec §9.6).
+ * Only a mirror-dependent operation calls the guard, so no other step can revert with it.
+ */
+const ledgerBarrierRevert = /UnprocessedUnlock|5d3f8023/i;
+
 /** The default recovery grace period (spec §6.2): 5 minutes; it triggers recovery and never extends execution rights. */
 export const defaultRecoveryGracePeriodMs = 5 * 60_000;
 
@@ -286,15 +292,17 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
       await mark(a, 'UNKNOWN');
       return { status: 'pending' };
     }
-    if (known?.status === 'failed') return known;
+    if (known?.status === 'failed') return ledgerBarrierRevert.test(known.failure) ? heldByLedgerBarrier(a, step, key, known.failure) : known;
     if (!known && newOperation && barrier && !barrier.open()) return { status: 'pending', reason: `held by the startup barrier (${barrier.state()})`, held: true };
     let receipt = known?.receipt;
     if (!receipt) {
       try {
         receipt = await send(key);
       } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err);
+        if (ledgerBarrierRevert.test(reason)) return heldByLedgerBarrier(a, step, key, reason);
         await mark(a, 'UNKNOWN');
-        return { status: 'pending', reason: err instanceof Error ? err.message : String(err) };
+        return { status: 'pending', reason };
       }
     }
     const { transactionId, transactionHash, blockNumber } = receipt;
@@ -305,6 +313,18 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
       [a.id, step, { transactionId, transactionHash, blockNumber }],
     );
     return { status: 'success', receipt, fresh: !known };
+  }
+
+  /**
+   * The ledger barrier reverted the step: it is held, and its next try goes under a new key, since the reverted key would
+   * only replay the revert. The attempt's own deadline, not the barrier, ends it.
+   */
+  async function heldByLedgerBarrier(a: Attempt, step: string, key: string, failure: string): Promise<Submission> {
+    const retry = /^(.*)\/barrier-(\d+)$/.exec(key);
+    const next = retry ? `${retry[1]}/barrier-${Number(retry[2]) + 1}` : `${key}/barrier-1`;
+    await pool.query('UPDATE settlement_attempt SET idempotency_keys = idempotency_keys || jsonb_build_object($2::text, $3::text) WHERE id = $1', [a.id, step, next]);
+    a.idempotencyKeys[step] = next;
+    return { status: 'pending', reason: `held by the ledger barrier (${failure.slice(0, 200)})`, held: true };
   }
 
   /** Escalates once (spec §9.2): an incident and an alert. Returns whether this call escalated it. */

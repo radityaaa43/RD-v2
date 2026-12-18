@@ -155,6 +155,8 @@ export class ScriptedLedger {
   callbacksFail = false;
   /** While set, a delegate's burn of a burn-lock reverts: the burn cannot land, the lock stays. */
   burnsRevert = false;
+  /** While set, the lease guard's ledger barrier reverts an RD mint (spec §9.6): a delegated lock's callback is unapplied. */
+  ledgerBarrierClosed = false;
   /** RestrictedAtoms by address (executors and cancellers are addresses). */
   readonly atoms = new Map<string, Omit<Atom, 'address' | 'commitment' | 'guard'>>();
   /** What each atom's settlement guard checks, as BI created it, with the trade commitment the atom binds. */
@@ -625,6 +627,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         if (!hook.marketOpen) refuse('MarketClosed');
         if (hook.frozen.has(resolve(to))) refuse('WalletFrozen');
         if (hook.conversionPaused) refuse('ConversionPaused');
+        if (ledger.ledgerBarrierClosed) refuse(`UnprocessedUnlock(${hash('delegated-lock')})`);
         const reference = hook.references.get(data);
         if (reference?.status !== 'REGISTERED') refuse('InvalidReference');
         if (reference!.wallet !== resolve(to) || reference!.amount !== amount) refuse('ReferenceMismatch');

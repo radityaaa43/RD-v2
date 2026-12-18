@@ -124,6 +124,23 @@ describe('RD Issuance failure handling and recovery', () => {
     }
   };
 
+  it('holds a mint the ledger barrier reverts and issues it once the barrier opens, never failing the issuance (§9.6)', async () => {
+    env.ledger.ledgerBarrierClosed = true;
+    const before = mints();
+    const requestId = await env.requestIssuance('650000000');
+    await env.bri.deliver();
+    await env.bi.process();
+
+    const held = await env.biUntil(requestId, (c) => c.status === 'MINT_PENDING' && /ledger barrier/.test(c.failure ?? ''));
+    expect(held.attempt).toMatchObject({ status: 'PENDING' });
+    env.ledger.ledgerBarrierClosed = false;
+    await env.bi.process();
+    await env.biUntil(requestId, (c) => c.status === 'ISSUED');
+    expect(mints()).toBe(before + 1);
+    await env.bi.deliver();
+    await env.bri.process();
+  });
+
   it('escalates an issuance past the conversion settlement time limit without reading it as failure', async () => {
     const stuck = await stuckIssuance('900000000');
     expect(stuck.actions).toEqual([]); // nothing to compensate yet: the mint may still land
