@@ -15,7 +15,7 @@ Further rules:
 - **Local Noto baseline.** The Noto implementation the devnet's chart deploys is the approved local baseline. Its address and bytecode hash are pinned in configuration, and T35 proves it matches upstream v1.0.0.
 - **T24** runs locally. Besu account permissioning (an account allowlist) is configured on the local devnet as part of #108.
 - **T4** is measured on the devnet's own Besu settings (100 ms block period, 10 s empty-block period) and labelled local.
-- **CI** stays at two Organizations (`BANKS=bri`). Tests that need three or four Organizations skip there with a clear message. Gate B evidence comes from local four-Organization runs and is stored in `docs/validation/evidence/`.
+- **CI** runs no devnet. S3 and S4 run only on the host's four-Organization devnet (four Besu and Paladin node pairs: BI, Bank BRI, Bank Mandiri, Bank BCA); GitHub CI runs lint, typecheck, unit (S1) and contract (S2) checks only. Gate B evidence comes from local four-Organization runs and is stored in `docs/validation/evidence/`. (Amended 2026-12-18 by the driving developer: the two-Organization `S3 devnet` workflow was removed.)
 - **Gate B acceptance (#112)** stays human-led: a person signs acceptance. It runs locally.
 
 ## Considered Options

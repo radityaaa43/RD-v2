@@ -37,7 +37,7 @@ One kubo node per Organization (`ipfs-bi`, `ipfs-bri`, ...), image `ipfs/kubo:v0
 
 ## CI
 
-The workflow `S3 devnet` (`.github/workflows/s3-devnet.yml`) runs `devnet:up` and `devnet:smoke` with BI and Bank BRI on every pull request that touches the adapter, the S3 tests or this folder, on `main`, and on demand. It pulls the Paladin image with the secret `GHCR_READ_TOKEN`: run `infra/devnet/setup-ci-secret.sh` to set it, and again when the token expires.
+GitHub CI runs no devnet (ADR-0022). Run S3 on this host: `flock /home/ecs-user/project/rd/rd-v2-impl-notes/devnet.lock pnpm devnet:smoke`, and S4 with `pnpm s4:smoke`.
 
 ## Isolation
 
