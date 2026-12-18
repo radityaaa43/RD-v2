@@ -107,9 +107,9 @@ function generate(t: BdtTerms): string {
   // Sandbox party mapping (spec §2.5): BI is a financial institution; for SBN the Republic is the simulated Issuer.
   const parties =
     t.issuer === 'BI'
-      ? [party('Bank Indonesia', ['ISSUER', 'TOKENISATION_MANAGER', 'PLATFORM_OPERATOR'], 'FINANCIALINSTITUTION')]
+      ? [party('Bank Indonesia', ['ISSUER', 'TOKENISATION_MANAGER', 'PLATFORM_OPERATOR'], 'FINANCIAL_INSTITUTION')]
       : [
-          party('Bank Indonesia', ['TOKENISATION_MANAGER', 'PLATFORM_OPERATOR'], 'FINANCIALINSTITUTION'),
+          party('Bank Indonesia', ['TOKENISATION_MANAGER', 'PLATFORM_OPERATOR'], 'FINANCIAL_INSTITUTION'),
           party('Republic of Indonesia (simulated issuance)', ['ISSUER'], 'SOVEREIGN'),
         ];
 

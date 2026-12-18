@@ -17,7 +17,7 @@ Any and all rights, including title, ownership rights, copyright, trademark, pat
 
 In the event of any discrepancy between the legal documentation and the digital representation using the BDT, the legal documentation as agreed between the parties to the transaction will prevail. 
 -->
-<xs:schema xmlns="urn:icma:xsd:ICMABondDataTaxonomy" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:ns1="urn:icma:xsd:ICMABondDataTaxonomy" targetNamespace="urn:icma:xsd:ICMABondDataTaxonomy" elementFormDefault="qualified" version="2.0.0">
+<xs:schema xmlns="urn:icma:xsd:ICMABondDataTaxonomy" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:ns1="urn:icma:xsd:ICMABondDataTaxonomy" targetNamespace="urn:icma:xsd:ICMABondDataTaxonomy" elementFormDefault="qualified" version="2.1.0">
 	<!-- ISO Types-->
 	<xs:simpleType name="ISODate">
 		<xs:annotation>
@@ -25,6 +25,13 @@ In the event of any discrepancy between the legal documentation and the digital 
 			<xs:documentation source="Definition" xml:lang="EN">A particular point in the progression of time in a calendar year expressed in the YYYY-MM-DD format. This representation is defined in "XML Schema Part 2: Datatypes Second Edition - W3C Recommendation 28 October 2004" which is aligned with ISO 8601.</xs:documentation>
 		</xs:annotation>
 		<xs:restriction base="xs:date"/>
+	</xs:simpleType>
+	<xs:simpleType name="ISOTime">
+		<xs:annotation>
+			<xs:documentation source="Name" xml:lang="EN">ISOTime</xs:documentation>
+			<xs:documentation source="Definition" xml:lang="EN">A particular point in time in ISO 8601 time format. This representation is defined in "XML Schema Part 2: Datatypes Second Edition - W3C Recommendation 28 October 2004" which is aligned with ISO 8601.</xs:documentation>
+		</xs:annotation>
+		<xs:restriction base="xs:time"/>
 	</xs:simpleType>
 	<xs:simpleType name="ISOCurrencyCode">
 		<xs:annotation>

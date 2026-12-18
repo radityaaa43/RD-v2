@@ -17,6 +17,8 @@ export interface Operation {
   /** Or a BI Signing Identity that holds no Wallet, such as `bi.policy.admin`. */
   signingIdentity?: string;
   method: string;
+  /** The Series code of the Asset Instance it acts on: refused while that instance is COMPROMISED (spec §5.11). */
+  seriesCode: string;
   /** JSON Schema of the instruction payload; it never carries a Signing Identity. */
   payload: object;
   /** Runs in the approval's transaction: an approval with no business effect, or an effect without approval, never commits. */
@@ -30,6 +32,7 @@ export const operations = {
     checkers: ['bank.approver'],
     walletFunction: 'rd.settlement',
     method: 'transfer',
+    seriesCode: 'RD',
     payload: {
       type: 'object',
       required: ['to', 'amount'],
@@ -47,6 +50,7 @@ export const operations = {
     checkers: ['bank.approver'],
     walletFunction: 'rd.settlement',
     method: 'conversion.request',
+    seriesCode: 'RD',
     payload: {
       type: 'object',
       required: ['amount'],
@@ -65,6 +69,7 @@ export const operations = {
     checkers: ['bi.approver'],
     signingIdentity: rdSigningIdentities.policyAdmin,
     method: 'setConversionPaused',
+    seriesCode: 'RD',
     payload: {
       type: 'object',
       required: ['reason'],
