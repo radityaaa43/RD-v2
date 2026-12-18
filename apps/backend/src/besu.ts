@@ -25,6 +25,8 @@ export interface BesuAdapter {
   codeHash(address: string): Promise<string>;
   /** The node's `eth_chainId`. */
   chainId(): Promise<number>;
+  /** A block's number, hash and timestamp (seconds); with QBFT a block is final once the node has it. */
+  block(at: number | 'latest'): Promise<{ number: number; hash: string; timestamp: number }>;
 }
 
 /** Refuses to start a backend whose configured CHAIN_ID is not its own Besu node's chain id: commitments would not verify. */
@@ -63,5 +65,10 @@ export function besuAdapter(url: string): BesuAdapter {
     },
     codeHash: (at) => codeHash(at, 'latest'),
     chainId: async () => Number(await rpc<string>('eth_chainId', [])),
+    async block(at) {
+      const b = await rpc<{ number: string; hash: string; timestamp: string } | null>('eth_getBlockByNumber', [at === 'latest' ? at : toQuantity(at), false]);
+      if (!b) throw new Error(`Besu has no block ${at}`);
+      return { number: Number(b.number), hash: b.hash, timestamp: Number(b.timestamp) };
+    },
   };
 }

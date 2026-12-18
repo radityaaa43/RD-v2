@@ -8,6 +8,7 @@ import type {
   HookGroup,
   LedgerReceipt,
   NodeHealth,
+  NotoHistory,
   NotoLockEvent,
   NotoTransfer,
   PaladinAdapter,
@@ -125,6 +126,10 @@ export class ScriptedLedger {
   /** Noto coin states of transfers by id (owner an address), with the nodes that hold them: the owner's and the notary's. */
   readonly states = new Map<string, { noto: string; owner: string; amount: bigint; spent: boolean; holders: string[]; confirmed?: boolean }>();
   indexing = true;
+  /** Each Noto's coin history (spec §5.9 replay): tests script it, with the states it names. */
+  readonly coinHistory = new Map<string, NotoHistory>();
+  /** Each block's Besu timestamp, seconds; tests move it to place a Checkpoint. */
+  timestampOf = (block: number) => 1_800_000_000 + block * 2;
   /** The ledger address of a Signing Identity held on a node. */
   addressOf = (node: string, name: string) => address(`${node}/${name}`);
   /** Each Noto's ERC-1967 proxy: the implementation slot and its `Upgraded` events. Tests change them to tamper. */
@@ -694,6 +699,12 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     async notoTransfers(noto, fromBlock) {
       up();
       return ledger.indexing ? ledger.transfers.filter((t) => t.noto === noto && t.blockNumber >= fromBlock) : [];
+    },
+
+    async notoHistory(noto, toBlock) {
+      up();
+      const history = ledger.coinHistory.get(noto) ?? { events: [], states: {} };
+      return { events: history.events.filter((e) => e.blockNumber <= toBlock), states: history.states };
     },
 
     async notoLockEvents(noto, fromBlock) {
