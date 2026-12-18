@@ -123,7 +123,7 @@ describe('RD policy administration on the devnet', () => {
     saveEvidence('83-rd-policy', { runId: run, hook, noto, history, mint: minted });
   }, minutes(10));
 
-  test('a Wallet freeze blocks a new mint to Bank BRI only; Bank Mandiri still receives RD on its own node', async () => {
+  test('a Wallet freeze blocks a new mint to Bank BRI only; Bank Mandiri still receives RD on its own node, Bank BCA sees none of it', async () => {
     const mint = async (bank: string, label: string) => {
       const owner = `${bank}.rd.settlement@${bank}`;
       const key = keccakText(`${run}/rd-policy/${label}`);
@@ -140,9 +140,15 @@ describe('RD policy administration on the devnet', () => {
     expect(frozen.json()).toMatchObject({ version: 5, policy: { frozenWallets: [{ organizationId: 'bri', wallet: 'bri.rd.settlement' }] } });
 
     await expect(mint('bri', 'frozen-bri')).rejects.toThrow(reverted('WalletFrozen'));
-    await mint('mandiri', 'open-mandiri');
-    const balance = await until(() => paladinAdapter(nodeOf('mandiri').paladinUrl).notoBalance(noto, 'mandiri.rd.settlement'), (b) => b === '500000000', minutes(2));
+    const minted = await mint('mandiri', 'open-mandiri');
+    const mandiri = paladinAdapter(nodeOf('mandiri').paladinUrl);
+    const balance = await until(() => mandiri.notoBalance(noto, 'mandiri.rd.settlement'), (b) => b === '500000000', minutes(2));
     expect(balance).toBe('500000000');
+    // The minted states are on Bank Mandiri's node; Bank BCA, not a party, holds none of them.
+    const receipt = (await paladinOf('bi').ptx.getStateReceipt(minted.transactionId)) as { confirmed?: { id: string }[] };
+    const states = (receipt.confirmed ?? []).map((s) => s.id);
+    expect(await mandiri.notoStates(noto, states)).toContainEqual(expect.objectContaining({ amount: '500000000', confirmed: true }));
+    expect(await paladinAdapter(nodeOf('bca').paladinUrl).notoStates(noto, states)).toEqual([]);
 
     expect((await change({ change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: false })).json()).toMatchObject({ version: 6 });
   }, minutes(10));
