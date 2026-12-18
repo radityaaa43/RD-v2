@@ -1,0 +1,13 @@
+{
+  "org": "mandiri",
+  "nodes": {
+    "paladin": "http://paladin-mandiri.rd-v2-devnet.svc.cluster.local:8548",
+    "besu": "http://besu-mandiri.rd-v2-devnet.svc.cluster.local:8545",
+    "ipfs": "http://ipfs-mandiri.rd-v2-devnet.svc.cluster.local:5001"
+  },
+  "paladin": {
+    "ok": true,
+    "node": "mandiri",
+    "blockHeight": 2956
+  }
+}
