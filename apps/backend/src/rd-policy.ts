@@ -7,7 +7,7 @@ import { audit } from './audit.ts';
 import { rdInstance } from './conversions.ts';
 import { rdSigningIdentities } from './deployments.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
-import type { HookMethod, PaladinAdapter } from './paladin.ts';
+import type { HookGroup, HookMethod, PaladinAdapter } from './paladin.ts';
 import { errorResponses, Problem, problemResponse } from './problem.ts';
 
 /** BI's six RD limits (spec §6.3), raw ledger units as decimal strings; '0' means the limit is not active. */
@@ -160,13 +160,14 @@ export async function recordInitialPolicy(db: pg.Pool, instanceId: string, versi
   );
 }
 
-/** The policy in force on the active RD instance, as its last applied version recorded it; null without one. */
-export async function currentRdPolicy(db: pg.Pool | pg.PoolClient) {
+/** The policy in force on an RD instance (the active one by default), as its last applied version recorded it. */
+export async function currentRdPolicy(db: pg.Pool | pg.PoolClient, instanceId: string | null = null) {
   const { rows } = await db.query<VersionRow & { pending: boolean }>(
     `SELECT v.*, EXISTS (SELECT 1 FROM rd_policy_version p WHERE p.instance_id = v.instance_id AND p.status = 'PENDING') AS pending
        FROM rd_policy_version v JOIN asset_instance a ON a.instance_id = v.instance_id
-      WHERE a.series_code = 'RD' AND a.status = 'ACTIVE' AND v.status = 'APPLIED'
+      WHERE v.status = 'APPLIED' AND (a.instance_id = $1 OR ($1 IS NULL AND a.series_code = 'RD' AND a.status = 'ACTIVE'))
       ORDER BY v.version DESC LIMIT 1`,
+    [instanceId],
   );
   const r = rows[0];
   return r && { instanceId: r.instance_id, policyVersion: r.version, pending: r.pending, policy: r.policy };
@@ -189,13 +190,20 @@ export function issuanceRefusal(current: Awaited<ReturnType<typeof currentRdPoli
 
 const ledgerFailure = () => new Problem(502, 'ledger-write-failed', 'The RD hook did not confirm the policy change');
 
+/** An RD instance's hook, as the deployment saga recorded it. */
+export interface RdHook {
+  instanceId: string;
+  group: HookGroup;
+  hook: string;
+}
+
 /**
- * Changes RD policy through `bi.policy.admin`, one change at a time. A change is PENDING from before its ledger write;
+ * Changes RD policy through `bi.policy.admin`, one change at a time, on the active RD instance unless `target` names one. A change is PENDING from before its ledger write;
  * a PENDING change left by a lost reply is sent again under its own idempotency key before any new change, so it is
  * found, not sent twice. A change the hook refused is dropped; any other failure keeps it PENDING.
  */
-export async function changeRdPolicy(pool: pg.Pool, paladin: PaladinAdapter, change: RdPolicyChange, actorId: string | null) {
-  const rd = await rdInstance(pool);
+export async function changeRdPolicy(pool: pg.Pool, paladin: PaladinAdapter, change: RdPolicyChange, actorId: string | null, target?: RdHook) {
+  const rd = target ?? (await rdInstance(pool));
   if (!rd) throw new Problem(409, 'rd-not-active', 'RD has no active Asset Instance');
   const client = await pool.connect();
   const lock = `rd-policy:${rd.instanceId}`;
@@ -223,7 +231,7 @@ export async function changeRdPolicy(pool: pg.Pool, paladin: PaladinAdapter, cha
       const { rows: pending } = await client.query<VersionRow>(`SELECT * FROM rd_policy_version WHERE instance_id = $1 AND status = 'PENDING'`, [rd.instanceId]);
       if (pending[0]) await send(pending[0]).catch(() => undefined);
 
-      const current = await currentRdPolicy(client);
+      const current = await currentRdPolicy(client, rd.instanceId);
       if (!current || current.pending) throw ledgerFailure();
       const { rows } = await client.query<VersionRow>(
         `INSERT INTO rd_policy_version (instance_id, version, status, change, policy, changed_by) VALUES ($1, $2, 'PENDING', $3, $4, $5) RETURNING *`,

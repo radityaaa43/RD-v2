@@ -71,6 +71,12 @@ interface RegistryRow {
   group_address: string;
   hook_address: string;
   status: string;
+  baseline_implementation: string | null;
+  baseline_code_hash: string | null;
+  integrity_status: string;
+  last_clean_check: object | null;
+  compromise: object | null;
+  compromised_at: Date | null;
   discovered_at: Date;
   discovered_at_key: string;
   reconciled_at: Date;
@@ -78,7 +84,25 @@ interface RegistryRow {
 
 const registryInstanceSchema = {
   type: 'object',
-  required: ['instanceId', 'seriesCode', 'termsVersion', 'termsManifestCid', 'moduleVersion', 'noto', 'group', 'hook', 'status', 'discoveredAt', 'reconciledAt'],
+  required: [
+    'instanceId',
+    'seriesCode',
+    'termsVersion',
+    'termsManifestCid',
+    'moduleVersion',
+    'noto',
+    'group',
+    'hook',
+    'status',
+    'integrityStatus',
+    'baselineImplementation',
+    'baselineCodeHash',
+    'lastCleanCheck',
+    'compromise',
+    'compromisedAt',
+    'discoveredAt',
+    'reconciledAt',
+  ],
   properties: {
     instanceId: { type: 'string' },
     seriesCode: { type: 'string' },
@@ -89,6 +113,20 @@ const registryInstanceSchema = {
     group: { type: 'string' },
     hook: { type: 'string' },
     status: { type: 'string', description: 'Registry status, as last reconciled' },
+    integrityStatus: {
+      type: 'string',
+      enum: ['UNVERIFIED', 'CLEAN', 'COMPROMISED'],
+      description: "This backend's implementation integrity check of the Noto proxy (spec §8.7); COMPROMISED stays",
+    },
+    baselineImplementation: { type: ['string', 'null'], description: 'Noto implementation set by the proxy initialization at deployment' },
+    baselineCodeHash: { type: ['string', 'null'] },
+    lastCleanCheck: {
+      type: ['object', 'null'],
+      description: 'The last check that found the baseline; kept as investigation evidence once COMPROMISED',
+      properties: { implementation: { type: 'string' }, codeHash: { type: 'string' }, blockNumber: { type: 'integer' }, checkedAt: { type: 'string', format: 'date-time' } },
+    },
+    compromise: { type: ['object', 'null'], additionalProperties: true, description: 'What was found, by whom, and the hook pause outcome' },
+    compromisedAt: { type: ['string', 'null'], format: 'date-time' },
     discoveredAt: { type: 'string', format: 'date-time' },
     reconciledAt: { type: 'string', format: 'date-time' },
   },
@@ -129,6 +167,12 @@ export async function registryRoutes(app: FastifyInstance, { pool, ipfs }: { poo
           group: r.group_address,
           hook: r.hook_address,
           status: r.status,
+          integrityStatus: r.integrity_status,
+          baselineImplementation: r.baseline_implementation,
+          baselineCodeHash: r.baseline_code_hash,
+          lastCleanCheck: r.last_clean_check,
+          compromise: r.compromise,
+          compromisedAt: r.compromised_at?.toISOString() ?? null,
           discoveredAt: r.discovered_at.toISOString(),
           reconciledAt: r.reconciled_at.toISOString(),
         }),

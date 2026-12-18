@@ -1,0 +1,225 @@
+// Implementation integrity monitoring (spec §8.7, ADR-0006) and the COMPROMISED status (§5.11). Every backend checks each
+// Noto proxy it knows from the registry, through its own Besu node: the `Upgraded` events, the ERC-1967 implementation slot
+// and the implementation's bytecode hash, against the baseline set by the proxy's initialization at deployment. v2 has no
+// upgrade path, so any later change is unauthorized: the instance becomes COMPROMISED here for good.
+import type { FastifyBaseLogger } from 'fastify';
+import type pg from 'pg';
+import type { BesuAdapter } from './besu.ts';
+import type { Envelope } from './business-message.ts';
+import { banks } from './calendar.ts';
+import { rdSigningIdentities } from './deployments.ts';
+import { enqueueMessage } from './messaging.ts';
+import type { PaladinAdapter } from './paladin.ts';
+import { Problem } from './problem.ts';
+import { changeRdPolicy } from './rd-policy.ts';
+
+export type CompromiseReason = 'upgraded' | 'implementation-changed' | 'bytecode-changed';
+
+/** What an integrity check found, or what BI's `instance.compromised` said. */
+interface Compromise {
+  source: 'integrity-check' | 'notification';
+  reasons: CompromiseReason[];
+  implementation: string;
+  codeHash: string;
+  blockNumber: number;
+  upgrades?: { implementation: string; blockNumber: number }[];
+}
+
+interface Row {
+  instance_id: string;
+  series_code: string;
+  noto_address: string;
+  status: string;
+  baseline_implementation: string | null;
+  baseline_code_hash: string | null;
+  baseline_block: string | null;
+  upgrades_next_block: string;
+  integrity_status: 'UNVERIFIED' | 'CLEAN' | 'COMPROMISED';
+}
+
+export interface IntegrityOptions {
+  pool: pg.Pool;
+  besu: BesuAdapter;
+  pollMs: number;
+  log: FastifyBaseLogger;
+  /** BI's backend only: its node and the registry, to mirror COMPROMISED on the registry and attempt a hook pause. */
+  bi?: { paladin: PaladinAdapter; registry: string };
+}
+
+/** Checks every known Noto proxy on start (so on every backend restart) and then every `pollMs`. */
+export function integrityMonitor({ pool, besu, pollMs, log, bi }: IntegrityOptions) {
+  async function check(row: Row) {
+    const seen = await besu.inspectProxy(row.noto_address, Number(row.upgrades_next_block));
+    let { baseline_implementation: implementation, baseline_code_hash: codeHash } = row;
+    let baselineBlock = row.baseline_block === null ? null : Number(row.baseline_block);
+    let upgrades = seen.upgrades.filter((u) => baselineBlock === null || u.blockNumber > baselineBlock);
+    if (implementation === null || codeHash === null) {
+      // The proxy's first `Upgraded` event is its constructor's: the legitimate initialization, never an upgrade.
+      const [initialization, ...later] = upgrades;
+      if (!initialization) return; // not indexed by this node yet
+      implementation = initialization.implementation;
+      codeHash = implementation === seen.implementation ? seen.codeHash : await besu.codeHash(implementation);
+      baselineBlock = initialization.blockNumber;
+      upgrades = later;
+    }
+    const reasons: CompromiseReason[] = [];
+    if (upgrades.length > 0) reasons.push('upgraded');
+    if (seen.implementation !== implementation) reasons.push('implementation-changed');
+    if (seen.codeHash !== codeHash) reasons.push('bytecode-changed');
+
+    await pool.query(
+      `UPDATE registry_instance SET baseline_implementation = $2, baseline_code_hash = $3, baseline_block = $4, upgrades_next_block = $5
+        WHERE instance_id = $1`,
+      [row.instance_id, implementation, codeHash, baselineBlock, seen.block + 1],
+    );
+    if (reasons.length === 0) {
+      const lastClean = { implementation, codeHash, blockNumber: seen.block, checkedAt: new Date().toISOString() };
+      await pool.query(
+        `UPDATE registry_instance SET integrity_status = 'CLEAN', last_clean_check = $2 WHERE instance_id = $1 AND integrity_status <> 'COMPROMISED'`,
+        [row.instance_id, lastClean],
+      );
+      return;
+    }
+    log.error({ alert: 'implementation-integrity', instanceId: row.instance_id, reasons }, 'unauthorized Noto implementation change');
+    const compromise: Compromise = { source: 'integrity-check', reasons, implementation: seen.implementation, codeHash: seen.codeHash, blockNumber: seen.block, upgrades };
+    if (await markCompromised(pool, row, compromise, bi !== undefined)) await pauseHook(row.instance_id);
+  }
+
+  /** Best effort only (§8.7): a compromised group may ignore it. Its outcome joins the evidence. */
+  async function pauseHook(instanceId: string) {
+    if (!bi) return;
+    let outcome = 'failed';
+    try {
+      const { rows } = await pool.query<{ group_address: string; hook_address: string; group_id: string }>(
+        `SELECT a.group_address, a.hook_address, s.verification->>'groupId' AS group_id
+           FROM asset_instance a JOIN deployment_step s ON s.asset_instance_id = a.id AND s.step = 'create-hook-group'
+          WHERE a.instance_id = $1`,
+        [instanceId],
+      );
+      const found = rows[0];
+      if (found) {
+        // The RD policy pause, as the next policy version: audited like every policy change, with no User behind it.
+        const target = { instanceId, group: { id: found.group_id, address: found.group_address }, hook: found.hook_address };
+        await changeRdPolicy(pool, bi.paladin, { change: 'pause', paused: true }, null, target);
+        outcome = 'paused';
+      }
+    } catch (err) {
+      log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown', instanceId }, 'hook pause failed');
+    }
+    await pool.query(`UPDATE registry_instance SET compromise = compromise || jsonb_build_object('hookPause', $2::text) WHERE instance_id = $1`, [instanceId, outcome]);
+  }
+
+  /** BI mirrors COMPROMISED on the registry, where the public settlement guard reads it; retried every poll until done. */
+  async function mirrorOnRegistry() {
+    if (!bi) return;
+    const { rows } = await pool.query<{ instance_id: string }>(
+      `SELECT instance_id FROM registry_instance WHERE integrity_status = 'COMPROMISED' AND status NOT IN ('COMPROMISED', 'RETIRED')`,
+    );
+    for (const { instance_id } of rows) {
+      await bi.paladin.setRegistryStatus(`integrity/${instance_id}/compromised`, bi.registry, rdSigningIdentities.registrar, instance_id, 'COMPROMISED');
+      await pool.query(`UPDATE registry_instance SET status = 'COMPROMISED' WHERE instance_id = $1`, [instance_id]);
+    }
+  }
+
+  async function sync() {
+    const { rows } = await pool.query<Row>(`SELECT * FROM registry_instance WHERE integrity_status <> 'COMPROMISED'`);
+    for (const row of rows) {
+      try {
+        await check(row);
+      } catch (err) {
+        log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown', instanceId: row.instance_id }, 'integrity check failed');
+      }
+    }
+    await mirrorOnRegistry();
+  }
+
+  let running = false;
+  const poll = async () => {
+    if (running) return;
+    running = true;
+    try {
+      await sync();
+    } catch (err) {
+      log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'integrity sync failed');
+    } finally {
+      running = false;
+    }
+  };
+  let timer: NodeJS.Timeout | undefined;
+  return {
+    start() {
+      void poll();
+      timer = setInterval(poll, pollMs);
+    },
+    stop: () => clearInterval(timer),
+  };
+}
+
+/**
+ * Marks an instance COMPROMISED, once. On BI's backend the deployment record follows and every bank is notified, in the
+ * same transaction. Nothing is deleted or reset: supply, history and the last clean check stay as they are (§5.11).
+ */
+async function markCompromised(pool: pg.Pool, row: Pick<Row, 'instance_id' | 'series_code'>, compromise: Compromise, isBi: boolean): Promise<boolean> {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rowCount } = await client.query(
+      `UPDATE registry_instance SET integrity_status = 'COMPROMISED', compromise = $2, compromised_at = now()
+        WHERE instance_id = $1 AND integrity_status <> 'COMPROMISED'`,
+      [row.instance_id, compromise],
+    );
+    if (rowCount && isBi) {
+      await client.query(`UPDATE asset_instance SET status = 'COMPROMISED', updated_at = now() WHERE instance_id = $1 AND status IN ('DEPLOYED', 'ACTIVE')`, [row.instance_id]);
+      const { reasons, implementation, codeHash, blockNumber } = compromise;
+      for (const bank of banks) {
+        await enqueueMessage(client, {
+          messageType: 'instance.compromised',
+          recipientOrganizationId: bank,
+          correlationId: `instance.compromised.${row.instance_id}`,
+          schemaVersion: 1,
+          payload: { instanceId: row.instance_id, seriesCode: row.series_code, reasons, implementation, codeHash, blockNumber },
+        });
+      }
+    }
+    await client.query('COMMIT');
+    return rowCount === 1;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+/** instance.compromised on a bank: BI's notice stops new business here at once, whatever this backend's own check says. */
+export async function receiveInstanceCompromised(db: pg.PoolClient, e: Envelope) {
+  if (e.senderOrganizationId !== 'bi') {
+    console.error(JSON.stringify({ alert: 'instance-compromised-not-from-bi', senderOrganizationId: e.senderOrganizationId }));
+    return;
+  }
+  const { instanceId, reasons, implementation, codeHash, blockNumber } = e.payload as unknown as Compromise & { instanceId: string };
+  const compromise: Compromise = { source: 'notification', reasons, implementation, codeHash, blockNumber };
+  const { rows } = await db.query<{ integrity_status: string }>('SELECT integrity_status FROM registry_instance WHERE lower(instance_id) = lower($1)', [instanceId]);
+  // Not yet discovered from the registry: the inbox retries the message until the listener has it.
+  if (!rows[0]) throw new Error('instance-not-discovered');
+  await db.query(
+    `UPDATE registry_instance SET integrity_status = 'COMPROMISED', compromise = $2, compromised_at = now()
+      WHERE lower(instance_id) = lower($1) AND integrity_status <> 'COMPROMISED'`,
+    [instanceId, compromise],
+  );
+}
+
+/**
+ * Refuses new business on the live Asset Instance of a Series once it is COMPROMISED (§5.11): by this backend's check,
+ * BI's notice or the registry. Cancellation and recovery never pass through here.
+ */
+export async function assertOperable(db: pg.Pool | pg.PoolClient, seriesCode: string) {
+  const { rows } = await db.query<{ integrity_status: string; status: string }>(
+    'SELECT integrity_status, status FROM registry_instance WHERE series_code = $1 ORDER BY discovered_at DESC LIMIT 1',
+    [seriesCode],
+  );
+  const latest = rows[0];
+  if (latest && (latest.integrity_status === 'COMPROMISED' || latest.status === 'COMPROMISED')) {
+    throw new Problem(409, 'instance-compromised', `The ${seriesCode} Asset Instance is COMPROMISED: no new operations`);
+  }
+}

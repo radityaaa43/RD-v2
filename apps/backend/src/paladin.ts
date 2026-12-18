@@ -116,6 +116,8 @@ export interface PaladinAdapter {
   hookActive(group: HookGroup, hook: string): Promise<boolean>;
   deployAssetRegistry(key: string, registrar: string): Promise<LedgerReceipt>;
   registerInstance(key: string, registry: string, registrar: string, instanceId: string, registration: Registration): Promise<LedgerReceipt>;
+  /** One of the registrar's authorized status changes (`TRADING_CLOSED`, `MATURED`, `RETIRED`, `COMPROMISED`). */
+  setRegistryStatus(key: string, registry: string, registrar: string, instanceId: string, to: RegistryStatus): Promise<LedgerReceipt>;
   registryEntry(registry: string, instanceId: string): Promise<RegistryEntry>;
   /** Instance ids from the registry's `InstanceRegistered` events in blocks from `fromBlock` on, oldest first. */
   registeredInstances(registry: string, fromBlock: number): Promise<{ instanceId: string; blockNumber: number }[]>;
@@ -305,7 +307,15 @@ export function paladinAdapter(url: string): PaladinAdapter {
 
     async sendToHook(key, group, hook, from, method, args) {
       const { id, receipt } = await submit(key, () =>
-        client.pgroup.sendTransaction({ idempotencyKey: key, domain: 'pente', group: group.id, from, to: hook, function: fragment(coreHook.abi, method), input: args }),
+        client.pgroup.sendTransaction({
+          idempotencyKey: key,
+          domain: 'pente',
+          group: group.id,
+          from,
+          to: hook,
+          function: fragment(coreHook.abi, method),
+          input: args,
+        }),
       );
       return ledgerReceipt(id, receipt);
     },
@@ -341,6 +351,21 @@ export function paladinAdapter(url: string): PaladinAdapter {
           from: registrar,
           to: registry,
           data: { instanceId, registration },
+        }),
+      );
+      return ledgerReceipt(id, receipt);
+    },
+
+    async setRegistryStatus(key, registry, registrar, instanceId, to) {
+      const { id, receipt } = await submit(key, () =>
+        client.ptx.sendTransaction({
+          idempotencyKey: key,
+          type: TransactionType.PUBLIC,
+          abi: [fragment(assetRegistry.abi, 'setStatus')] as SdkAbi,
+          function: 'setStatus',
+          from: registrar,
+          to: registry,
+          data: { instanceId, to: registryStatuses.indexOf(to) },
         }),
       );
       return ledgerReceipt(id, receipt);

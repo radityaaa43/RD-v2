@@ -29,6 +29,10 @@ export interface Config {
   paladinUrl?: string;
   /** HTTP RPC URL of this Organization's own node of the private IPFS swarm (spec §2.10). */
   ipfsUrl?: string;
+  /** JSON-RPC URL of this Organization's own Besu node, read for the ERC-1967 slot and bytecode (spec §8.7); never sent to. */
+  besuUrl?: string;
+  /** How often every Noto proxy's implementation is checked; it is also checked on start. */
+  integrityPollMs?: number;
   /** The `AssetRegistry` on Besu, a public contract every backend listens to (spec §4.4); Asset Instances are discovered from it. */
   assetRegistryAddress?: string;
   /** How often the registry listener polls for events; every tenth poll also reconciles from the first block. */
@@ -111,6 +115,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     seedPassword: env.SEED_USER_PASSWORD || undefined,
     paladinUrl: env.PALADIN_URL || undefined,
     ipfsUrl: env.IPFS_URL || undefined,
+    besuUrl: env.BESU_URL || undefined,
     assetRegistryAddress: env.ASSET_REGISTRY_ADDRESS || undefined,
     dltPlatformIdentifier: env.DLT_PLATFORM_IDENTIFIER || undefined,
     mockRtgs: env.MOCK_RTGS_URL ? { url: env.MOCK_RTGS_URL, token: required('MOCK_RTGS_TOKEN') } : undefined,
