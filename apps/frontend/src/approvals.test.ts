@@ -22,6 +22,8 @@ const biData: Record<string, unknown> = {
     { id: 'i3', operation: 'rd.conversion-pause.lift', payload: { reason: 'Incident closed' }, status: 'pending', makerId: 'policy-admin', createdAt: '2026-12-18T05:00:00Z' },
     { id: 'i4', operation: 'coupon-event.retry', payload: { couponEventId: 'c1' }, status: 'pending', makerId: 'operator', createdAt: '2026-12-18T09:00:00Z' },
     { id: 'i5', operation: 'rd.policy.change', payload: { change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: true }, status: 'pending', makerId: 'policy-admin', createdAt: '2026-12-18T10:00:00Z' },
+    { id: 'i6', operation: 'mirror.correction', payload: { seriesCode: 'RD', reason: 'Callback failed' }, status: 'pending', makerId: 'operator', createdAt: '2026-12-18T11:00:00Z' },
+    { id: 'i7', operation: 'dfabi.pause.lift', payload: { seriesCode: 'SRBI-002', reason: 'Mirror corrected' }, status: 'pending', makerId: 'policy-admin', createdAt: '2026-12-18T11:30:00Z' },
   ]),
   '/v1/series?limit=100': page([
     { id: 's1', seriesCode: 'SRBI-001', status: 'PENDING_APPROVAL', termsVersion: 1, terms: { name: 'SRBI 001' } },
@@ -88,8 +90,12 @@ test('a BI Approver sees every pending decision across modules, oldest first, ea
       ['Redemption Entitlements', 'asset-servicing', 'r1'],
       ['RD policy change', 'approvals', undefined],
       ['Proceeds sweep', 'asset-servicing', undefined],
+      ['Mirror correction', 'reconciliation', undefined],
+      ['Lift of a Series pause', 'reconciliation', undefined],
     ],
   );
+  assert.equal(queue.find((a) => a.what === 'Mirror correction')?.subject, 'RD · Callback failed');
+  assert.equal(queue.find((a) => a.what === 'Lift of a Series pause')?.subject, 'SRBI-002 · Mirror corrected');
   assert.equal(queue.find((a) => a.what === 'Proceeds sweep')?.subject, 'SRBI-001-T1 · Rp 982.500.000');
   assert.equal(queue.find((a) => a.what === 'Redemption Entitlements')?.subject, 'SBN-SIM-001 Redemption · Rp 4.000.000.000');
   assert.equal(queue.find((a) => a.what === 'RD policy change')?.subject, 'Freeze Wallet bri.rd.settlement');

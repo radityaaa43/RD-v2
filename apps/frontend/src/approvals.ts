@@ -97,6 +97,8 @@ const instructionKinds: Record<string, { view?: View; subject: (p: PendingInstru
   'rd.issuance.void': { view: 'conversions', subject: () => 'Compensation step' },
   'rd.issuance.reversal': { view: 'conversions', subject: () => 'Compensation step' },
   'coupon-event.retry': { view: 'asset-servicing', subject: () => 'Manual payment override' },
+  'mirror.correction': { view: 'reconciliation', subject: (p) => `${p.seriesCode} · ${p.reason}` },
+  'dfabi.pause.lift': { view: 'reconciliation', subject: (p) => `${p.seriesCode} · ${p.reason}` },
 };
 
 /** Every item of a paged list. ponytail: walks every page on each poll; a sandbox holds few records, add a status filter if not. */
