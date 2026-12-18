@@ -399,7 +399,9 @@ export function deployments({ pool, paladin, ipfs, registry, guard, custodian, l
             const { metadata } = done.get('verify-terms-documents')!.verification as { metadata: RegistryMetadata };
             const receipt = await paladin.updateRegistryMetadata(key('set-registry-metadata'), registry, registrar, instance.instance_id, metadata);
             const entry = await paladin.registryEntry(registry, instance.instance_id);
-            if (JSON.stringify(entry.metadata) !== JSON.stringify(metadata)) throw new Error('the registry holds other metadata than the terms give');
+            // Field by field: the recorded metadata comes back from jsonb, which does not keep key order.
+            const fields = Object.keys(metadata) as (keyof RegistryMetadata)[];
+            if (fields.some((field) => entry.metadata[field] !== metadata[field])) throw new Error('the registry holds other metadata than the terms give');
             return { reference: key('set-registry-metadata'), receipt, verification: { metadata: entry.metadata } };
           },
         ],

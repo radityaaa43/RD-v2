@@ -292,7 +292,9 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         if (entry.status === 'RETIRED') refuse('InvalidStatus');
         const noWindow = metadata.freezeWindowStart === 0 && metadata.freezeWindowEnd === 0;
         if (!noWindow && (metadata.freezeWindowStart === 0 || metadata.freezeWindowStart >= metadata.freezeWindowEnd)) refuse('InvalidMetadata');
-        entry.metadata = { ...metadata };
+        // Field by field, in the contract's order, as the ledger answers: never the caller's object.
+        const { tradingCutoff, maturityDate, freezeWindowStart, freezeWindowEnd, paused } = metadata;
+        entry.metadata = { tradingCutoff, maturityDate, freezeWindowStart, freezeWindowEnd, paused };
         return receipt;
       }),
 
