@@ -149,13 +149,22 @@ pull_secret() {
 }
 
 up() {
-  kind get clusters | grep -qx "$CLUSTER" || kind_config | kind create cluster --name "$CLUSTER" --config -
+  if kind get clusters | grep -qx "$CLUSTER"; then
+    # Host ports and the genesis validators are fixed when the cluster is created: a new bank needs a fresh devnet.
+    for i in "${!ORGS[@]}"; do
+      docker port "$CLUSTER-control-plane" | grep -q "127.0.0.1:$(host_port "$(paladin_port "$i")")$" \
+        || die "the running devnet has no ${ORGS[$i]} node: run devnet.sh down first"
+    done
+  else
+    kind_config | kind create cluster --name "$CLUSTER" --config -
+  fi
   h upgrade --install cert-manager cert-manager --repo https://charts.jetstack.io --version "$CERT_MANAGER" \
     -n cert-manager --create-namespace --set crds.enabled=true --wait
   h upgrade --install paladin-crds paladin-operator-crd --repo "$PALADIN_CHARTS" --version "$OPERATOR_CHART" --wait
 
   kubectl --context "$CONTEXT" create namespace "$NS" --dry-run=client -o yaml | kubectl --context "$CONTEXT" apply -f -
   k create secret docker-registry ghcr-pull --from-file=.dockerconfigjson=<(pull_secret) --dry-run=client -o yaml | k apply -f -
+  wait_for "service account default" k get serviceaccount default
   k patch serviceaccount default -p '{"imagePullSecrets":[{"name":"ghcr-pull"}]}'
   # The operator gives node containers no resources and the custom resources have no field for them, so a LimitRange
   # sets them. Limits are the §10.1 Paladin sizing; requests follow actual devnet use (infra/devnet/README.md).
@@ -189,7 +198,7 @@ EOF
   done
 }
 
-# Retries a check for up to ten minutes: images pull and contracts deploy at their own pace.
+# Retries a check 120 times, 5 s apart: images pull and contracts deploy at their own pace.
 wait_for() {
   local what=$1; shift
   for _ in $(seq 120); do "$@" >/dev/null 2>&1 && return 0; sleep 5; done

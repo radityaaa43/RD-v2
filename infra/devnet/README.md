@@ -6,8 +6,11 @@ An isolated kind cluster for S3 Paladin integration tests (spec §11.2): a Besu 
 pnpm devnet:up       # create the cluster and wait for the nodes and the baseline contracts (first run about 10 minutes: image pulls)
 pnpm devnet:smoke    # S3 smoke test: §10.1 configuration on every node, then the Paladin adapter against each node
 pnpm devnet:down     # delete the cluster and everything in it
-BANKS="bank-a bank-b" pnpm devnet:up   # add Bank B; BANKS lists the bank nodes, "bank-a" by default
+BANKS="bank-a bank-b" pnpm devnet:up   # with Bank B; BANKS lists the bank nodes, "bank-a" by default
 ```
+
+Host ports and genesis validators are fixed when the cluster is created. To add a bank, run `pnpm devnet:down` first; `up` refuses
+a running devnet that lacks one of the requested nodes.
 
 Requires kind, kubectl, helm, Node and Docker. You also need a `docker login ghcr.io` that can pull the private Paladin fork image. Only that login goes into the cluster, as the pull secret `ghcr-pull`.
 
@@ -30,7 +33,7 @@ Ports are on 127.0.0.1 only. Organization *i* gets Paladin RPC 35548+100*i* and 
 
 - The script calls kubectl and helm only with the `kind-rd-v2-devnet` context. It never uses your current context.
 - The devnet has its own genesis and Besu validators and no peer outside the cluster. It is not connected to any other track's Paladin or Besu network, and it never touches the shared nodes `paladin-node1` to `paladin-node4`.
-- Each backend is the sole RPC client of its own node: `compose.yaml` here gives the BI backend only BI's node URL and the Bank A backend only Bank A's (`PALADIN_URL`). Run it with `docker compose -f infra/local/compose.yaml -f infra/devnet/compose.yaml up --build --detach`; each backend logs its node's health on start. The backends run outside the cluster, so the devnet has no NetworkPolicy. Configuration is the only boundary here; the S4 deployment closes node RPC with NetworkPolicy (spec §3.3).
+- Each backend is the sole RPC client of its own node: `compose.yaml` here gives the BI backend only BI's node URL and the Bank A backend only Bank A's (`PALADIN_URL`). Both backends join kind's shared Docker network `kind` to reach the node, so on that network they can reach each other and every NodePort. Run it with `docker compose -f infra/local/compose.yaml -f infra/devnet/compose.yaml up --build --detach`; each backend logs its node's health on start. The backends run outside the cluster, so the devnet has no NetworkPolicy. Configuration is the only boundary here; the S4 deployment closes node RPC with NetworkPolicy (spec §3.3).
 
 ## Sizing, from actual use
 
@@ -49,7 +52,8 @@ Measured on 2026-12-18 with BI and Bank A, idle, after the baseline contracts de
 | operator | ~31 MiB |
 | whole kind node, Kubernetes included | 2.8 GiB, ~24% of one CPU |
 
-Before you add Bank B, budget about another 0.7 GiB.
+With Bank B (`BANKS="bank-a bank-b"`) the whole kind node used 3.6 GiB, so each further bank adds about 0.8 GiB. AC-N07.1 on
+the devnet means the `sequencerManager` block; the sizing follows actual use (spec §11.2).
 
 ## Known gaps
 

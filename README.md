@@ -54,8 +54,9 @@ Backend tests create a throwaway database per stack on `TEST_DATABASE_URL`
 (default `postgres://postgres:postgres@localhost:55432/postgres`).
 
 The backend reaches its own Paladin node only through the Paladin adapter (`apps/backend/src/paladin.ts`), at
-`PALADIN_URL`; `pnpm lint` refuses the Paladin SDK anywhere else. S1 tests use `apps/backend/test/scripted-paladin.ts` in its
-place. S3 tests run against the local devnet:
+`PALADIN_URL`; `pnpm lint` refuses the Paladin SDK in any other application code. S1 tests use
+`apps/backend/test/scripted-paladin.ts` in its place. S3 tests (`apps/backend/s3`) run against the local devnet and may use
+the SDK directly, for example to deploy contracts:
 
 ```sh
 pnpm devnet:up && pnpm devnet:smoke   # see infra/devnet/README.md; pnpm devnet:down removes it
