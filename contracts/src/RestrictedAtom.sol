@@ -19,7 +19,8 @@ import {ILockableCapability} from "paladin/domains/interfaces/ILockableCapabilit
 ///         - the factory writes the guard call as operation 0 with the atom's creation time, and admits only
 ///           `spendLock` legs and `cancelLock` releases;
 ///         - per-atom identities are never reused across atoms, and every canceller is an executor (§8.6);
-///         - a `commitment` to the Award or trade, for parties to verify before they delegate;
+///         - a `commitment` binding the Award or trade to the atom's operations, for parties to verify before they
+///           delegate;
 ///         - deployed with `new`, not as an OpenZeppelin clone: RD-v2 carries no OpenZeppelin dependency;
 ///         - no `simulate()`: a party simulates with `eth_call` against the atom's public operations;
 ///         - no false-return check on a leg: the guard and Noto's lock functions return nothing.
@@ -53,7 +54,8 @@ contract RestrictedAtom {
     event LegReleaseFailed(uint256 index, address contractAddress, bytes32 lockId, bytes reason);
 
     Status public status;
-    /// @notice The Award or trade commitment: Asset Instances, parties, amounts, deadline and prepared operations.
+    /// @notice The private Award or trade commitment bound to this atom's operations, releases, executors and
+    ///         cancellers, as `RestrictedAtomFactory.commitmentOf` derives it.
     bytes32 public immutable commitment;
 
     Operation[] internal _operations;
