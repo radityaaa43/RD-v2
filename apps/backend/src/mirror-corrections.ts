@@ -72,7 +72,8 @@ async function instanceFor(db: pg.Pool | pg.PoolClient, seriesCode: string) {
  */
 export async function planCorrection(db: pg.Pool | pg.PoolClient, paladin: PaladinAdapter, seriesCode: string): Promise<Correction> {
   const i = await instanceFor(db, seriesCode);
-  const supply = await paladin.notoSupply(i.noto);
+  const canonical = await paladin.notoSupply(i.noto);
+  const supply = { total: canonical.total, balances: Object.fromEntries(Object.entries(canonical.balances).map(([owner, amount]) => [owner.toLowerCase(), amount])) };
   const owners = new Set(Object.keys(supply.balances));
   const settledLocks: string[] = [];
   const dropped = new Map<string, bigint>();
@@ -80,9 +81,10 @@ export async function planCorrection(db: pg.Pool | pg.PoolClient, paladin: Palad
     if ((await paladin.notoLock(i.noto, lockId)).active) continue;
     const lock = await paladin.hookLock(i.group, i.hook, lockId);
     if (!lock) continue;
-    settledLocks.push(lockId);
-    owners.add(lock.owner);
-    dropped.set(lock.owner, (dropped.get(lock.owner) ?? 0n) + BigInt(lock.amount));
+    const owner = lock.owner.toLowerCase();
+    settledLocks.push(lockId.toLowerCase());
+    owners.add(owner);
+    dropped.set(owner, (dropped.get(owner) ?? 0n) + BigInt(lock.amount));
   }
   const mirror = await paladin.hookMirror(i.group, i.hook, [...owners]);
   const adjustments = [...owners]

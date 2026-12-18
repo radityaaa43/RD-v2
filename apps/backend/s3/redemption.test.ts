@@ -8,10 +8,11 @@ import { besuAdapter } from '../src/besu.ts';
 import { instanceNotary, rdSigningIdentities } from '../src/deployments.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { mockRtgsAdapter, type MockRtgsAdapter } from '../src/mock-rtgs.ts';
+import { buildApp } from '../src/app.ts';
 import { paladinAdapter, type HookGroup, type HookMethod } from '../src/paladin.ts';
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { clock, credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
-import type { Session } from '../test/stack.ts';
+import { seedPassword, type Session } from '../test/stack.ts';
 import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 
 const bi = nodeOf('bi');
@@ -233,4 +234,79 @@ describe('RD Redemption between BI and Bank BRI on the devnet', () => {
     expect(BigInt(stale.detail.mirror!) - BigInt(stale.detail.canonical!)).toBe(BigInt(amount));
     saveEvidence('84-t13-b-mirror-callback-failure', { runId: run, noto, requestId, lockId, conversionReference: redeemed.conversionReference, ledger: redeemed.ledger, found });
   }, minutes(15));
+
+  test('after a restart with the database, the mirror and Noto out of sync, projections rebuild from canonical Noto and the barrier waits for a maker-checker mirror correction by the recovery identity (T29 path and AC-14.3 at S3, #105)', async () => {
+    // The stale mirror of T13-B: an incident, and the conversion pause on the hook.
+    const pause = async (app = biStack.stack.app, session: { cookies: Record<string, string> } = supervisor) =>
+      (await app.inject({ method: 'GET', url: '/v1/rd/conversion-pause', cookies: session.cookies })).json();
+    const paused = await until(pause, (p) => p.paused && p.appliedOnLedger && !!p.incidentId, minutes(3));
+    const [supplyBefore, giroBefore] = [await supply(), await giro()];
+    const owner = (await biPaladin.resolveSigningIdentity('bri.rd.settlement@bri')).toLowerCase();
+    const listener = `noto-transfer:${noto.toLowerCase()}`;
+    const eventsBefore = (await biStack.stack.pool.query('SELECT transaction_hash, log_index FROM ledger_event WHERE listener = $1 ORDER BY 1, 2', [listener])).rows;
+
+    // A non-recovery identity, even BI's Policy Administrator, cannot correct the mirror.
+    await expect(
+      biPaladin.sendToHook(`${run}/t29/forged-correction`, group, hook, rdSigningIdentities.policyAdmin, 'correctMirror', [[], [{ wallet: owner, amount: '-1000000000' }]]),
+    ).rejects.toThrow(/Unauthorized|0x82b42900/);
+
+    // BI's backend stops; its application database loses the Noto event projection; it restarts on the same database.
+    await biStack.stack.app.close();
+    await biStack.stack.pool.query('DELETE FROM ledger_event WHERE listener = $1', [listener]);
+    await biStack.stack.pool.query('DELETE FROM ledger_checkpoint WHERE listener = $1', [listener]);
+    const restarted = await buildApp({ config: biStack.stack.config, pool: biStack.stack.pool, now: clock.now, paladin: biPaladin, besu: besuAdapter(bi.besuUrl), ipfs: ipfsAdapter(bi.ipfsUrl), mockRtgs });
+    try {
+      await restarted.ready();
+      const signIn = async (username: string) => {
+        const res = await restarted.inject({ method: 'POST', url: '/v1/session', payload: { username, password: seedPassword } });
+        return { cookies: { sid: res.cookies.find((c) => c.name === 'sid')!.value }, headers: { 'x-csrf-token': res.json().csrfToken } };
+      };
+      const [operator, approver, policyAdmin, viewer] = [await signIn('bi.operator'), await signIn('bi.approver'), await signIn('bi.policy-admin'), await signIn('bi.supervisor')];
+      const barrier = async () => (await restarted.inject({ method: 'GET', url: '/v1/startup-barrier', cookies: operator.cookies })).json().state as string;
+
+      // The projection rebuilds from canonical Noto events; nothing is credited twice.
+      await until(
+        async () => (await biStack.stack.pool.query('SELECT transaction_hash, log_index FROM ledger_event WHERE listener = $1 ORDER BY 1, 2', [listener])).rows,
+        (rows) => JSON.stringify(rows) === JSON.stringify(eventsBefore),
+        minutes(3),
+      );
+      expect(await giro()).toBe(giroBefore);
+      // The mirror still differs from canonical Noto: the barrier holds in STATE_RECONCILIATION.
+      expect(await until(barrier, (state) => state === 'STATE_RECONCILIATION', minutes(3))).toBe('STATE_RECONCILIATION');
+
+      // The correction BI read from canonical Noto; a BI Operator asks for it and a different BI Approver approves it.
+      const plan = (await restarted.inject({ method: 'GET', url: '/v1/mirror-corrections/plan?seriesCode=RD', cookies: operator.cookies })).json();
+      expect(plan).toEqual({ settledLocks: [], adjustments: [{ wallet: owner, amount: '-1000000000' }] });
+      const made = await restarted.inject({ method: 'POST', url: '/v1/instructions', ...operator, payload: { operation: 'mirror.correction', payload: { seriesCode: 'RD', ...plan, reason: 'T13-B callback failed' } } });
+      expect(made.statusCode).toBe(201);
+      expect((await restarted.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...operator })).statusCode).toBe(403);
+      const approved = await restarted.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...approver });
+      expect(approved.json()).toMatchObject({ status: 'approved', from: 'bi.recovery', method: 'correctMirror' });
+
+      const corrections = async () => (await restarted.inject({ method: 'GET', url: '/v1/mirror-corrections', cookies: operator.cookies })).json();
+      const [applied] = await until(corrections, (cs) => ['APPLIED', 'FAILED'].includes(cs[0]?.status) && (cs[0].status === 'FAILED' || !!cs[0].rerunId), minutes(5));
+      expect(applied).toMatchObject({ status: 'APPLIED', failure: null });
+      // The hook emitted MirrorCorrected, attributed to the hook (T34-B), and never called Noto: supply is unchanged.
+      expect(applied.ledger.events).toContainEqual({ address: hook.toLowerCase(), name: 'MirrorCorrected' });
+      expect(await supply()).toBe(supplyBefore);
+      expect(await mirror()).toBe(supplyBefore);
+      expect((await biPaladin.hookMirror(group, hook, [owner])).balances[owner]).toBe((await biPaladin.notoSupply(noto)).balances[owner] ?? '0');
+      const runs = (await restarted.inject({ method: 'GET', url: '/v1/reconciliation/runs?limit=20', cookies: viewer.cookies })).json().items as (Run & { id: string; trigger: string })[];
+      const rerun = runs.find((r) => r.id === applied.rerunId)!;
+      expect(rerun).toMatchObject({ trigger: 'CORRECTION', failure: null });
+      expect(rerun.findings.filter((f) => f.scope === 'RD_MIRROR')).toEqual([]);
+      expect(await until(barrier, (state) => state === 'READY', minutes(3))).toBe('READY');
+      // Bank Mandiri's node is no party: it sees nothing of the correction.
+      expect(await mandiri.notoSupply(noto)).toEqual({ total: '0', balances: {} });
+
+      // The pause stays until a lift names its incident.
+      expect((await pause(restarted, viewer)).paused).toBe(true);
+      const lift = await restarted.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Mirror corrected', incidentId: paused.incidentId } } });
+      expect((await restarted.inject({ method: 'POST', url: `/v1/instructions/${lift.json().id}/approve`, ...approver })).statusCode).toBe(200);
+      await until(() => pause(restarted, viewer), (p) => !p.paused && p.appliedOnLedger, minutes(3));
+      saveEvidence('105-mirror-correction', { runId: run, noto, hook, plan, applied, rerun, eventsRebuilt: eventsBefore.length });
+    } finally {
+      await restarted.close();
+    }
+  }, minutes(20));
 });
