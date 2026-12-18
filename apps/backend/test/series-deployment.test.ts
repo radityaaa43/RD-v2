@@ -21,7 +21,7 @@ const calendar = {
 const srbiTerms = (n: number) => ({ name: `SRBI test ${n}`, tokenSymbol: `SRBIT${n}`, issueDate: '2027-01-08', maturityDate: '2027-07-09' });
 
 /** A BI stack on a scripted ledger with the registry deployed, a Business Calendar version held and one SRBI Product. */
-async function biStack(ledger = new ScriptedLedger(), swarm = new Map<string, Uint8Array>()) {
+async function biStack(ledger = new ScriptedLedger(), swarm = new Map<string, Uint8Array>(), configured: { integrityPollMs?: number } = {}) {
   const script: PaladinScript = { node: 'bi', blockHeight: 1, submitted: [] };
   const paladin = scriptedPaladin(script, ledger);
   const registry = deployScriptedRegistry(script, ledger, 'bi.asset.registrar');
@@ -29,7 +29,7 @@ async function biStack(ledger = new ScriptedLedger(), swarm = new Map<string, Ui
   const stack = await startStack(
     'bi',
     { paladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(swarm) },
-    { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 20, notoBaseline: ledger.baseline },
+    { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 20, notoBaseline: ledger.baseline, ...configured },
   );
   await stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   const operator = await stack.signIn('bi.operator');
@@ -94,7 +94,7 @@ describe('an approved SRBI Series deploys as its own Asset Instance', () => {
       'activate',
     ]);
     const hook = env.ledger.hooks.get(active.hook)!;
-    expect(hook).toMatchObject({ kind: 'dfabi', notary: await env.paladin.resolveSigningIdentity('srbi-001.notary'), active: true, noto: active.noto });
+    expect(hook).toMatchObject({ kind: 'dfabi', notary: await env.paladin.resolveSigningIdentity(`srbi-001.${active.id}.notary`), active: true, noto: active.noto });
     // Denomination Rp1.000.000.000 at ledger scale 4.
     expect(hook.denomination).toBe('10000000000000');
     expect(hook.custodian).toBe(await env.paladin.resolveSigningIdentity('bi.custodian'));
@@ -209,6 +209,32 @@ describe("a Series' interrupted or abandoned deployment (AC-02.4)", () => {
   });
 });
 
+describe('a replacement Asset Instance of a Series whose instance is COMPROMISED', () => {
+  let env: Awaited<ReturnType<typeof biStack>>;
+  beforeAll(async () => {
+    env = await biStack(undefined, undefined, { integrityPollMs: 20 });
+  });
+  afterAll(() => env.stack.stop());
+
+  it('never reuses the notary key of the COMPROMISED instance: each Asset Instance has its own notary Signing Identity', async () => {
+    const series = await env.approvedSeries(1);
+    const compromised = await env.until(await env.deploy(series.id), (i) => i.status === 'ACTIVE');
+    // An implementation change nobody authorized on its Noto proxy: BI's integrity monitor marks the instance COMPROMISED.
+    const rogue = '0x00000000000000000000000000000000000bad01';
+    env.ledger.code.set(rogue, '0x' + 'ab'.repeat(32));
+    env.ledger.proxies.get(compromised.noto.toLowerCase())!.implementation = rogue;
+    await env.until(compromised.id, (i) => i.status === 'COMPROMISED');
+
+    const replacement = await env.until(await env.deploy(series.id), (i) => i.status === 'ACTIVE' || i.failure !== null);
+
+    expect(replacement).toMatchObject({ status: 'ACTIVE', seriesCode: series.seriesCode });
+    const [old, fresh] = [env.ledger.hooks.get(compromised.hook)!.notary, env.ledger.hooks.get(replacement.hook)!.notary];
+    expect(old).toBe(await env.paladin.resolveSigningIdentity(`srbi-001.${compromised.id}.notary`));
+    expect(fresh).toBe(await env.paladin.resolveSigningIdentity(`srbi-001.${replacement.id}.notary`));
+    expect(fresh).not.toBe(old);
+  });
+});
+
 describe('a second SRBI Series from the same Product (AC-N01.1)', () => {
   let env: Awaited<ReturnType<typeof biStack>>;
   beforeAll(async () => {
@@ -224,7 +250,7 @@ describe('a second SRBI Series from the same Product (AC-N01.1)', () => {
     expect([one.seriesCode, two.seriesCode]).toEqual(['SRBI-001', 'SRBI-002']);
     for (const field of ['instanceId', 'group', 'noto', 'termsManifestCid']) expect(one[field]).not.toBe(two[field]);
     expect(env.ledger.hooks.get(one.hook)!.group.id).not.toBe(env.ledger.hooks.get(two.hook)!.group.id);
-    expect(env.ledger.hooks.get(two.hook)!.notary).toBe(await env.paladin.resolveSigningIdentity('srbi-002.notary'));
+    expect(env.ledger.hooks.get(two.hook)!.notary).toBe(await env.paladin.resolveSigningIdentity(`srbi-002.${two.id}.notary`));
     expect(env.ledger.hooks.get(one.hook)!.notary).not.toBe(env.ledger.hooks.get(two.hook)!.notary);
     expect(env.ledger.modules.get(two.module)!.hook).toBe(two.hook);
   });
