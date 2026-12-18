@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import type paladinSdk from '@lfdecentralizedtrust/paladin-sdk';
 import { Algorithms, notoConstructorABI, TransactionType, Verifiers } from '@lfdecentralizedtrust/paladin-sdk';
 import type { ITransactionInput } from '@lfdecentralizedtrust/paladin-sdk';
-import { AbiCoder, dataSlice, id as eventTopic, type JsonFragment } from 'ethers';
+import { AbiCoder, dataSlice, id as eventTopic, Interface, type JsonFragment } from 'ethers';
 
 // The SDK is CommonJS exporting its client as `exports.default`. Node and Vitest disagree on what a default import of it
 // gives; require gives the same everywhere.
@@ -39,6 +39,26 @@ export interface CoreHookArguments {
   instanceId: string;
 }
 
+/**
+ * The DFABI core hook's configuration (#90): Signing Identity names, resolved by the node, the public contracts it is
+ * bound to, its Contract Module and the Series Denomination in raw ledger units.
+ */
+export interface DfabiHookArguments {
+  deployer: string;
+  notary: string;
+  minter: string;
+  custodian: string;
+  policyAdmin: string;
+  registry: string;
+  guard: string;
+  instanceId: string;
+  module: string;
+  denomination: string;
+}
+
+/** The two core hooks: RD's tracks activation in `active`, the DFABI hook in its lifecycle `status`. */
+export type HookKind = 'rd' | 'dfabi';
+
 export interface NotoArguments {
   deployer: string;
   notary: string;
@@ -48,19 +68,19 @@ export interface NotoArguments {
   hook: string;
 }
 
-/** What the ledger says about a deployed Noto: its configuration and the implementation behind its proxy. */
+/** What the ledger says about a deployed Noto's configuration. Its implementation is read from Besu (src/besu.ts). */
 export interface NotoInspection {
   name: string;
   symbol: string;
   /** The notary on Besu: in hooks mode, the hook group's address. */
   notary: string;
-  implementation: string;
-  /** The Noto factory's default implementation, the deployment baseline. */
-  baselineImplementation: string;
 }
 
-/** `setPaused` is the hook pause; the DFABI core hook has it, the RD core hook gains it with #83 and refuses it until then. */
-export type HookMethod = 'bindNoto' | 'initializePolicy' | 'activate' | 'registerConversionReference' | 'voidConversionReference' | 'setPaused' | 'setConversionPaused';
+/**
+ * Deployment-time and policy methods of the contracts in a hook group: `bindHook` is the Contract Module's, `setPaused` the
+ * hook pause (the DFABI core hook has it, the RD core hook gains it with #83 and refuses it until then).
+ */
+export type HookMethod = 'bindNoto' | 'initializePolicy' | 'activate' | 'bindHook' | 'approveTranche' | 'registerConversionReference' | 'voidConversionReference' | 'setPaused' | 'setConversionPaused';
 
 /** A Conversion Reference in the RD hook's private state (RdCoreHook.ReferenceStatus). */
 export const referenceStatuses = ['NONE', 'REGISTERED', 'USED', 'VOIDED'] as const;
@@ -103,10 +123,85 @@ export interface Registration {
   hook: string;
 }
 
+/** What `bi.asset.registrar` may change after registration (spec §2.6): Besu seconds, zero when not set. */
+export interface RegistryMetadata {
+  tradingCutoff: number;
+  maturityDate: number;
+  freezeWindowStart: number;
+  freezeWindowEnd: number;
+  paused: boolean;
+}
+
 export interface RegistryEntry {
   status: RegistryStatus;
   registration: Registration;
+  metadata: RegistryMetadata;
 }
+
+/** One recipient of a prepared unlock: a Wallet (`name@node`) and an amount in raw units. */
+export interface UnlockRecipient {
+  to: string;
+  amount: string;
+}
+
+/**
+ * A Noto lock with its unlock prepared (spec §5.0 steps 1 and 2): the calls a delegate may make on Besu, fixed by Noto at
+ * preparation. The spend pays the prepared recipients; the cancel returns the whole lock to its owner.
+ */
+export interface PreparedLock {
+  noto: string;
+  lockId: string;
+  /** Noto `spendLock` calldata: an atom's leg. */
+  spendCall: string;
+  /** Noto `cancelLock` calldata: an atom's release, or the owner's own recovery (§9.4). */
+  cancelCall: string;
+  /** The Noto state ids the spend creates: what a receiving party looks up on its own node. */
+  spendOutputs: string[];
+  receipt: LedgerReceipt;
+}
+
+/** A Noto lock as Besu holds it: while active, who may spend, cancel or delegate it (the notary until delegated). */
+export type NotoLock = { active: false } | { active: true; spender: string };
+
+/** A Noto state as this node holds it: who owns it, how much, and whether it is final and still spendable. */
+export interface NotoState {
+  id: string;
+  /** The owner's ledger address. */
+  owner: string;
+  amount: string;
+  /** Created in a confirmed Besu transaction; a prepared output is not, until its lock is spent. */
+  confirmed: boolean;
+  spent: boolean;
+}
+
+export const atomKinds = ['PRIMARY', 'SECONDARY', 'REDEMPTION'] as const;
+/** What the settlement guard, the atom's first operation, checks for one atom (spec §4.6). */
+export interface AtomSettlement {
+  kind: (typeof atomKinds)[number];
+  seriesInstance: string;
+  rdInstance: string;
+  /** `D_trade` or `D_redemption`, in Besu seconds. */
+  deadline: number;
+  /** The private Award or trade commitment; the factory binds it to the operations into the atom's `commitment`. */
+  tradeCommitment: string;
+}
+
+export const atomStatuses = ['PENDING', 'EXECUTED', 'CANCELLED'] as const;
+/** A `RestrictedAtom` as Besu holds it (spec §4.5), its legs decoded. */
+export interface Atom {
+  address: string;
+  status: (typeof atomStatuses)[number];
+  commitment: string;
+  /** One Noto `spendLock` per leg, after the guard call. */
+  legs: { noto: string; lockId: string; call: string; outputs: string[] }[];
+  /** The stored `cancelLock` of each lock. */
+  releases: { noto: string; lockId: string; call: string }[];
+  executors: string[];
+  cancellers: string[];
+}
+
+/** What the ledger says about a write submitted under an idempotency key. */
+export type WriteOutcome = { status: 'pending' } | { status: 'success'; receipt: LedgerReceipt } | { status: 'failed'; failure: string };
 
 export interface PaladinAdapter {
   /** Whether the node answers, its transport name and the last base-ledger block it has confirmed. */
@@ -117,18 +212,24 @@ export interface PaladinAdapter {
   createHookGroup(key: string, notary: string): Promise<HookGroup & { receipt: LedgerReceipt }>;
   /** Deploys the RD core hook into a group, inactive. */
   deployCoreHook(key: string, group: HookGroup, args: CoreHookArguments): Promise<LedgerReceipt>;
+  /** Deploys a Contract Module (by its exported artifact name) into a group; it serves no hook until bound. */
+  deployModule(key: string, group: HookGroup, deployer: string, artifact: string): Promise<LedgerReceipt>;
+  /** Deploys the DFABI core hook into a group, inactive. */
+  deployDfabiHook(key: string, group: HookGroup, args: DfabiHookArguments): Promise<LedgerReceipt>;
+  /** The Contract Module a DFABI hook is bound to: its `VERSION` and its runtime code hash, read in the group. */
+  hookModule(group: HookGroup, hook: string): Promise<{ version: string; codehash: string }>;
   /** Deploys a Noto in hooks mode whose notary authority on Besu is the group. */
   deployNoto(key: string, args: NotoArguments): Promise<LedgerReceipt>;
-  inspectNoto(noto: string, deployTransactionHash: string): Promise<NotoInspection>;
+  inspectNoto(noto: string): Promise<NotoInspection>;
   /** One of the hook's deployment-time methods, from a BI Signing Identity. */
   sendToHook(key: string, group: HookGroup, hook: string, from: string, method: HookMethod, args: unknown[]): Promise<LedgerReceipt>;
-  hookActive(group: HookGroup, hook: string): Promise<boolean>;
+  hookActive(group: HookGroup, hook: string, kind?: HookKind): Promise<boolean>;
   /** A Conversion Reference's status in the RD hook, from the hook group's confirmed private state on this node. */
   conversionReferenceStatus(group: HookGroup, hook: string, key: string): Promise<ReferenceStatus>;
   /** The transaction under an idempotency key, without waiting; null when this node never received it. */
   transaction(key: string): Promise<TransactionState | null>;
-  deployAssetRegistry(key: string, registrar: string): Promise<LedgerReceipt>;
   registerInstance(key: string, registry: string, registrar: string, instanceId: string, registration: Registration): Promise<LedgerReceipt>;
+  updateRegistryMetadata(key: string, registry: string, registrar: string, instanceId: string, metadata: RegistryMetadata): Promise<LedgerReceipt>;
   /** One of the registrar's authorized status changes (`TRADING_CLOSED`, `MATURED`, `RETIRED`, `COMPROMISED`). */
   setRegistryStatus(key: string, registry: string, registrar: string, instanceId: string, to: RegistryStatus): Promise<LedgerReceipt>;
   registryEntry(registry: string, instanceId: string): Promise<RegistryEntry>;
@@ -140,12 +241,41 @@ export interface PaladinAdapter {
   notoBalance(noto: string, owner: string): Promise<string>;
   /** The Noto's `Transfer` events in confirmed blocks from `fromBlock` on, oldest first. */
   notoTransfers(noto: string, fromBlock: number): Promise<NotoTransfer[]>;
+  /** The outcome of the write submitted under `key`, or undefined if this node holds none. Never submits. */
+  receiptOf(key: string): Promise<WriteOutcome | undefined>;
+
+  // The lock lifecycle of a DvP leg (spec §5.0): lock → prepareUnlock → delegateLock, then the delegate's spendLock.
+  /** Locks `amount` of the owner's Noto balance. */
+  lockNoto(key: string, noto: string, owner: string, amount: string): Promise<{ lockId: string; receipt: LedgerReceipt }>;
+  /** The owner fixes the lock's spend to `recipients` (for exactly the locked amount) and its cancel back to itself. */
+  prepareUnlock(key: string, noto: string, owner: string, lockId: string, recipients: UnlockRecipient[]): Promise<PreparedLock>;
+  /** The owner hands a prepared lock to `delegate` (an address): an atom, or the owner's own Wallet to recover it. */
+  delegateLock(key: string, noto: string, owner: string, lockId: string, delegate: string): Promise<LedgerReceipt>;
+  /** The lock's delegate submits its prepared `spendLock` or `cancelLock` call on Besu. */
+  spendLock(key: string, delegate: string, noto: string, call: string): Promise<LedgerReceipt>;
+  notoLock(noto: string, lockId: string): Promise<NotoLock>;
+  /** The named Noto states this node holds; a state it does not hold is left out. */
+  notoStates(noto: string, ids: string[]): Promise<NotoState[]>;
+
+  // RestrictedAtom (spec §4.5); executors and cancellers are per-atom Signing Identities (§8.6).
+  createAtom(
+    key: string,
+    factory: string,
+    from: string,
+    settlement: AtomSettlement,
+    legs: PreparedLock[],
+    executors: string[],
+    cancellers: string[],
+  ): Promise<{ atom: string; receipt: LedgerReceipt }>;
+  atom(address: string): Promise<Atom>;
+  executeAtom(key: string, atom: string, executor: string): Promise<LedgerReceipt>;
+  cancelAtom(key: string, atom: string, canceller: string): Promise<LedgerReceipt>;
   /**
    * Canonical Noto supply, including locked, from the confirmed unspent states this node holds (status `confirmed` excludes spent ones). On BI's node, which holds
    * the notary, that is every state of the token.
    */
   notoSupply(noto: string): Promise<Supply>;
-  /** The RD core hook's mirror (#76): its `totalSupply` and the `balanceOf` of each owner given. Derived, never canonical. */
+  /** The RD core hook's mirror (#76): its `totalSupply` and each given owner's holding, unlocked plus locked. Derived, never canonical. */
   hookMirror(group: HookGroup, hook: string, owners: string[]): Promise<{ totalSupply: string; balances: Record<string, string> }>;
 }
 
@@ -153,20 +283,32 @@ export interface PaladinAdapter {
 const artifact = (name: string) =>
   JSON.parse(readFileSync(new URL(`../contracts/${name}.json`, import.meta.url), 'utf8')) as { abi: JsonFragment[]; bytecode: string };
 const coreHook = artifact('RdCoreHook');
+const dfabiHook = artifact('DfabiCoreHook');
 const assetRegistry = artifact('AssetRegistry');
+/** Every contract a hook group holds; a method name shared by several has the same signature in each. */
+const groupAbi = [...coreHook.abi, ...dfabiHook.abi, ...artifact('DiscountModule').abi];
+const atomFactory = artifact('RestrictedAtomFactory');
+const restrictedAtom = artifact('RestrictedAtom');
 const fragment = (abi: JsonFragment[], name: string) => {
   const found = abi.find((e) => e.name === name || (name === 'constructor' && e.type === 'constructor'));
   if (!found) throw new Error(`no ${name} in ABI`);
   return found;
 };
 
-// Upstream v1.0.0 public ABIs the adapter reads: Noto's configuration, the ERC-1967 upgrade event, the Noto factory.
+// Upstream v1.0.0 public ABI the adapter reads: Noto's configuration.
 const notoBuildConfig = { type: 'function', name: 'buildConfig', stateMutability: 'view', inputs: [{ name: 'data', type: 'bytes' }], outputs: [{ name: '', type: 'bytes' }] };
-const upgradedEvent = { type: 'event', name: 'Upgraded', anonymous: false, inputs: [{ name: 'implementation', type: 'address', indexed: true }] };
-const factoryGetImplementation = { type: 'function', name: 'getImplementation', stateMutability: 'view', inputs: [{ name: 'name', type: 'string' }], outputs: [{ name: 'implementation', type: 'address' }] };
-const setPaused = { type: 'function', name: 'setPaused', stateMutability: 'nonpayable', inputs: [{ name: 'paused_', type: 'bool' }], outputs: [] };
 const instanceRegisteredTopic = eventTopic('InstanceRegistered(bytes32,string,address,address,address)');
 const notoPrivateAbi = createRequire(import.meta.url)('@lfdecentralizedtrust/paladin-sdk/build/domains/abis/INotoPrivate.json').abi as JsonFragment[];
+const notoPublic = new Interface(createRequire(import.meta.url)('@lfdecentralizedtrust/paladin-sdk/build/domains/abis/INoto.json').abi as JsonFragment[]);
+/** The outputs of a Noto spend or cancel: `NotoSpendLockArgs` (txId, inputs, outputs, data, proof). */
+const spendOutputs = (args: string) => (AbiCoder.defaultAbiCoder().decode(['(bytes32,bytes32[],bytes32[],bytes,bytes)'], args)[0][2] as string[]).map(String);
+/** A Noto `spendLock` or `cancelLock` call: its lock and its encoded arguments. */
+function lockCall(call: string) {
+  const parsed = notoPublic.parseTransaction({ data: call });
+  if (parsed?.name !== 'spendLock' && parsed?.name !== 'cancelLock') throw new Error('not a Noto spendLock or cancelLock call');
+  const [lockId, args, data] = parsed.args.map(String) as [string, string, string];
+  return { name: parsed.name, lockId, args, data };
+}
 // IConfidentialToken's Transfer, which Noto emits for every mint, transfer and burn.
 const notoTransferEvent = {
   type: 'event',
@@ -194,13 +336,22 @@ const coinSchema = /^type=Noto(Locked)?Coin\(/;
 // ponytail: one query per schema; a token with more unspent states than this fails the read rather than undercount.
 const stateLimit = 10_000;
 
-type Receipt = { success: boolean; transactionHash: string; blockNumber: number | string; contractAddress?: string; failureMessage?: string; domainReceipt?: { receipt?: { contractAddress?: string } } };
+type Receipt = {
+  success: boolean;
+  transactionHash: string;
+  blockNumber: number | string;
+  contractAddress?: string;
+  failureMessage?: string;
+  domainReceipt?: { receipt?: { contractAddress?: string }; lockInfo?: { lockId: string; unlockCall?: string; cancelCall?: string } };
+};
 
 /** Call outputs carry bytes and addresses as hex without the 0x prefix. */
 const hex = (value: unknown) => {
   const text = String(value);
   return text.startsWith('0x') ? text : `0x${text}`;
 };
+/** Addresses and hashes compare as lowercase hex. */
+const lower = (value: unknown) => hex(value).toLowerCase();
 
 /** The first output of a call: the node keys unnamed outputs "0". */
 const firstOutput = (result: unknown) => (result && typeof result === 'object' ? ((result as Record<string, unknown>)['0'] ?? Object.values(result)[0]) : result);
@@ -239,6 +390,17 @@ export function paladinAdapter(url: string): PaladinAdapter {
   });
   const callPublic = async (to: string, abi: JsonFragment, data: Record<string, unknown>) =>
     firstOutput(await client.ptx.call({ type: TransactionType.PUBLIC, abi: [abi] as SdkAbi, function: abi.name, from: caller, to, data }));
+  const sendPublic = (key: string, from: string, to: string, abi: JsonFragment, data: Record<string, unknown>) =>
+    submit(key, () => client.ptx.sendTransaction({ idempotencyKey: key, type: TransactionType.PUBLIC, abi: [abi] as SdkAbi, function: abi.name, from, to, data }));
+  const sendNoto = (key: string, noto: string, from: string, fn: string, data: Record<string, unknown>) =>
+    submit(key, () => client.ptx.sendTransaction({ idempotencyKey: key, type: TransactionType.PRIVATE, abi: notoPrivateAbi as SdkAbi, function: fn, to: noto, from, data }));
+  let coinSchemaId: Promise<string> | undefined;
+  const notoCoinSchema = async () => {
+    const schemas = (await client.pstate.listSchemas('noto')) as { id: string; signature: string }[];
+    const coin = schemas.find((s) => s.signature.startsWith('type=NotoCoin('));
+    if (!coin) throw new Error('the node has no NotoCoin schema');
+    return coin.id;
+  };
 
   return {
     async health() {
@@ -296,6 +458,46 @@ export function paladinAdapter(url: string): PaladinAdapter {
       return ledgerReceipt(id, receipt, receipt.domainReceipt?.receipt?.contractAddress);
     },
 
+    async deployModule(key, group, deployer, name) {
+      const module = artifact(name);
+      const { id, receipt } = await submit(key, () =>
+        client.pgroup.sendTransaction({
+          idempotencyKey: key,
+          domain: 'pente',
+          group: group.id,
+          from: deployer,
+          bytecode: module.bytecode,
+          function: fragment(module.abi, 'constructor'),
+          input: {},
+        }),
+      );
+      return ledgerReceipt(id, receipt, receipt.domainReceipt?.receipt?.contractAddress);
+    },
+
+    async deployDfabiHook(key, group, args) {
+      const [notary, minter, custodian, policyAdmin] = await Promise.all([args.notary, args.minter, args.custodian, args.policyAdmin].map(resolve));
+      const { registry, guard, instanceId, module, denomination } = args;
+      const { id, receipt } = await submit(key, () =>
+        client.pgroup.sendTransaction({
+          idempotencyKey: key,
+          domain: 'pente',
+          group: group.id,
+          from: args.deployer,
+          bytecode: dfabiHook.bytecode,
+          function: fragment(dfabiHook.abi, 'constructor'),
+          input: { c: { notary, minter, custodian, policyAdmin, registry, guard, instanceId, module, denomination } },
+        }),
+      );
+      return ledgerReceipt(id, receipt, receipt.domainReceipt?.receipt?.contractAddress);
+    },
+
+    async hookModule(group, hook) {
+      const read = async (name: string) =>
+        firstOutput(await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(dfabiHook.abi, name), input: [] }));
+      const [version, codehash] = await Promise.all([read('moduleVersion'), read('moduleCodehash')]);
+      return { version: String(version), codehash: hex(codehash) };
+    },
+
     async deployNoto(key, args) {
       const { members } = (await client.pgroup.getGroupById('pente', args.group.id)) as { members: string[] };
       const { id, receipt } = await submit(key, () =>
@@ -318,29 +520,16 @@ export function paladinAdapter(url: string): PaladinAdapter {
       return ledgerReceipt(id, receipt, receipt.contractAddress);
     },
 
-    async inspectNoto(noto, deployTransactionHash) {
+    async inspectNoto(noto) {
       const config = hex(await callPublic(noto, notoBuildConfig, { data: '0x' }));
       // NotoConfig_V1 behind its 4-byte config id: name, symbol, decimals, notary, variant, data.
       const [name, symbol, , notary] = AbiCoder.defaultAbiCoder().decode(['string', 'string', 'uint8', 'address', 'uint64', 'bytes'], dataSlice(config, 4));
-      const events = (await client.bidx.decodeTransactionEvents(deployTransactionHash, [upgradedEvent] as SdkAbi, '')) as { address: string; soliditySignature?: string; data?: { implementation?: string } }[];
-      const upgraded = events.find((e) => e.address.toLowerCase() === noto.toLowerCase() && e.data?.implementation);
-      if (!upgraded) throw new Error(`no ERC-1967 Upgraded event for ${noto}`);
-      const [deployTx] = (await client.bidx.queryIndexedTransactions({ eq: [{ field: 'hash', value: deployTransactionHash }], limit: 1 })) as { to: string }[];
-      const baselineImplementation = hex(await callPublic(deployTx!.to, factoryGetImplementation, { name: 'default' }));
-      return { name, symbol, notary, implementation: hex(upgraded.data!.implementation), baselineImplementation };
+      return { name, symbol, notary };
     },
 
     async sendToHook(key, group, hook, from, method, args) {
       const { id, receipt } = await submit(key, () =>
-        client.pgroup.sendTransaction({
-          idempotencyKey: key,
-          domain: 'pente',
-          group: group.id,
-          from,
-          to: hook,
-          function: method === 'setPaused' ? setPaused : fragment(coreHook.abi, method),
-          input: args,
-        }),
+        client.pgroup.sendTransaction({ idempotencyKey: key, domain: 'pente', group: group.id, from, to: hook, function: fragment(groupAbi, method), input: args }),
       );
       return ledgerReceipt(id, receipt);
     },
@@ -349,13 +538,18 @@ export function paladinAdapter(url: string): PaladinAdapter {
       const read = async (name: string, input: unknown[]) =>
         BigInt(String(firstOutput(await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, name), input })))).toString();
       const balances: Record<string, string> = {};
-      for (const owner of owners) balances[owner] = await read('balanceOf', [owner]);
+      // Canonical supply counts locked states too, so an owner's mirrored holding is its unlocked plus its locked RD.
+      for (const owner of owners) balances[owner] = (BigInt(await read('balanceOf', [owner])) + BigInt(await read('lockedBalanceOf', [owner]))).toString();
       return { totalSupply: await read('totalSupply', []), balances };
     },
 
-    async hookActive(group, hook) {
-      const result = await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, 'active'), input: [] });
-      return String(firstOutput(result)) === 'true';
+    async hookActive(group, hook, kind = 'rd') {
+      const abi = kind === 'rd' ? coreHook.abi : dfabiHook.abi;
+      const result = firstOutput(
+        await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(abi, kind === 'rd' ? 'active' : 'status'), input: [] }),
+      );
+      // A DFABI hook leaves DEPLOYED only by its activation.
+      return kind === 'rd' ? String(result) === 'true' : registryStatuses[Number(result)] !== 'DEPLOYED';
     },
 
     async conversionReferenceStatus(group, hook, key) {
@@ -376,22 +570,6 @@ export function paladinAdapter(url: string): PaladinAdapter {
       }
     },
 
-    async deployAssetRegistry(key, registrar) {
-      const registrarAddress = await resolve(registrar);
-      const { id, receipt } = await submit(key, () =>
-        client.ptx.sendTransaction({
-          idempotencyKey: key,
-          type: TransactionType.PUBLIC,
-          abi: assetRegistry.abi as SdkAbi,
-          bytecode: assetRegistry.bytecode,
-          function: '',
-          from: registrar,
-          data: { registrar_: registrarAddress },
-        }),
-      );
-      return ledgerReceipt(id, receipt, receipt.contractAddress);
-    },
-
     async registerInstance(key, registry, registrar, instanceId, registration) {
       const { id, receipt } = await submit(key, () =>
         client.ptx.sendTransaction({
@@ -402,6 +580,21 @@ export function paladinAdapter(url: string): PaladinAdapter {
           from: registrar,
           to: registry,
           data: { instanceId, registration },
+        }),
+      );
+      return ledgerReceipt(id, receipt);
+    },
+
+    async updateRegistryMetadata(key, registry, registrar, instanceId, metadata) {
+      const { id, receipt } = await submit(key, () =>
+        client.ptx.sendTransaction({
+          idempotencyKey: key,
+          type: TransactionType.PUBLIC,
+          abi: [fragment(assetRegistry.abi, 'updateMetadata')] as SdkAbi,
+          function: 'updateMetadata',
+          from: registrar,
+          to: registry,
+          data: { instanceId, metadata },
         }),
       );
       return ledgerReceipt(id, receipt);
@@ -425,12 +618,21 @@ export function paladinAdapter(url: string): PaladinAdapter {
     async registryEntry(registry, instanceId) {
       const entry = (await callPublic(registry, fragment(assetRegistry.abi, 'instance'), { instanceId })) as {
         registration: Registration;
+        metadata: Record<keyof RegistryMetadata, string | number | boolean>;
         status: string | number;
       };
       const r = entry.registration;
+      const m = entry.metadata;
       return {
         status: registryStatuses[Number(entry.status)]!,
         registration: { ...r, noto: hex(r.noto), group: hex(r.group), hook: hex(r.hook) },
+        metadata: {
+          tradingCutoff: Number(m.tradingCutoff),
+          maturityDate: Number(m.maturityDate),
+          freezeWindowStart: Number(m.freezeWindowStart),
+          freezeWindowEnd: Number(m.freezeWindowEnd),
+          paused: String(m.paused) === 'true',
+        },
       };
     },
 
@@ -534,6 +736,122 @@ export function paladinAdapter(url: string): PaladinAdapter {
         }
       }
       return found;
+    },
+
+    async receiptOf(key) {
+      const existing = (await client.ptx.getTransactionByIdempotencyKey(key)) as { id: string } | null;
+      if (!existing) return undefined;
+      const receipt = (await client.ptx.getTransactionReceipt(existing.id)) as Receipt | null;
+      if (!receipt) return { status: 'pending' };
+      return receipt.success ? { status: 'success', receipt: ledgerReceipt(existing.id, receipt) } : { status: 'failed', failure: receipt.failureMessage ?? 'reverted' };
+    },
+
+    async lockNoto(key, noto, owner, amount) {
+      const { id, receipt } = await sendNoto(key, noto, owner, 'lock', { amount, data: '0x' });
+      const lockId = receipt.domainReceipt?.lockInfo?.lockId;
+      if (!lockId) throw new Error(`${key}: the receipt names no lock`);
+      return { lockId, receipt: ledgerReceipt(id, receipt) };
+    },
+
+    async prepareUnlock(key, noto, owner, lockId, recipients) {
+      const { id, receipt } = await sendNoto(key, noto, owner, 'prepareUnlock', { lockId, from: owner, recipients, unlockData: '0x', data: '0x' });
+      const { unlockCall, cancelCall } = receipt.domainReceipt?.lockInfo ?? {};
+      if (!unlockCall || !cancelCall) throw new Error(`${key}: the receipt names no prepared calls`);
+      return { noto, lockId, spendCall: unlockCall, cancelCall, spendOutputs: spendOutputs(lockCall(unlockCall).args), receipt: ledgerReceipt(id, receipt) };
+    },
+
+    async delegateLock(key, noto, owner, lockId, delegate) {
+      const { id, receipt } = await sendNoto(key, noto, owner, 'delegateLock', { lockId, delegate, data: '0x' });
+      return ledgerReceipt(id, receipt);
+    },
+
+    async spendLock(key, delegate, noto, call) {
+      const { name, lockId, args, data } = lockCall(call);
+      const fn = notoPublic.getFunction(name)!.format('json');
+      const { id, receipt } = await sendPublic(key, delegate, noto, JSON.parse(fn) as JsonFragment, {
+        lockId,
+        [name === 'spendLock' ? 'spendArgs' : 'cancelArgs']: args,
+        data,
+      });
+      return ledgerReceipt(id, receipt);
+    },
+
+    async notoLock(noto, lockId) {
+      const fn = (name: string) => JSON.parse(notoPublic.getFunction(name)!.format('json')) as JsonFragment;
+      if (String(await callPublic(noto, fn('isLockActive'), { lockId })) !== 'true') return { active: false };
+      const info = (await callPublic(noto, fn('getLock'), { lockId })) as { spender: string };
+      return { active: true, spender: lower(info.spender) };
+    },
+
+    async notoStates(noto, ids) {
+      if (!ids.length) return [];
+      const schema = await (coinSchemaId ??= notoCoinSchema());
+      const query = (status: 'all' | 'confirmed' | 'spent') =>
+        client.pstate.queryContractStates('noto', noto, schema, { limit: ids.length, in: [{ field: '.id', values: ids }] }, status) as Promise<
+          { id: string; data: { owner: string; amount: string | number } }[]
+        >;
+      const [all, confirmed, spent] = await Promise.all([query('all'), query('confirmed'), query('spent')]);
+      const has = (list: { id: string }[], id: string) => list.some((s) => s.id === id);
+      return all.map((s) => ({
+        id: s.id,
+        owner: lower(s.data.owner),
+        amount: BigInt(s.data.amount).toString(),
+        confirmed: has(confirmed, s.id) || has(spent, s.id),
+        spent: has(spent, s.id),
+      }));
+    },
+
+    async createAtom(key, factory, from, settlement, legs, executors, cancellers) {
+      const { id, receipt } = await sendPublic(key, from, factory, fragment(atomFactory.abi, 'create'), {
+        settlement: { ...settlement, kind: atomKinds.indexOf(settlement.kind) },
+        legs: legs.map((l) => ({ contractAddress: l.noto, callData: l.spendCall })),
+        releases: legs.map((l) => ({ contractAddress: l.noto, lockId: l.lockId, callData: l.cancelCall })),
+        executors,
+        cancellers,
+      });
+      const events = (await client.bidx.decodeTransactionEvents(receipt.transactionHash, [fragment(atomFactory.abi, 'AtomDeployed')] as SdkAbi, '')) as {
+        address: string;
+        data?: { addr?: string };
+      }[];
+      const deployed = events.find((e) => e.address.toLowerCase() === factory.toLowerCase() && e.data?.addr);
+      if (!deployed) throw new Error(`${key}: no AtomDeployed event`);
+      return { atom: lower(deployed.data!.addr), receipt: ledgerReceipt(id, receipt) };
+    },
+
+    async atom(address) {
+      const read = (name: string) => callPublic(address, fragment(restrictedAtom.abi, name), {});
+      const [status, commitment, operations, cancelOperations, executors, cancellers] = await Promise.all(
+        ['status', 'commitment', 'getOperations', 'getCancelOperations', 'getExecutors', 'getCancellers'].map(read),
+      );
+      // Operation 0 is the settlement guard call the factory wrote; every later one is a leg's spendLock.
+      const legs = (operations as { contractAddress: string; callData: string }[]).slice(1).map((op) => {
+        const call = hex(op.callData);
+        const decoded = lockCall(call);
+        return { noto: lower(op.contractAddress), lockId: decoded.lockId, call, outputs: spendOutputs(decoded.args) };
+      });
+      return {
+        address: lower(address),
+        status: atomStatuses[Number(status)]!,
+        commitment: hex(commitment),
+        legs,
+        releases: (cancelOperations as { contractAddress: string; lockId: string; callData: string }[]).map((op) => ({
+          noto: lower(op.contractAddress),
+          lockId: hex(op.lockId),
+          call: hex(op.callData),
+        })),
+        executors: (executors as string[]).map(lower),
+        cancellers: (cancellers as string[]).map(lower),
+      };
+    },
+
+    async executeAtom(key, atom, executor) {
+      const { id, receipt } = await sendPublic(key, executor, atom, fragment(restrictedAtom.abi, 'execute'), {});
+      return ledgerReceipt(id, receipt);
+    },
+
+    async cancelAtom(key, atom, canceller) {
+      const { id, receipt } = await sendPublic(key, canceller, atom, fragment(restrictedAtom.abi, 'cancel'), {});
+      return ledgerReceipt(id, receipt);
     },
   };
 }

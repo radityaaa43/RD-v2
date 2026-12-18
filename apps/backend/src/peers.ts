@@ -16,6 +16,8 @@ export interface Peer {
 
 export interface PeerDirectory {
   get(organizationId: string): Peer | undefined;
+  /** Every peer Organization's id. */
+  organizationIds(): string[];
   /** The peer that holds this certificate (SHA-256 fingerprint, colon hex), if it is not revoked. */
   byCertificate(fingerprint: string, now: Date): Peer | undefined;
   /** The peer's signing key of this id, if it is active and not revoked. */
@@ -72,6 +74,7 @@ export function createPeerDirectory(raw: unknown): PeerDirectory {
   let peers = parsePeers(raw);
   return {
     get: (id) => peers.find((p) => p.organizationId === id),
+    organizationIds: () => peers.map((p) => p.organizationId),
     byCertificate: (fingerprint, now) =>
       peers.find((p) => p.certificates.some((c) => c.fingerprint === fingerprint && live(c.revokedAt, now))),
     signingKey: (id, keyId, now) =>

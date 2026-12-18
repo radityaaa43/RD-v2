@@ -6,13 +6,14 @@ import { randomBytes } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { besuAdapter } from '../src/besu.ts';
 import { rdSigningIdentities } from '../src/deployments.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter } from '../src/paladin.ts';
 import { mockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { fixture, fn, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployAssetRegistry, fixture, fn, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 
 const bi = nodeOf('bi');
 const minutes = (n: number) => n * 60_000;
@@ -64,14 +65,14 @@ describe('RD supply reconciliation on the devnet', () => {
 
   beforeAll(async () => {
     const paladin = paladinAdapter(bi.paladinUrl);
-    const registry = (await paladin.deployAssetRegistry(`${run}/reconciliation/asset-registry`, rdSigningIdentities.registrar)).contractAddress!;
+    const registry = await deployAssetRegistry('bi', `${run}/reconciliation/asset-registry`, rdSigningIdentities.registrar);
     rtgs = await startMockRtgs();
     await rtgs.app.listen({ host: '127.0.0.1', port: 0 });
     const mockRtgs = mockRtgsAdapter(`http://127.0.0.1:${(rtgs.app.server.address() as AddressInfo).port}`, apiToken);
     stack = await startStack(
       'bi',
-      { paladin, ipfs: ipfsAdapter(bi.ipfsUrl), mockRtgs },
-      { assetRegistryAddress: registry, registryPollMs: 2000, ledgerPollMs: 1000, reconciliationIntervalMs: 5000 },
+      { paladin, besu: besuAdapter(bi.besuUrl), ipfs: ipfsAdapter(bi.ipfsUrl), mockRtgs },
+      { assetRegistryAddress: registry, registryPollMs: 2000, ledgerPollMs: 1000, reconciliationIntervalMs: 5000, notoBaseline: await approvedNotoBaseline() },
     );
     await stack.app.ready();
     const [operator, approver] = await Promise.all([stack.signIn('bi.operator'), stack.signIn('bi.approver')]);

@@ -165,4 +165,13 @@ contract SettlementDeadlineGuardTest is GuardFixture {
         vm.expectRevert(SettlementDeadlineGuard.TradingCutoffPassed.selector);
         guard.checkTransfer(SERIES);
     }
+
+    function test_fopIsRefusedForAnUnregisteredOrCompromisedSeries() public {
+        bytes32 unknown = keccak256("unknown");
+        vm.expectRevert(abi.encodeWithSelector(SettlementDeadlineGuard.InstanceNotRegistered.selector, unknown));
+        guard.checkTransfer(unknown);
+        _compromise(SERIES);
+        vm.expectRevert(abi.encodeWithSelector(SettlementDeadlineGuard.InstanceCompromised.selector, SERIES));
+        guard.checkTransfer(SERIES);
+    }
 }

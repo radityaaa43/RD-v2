@@ -16,18 +16,18 @@ Deployment only when its image changed, and keeps every secret and the Noto base
 
 | Namespace | Holds |
 |---|---|
-| `rd-v2-bi` | BI's frontend, backend and application PostgreSQL; Mock RTGS and its own PostgreSQL (spec §3.5) |
+| `rd-v2-bi` | BI's frontend, backend and application PostgreSQL; Mock RTGS and Mock D-ETP, each with its own PostgreSQL (spec §3.5) |
 | `rd-v2-bri`, `rd-v2-mandiri`, `rd-v2-bca` | that bank's frontend, backend and application PostgreSQL |
 | `rd-v2-devnet` | the nodes, as `pnpm devnet:up` made them: `besu-<org>`, `paladin-<org>` (own database and key manager), `ipfs-<org>` |
 
-The nodes are the devnet's own four per-Organization sets, not a second network: the S3 tests keep using them. One backend image,
-one frontend image and one Mock RTGS image serve every Organization (spec §3.1), built from this checkout and loaded into kind
+The nodes are the devnet's own four per-Organization sets, not a second network: the S3 tests keep using them. One backend image and
+one frontend image serve every Organization (next to BI's Mock RTGS and Mock D-ETP images; spec §3.1), built from this checkout and loaded into kind
 with a content tag. Each backend gets its Organization configuration (`infra/local/organizations/<org>.json`) and the URLs of its
 own Paladin, Besu and IPFS node and no other. Frontends are on the kind node, NodePort 31580+100*i* (BI 31580, Bank BRI 31680,
 Bank Mandiri 31780, Bank BCA 31880); `s4:up` prints the URLs.
 
 Secrets are made once per namespace and never leave it: `app-db` (database password, `seed-user-password` for the seeded Users)
-and, in BI's namespace, `mock-rtgs` (database password and API token). Read a seed password with
+and, in BI's namespace, `mock-rtgs` and `mock-detp` (database password and API token each). Read a seed password with
 `kubectl --context kind-rd-v2-devnet -n rd-v2-bri get secret app-db -o jsonpath='{.data.seed-user-password}' | base64 -d`.
 
 ## Isolation (spec §3.3, T7 b)
@@ -41,7 +41,7 @@ that Organization's backend pod and refuses every other pod, in any namespace. A
 - the host, at its address on Docker network `kind`: the S3 harness and the published ports. A container on that network
   (the Compose overlay in `infra/devnet/compose.yaml`) is refused.
 
-In each Organization namespace the application database answers its own backend only, and Mock RTGS answers BI's backend only.
+In each Organization namespace the application database answers its own backend only, and Mock RTGS and Mock D-ETP answer BI's backend only.
 
 ## Noto baseline
 
@@ -52,7 +52,6 @@ implementation refuses to run. The pin is per devnet: Noto is UUPS, so its runti
 
 ## Known gaps
 
-- Mock D-ETP is not built yet, so BI's namespace has no Mock D-ETP.
 - Besu account permissioning (T24) is not configured: see the report of #108. The validators are the devnet's four; a local
   allowlist would have to admit every Pente group-scoped submitter of every node as it appears.
 - The backends run without a peer listener (`PEER_PORT`): no Business Messages between the S4 stacks yet, and no

@@ -6,3 +6,4 @@ dist/
 .playwright-mcp/
 apps/backend/s3/evidence/
 apps/backend/s4/evidence/
+infra/local/peers/

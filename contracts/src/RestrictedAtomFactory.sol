@@ -7,9 +7,15 @@ import {SettlementDeadlineGuard} from "./SettlementDeadlineGuard.sol";
 
 /// @title RestrictedAtomFactory
 /// @notice Creates one `RestrictedAtom` per settlement (spec §4.5). It writes the guard call as the atom's first
-///         operation, with the atom's creation time, so no atom skips the guard. Executors and cancellers are per-atom
-///         Signing Identities (`<org>.atom.<atomRef>`, §8.6), never reused across atoms: a Wallet, being reused, can
-///         never be one. `AtomDeployed` keeps upstream `AtomFactory`'s signature, so existing listeners still work.
+///         operation, with the atom's creation time, so no atom skips the guard, and it derives the atom's commitment
+///         from the private trade commitment and the actual settlement operations (§6.1 row 14). Executors and
+///         cancellers are per-atom Signing Identities (`<org>.atom.<atomRef>`, §8.6): the factory refuses an identity
+///         already used by another atom. `AtomDeployed` keeps upstream `AtomFactory`'s signature, so existing listeners
+///         still work.
+/// @dev `create` is permissionless and cannot tell a first-use Wallet address from a fresh per-atom identity, nor
+///      judge who should cancel. Wallet exclusion (§8.6) and the canceller set (BI never cancels a bank-to-bank
+///      trade, AC-09.2) rest on the backend that calls `create`, and each party checks them, through the commitment,
+///      before it delegates its lock.
 contract RestrictedAtomFactory {
     struct Settlement {
         SettlementDeadlineGuard.Kind kind;
@@ -17,7 +23,8 @@ contract RestrictedAtomFactory {
         bytes32 rdInstance;
         /// `D_trade`, or `D_redemption` for a Redemption atom.
         uint64 deadline;
-        bytes32 commitment;
+        /// The private Award or trade commitment (Asset Instances, parties, amounts), never plaintext.
+        bytes32 tradeCommitment;
     }
 
     error InvalidAtom();
@@ -80,8 +87,27 @@ contract RestrictedAtomFactory {
             if (!_contains(executors, cancellers[i])) revert CancellerNotExecutor(cancellers[i]);
         }
 
-        atom = new RestrictedAtom(settlement.commitment, operations, releases, executors, cancellers);
+        atom = new RestrictedAtom(
+            commitmentOf(settlement.tradeCommitment, operations, releases, executors, cancellers),
+            operations,
+            releases,
+            executors,
+            cancellers
+        );
         emit AtomDeployed(address(atom));
+    }
+
+    /// @notice The atom's commitment: the private trade commitment bound to the operations (the guard call carries
+    ///         kind, both Asset Instances, the deadline and the creation time), the releases and the authority sets. A
+    ///         party recomputes it from the atom's public getters and its own trade commitment before delegating.
+    function commitmentOf(
+        bytes32 tradeCommitment,
+        RestrictedAtom.Operation[] memory operations,
+        RestrictedAtom.CancelOperation[] memory releases,
+        address[] memory executors,
+        address[] memory cancellers
+    ) public pure returns (bytes32) {
+        return keccak256(abi.encode(tradeCommitment, operations, releases, executors, cancellers));
     }
 
     function _contains(address[] calldata list, address account) internal pure returns (bool) {

@@ -5,7 +5,7 @@
 #   s4.sh smoke   run the S4 tests against it
 #
 # Each Organization runs its frontend, backend and application PostgreSQL in its own namespace (rd-v2-bi, rd-v2-bri,
-# rd-v2-mandiri, rd-v2-bca); BI's also runs Mock RTGS with its own PostgreSQL. The nodes are the devnet's own (namespace
+# rd-v2-mandiri, rd-v2-bca); BI's also runs Mock RTGS and Mock D-ETP, each with its own PostgreSQL. The nodes are the devnet's own (namespace
 # rd-v2-devnet): each backend is the sole in-cluster client of its Organization's Paladin, Besu and IPFS node, and the
 # NetworkPolicy here refuses every other pod (spec §3.3). The S3 harness on the host keeps its access to every node.
 # Needs a running devnet with all four Organizations (pnpm devnet:up), Docker and kind.
@@ -97,7 +97,7 @@ spec:
 EOF
 }
 
-# One Organization's stack: frontend, backend and application PostgreSQL; BI's also Mock RTGS (spec §3.1, §3.5).
+# One Organization's stack: frontend, backend and application PostgreSQL; BI's also Mock RTGS and Mock D-ETP (spec §3.1, §3.5).
 stack() {
   local i=$1 org=${ORGS[$1]} devnet_ns=$NS
   cat <<EOF
@@ -149,6 +149,8 @@ EOF
     cat <<EOF
             - {name: MOCK_RTGS_URL, value: "http://mock-rtgs:3000"}
             - {name: MOCK_RTGS_TOKEN, valueFrom: {secretKeyRef: {name: mock-rtgs, key: token}}}
+            - {name: MOCK_DETP_URL, value: "http://mock-detp:3000"}
+            - {name: MOCK_DETP_TOKEN, valueFrom: {secretKeyRef: {name: mock-detp, key: token}}}
 EOF
   fi
   cat <<EOF
@@ -193,41 +195,47 @@ spec:
       ports: [{port: 5432}]
 EOF
   [[ $org == bi ]] || return 0
-  postgres mock-rtgs-db mock-rtgs
+  mock_service mock-rtgs "$MOCK_RTGS_IMAGE" MOCK_RTGS_TOKEN
+  mock_service mock-detp "$MOCK_DETP_IMAGE" MOCK_DETP_TOKEN
+}
+
+# A Mock service of BI's environment with its own PostgreSQL; both answer BI's backend only, through the service (spec §3.5).
+mock_service() {
+  local name=$1 image=$2 token=$3
+  postgres "$name-db" "$name"
   cat <<EOF
 ---
 apiVersion: v1
 kind: Service
-metadata: {name: mock-rtgs}
+metadata: {name: $name}
 spec:
-  selector: {app.kubernetes.io/name: mock-rtgs}
+  selector: {app.kubernetes.io/name: $name}
   ports: [{port: 3000}]
 ---
 apiVersion: apps/v1
 kind: Deployment
-metadata: {name: mock-rtgs}
+metadata: {name: $name}
 spec:
   replicas: 1
-  selector: {matchLabels: {app.kubernetes.io/name: mock-rtgs}}
+  selector: {matchLabels: {app.kubernetes.io/name: $name}}
   template:
-    metadata: {labels: {app.kubernetes.io/name: mock-rtgs}}
+    metadata: {labels: {app.kubernetes.io/name: $name}}
     spec:
       enableServiceLinks: false
       containers:
-        - name: mock-rtgs
-          image: $MOCK_RTGS_IMAGE
+        - name: $name
+          image: $image
           imagePullPolicy: Never
           env:
-            - {name: DB_PASSWORD, valueFrom: {secretKeyRef: {name: mock-rtgs, key: password}}}
-            - {name: DATABASE_URL, value: "postgres://postgres:\$(DB_PASSWORD)@mock-rtgs-db:5432/postgres"}
-            - {name: MOCK_RTGS_TOKEN, valueFrom: {secretKeyRef: {name: mock-rtgs, key: token}}}
+            - {name: DB_PASSWORD, valueFrom: {secretKeyRef: {name: $name, key: password}}}
+            - {name: DATABASE_URL, value: "postgres://postgres:\$(DB_PASSWORD)@$name-db:5432/postgres"}
+            - {name: $token, valueFrom: {secretKeyRef: {name: $name, key: token}}}
 ---
-# Mock RTGS and its database answer BI's backend only (spec §3.5).
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: {name: mock-rtgs}
+metadata: {name: $name}
 spec:
-  podSelector: {matchLabels: {app.kubernetes.io/name: mock-rtgs}}
+  podSelector: {matchLabels: {app.kubernetes.io/name: $name}}
   policyTypes: [Ingress]
   ingress:
     - from: [{podSelector: {matchLabels: {app.kubernetes.io/name: backend}}}]
@@ -235,12 +243,12 @@ spec:
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
-metadata: {name: mock-rtgs-db}
+metadata: {name: $name-db}
 spec:
-  podSelector: {matchLabels: {app.kubernetes.io/name: mock-rtgs-db}}
+  podSelector: {matchLabels: {app.kubernetes.io/name: $name-db}}
   policyTypes: [Ingress]
   ingress:
-    - from: [{podSelector: {matchLabels: {app.kubernetes.io/name: mock-rtgs}}}]
+    - from: [{podSelector: {matchLabels: {app.kubernetes.io/name: $name}}}]
       ports: [{port: 5432}]
 EOF
 }
@@ -307,13 +315,16 @@ s4_up() {
   BACKEND_IMAGE=$(image rd-v2-backend apps/backend/Dockerfile)
   FRONTEND_IMAGE=$(image rd-v2-frontend apps/frontend/Dockerfile)
   MOCK_RTGS_IMAGE=$(image rd-v2-mock-rtgs services/mock-rtgs/Dockerfile)
+  MOCK_DETP_IMAGE=$(image rd-v2-mock-detp services/mock-detp/Dockerfile)
   read -r address hash < <(noto_baseline)
 
   for i in "${!ORGS[@]}"; do
     org=${ORGS[$i]}
     kubectl --context "$CONTEXT" create namespace "$(ns "$org")" --dry-run=client -o yaml | kubectl --context "$CONTEXT" apply -f - >/dev/null
     secret_once "$(ns "$org")" app-db --from-literal=password="$(random)" --from-literal=seed-user-password="$(random)"
-    if [[ $org == bi ]]; then secret_once "$(ns "$org")" mock-rtgs --from-literal=password="$(random)" --from-literal=token="$(random)"; fi
+    if [[ $org == bi ]]; then
+      for mock in mock-rtgs mock-detp; do secret_once "$(ns "$org")" "$mock" --from-literal=password="$(random)" --from-literal=token="$(random)"; done
+    fi
     pin_baseline "$(ns "$org")" "$address" "$hash"
     kn "$(ns "$org")" create configmap organization --from-file=organization.json="infra/local/organizations/$org.json" \
       --dry-run=client -o yaml | kn "$(ns "$org")" apply -f - >/dev/null
@@ -326,7 +337,7 @@ s4_up() {
 
   for org in "${ORGS[@]}"; do
     kn "$(ns "$org")" rollout status deployment/backend deployment/frontend --timeout=180s
-    if [[ $org == bi ]]; then kn "$(ns "$org")" rollout status deployment/mock-rtgs --timeout=180s; fi
+    if [[ $org == bi ]]; then kn "$(ns "$org")" rollout status deployment/mock-rtgs deployment/mock-detp --timeout=180s; fi
   done
   echo "s4: ready (Noto baseline $address, code hash $hash)"
   for i in "${!ORGS[@]}"; do echo "  ${ORGS[$i]}: frontend http://$(kind_node_ip):$(frontend_port "$i")"; done

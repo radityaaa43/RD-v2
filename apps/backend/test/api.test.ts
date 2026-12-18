@@ -14,7 +14,7 @@ describe('BI stack', () => {
     const res = await stack.app.inject({ method: 'GET', url: '/v1/organization' });
 
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ id: 'bi', name: 'Bank Indonesia', role: 'bi', modules: ['product-series', 'mock-rtgs', 'business-calendar'] });
+    expect(res.json()).toEqual({ id: 'bi', name: 'Bank Indonesia', role: 'bi', modules: ['product-series', 'mock-rtgs', 'business-calendar', 'mock-detp'] });
   });
 
   it('lists Products in pages linked by an opaque cursor', async () => {

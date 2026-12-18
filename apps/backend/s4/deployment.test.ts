@@ -27,7 +27,7 @@ const backendEnv = async (org: Org) =>
   );
 
 describe('one namespace per Organization (spec §3.1)', () => {
-  test.each(orgs)('%s runs its frontend, backend and application PostgreSQL, ready; BI also Mock RTGS', async (org) => {
+  test.each(orgs)('%s runs its frontend, backend and application PostgreSQL, ready; BI also Mock RTGS and Mock D-ETP', async (org) => {
     const pods = await resource<{ items: { metadata: { labels: Record<string, string> }; status: { conditions?: { type: string; status: string }[] } }[] }>(
       namespaceOf(org),
       'pods',
@@ -36,10 +36,8 @@ describe('one namespace per Organization (spec §3.1)', () => {
       .filter((p) => p.status.conditions?.some((c) => c.type === 'Ready' && c.status === 'True'))
       .map((p) => p.metadata.labels['app.kubernetes.io/name'])
       .sort();
-    expect(ready).toEqual(org === 'bi' ? ['backend', 'frontend', 'mock-rtgs', 'mock-rtgs-db', 'postgres'] : ['backend', 'frontend', 'postgres']);
+    expect(ready).toEqual(org === 'bi' ? ['backend', 'frontend', 'mock-detp', 'mock-detp-db', 'mock-rtgs', 'mock-rtgs-db', 'postgres'] : ['backend', 'frontend', 'postgres']);
   });
-
-  test.todo('Mock D-ETP runs in BI\'s namespace: the service is not built yet (spec §3.5, §5.5)');
 });
 
 describe('every stack runs against its own Organization\'s nodes (spec §3.3)', () => {
@@ -73,7 +71,7 @@ describe('nothing shared between Organizations (AC-N03.1)', () => {
     for (const org of orgs) {
       const workloads = await resource<{ items: Workload[] }>(namespaceOf(org), 'deployments,statefulsets');
       expect(workloads.items.map((w) => w.metadata.name).sort()).toEqual(
-        org === 'bi' ? ['backend', 'frontend', 'mock-rtgs', 'mock-rtgs-db', 'postgres'] : ['backend', 'frontend', 'postgres'],
+        org === 'bi' ? ['backend', 'frontend', 'mock-detp', 'mock-detp-db', 'mock-rtgs', 'mock-rtgs-db', 'postgres'] : ['backend', 'frontend', 'postgres'],
       );
       // No setting names another Organization's namespace.
       const settings = JSON.stringify(workloads);

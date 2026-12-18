@@ -9,7 +9,7 @@ import { rdSigningIdentities } from '../src/deployments.ts';
 import { fetchVerified, ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter } from '../src/paladin.ts';
 import { startStack } from '../test/stack.ts';
-import { nodeOf, runId as run, saveEvidence } from './devnet.ts';
+import { deployAssetRegistry, nodeOf, runId as run, saveEvidence } from './devnet.ts';
 
 const bi = nodeOf('bi');
 const bri = nodeOf('bri');
@@ -21,7 +21,7 @@ describe("a Series' terms on the devnet", () => {
   let biStack: Awaited<ReturnType<typeof startStack>>;
 
   beforeAll(async () => {
-    registry = (await biPaladin.deployAssetRegistry(`${run}/series-terms-registry`, rdSigningIdentities.registrar)).contractAddress!;
+    registry = await deployAssetRegistry('bi', `${run}/series-terms-registry`, rdSigningIdentities.registrar);
     biStack = await startStack('bi', { paladin: biPaladin, ipfs: ipfsAdapter(bi.ipfsUrl) }, { assetRegistryAddress: registry });
   }, minutes(3));
   afterAll(() => biStack?.stop());

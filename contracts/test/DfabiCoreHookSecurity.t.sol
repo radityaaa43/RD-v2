@@ -81,22 +81,20 @@ contract DfabiCoreHookSecurityTest is DfabiCoreHookBase {
         assertEq(hook.balanceOf(bri), 4 * DENOMINATION);
     }
 
-    /// Burn and lock paths are refused until their tickets deliver them, even for the holder itself.
+    /// Burn and mint-lock paths are refused until their tickets deliver them, even for the holder itself.
     function test_burnAndLockPathsAreNotYetOpen() public {
         vm.startPrank(notary);
         vm.expectRevert(DfabiCoreHook.Unsupported.selector);
         hook.onBurn(bri, bri, DENOMINATION, "", _prepared(NOTO_BURN));
         vm.expectRevert(DfabiCoreHook.Unsupported.selector);
         hook.onCreateMintLock(minter, keccak256("lock"), none, "", _prepared(NOTO_MINT));
-        vm.expectRevert(DfabiCoreHook.Unsupported.selector);
-        hook.handleDelegateUnlock(bri, keccak256("lock"), none, "");
         vm.stopPrank();
     }
 
     /// AC-13.2: no policy function changes the ledger scale or the Denomination.
     function test_noPolicyFunctionChangesTheLedgerScaleOrTheDenomination() public {
         vm.startPrank(policyAdmin);
-        hook.approveTranche(keccak256("SRBI-2027-01/T2"), 2 * DENOMINATION, 20 * DENOMINATION);
+        hook.approveTranche(keccak256("SRBI-2027-01/T2"), 2 * DENOMINATION, SERIES_CAP);
         hook.authorizeMint(keccak256("SRBI-2027-01/T2"), DENOMINATION);
         hook.setEligible(bri, false);
         hook.setFrozen(mandiri, true);

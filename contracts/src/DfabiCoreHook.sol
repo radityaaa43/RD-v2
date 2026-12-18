@@ -5,6 +5,7 @@ import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
 import {AssetRegistry} from "./AssetRegistry.sol";
 import {IContractModule} from "./IContractModule.sol";
 import {SettlementDeadlineGuard} from "./SettlementDeadlineGuard.sol";
+import {TransferLocks} from "./TransferLocks.sol";
 
 /// @title DfabiCoreHook
 /// @notice The only policy entry point of one DFABI Series (spec §4.2, §4.3). Runs privately in the Series' BI-only
@@ -12,12 +13,18 @@ import {SettlementDeadlineGuard} from "./SettlementDeadlineGuard.sol";
 ///         canonical for ownership; the mirror here is derived from hook callbacks.
 /// @dev Security standard §4.7: every Noto entry point checks `msg.sender == notary`, activation and the bound Noto;
 ///      the only external calls are the prepared Noto call (Noto address and expected selector), the public settlement
-///      guard and the registry's activation. Lock, burn and unlock paths are refused until they are delivered; those
-///      that name an owner check the owner's own Signing Identity first, so nothing ever burns or moves a holding for
-///      its owner.
+///      guard and the registry's activation. The transfer-lock path of a DvP leg (spec §5.0) is open: policy gates
+///      each new step, never the return of a lock to its owner (§6.4). Burn, mint-lock, burn-lock and direct unlock
+///      paths are refused until they are delivered; those that name an owner check the owner's own Signing Identity
+///      first, so nothing ever burns or moves a holding for its owner.
 contract DfabiCoreHook is INotoHooks {
+    using TransferLocks for TransferLocks.Book;
+
     bytes4 internal constant NOTO_MINT = bytes4(keccak256("mint(bytes32,bytes32[],bytes,bytes)"));
     bytes4 internal constant NOTO_TRANSFER = bytes4(keccak256("transfer(bytes32,bytes32[],bytes32[],bytes,bytes)"));
+    bytes4 internal constant NOTO_CREATE_LOCK = bytes4(keccak256("createLock(bytes,bytes32,bytes32,bytes)"));
+    bytes4 internal constant NOTO_UPDATE_LOCK = bytes4(keccak256("updateLock(bytes32,bytes,bytes32,bytes32,bytes)"));
+    bytes4 internal constant NOTO_DELEGATE_LOCK = bytes4(keccak256("delegateLock(bytes32,bytes,address,bytes)"));
 
     /// @notice Noto's `decimals()` for every Asset Instance (ADR-0003): 1 raw unit = Rp0.0001. Never configurable.
     uint8 public constant LEDGER_SCALE = 4;
@@ -65,6 +72,14 @@ contract DfabiCoreHook is INotoHooks {
     event Activated();
     event PolicyInitialized(uint256 policyVersion);
     event StatusChanged(AssetRegistry.Status from, AssetRegistry.Status to);
+    /// @notice Policy changes (spec §6.2): each carries the `policyVersion` it created and, for a flag, the old and new
+    ///         value. The hook emits them, never the module (ADR-0020).
+    event TrancheApproved(uint256 policyVersion, bytes32 trancheReference, uint256 cap);
+    event MintAuthorized(uint256 policyVersion, bytes32 trancheReference, uint256 amount);
+    event EligibilityChanged(uint256 policyVersion, address wallet, bool from, bool to);
+    event FreezeChanged(uint256 policyVersion, address wallet, bool from, bool to);
+    event PauseChanged(uint256 policyVersion, bool from, bool to);
+    event MarketStatusChanged(uint256 policyVersion, bool from, bool to);
 
     address public immutable notary;
     address public immutable minter;
@@ -97,11 +112,16 @@ contract DfabiCoreHook is INotoHooks {
     bool public marketOpen;
 
     /// @notice The mirror: derived from hook callbacks and reconciled against Noto, never a source of ownership.
+    ///         `balanceOf` is the spendable balance; locked DFABI is in `lockedBalanceOf` until its lock is settled.
     mapping(address wallet => uint256) public balanceOf;
     uint256 public totalSupply;
+    TransferLocks.Book internal _locks;
 
     constructor(Configuration memory c) {
-        if (c.registry == address(0) || c.guard == address(0) || c.module == address(0) || c.denomination == 0) {
+        if (
+            c.registry == address(0) || c.guard == address(0) || c.module == address(0) || c.denomination == 0
+                || c.instanceId == bytes32(0)
+        ) {
             revert InvalidConfiguration();
         }
         address[5] memory ids = [msg.sender, c.notary, c.minter, c.custodian, c.policyAdmin];
@@ -134,6 +154,15 @@ contract DfabiCoreHook is INotoHooks {
         _;
     }
 
+    /// @dev A policy change applies prospectively under the next `policyVersion`; none before initialization, which
+    ///      would open activation.
+    modifier policyChange() {
+        if (msg.sender != policyAdmin) revert Unauthorized();
+        if (policyVersion == 0) revert PolicyNotInitialized();
+        policyVersion++;
+        _;
+    }
+
     /// @dev Every Noto entry point: from the notary, once activated, for the bound Noto only.
     modifier fromNoto(PreparedTransaction calldata prepared) {
         if (msg.sender != notary) revert Unauthorized();
@@ -154,6 +183,14 @@ contract DfabiCoreHook is INotoHooks {
     /// @notice DFABI held outside `bi.custodian`.
     function circulatingSupply() external view returns (uint256) {
         return totalSupply - balanceOf[custodian];
+    }
+
+    function lockedBalanceOf(address wallet) external view returns (uint256) {
+        return _locks.lockedBalanceOf[wallet];
+    }
+
+    function lockOf(bytes32 lockId) external view returns (TransferLocks.Lock memory) {
+        return _locks.locks[lockId];
     }
 
     // ---- deployment ----
@@ -185,33 +222,40 @@ contract DfabiCoreHook is INotoHooks {
         emit PolicyInitialized(policyVersion_);
     }
 
-    /// @notice Approves a Tranche under its Tranche Reference with its cap, fixed once approved; a reopening may raise
-    ///         the cumulative Series cap.
-    function approveTranche(bytes32 trancheReference, uint256 cap, uint256 cumulativeCap) external onlyPolicyAdmin {
+    /// @notice Approves a Tranche under its Tranche Reference with its cap, fixed once approved, within the
+    ///         cumulative Series cap. The first approval fixes the cumulative cap; the module refuses any other value
+    ///         later, so nothing raises it: reopening is [Extended] (AC-X.1).
+    function approveTranche(bytes32 trancheReference, uint256 cap, uint256 cumulativeCap) external policyChange {
         _checkDenomination(cap);
         _checkDenomination(cumulativeCap);
         module.approveTranche(trancheReference, cap, cumulativeCap);
+        emit TrancheApproved(policyVersion, trancheReference, cap);
     }
 
     /// @notice Authorizes, once, the amount `bi.dfabi.minter` may mint for a Tranche: the total approved Award Nominal.
-    function authorizeMint(bytes32 trancheReference, uint256 amount) external onlyPolicyAdmin {
+    function authorizeMint(bytes32 trancheReference, uint256 amount) external policyChange {
         _checkDenomination(amount);
         module.authorizeMint(trancheReference, amount);
+        emit MintAuthorized(policyVersion, trancheReference, amount);
     }
 
-    function setEligible(address wallet, bool eligible_) external onlyPolicyAdmin {
+    function setEligible(address wallet, bool eligible_) external policyChange {
+        emit EligibilityChanged(policyVersion, wallet, eligible[wallet], eligible_);
         eligible[wallet] = eligible_;
     }
 
-    function setFrozen(address wallet, bool frozen_) external onlyPolicyAdmin {
+    function setFrozen(address wallet, bool frozen_) external policyChange {
+        emit FreezeChanged(policyVersion, wallet, frozen[wallet], frozen_);
         frozen[wallet] = frozen_;
     }
 
-    function setPaused(bool paused_) external onlyPolicyAdmin {
+    function setPaused(bool paused_) external policyChange {
+        emit PauseChanged(policyVersion, paused, paused_);
         paused = paused_;
     }
 
-    function setMarketOpen(bool open) external onlyPolicyAdmin {
+    function setMarketOpen(bool open) external policyChange {
+        emit MarketStatusChanged(policyVersion, marketOpen, open);
         marketOpen = open;
     }
 
@@ -292,16 +336,22 @@ contract DfabiCoreHook is INotoHooks {
         revert Unsupported();
     }
 
+    /// @notice A new DvP leg: a Wallet locks only its own spendable DFABI, while `ACTIVE` and unpaused, eligible and
+    ///         unfrozen, in Denomination multiples.
     function onLock(
         address sender,
-        bytes32,
+        bytes32 lockId,
         address from,
-        uint256,
+        uint256 amount,
         bytes calldata,
         PreparedTransaction calldata prepared
-    ) external view fromNoto(prepared) {
+    ) external fromNoto(prepared) {
         if (sender != from) revert Unauthorized();
-        revert Unsupported();
+        _checkNewOperation(from);
+        _checkDenomination(amount);
+        if (balanceOf[from] < amount) revert InsufficientBalance();
+        _locks.open(balanceOf, lockId, from, amount);
+        _submit(prepared, NOTO_CREATE_LOCK);
     }
 
     function onCreateTransferLock(
@@ -371,29 +421,46 @@ contract DfabiCoreHook is INotoHooks {
         revert Unsupported();
     }
 
+    /// @notice The lock's owner prepares its spend for exactly the locked amount. A spend to other Wallets is a new
+    ///         operation, checked like a transfer; preparing the lock back to its owner is recovery and always allowed.
     function onPrepareUnlock(
-        address,
-        bytes32,
-        UnlockRecipient[] calldata,
+        address sender,
+        bytes32 lockId,
+        UnlockRecipient[] calldata recipients,
         bytes calldata,
         PreparedTransaction calldata prepared
-    ) external view fromNoto(prepared) {
-        revert Unsupported();
+    ) external fromNoto(prepared) {
+        if (!_locks.prepare(lockId, sender, recipients)) {
+            _checkNewOperation(sender);
+            for (uint256 i; i < recipients.length; i++) {
+                address to = recipients[i].to;
+                if (_isSigningIdentity(to)) revert InvalidRecipient();
+                if (!eligible[to]) revert NotEligible();
+                if (frozen[to]) revert WalletFrozen();
+                _checkDenomination(recipients[i].amount);
+            }
+        }
+        _submit(prepared, NOTO_UPDATE_LOCK);
     }
 
-    function onDelegateLock(address, bytes32, address, PreparedTransaction calldata prepared)
+    /// @notice The lock's owner delegates its prepared lock. To an atom it is a new operation; to itself it is the first
+    ///         step of recovering the lock (spec §9.4) and always allowed.
+    function onDelegateLock(address sender, bytes32 lockId, address delegate, PreparedTransaction calldata prepared)
         external
-        view
         fromNoto(prepared)
     {
-        revert Unsupported();
+        if (!_locks.delegate(lockId, sender, delegate)) _checkNewOperation(sender);
+        _submit(prepared, NOTO_DELEGATE_LOCK);
     }
 
-    /// @dev No lock path is delivered yet, so no delegated unlock can exist to report.
-    function handleDelegateUnlock(address, bytes32, UnlockRecipient[] calldata, bytes calldata) external view {
+    /// @notice After the delegate spent or cancelled a lock on Besu: updates the mirror, if the outcome is the prepared
+    ///         spend or the return to the owner (spec §4.7 rule 7). No policy applies: the ledger already settled.
+    function handleDelegateUnlock(address sender, bytes32 lockId, UnlockRecipient[] calldata recipients, bytes calldata)
+        external
+    {
         if (msg.sender != notary) revert Unauthorized();
         if (status == AssetRegistry.Status.DEPLOYED) revert NotActive();
-        revert Unsupported();
+        _locks.settle(balanceOf, lockId, sender, recipients);
     }
 
     // ---- internal ----
@@ -401,6 +468,14 @@ contract DfabiCoreHook is INotoHooks {
     function _setStatus(AssetRegistry.Status to) internal {
         emit StatusChanged(status, to);
         status = to;
+    }
+
+    /// @dev What every new settlement step of `wallet` needs; never applied to cancellation or recovery (§6.4).
+    function _checkNewOperation(address wallet) internal view {
+        if (status != AssetRegistry.Status.ACTIVE) revert StatusForbids();
+        if (paused) revert SeriesPaused();
+        if (!eligible[wallet]) revert NotEligible();
+        if (frozen[wallet]) revert WalletFrozen();
     }
 
     function _checkDenomination(uint256 amount) internal view {

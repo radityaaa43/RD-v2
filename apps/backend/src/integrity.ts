@@ -6,10 +6,10 @@ import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { BesuAdapter } from './besu.ts';
 import type { Envelope } from './business-message.ts';
-import { banks } from './calendar.ts';
 import { rdSigningIdentities } from './deployments.ts';
 import { enqueueMessage } from './messaging.ts';
 import type { PaladinAdapter } from './paladin.ts';
+import type { PeerDirectory } from './peers.ts';
 import { Problem } from './problem.ts';
 
 export type CompromiseReason = 'upgraded' | 'implementation-changed' | 'bytecode-changed';
@@ -41,8 +41,8 @@ export interface IntegrityOptions {
   besu: BesuAdapter;
   pollMs: number;
   log: FastifyBaseLogger;
-  /** BI's backend only: its node and the registry, to mirror COMPROMISED on the registry and attempt a hook pause. */
-  bi?: { paladin: PaladinAdapter; registry: string };
+  /** BI's backend only: its node and the registry, to mirror COMPROMISED on the registry and attempt a hook pause; the banks to notify. */
+  bi?: { paladin: PaladinAdapter; registry: string; peers?: PeerDirectory };
 }
 
 /** Checks every known Noto proxy on start (so on every backend restart) and then every `pollMs`. */
@@ -81,7 +81,7 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi }: IntegrityOptio
     }
     log.error({ alert: 'implementation-integrity', instanceId: row.instance_id, reasons }, 'unauthorized Noto implementation change');
     const compromise: Compromise = { source: 'integrity-check', reasons, implementation: seen.implementation, codeHash: seen.codeHash, blockNumber: seen.block, upgrades };
-    if (await markCompromised(pool, row, compromise, bi !== undefined)) await pauseHook(row.instance_id);
+    if (await markCompromised(pool, row, compromise, bi && (bi.peers?.organizationIds() ?? []))) await pauseHook(row.instance_id);
   }
 
   /** Best effort only (§8.7): a compromised group may ignore it. Its outcome joins the evidence. */
@@ -154,10 +154,10 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi }: IntegrityOptio
 }
 
 /**
- * Marks an instance COMPROMISED, once. On BI's backend the deployment record follows and every bank is notified, in the
+ * Marks an instance COMPROMISED, once. On BI's backend (`banks` given) the deployment record follows and every bank is notified, in the
  * same transaction. Nothing is deleted or reset: supply, history and the last clean check stay as they are (§5.11).
  */
-async function markCompromised(pool: pg.Pool, row: Pick<Row, 'instance_id' | 'series_code'>, compromise: Compromise, isBi: boolean): Promise<boolean> {
+async function markCompromised(pool: pg.Pool, row: Pick<Row, 'instance_id' | 'series_code'>, compromise: Compromise, banks?: string[]): Promise<boolean> {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
@@ -166,7 +166,7 @@ async function markCompromised(pool: pg.Pool, row: Pick<Row, 'instance_id' | 'se
         WHERE instance_id = $1 AND integrity_status <> 'COMPROMISED'`,
       [row.instance_id, compromise],
     );
-    if (rowCount && isBi) {
+    if (rowCount && banks) {
       await client.query(`UPDATE asset_instance SET status = 'COMPROMISED', updated_at = now() WHERE instance_id = $1 AND status IN ('DEPLOYED', 'ACTIVE')`, [row.instance_id]);
       const { reasons, implementation, codeHash, blockNumber } = compromise;
       for (const bank of banks) {

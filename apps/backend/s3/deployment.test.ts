@@ -5,10 +5,11 @@ import { TransactionType } from '@lfdecentralizedtrust/paladin-sdk';
 import { id as keccakText, Interface, randomBytes, hexlify } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { assertGroupOpenForDeployment, rdSigningIdentities } from '../src/deployments.ts';
+import { besuAdapter } from '../src/besu.ts';
 import { documentCid, ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter, type PaladinAdapter } from '../src/paladin.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { nodeOf, paladinOf, runId as run } from './devnet.ts';
+import { approvedNotoBaseline, deployAssetRegistry, nodeOf, paladinOf, runId as run } from './devnet.ts';
 
 const bi = nodeOf('bi');
 const bri = nodeOf('bri');
@@ -62,8 +63,12 @@ describe('RD Asset Instance deployment on the devnet', () => {
   let approver: Session;
 
   beforeAll(async () => {
-    registry = (await biPaladin.deployAssetRegistry(`${run}/asset-registry`, rdSigningIdentities.registrar)).contractAddress!;
-    biStack = await startStack('bi', { paladin: adapter, ipfs: ipfsAdapter(bi.ipfsUrl) }, { assetRegistryAddress: registry, registryPollMs: 2000 });
+    registry = await deployAssetRegistry('bi', `${run}/asset-registry`, rdSigningIdentities.registrar);
+    biStack = await startStack(
+      'bi',
+      { paladin: adapter, besu: besuAdapter(bi.besuUrl), ipfs: ipfsAdapter(bi.ipfsUrl) },
+      { assetRegistryAddress: registry, registryPollMs: 2000, notoBaseline: await approvedNotoBaseline() },
+    );
     operator = await biStack.signIn('bi.operator');
     approver = await biStack.signIn('bi.approver');
   }, minutes(3));

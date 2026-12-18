@@ -53,16 +53,30 @@ export interface RtgsEntry {
   balanceAfter: string;
 }
 
+/** The RD attribute schema of the Terms Manifest (spec §2.5), as a BI Operator enters it. */
+export interface RdTerms {
+  tokenName: string;
+  symbol: string;
+  currency: 'IDR';
+  ledgerScale: number;
+  mockRtgsConversionAccount: string;
+  businessCalendar: string;
+}
+
 /** An Asset Instance as BI's deployment saga holds it. */
 export interface AssetInstance {
   id: string;
   instanceId: string;
   seriesCode: string;
+  terms: RdTerms;
   status: string;
+  makerId: string;
   termsManifestCid: string | null;
   noto: string | null;
   failure: string | null;
-  steps?: { position: number; step: string; transactionId: string | null; contractAddress: string | null; completedAt: string }[];
+  /** The name of the step the last deployment run stopped at. */
+  stoppedAt: string | null;
+  steps?: { position: number; step: string; name: string; transactionId: string | null; contractAddress: string | null; completedAt: string }[];
 }
 
 /** An Asset Instance this Organization's backend discovered from AssetRegistry. */
@@ -72,7 +86,21 @@ export interface RegistryInstance {
   status: string;
   termsManifestCid: string;
   noto: string;
+  /** Bond Series only, as an instant. */
+  tradingCutoff: string | null;
+  maturityDate: string | null;
   discoveredAt: string;
+}
+
+/** A Series' terms in force, as this backend fetched them by the registry CID and checked them (spec §2.5). */
+export interface SeriesTerms {
+  seriesCode: string;
+  termsVersion: string;
+  termsManifestCid: string;
+  manifest: { extensionTerms?: { tokenSymbol?: string } };
+  bdtCid: string | null;
+  verified: boolean;
+  problems: string[];
 }
 
 /** The RD Terms Manifest, as fetched by CID and verified by the backend. */
@@ -177,12 +205,13 @@ export async function send<T>(method: 'POST' | 'PUT' | 'DELETE', path: string, b
   }
 }
 
-/** Fetches `path` now and every few seconds while mounted; `reload` fetches again at once. */
-export function usePoll<T>(path: string): State<T> & { reload: () => void } {
+/** Fetches `path` now and every few seconds while mounted, nothing while it is null; `reload` fetches again at once. */
+export function usePoll<T>(path: string | null): State<T> & { reload: () => void } {
   const [state, setState] = useState<State<T>>({});
   const [reloads, setReloads] = useState(0);
 
   useEffect(() => {
+    if (path === null) return;
     let active = true;
     const load = async () => {
       let next: State<T>;
