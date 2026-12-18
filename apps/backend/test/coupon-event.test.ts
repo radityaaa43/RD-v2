@@ -1,10 +1,13 @@
-// S1: a Coupon Event's Record Date snapshot and Entitlements (#99, spec §5.9 steps 1 to 5 and 8). BI's and Bank BRI's
+// S1: a Coupon Event's Record Date snapshot and Entitlements (#99, spec §5.9 steps 1 to 5 and 8), then its funding and
+// Coupon Payments (#100, steps 6, 7 and 9). BI's and Bank BRI's
 // backends with their peer listeners and scripted Paladin and Besu nodes on one shared ledger. An SBN Series whose Product
 // has a Record Date freeze window is deployed; its Noto history and hook mirror are scripted: Bank BRI and Bank Mandiri
 // hold it, one through a final DvP, one with part of its holding locked for an unsettled trade.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { couponPaymentKey } from '../src/commitments.ts';
 import type { NotoCoinEvent } from '../src/paladin.ts';
 import { startIssuanceStacks, until } from './issuance-stacks.ts';
+import { scriptedPaladin } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
 
 const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
@@ -38,7 +41,7 @@ const events = async (side: 'bi' | 'bri') =>
 const takeSnapshot = () => biPost('/v1/coupon-events', s.biOperator, { assetInstanceId: instance.id, couponDate: '2027-07-15' });
 
 beforeAll(async () => {
-  s = await startIssuanceStacks((a) => a, {}, { settlementGuardAddress: '0x00000000000000000000000000000000000000a1' });
+  s = await startIssuanceStacks((a) => a, {}, { settlementGuardAddress: '0x00000000000000000000000000000000000000a1', reconciliationIntervalMs: 50 });
   await s.bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   issuer = await s.bi.stack.signIn('bi.issuer-rep');
   const product = (await biPost('/v1/products', s.biOperator, { name: 'SBN freeze', preset: 'SBN', contractModule: 'fixed-coupon-module/1.0.0', recordDateFreezeWindow: true })).json();
@@ -146,7 +149,7 @@ describe('a Coupon Event of an SBN Series', () => {
     expect(res.statusCode).toBe(403);
   });
 
-  it('registers the EntitlementBatch commitment in the Fixed Coupon Module on approval and moves the freeze window to the next coupon', async () => {
+  it('registers the EntitlementBatch commitment in the Fixed Coupon Module on approval; the freeze window stays until the coupon is paid', async () => {
     const res = await biPost(`/v1/coupon-events/${event.id}/approve`, s.biApprover);
 
     expect(res.statusCode).toBe(200);
@@ -155,8 +158,8 @@ describe('a Coupon Event of an SBN Series', () => {
     // The double's module recomputes the commitment from the list, as the Fixed Coupon Module does.
     const module = s.ledger.modules.get(s.ledger.hooks.get(instance.hook)!.module!)!;
     expect(module.couponEvents.get(event.eventId)).toMatchObject({ checkpoint: checkpointBlock, batchVersion: 1, commitment: event.commitment });
-    // Next coupon: Saturday 15 January 2028; its Record Date two business days before is Thursday 13 January.
-    expect(registryEntry().metadata).toMatchObject({ freezeWindowStart: Date.parse('2028-01-13T17:00:00Z') / 1000, freezeWindowEnd: Date.parse('2028-01-14T17:00:00Z') / 1000 });
+    // The window runs from the Record Date checkpoint to the payment date (spec §2.6): it moves only once the coupon is paid.
+    expect(registryEntry().metadata).toMatchObject({ freezeWindowStart: checkpointInstant, freezeWindowEnd: Date.parse('2027-07-14T17:00:00Z') / 1000 });
   });
 
   it('tells each bank only its own Entitlements, with the Checkpoint and the commitment', async () => {
@@ -177,3 +180,154 @@ describe('a Coupon Event of an SBN Series', () => {
 
 /** The Series' AssetRegistry entry, as the base ledger holds it. */
 const registryEntry = () => s.ledger.registries.get(s.polling.assetRegistryAddress)!.entries.get(instance.instanceId)!;
+
+// #100 (spec §5.9 steps 6, 7 and 9, FR-10): funding once from the Government account, the Payment Authorizations in the RD
+// hook and one COUPON transfer per Entitlement, Treasury Wallet → the bank's RD Settlement Wallet.
+const government = async () => BigInt((await s.mockRtgs.accounts()).find((a) => a.id === 'government.rkun')!.balance);
+const governmentSeed = 100_000_000_000_000_000n;
+const rdHook = () => s.ledger.hooks.get(s.hook)!;
+const rdMints = () => s.ledger.minters.get(s.hook) ?? [];
+const treasuryAddress = () => s.ledger.addressOf('bi', 'bi.rd.treasury');
+const rdBalance = (node: string, wallet: string) => s.ledger.balances.get(s.noto)?.get(s.ledger.addressOf(node, wallet)) ?? 0n;
+
+interface Run {
+  t: string;
+  s: string;
+  iP: string;
+  rP: string;
+}
+interface PaidCouponEvent extends CouponEvent {
+  paymentStatus: string | null;
+  paymentFailure: string | null;
+  funding: { conversionReference: string; rtgsConfirmation: { account: string; amount: string } | null; mint: { transactionHash: string } | null } | null;
+  authorization: { transactionHash: string; commitment: string } | null;
+  entitlements: (CouponEvent['entitlements'][number] & { failure: string | null; payment: { transactionHash: string } | null })[];
+}
+const paidEvent = async (eventId: string) => (await events('bi')).find((e) => e.eventId === eventId) as PaidCouponEvent;
+const untilEvent = (eventId: string, done: (e: PaidCouponEvent) => boolean) => until(() => paidEvent(eventId), (e) => !!e && done(e));
+const entitlementOf = (e: PaidCouponEvent, organizationId: string) => e.entitlements.find((n) => n.organizationId === organizationId)!;
+
+describe('paying a Coupon Event', () => {
+  let event: PaidCouponEvent;
+  let policyAdmin: Session;
+  const eligible = async (organizationId: string, wallet: string) => {
+    const res = await biPost('/v1/rd/policy/changes', policyAdmin, { change: 'eligibility', organizationId, wallet, eligible: true });
+    expect(res.statusCode).toBe(201);
+  };
+
+  beforeAll(async () => {
+    policyAdmin = await s.bi.stack.signIn('bi.policy-admin');
+    event = (await events('bi')).find((e) => e.status === 'APPROVED') as PaidCouponEvent;
+  });
+
+  it('funds the approved total once from the Government account and mints it to the Treasury Wallet under one funding Conversion Reference (AC-10.1)', async () => {
+    const funded = await untilEvent(event.eventId, (e) => e.paymentStatus === 'PAYING');
+
+    expect(funded.funding).toMatchObject({ conversionReference: expect.stringMatching(/^CR-/), rtgsConfirmation: { account: 'government.rkun', amount: String(raw(162_500)) } });
+    expect(await s.mockRtgs.find('debit', funded.funding!.conversionReference)).toMatchObject({ account: 'government.rkun', amount: String(raw(162_500)) });
+    expect(await government()).toBe(governmentSeed - raw(162_500));
+    expect(rdMints()).toEqual([s.ledger.addressOf('bi', 'bi.rd.minter')]);
+    expect(rdBalance('bi', 'bi.rd.treasury')).toBe(raw(162_500));
+    expect(rdHook().couponFundings.get(event.eventId)).toMatchObject({ treasury: treasuryAddress(), amount: raw(162_500), reserved: raw(162_500) });
+  });
+
+  it('registers the Payment Authorizations, which produce the EntitlementBatch commitment registered in the Fixed Coupon Module (AC-10.4)', async () => {
+    const authorized = await paidEvent(event.eventId);
+    expect(authorized.authorization).toMatchObject({ transactionHash: expect.any(String), commitment: event.commitment });
+    expect(rdHook().couponFundings.get(event.eventId)!.commitment).toBe(event.commitment);
+  });
+
+  it('pays each Entitlement by a COUPON transfer to its RD Settlement Wallet; a blocked one stays an obligation with its funds reserved, and the event stays open (AC-10.3)', async () => {
+    // Nobody is eligible yet: every Entitlement is held, nothing leaves the Treasury Wallet.
+    await untilEvent(event.eventId, (e) => e.entitlements.every((n) => n.status === 'PAYMENT_BLOCKED'));
+    await eligible('bi', 'bi.rd.treasury');
+    await eligible('bri', 'bri.rd.settlement');
+
+    const paid = await untilEvent(event.eventId, (e) => entitlementOf(e, 'bri').status === 'PAID');
+
+    expect(entitlementOf(paid, 'bri').payment).toMatchObject({ transactionHash: expect.stringMatching(/^0x[0-9a-f]{64}$/) });
+    expect(entitlementOf(paid, 'mandiri')).toMatchObject({ status: 'PAYMENT_BLOCKED', failure: expect.stringMatching(/eligible/) });
+    expect(paid.paymentStatus).toBe('PAYING');
+    expect(rdBalance('bri', 'bri.rd.settlement')).toBe(raw(97_500));
+    expect(rdBalance('bi', 'bi.rd.treasury')).toBe(raw(65_000));
+    expect(rdHook().couponFundings.get(event.eventId)!.reserved).toBe(raw(65_000));
+    // BI records the payment in the Series' Fixed Coupon Module, on its word.
+    const module = s.ledger.modules.get(s.ledger.hooks.get(instance.hook)!.module!)!;
+    expect(module.paid.has(`${event.eventId}/${entitlementOf(paid, 'bri').entitlementId}`)).toBe(true);
+    // The freeze window still covers this coupon: it is not paid in full.
+    expect(registryEntry().metadata).toMatchObject({ freezeWindowStart: checkpointInstant });
+  });
+
+  it('tells the paid bank its Entitlement is paid, with the ledger evidence', async () => {
+    const received = await until(
+      async () => {
+        for (const p of [s.bi, s.bri]) await p.deliver();
+        for (const p of [s.bi, s.bri]) await p.process();
+        return events('bri');
+      },
+      (list) => list[0]?.entitlements[0]?.status === 'PAID',
+    );
+    expect((received[0] as PaidCouponEvent).entitlements[0]).toMatchObject({ organizationId: 'bri', status: 'PAID', payment: { transactionHash: expect.any(String) } });
+  });
+
+  it('retries a failed payment under a new Settlement Attempt without re-minting; a second payment of the same Entitlement is refused (T19-B S1 part)', async () => {
+    rdHook().frozen.add(treasuryAddress()); // the hook refuses the transfer; BI's own policy record does not know why
+    await eligible('mandiri', 'mandiri.rd.settlement');
+    const failed = await untilEvent(event.eventId, (e) => entitlementOf(e, 'mandiri').status === 'RETRY_PENDING');
+    expect(entitlementOf(failed, 'mandiri').failure).toMatch(/WalletFrozen/);
+    expect(rdHook().couponFundings.get(event.eventId)!.reserved).toBe(raw(65_000));
+
+    expect((await biPost(`/v1/coupon-events/${event.id}/retry`, s.biApprover)).statusCode).toBe(403);
+    rdHook().frozen.delete(treasuryAddress());
+    expect((await biPost(`/v1/coupon-events/${event.id}/retry`, s.biOperator)).statusCode).toBe(200);
+
+    const closed = await untilEvent(event.eventId, (e) => e.paymentStatus === 'CLOSED');
+    expect(closed.entitlements.map((n) => n.status)).toEqual(['PAID', 'PAID']);
+    expect(rdBalance('mandiri', 'mandiri.rd.settlement')).toBe(raw(65_000));
+    expect(rdMints()).toHaveLength(1);
+    expect(await government()).toBe(governmentSeed - raw(162_500));
+    expect(rdHook().couponFundings.get(event.eventId)!.reserved).toBe(0n);
+
+    const { rows } = await s.bi.stack.pool.query<{ salt: string }>('SELECT salt FROM coupon_event WHERE id = $1', [event.id]);
+    const bri = entitlementOf(closed, 'bri');
+    await expect(
+      scriptedPaladin(s.biScript, s.ledger).transferNoto('second-payment', s.noto, 'bi.rd.treasury', 'bri.rd.settlement@bri', bri.amount, couponPaymentKey(bri.entitlementId, rows[0]!.salt)),
+    ).rejects.toThrow(/AuthorizationConsumed/);
+  });
+
+  it('moves the Record Date freeze window to the next coupon once the Coupon Event is paid in full', async () => {
+    // Next coupon: Saturday 15 January 2028; its Record Date two business days before is Thursday 13 January.
+    expect(registryEntry().metadata).toMatchObject({ freezeWindowStart: Date.parse('2028-01-13T17:00:00Z') / 1000, freezeWindowEnd: Date.parse('2028-01-14T17:00:00Z') / 1000 });
+  });
+
+  it('pays the final coupon as an independent Coupon Event, with no Redemption Event; the supply invariant holds through its funding (AC-11.2, AC-03.4)', async () => {
+    // Its Record Date: Thursday 11 January 2029, two business days before Maturity on Monday 15 January.
+    const finalCheckpoint = Date.parse('2029-01-11T17:00:00Z') / 1000;
+    s.ledger.timestampOf = (n) => finalCheckpoint + (n - checkpointBlock - 1);
+    const taken = await biPost('/v1/coupon-events', s.biOperator, { assetInstanceId: instance.id, couponDate: '2029-01-15' });
+    expect(taken.statusCode).toBe(201);
+    s.biScript.queue = 'mintNoto'; // the funding mint waits in BI's node: debited, not minted
+    expect((await biPost(`/v1/coupon-events/${taken.json().id}/approve`, s.biApprover)).statusCode).toBe(200);
+    await untilEvent(taken.json().eventId, (e) => e.paymentStatus === 'MINT_PENDING' && s.ledger.queued.size === 1);
+
+    // T = S + I_p + R_p mid-funding: the Government's debit is in T, its mint not yet in S.
+    const run = await until(
+      async () => (await s.bi.stack.app.inject({ method: 'GET', url: '/v1/reconciliation/runs?limit=1', cookies: s.biOperator.cookies })).json().items[0],
+      (r: Run | undefined) => r?.iP === String(raw(162_500)),
+    );
+    expect(BigInt(run!.t) - BigInt(run!.s) - BigInt(run!.iP) - BigInt(run!.rP)).toBe(0n);
+
+    s.biScript.queue = undefined;
+    s.ledger.flush();
+    const closed = await untilEvent(taken.json().eventId, (e) => e.paymentStatus === 'CLOSED');
+    expect(closed.entitlements.map((n) => n.status)).toEqual(['PAID', 'PAID']);
+    expect(rdMints()).toHaveLength(2);
+    // After the last coupon the freeze window closes.
+    expect(registryEntry().metadata).toMatchObject({ freezeWindowStart: 0, freezeWindowEnd: 0 });
+    const after = await until(
+      async () => (await s.bi.stack.app.inject({ method: 'GET', url: '/v1/reconciliation/runs?limit=1', cookies: s.biOperator.cookies })).json().items[0],
+      (r: Run | undefined) => r?.iP === '0' && r.s === String(raw(325_000)),
+    );
+    expect(after).toMatchObject({ t: String(raw(325_000)), rP: '0' });
+  });
+});

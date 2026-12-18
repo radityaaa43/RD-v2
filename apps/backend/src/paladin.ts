@@ -101,7 +101,17 @@ export type HookMethod =
   | 'setEligible'
   | 'setConversionPaused'
   | 'registerCouponEvent'
-  | 'recordEntitlementPayment';
+  | 'recordEntitlementPayment'
+  | 'registerCouponFundingReference'
+  | 'authorizeCouponPayments';
+
+/** A Coupon Event's funding in the RD hook (RdCoreHook.CouponFunding): raw units; `commitment` zero until authorized. */
+export interface CouponFunding {
+  treasury: string;
+  amount: string;
+  reserved: string;
+  commitment: string;
+}
 
 /** A Conversion Reference in the RD hook's private state (RdCoreHook.ReferenceStatus). */
 export const referenceStatuses = ['NONE', 'REGISTERED', 'USED', 'VOIDED'] as const;
@@ -294,6 +304,8 @@ export interface PaladinAdapter {
   hookLock(group: HookGroup, hook: string, lockId: string): Promise<{ owner: string; amount: string; burn: boolean; delegate: string } | null>;
   /** A Conversion Reference's status in the RD hook, from the hook group's confirmed private state on this node. */
   conversionReferenceStatus(group: HookGroup, hook: string, key: string): Promise<ReferenceStatus>;
+  /** A Coupon Event's funding and authorization in the RD hook, from the hook group's confirmed private state on this node. */
+  couponFunding(group: HookGroup, hook: string, eventId: string): Promise<CouponFunding>;
   /** The transaction under an idempotency key, without waiting; null when this node never received it. */
   transaction(key: string): Promise<TransactionState | null>;
   registerInstance(key: string, registry: string, registrar: string, instanceId: string, registration: Registration): Promise<LedgerReceipt>;
@@ -704,6 +716,12 @@ export function paladinAdapter(url: string): PaladinAdapter {
     async conversionReferenceStatus(group, hook, key) {
       const result = await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, 'conversionReference'), input: [key] });
       return referenceStatuses[Number((firstOutput(result) as { status: string | number }).status)]!;
+    },
+
+    async couponFunding(group, hook, eventId) {
+      const result = await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, 'couponFunding'), input: [eventId] });
+      const f = firstOutput(result) as { treasury: string; amount: string | number; reserved: string | number; commitment: string };
+      return { treasury: lower(f.treasury), amount: BigInt(f.amount).toString(), reserved: BigInt(f.reserved).toString(), commitment: hex(f.commitment) };
     },
 
     async transaction(key) {

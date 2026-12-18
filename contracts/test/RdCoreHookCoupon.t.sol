@@ -141,6 +141,14 @@ contract RdCoreHookCouponTest is RdCoreHookBase {
         _authorize(_batch(), COMMITMENT);
     }
 
+    /// The vector of apps/backend/test/commitments.test.ts (`couponPaymentKey`).
+    function test_thePaymentKeyIsTheBackendsVector() public view {
+        assertEq(
+            hook.couponPaymentKey(BRI_ENTITLEMENT, SALT),
+            0xa399401f00437dc80f7799bed3e26042f7c42fd3d2fb6b2bbf47cbbdceca1d6a
+        );
+    }
+
     function test_aCouponPaymentConsumesItsAuthorizationOnceAndReleasesItsReserve() public {
         _fund();
         _authorize(_batch(), COMMITMENT);

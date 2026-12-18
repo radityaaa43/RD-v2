@@ -22,6 +22,8 @@ import type { MockDetpAdapter } from './mock-detp.ts';
 import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { primaryAwardRoutes, primaryAwards } from './primary-awards.ts';
 import { couponEventRoutes } from './coupon-events.ts';
+import { couponPaymentRoutes, couponPayments } from './coupon-payments.ts';
+import { defaultConversionTimeLimitMs } from './conversions.ts';
 import { productRoutes } from './products.ts';
 import { rdPolicyRoutes } from './rd-policy.ts';
 import { reconciliation, reconciliationRoutes } from './reconciliation.ts';
@@ -175,6 +177,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   const engine = recoveryEngine({ pool, paladin, barrier, pollMs: config.ledgerPollMs ?? 2000, recoveryGracePeriodMs: config.recoveryGracePeriodMs, now, log: app.log });
   app.addHook('onReady', async () => engine.start());
   app.addHook('onClose', async () => engine.stop());
+  let couponPaying: ReturnType<typeof couponPayments> | undefined;
   if (config.organization.role === 'bi') {
     const custodian = config.organization.wallets.find((w) => w.function === 'custodian')!.signingIdentity;
     const deployments = createDeployments({
@@ -198,6 +201,19 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     const issuing = issuances({ pool, engine, paladin, mockRtgs, pollMs: config.ledgerPollMs ?? 2000, timeLimitMs: config.conversionSettlementLimitMs, now, log: app.log });
     app.addHook('onReady', async () => issuing.start());
     app.addHook('onClose', async () => issuing.stop());
+    // Coupon funding and Coupon Payments (spec §5.9 steps 6, 7 and 9); issuing's listener indexes the RD Noto events they wait on.
+    couponPaying = couponPayments({
+      pool,
+      engine,
+      paladin,
+      mockRtgs,
+      chainId: config.chainId,
+      registry: config.assetRegistryAddress,
+      timeLimitMs: config.conversionSettlementLimitMs ?? defaultConversionTimeLimitMs,
+      now,
+      log: app.log,
+    });
+    app.addHook('onReady', async () => couponPaying!.start());
     app.register(reconciliationRoutes, { pool });
     const reconciling = reconciliation({
       pool,
@@ -259,10 +275,10 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     besu,
     peers,
     chainId: config.chainId,
-    registry: config.assetRegistryAddress,
     custodian: config.organization.wallets.find((w) => w.function === 'custodian')?.signingIdentity,
     checkpointOf: recordDateCheckpoint,
   });
+  app.register(couponPaymentRoutes, { pool, payments: couponPaying });
   app.register(supervisionRoutes, { pool, paladin, organization: config.organization, peers });
   app.register(calendarChangeRoutes, { pool, now, peers });
   app.register(calendarVersionRoutes, {

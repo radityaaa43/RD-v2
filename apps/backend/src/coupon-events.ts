@@ -10,7 +10,8 @@
 //   the commitment), moves the Record Date freeze window to the next coupon where the Product has one, and sends each
 //   bank an entitlement.notification with only its own Entitlements, the Checkpoint and the commitment (APPROVED).
 //
-// Funding, payment authorization and payment are #100; a correction batch (batch version 2 on) is not built.
+// Funding, Payment Authorizations and Coupon Payments are coupon-payments.ts (#100); a correction batch (batch version 2
+// on) is not built.
 import { randomBytes } from 'node:crypto';
 import { hexlify, id as keccakText } from 'ethers';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -23,7 +24,8 @@ import { addBusinessDays, versionInEffect } from './business-calendar.ts';
 import { checkCalendarVersion, heldVersions } from './calendar.ts';
 import { entitlementBatchCommitment } from './commitments.ts';
 import { biOrganizationId } from './config.ts';
-import { couponFreezeWindow, dfabiSigningIdentities } from './deployments.ts';
+import { dfabiSigningIdentities } from './deployments.ts';
+import { couponPaymentStatuses } from './coupon-payments.ts';
 import { couponEntitlements } from './entitlements.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
 import type { PaladinAdapter } from './paladin.ts';
@@ -55,14 +57,18 @@ interface CouponEventRow {
   maker_id: string | null;
   checker_id: string | null;
   registration: { transactionHash: string; blockNumber: number } | null;
+  payment_status: string | null;
+  payment_failure: string | null;
+  funding: { conversionReference: string; salt: string; rtgsConfirmation: object | null; mint: object | null } | null;
+  payment_authorization: { transactionHash: string; blockNumber: number; commitment: string } | null;
   created_at: Date;
   decided_at: Date | null;
-  entitlements: { entitlementId: string; organizationId: string; beneficiary: string; nominal: string; amount: string; status: string; failure: string | null }[];
+  entitlements: { entitlementId: string; organizationId: string; beneficiary: string; nominal: string; amount: string; status: string; failure: string | null; payment: object | null }[];
 }
 
 const columns = `e.*, e.coupon_date::text AS coupon_date, e.record_date::text AS record_date, e.total::text AS total,
   COALESCE((SELECT jsonb_agg(jsonb_build_object('entitlementId', n.entitlement_id, 'organizationId', n.organization_id, 'beneficiary', n.beneficiary,
-                                                'nominal', n.nominal::text, 'amount', n.amount::text, 'status', n.status, 'failure', n.failure)
+                                                'nominal', n.nominal::text, 'amount', n.amount::text, 'status', n.status, 'failure', n.failure, 'payment', n.payment)
                              ORDER BY n.entitlement_id)
               FROM entitlement n WHERE n.coupon_event_id = e.id), '[]') AS entitlements
   FROM coupon_event e`;
@@ -71,7 +77,7 @@ const columns = `e.*, e.coupon_date::text AS coupon_date, e.record_date::text AS
 const eventIdOf = (instanceId: string, couponDate: string) => keccakText(`${instanceId}/coupon/${couponDate}`);
 /** One Entitlement per beneficiary Organization per Coupon Event. */
 const entitlementIdOf = (eventId: string, organizationId: string) => keccakText(`${eventId}/${organizationId}`);
-const byId = (a: { entitlementId: string }, b: { entitlementId: string }) => (BigInt(a.entitlementId) < BigInt(b.entitlementId) ? -1 : 1);
+export const byId = (a: { entitlementId: string }, b: { entitlementId: string }) => (BigInt(a.entitlementId) < BigInt(b.entitlementId) ? -1 : 1);
 
 const toCouponEvent = (r: CouponEventRow) => ({
   id: r.id,
@@ -92,6 +98,11 @@ const toCouponEvent = (r: CouponEventRow) => ({
   makerId: r.maker_id,
   checkerId: r.checker_id,
   registration: r.registration,
+  paymentStatus: r.payment_status,
+  paymentFailure: r.payment_failure,
+  // The funding salt stays in BI's database.
+  funding: r.funding && { conversionReference: r.funding.conversionReference, rtgsConfirmation: r.funding.rtgsConfirmation, mint: r.funding.mint },
+  authorization: r.payment_authorization,
   createdAt: r.created_at.toISOString(),
   decidedAt: r.decided_at?.toISOString() ?? null,
   entitlements: r.entitlements,
@@ -129,6 +140,14 @@ const couponEventSchema = {
     makerId: { type: ['string', 'null'] },
     checkerId: { type: ['string', 'null'] },
     registration: { type: ['object', 'null'], additionalProperties: true, description: 'The registration in the Fixed Coupon Module' },
+    paymentStatus: { type: ['string', 'null'], enum: [...couponPaymentStatuses, null], description: 'BI: funding, authorization and payment of an APPROVED Coupon Event; CLOSED once every Entitlement is paid' },
+    paymentFailure: { type: ['string', 'null'], description: 'BI: what the funding or closing waits on' },
+    funding: {
+      type: ['object', 'null'],
+      description: "BI: the funding Conversion Reference, Mock RTGS's confirmation of the Government account's debit and the mint to the Treasury Wallet",
+      properties: { conversionReference: { type: 'string' }, rtgsConfirmation: { type: ['object', 'null'], additionalProperties: true }, mint: { type: ['object', 'null'], additionalProperties: true } },
+    },
+    authorization: { type: ['object', 'null'], additionalProperties: true, description: 'BI: the Payment Authorizations in the RD hook and the commitment it holds' },
     createdAt: { type: 'string', format: 'date-time' },
     decidedAt: { type: ['string', 'null'], format: 'date-time' },
     entitlements: {
@@ -142,8 +161,9 @@ const couponEventSchema = {
           beneficiary: { type: 'string', description: 'The RD Settlement Wallet address' },
           nominal: raw('DFABI at the Checkpoint'),
           amount: raw('RD, whole rupiah'),
-          status: { type: 'string', enum: ['CALCULATED', 'APPROVED', 'DISPUTED'] },
+          status: { type: 'string', enum: ['CALCULATED', 'APPROVED', 'AUTHORIZED', 'PAYMENT_PENDING', 'PAID', 'DISPUTED', 'PAYMENT_BLOCKED', 'RETRY_PENDING'] },
           failure: { type: ['string', 'null'] },
+          payment: { type: ['object', 'null'], additionalProperties: true, description: 'The COUPON transfer in a confirmed block' },
         },
       },
     },
@@ -205,7 +225,6 @@ export interface CouponEventOptions {
   besu?: BesuAdapter;
   peers?: PeerDirectory;
   chainId: number;
-  registry?: string;
   /** BI's Custodian Wallet Signing Identity: its holding at the Checkpoint is unsold inventory. */
   custodian?: string;
   /** The Checkpoint instant of a Record Date (AppOptions.recordDateCheckpoint). */
@@ -213,7 +232,7 @@ export interface CouponEventOptions {
 }
 
 /** Coupon Events on both stacks: BI takes, approves and notifies them; a bank reads the ones it was notified of. */
-export async function couponEventRoutes(app: FastifyInstance, { pool, paladin, besu, peers, chainId, registry, custodian, checkpointOf = checkpointInstant }: CouponEventOptions) {
+export async function couponEventRoutes(app: FastifyInstance, { pool, paladin, besu, peers, chainId, custodian, checkpointOf = checkpointInstant }: CouponEventOptions) {
   const find = async (id: string) => {
     const { rows } = await pool.query<CouponEventRow>(`SELECT ${columns} WHERE e.id = $1`, [id]);
     if (!rows[0]) throw new Problem(404, 'not-found', 'No such Coupon Event');
@@ -401,17 +420,7 @@ export async function couponEventRoutes(app: FastifyInstance, { pool, paladin, b
       } catch {
         throw new Problem(502, 'coupon-event-not-registered', "The Series' Fixed Coupon Module did not register the Coupon Event; nothing changed");
       }
-      if (s!.configuration.recordDateFreezeWindow && registry) {
-        // The freeze window moves on to the next coupon, or closes after the last one.
-        const next = couponDates(s!.terms.firstCouponDate!, s!.terms.maturityDate).find((d) => d > event.coupon_date);
-        const window = next ? couponFreezeWindow(s!.configuration, next, await heldVersions(pool)) : { freezeWindowStart: 0, freezeWindowEnd: 0 };
-        try {
-          const { metadata } = await paladin.registryEntry(registry, event.instance_id);
-          await paladin.updateRegistryMetadata(`coupon-event/${event.id}/freeze-window`, registry, dfabiSigningIdentities.registrar, event.instance_id, { ...metadata, ...window });
-        } catch {
-          throw new Problem(502, 'freeze-window-not-moved', 'The Coupon Event is registered, but the registry freeze window did not move; approve again to retry');
-        }
-      }
+      // The Record Date freeze window moves on only once the coupon is paid in full (coupon-payments.ts, spec §2.6).
     }
     const db = await pool.connect();
     try {

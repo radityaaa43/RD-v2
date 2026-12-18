@@ -487,5 +487,21 @@
         }
       }
     }
+  },
+  "entitlement.payment": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "entitlement.payment v1: BI's word that one Entitlement of the recipient bank is paid (spec §5.9 step 9), with the COUPON transfer in a confirmed block, BI to that bank only",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["eventId", "entitlementId", "amount", "transactionHash", "blockNumber"],
+      "properties": {
+        "eventId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "entitlementId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "amount": { "type": "string", "pattern": "^[1-9][0-9]*0000$", "maxLength": 78, "description": "RD, raw ledger units (scale 4), whole rupiah" },
+        "transactionHash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "blockNumber": { "type": "integer", "minimum": 0 }
+      }
+    }
   }
 }
