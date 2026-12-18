@@ -15,6 +15,7 @@ import { instructionRoutes } from './instructions.ts';
 import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { productRoutes } from './products.ts';
 import { registryListener, registryRoutes } from './registry.ts';
+import { seriesRoutes } from './series.ts';
 import { userRoutes } from './users.ts';
 
 export interface AppOptions {
@@ -87,6 +88,7 @@ export async function buildApp({ config, pool, paladin, ipfs, mockRtgs, logStrea
     },
   );
   app.register(productRoutes, { pool });
+  app.register(seriesRoutes, { pool, ipfs, dltPlatformIdentifier: config.dltPlatformIdentifier ?? 'besu-qbft:1337' });
   app.register(userRoutes, { pool, role: config.organization.role });
   app.register(instructionRoutes, { pool, organization: config.organization });
   app.register(auditRoutes, { pool });

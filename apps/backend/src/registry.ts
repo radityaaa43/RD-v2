@@ -3,6 +3,7 @@
 // instance address is ever entered by hand. The ledger stays the truth; registry_instance is a read model.
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
+import { validateBdt } from './bdt.ts';
 import { fetchVerified, type IpfsAdapter } from './ipfs.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import type { PaladinAdapter } from './paladin.ts';
@@ -133,6 +134,67 @@ export async function registryRoutes(app: FastifyInstance, { pool, ipfs }: { poo
         }),
         (r) => [r.discovered_at_key, r.instance_id],
       );
+    },
+  );
+
+  app.get<{ Params: { instanceId: string } }>(
+    '/v1/asset-registry/:instanceId/terms',
+    {
+      config: { access: 'signed-in' },
+      schema: {
+        summary: "An Asset Instance's terms in force: the Terms Manifest by its registry CID and the BDT document it references, both from this Organization's IPFS node, checked against their CIDs, the BDT XSDs and the registry",
+        params: { type: 'object', required: ['instanceId'], properties: { instanceId: { type: 'string', pattern: '^0x[0-9a-fA-F]{64}$' } } },
+        response: {
+          200: {
+            type: 'object',
+            required: ['instanceId', 'seriesCode', 'termsVersion', 'termsManifestCid', 'manifest', 'bdtCid', 'bdt', 'verified', 'problems'],
+            properties: {
+              instanceId: { type: 'string' },
+              seriesCode: { type: 'string' },
+              termsVersion: { type: 'string' },
+              termsManifestCid: { type: 'string' },
+              manifest: { type: 'object', additionalProperties: true },
+              bdtCid: { type: ['string', 'null'], description: 'Absent for RD, which has no BDT document' },
+              bdt: { type: ['string', 'null'], description: 'The BDT v2.1 XML document' },
+              verified: { type: 'boolean', description: 'The documents pass the XSDs and match the registry entry' },
+              problems: { type: 'array', items: { type: 'string' } },
+            },
+          },
+          ...errorResponses,
+          502: problemResponse,
+        },
+      },
+    },
+    async (request) => {
+      const { rows } = await pool.query<RegistryRow>('SELECT * FROM registry_instance WHERE instance_id = $1', [request.params.instanceId]);
+      const entry = rows[0];
+      if (!entry) throw new Problem(404, 'asset-instance-not-found', 'This backend has not discovered that Asset Instance');
+      if (!ipfs) throw new Problem(502, 'ipfs-unconfigured', 'This Organization has no IPFS node configured');
+      const read = async (cid: string) => {
+        try {
+          return new TextDecoder().decode(await fetchVerified(ipfs, cid));
+        } catch {
+          throw new Problem(502, 'terms-unverified', 'A terms document could not be fetched and verified against its CID');
+        }
+      };
+      const manifest = JSON.parse(await read(entry.terms_manifest_cid)) as { seriesCode?: unknown; termsVersion?: unknown; bdtCid?: unknown };
+      const problems: string[] = [];
+      if (manifest.seriesCode !== entry.series_code) problems.push('the manifest names another Series code than the registry');
+      if (manifest.termsVersion !== entry.terms_version) problems.push('the manifest holds another terms version than the registry');
+      const bdtCid = typeof manifest.bdtCid === 'string' ? manifest.bdtCid : null;
+      const bdt = bdtCid ? await read(bdtCid) : null;
+      if (bdt) problems.push(...(await validateBdt(bdt)));
+      return {
+        instanceId: entry.instance_id,
+        seriesCode: entry.series_code,
+        termsVersion: entry.terms_version,
+        termsManifestCid: entry.terms_manifest_cid,
+        manifest,
+        bdtCid,
+        bdt,
+        verified: problems.length === 0,
+        problems,
+      };
     },
   );
 
