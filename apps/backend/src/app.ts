@@ -3,12 +3,14 @@ import swagger from '@fastify/swagger';
 import Fastify, { type FastifyError, type FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { assetInstanceRoutes } from './asset-instances.ts';
+import type { BesuAdapter } from './besu.ts';
 import { auditRoutes } from './audit.ts';
 import { registerAuth } from './auth.ts';
 import { calendarChangeRoutes, calendarVersionRoutes } from './calendar.ts';
 import { modulesFor, type Config } from './config.ts';
 import { conversionRoutes, issuances } from './conversions.ts';
 import { deployments as createDeployments } from './deployments.ts';
+import { integrityMonitor } from './integrity.ts';
 import type { IpfsAdapter } from './ipfs.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import { registerProblemHandlers } from './problem.ts';
@@ -24,6 +26,8 @@ export interface AppOptions {
   pool: pg.Pool;
   /** This Organization's own Paladin node; absent, nothing reaches the ledger. */
   paladin?: PaladinAdapter;
+  /** This Organization's own Besu node; absent, no implementation integrity check runs. */
+  besu?: BesuAdapter;
   /** This Organization's own node of the private IPFS swarm. */
   ipfs?: IpfsAdapter;
   /** BI's only way to Mock RTGS; absent on a bank backend. */
@@ -45,7 +49,7 @@ export const loggerOptions = (level: string, stream?: AppOptions['logStream']) =
   },
 });
 
-export async function buildApp({ config, pool, paladin, ipfs, mockRtgs, logStream, now = () => new Date() }: AppOptions) {
+export async function buildApp({ config, pool, paladin, ipfs, besu, mockRtgs, logStream, now = () => new Date() }: AppOptions) {
   const app = Fastify({
     logger: loggerOptions(config.logLevel, logStream),
     genReqId: () => randomUUID(),
@@ -98,6 +102,13 @@ export async function buildApp({ config, pool, paladin, ipfs, mockRtgs, logStrea
     const listener = registryListener({ pool, paladin, registry: config.assetRegistryAddress, pollMs: config.registryPollMs ?? 5000, log: app.log });
     app.addHook('onReady', async () => listener.start());
     app.addHook('onClose', async () => listener.stop());
+  }
+  if (besu) {
+    const registry = config.assetRegistryAddress;
+    const bi = config.organization.role === 'bi' && paladin && registry ? { paladin, registry } : undefined;
+    const monitor = integrityMonitor({ pool, besu, pollMs: config.integrityPollMs ?? 15_000, log: app.log, bi });
+    app.addHook('onReady', async () => monitor.start());
+    app.addHook('onClose', async () => monitor.stop());
   }
   if (config.organization.role === 'bi') {
     const deployments = createDeployments({ pool, paladin, ipfs, registry: config.assetRegistryAddress, log: app.log });

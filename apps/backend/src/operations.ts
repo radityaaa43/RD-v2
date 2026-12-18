@@ -16,6 +16,11 @@ export interface Operation {
   /** A fixed BI Signing Identity that is no Wallet's, or null when the operation signs nothing on the ledger. */
   signingIdentity?: string | null;
   method: string;
+  /**
+   * The Series code of the Asset Instance it acts on: refused while that instance is COMPROMISED (spec §5.11). Absent on
+   * a recovery operation, which a COMPROMISED instance never blocks.
+   */
+  seriesCode?: string;
   /** JSON Schema of the instruction payload; it never carries a Signing Identity. */
   payload: object;
   /** Refuses, with a Problem, an instruction that cannot be carried out now; runs on submission. */
@@ -39,6 +44,7 @@ export const operations = {
     checkers: ['bank.approver'],
     walletFunction: 'rd.settlement',
     method: 'transfer',
+    seriesCode: 'RD',
     payload: {
       type: 'object',
       required: ['to', 'amount'],
@@ -56,6 +62,7 @@ export const operations = {
     checkers: ['bank.approver'],
     walletFunction: 'rd.settlement',
     method: 'conversion.request',
+    seriesCode: 'RD',
     payload: {
       type: 'object',
       required: ['amount'],

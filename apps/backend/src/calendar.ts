@@ -13,7 +13,7 @@ import { errorResponses as errors, Problem } from './problem.ts';
 const versionFields = messageTypes['calendar.version']['1'].properties;
 
 /** The Organizations BI sends every version to (GLOSSARY.md: Bank BRI, Bank Mandiri, Bank BCA). */
-const banks = ['bri', 'mandiri', 'bca'];
+export const banks = ['bri', 'mandiri', 'bca'];
 
 /** Every version this Organization holds, oldest first. */
 export async function heldVersions(db: pg.Pool | pg.PoolClient): Promise<CalendarVersion[]> {
