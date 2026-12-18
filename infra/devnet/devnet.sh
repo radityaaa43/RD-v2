@@ -19,12 +19,14 @@ read -r -a ORGS <<<"bi ${BANKS:-bri mandiri bca}"
 # Private IPFS swarm (spec §2.10): one kubo node per Organization.
 KUBO_IMAGE=ipfs/kubo:v0.38.2@sha256:8bc99f94ea109f27ac408354e92b74f4f6f804fe0b4576f424520a20475dc88e
 
-# Platform baseline (spec §3.6). Images by digest; the tag is kept for readers. The S3 provenance test (AC-N06.1) checks what
-# runs against these values.
-PALADIN_SOURCE=https://github.com/radityaaa43/paladin/commit/89e34e2c80f76f2001bab6d71e7f84c34c67f0fb # the image's source commit
-PALADIN_IMAGE=ghcr.io/radityaaa43/paladin:main-zeto-v1-rsfix-1d600fc6f-prepfix2-smt1@sha256:3c8681149cfa37eb6d4e9312e61a704dbd2c179901f01d2b3ae17713c2711c77
-OPERATOR_IMAGE=docker.io/lfdecentralizedtrust/paladin-operator:v1.0.0@sha256:e778ee8123e0ce1e6a9efea9aacd64e139b0229cd2e112b1d3b30973cefcd9c3
-OPERATOR_CHART=1.0.0 # paladin-operator and paladin-operator-crd: the operator's smart contract deployments are the contract baseline
+# Platform baseline (spec §3.6, ADR-0015): the official Paladin release v1.0.1-rc.2, unmodified: a pre-release, chosen by the
+# driving developer. Images by digest, from the chart's own repositories; the tag is kept for readers. The S3 provenance test
+# (AC-N06.1) checks what runs against these values.
+# The source commit is the images' own `commit` label; the tag v1.0.1-rc.2 (979a6692c) adds only examples/ to it.
+PALADIN_SOURCE=https://github.com/LFDT-Paladin/paladin/commit/67b3c0cf35193a4baa56995d4d843f531d35beb9
+PALADIN_IMAGE=docker.io/lfdecentralizedtrust/paladin:v1.0.1-rc.2@sha256:bf3c7bf9e3557d2f3974cf635b0cdce1a1793bca405bb22ed8d5c5dc4d01c5fb
+OPERATOR_IMAGE=docker.io/lfdecentralizedtrust/paladin-operator:v1.0.1-rc.2@sha256:d23f40c2be0910039b8c796da21d1c435cfed8553aa35b78606cf72e667fbdd1
+OPERATOR_CHART=1.0.1-rc.2 # paladin-operator and paladin-operator-crd: the operator's smart contract deployments are the contract baseline
 BESU_IMAGE=hyperledger/besu:25.8.0@sha256:082b9b10e45709a2510f26e4979bd3870950203e439fd6781b949e672e078de0
 POSTGRES_IMAGE=postgres:17.6@sha256:00bc86618629af00d2937fdc5a5d63db3ff8450acf52f0636ec813c7f4902929
 CERT_MANAGER=v1.16.1 # issues the Paladin transport mTLS certificates
@@ -250,15 +252,6 @@ ipfs_up() {
   ipfs_peer
 }
 
-# The Paladin image is private: pass the host's ghcr.io login (and nothing else from ~/.docker/config.json) to the cluster.
-pull_secret() {
-  node -e '
-    const c = JSON.parse(require("fs").readFileSync(require("os").homedir() + "/.docker/config.json", "utf8"));
-    const auth = c.auths?.["ghcr.io"];
-    if (!auth?.auth) { console.error("devnet: no ghcr.io login in ~/.docker/config.json: run docker login ghcr.io"); process.exit(1); }
-    process.stdout.write(JSON.stringify({ auths: { "ghcr.io": auth } }));'
-}
-
 up() {
   if kind get clusters | grep -qx "$CLUSTER"; then
     # Host ports and the genesis validators are fixed when the cluster is created: a new bank needs a fresh devnet.
@@ -274,9 +267,6 @@ up() {
   h upgrade --install paladin-crds paladin-operator-crd --repo "$PALADIN_CHARTS" --version "$OPERATOR_CHART" --wait
 
   kubectl --context "$CONTEXT" create namespace "$NS" --dry-run=client -o yaml | kubectl --context "$CONTEXT" apply -f -
-  k create secret docker-registry ghcr-pull --from-file=.dockerconfigjson=<(pull_secret) --dry-run=client -o yaml | k apply -f -
-  wait_for "service account default" k get serviceaccount default
-  k patch serviceaccount default -p '{"imagePullSecrets":[{"name":"ghcr-pull"}]}'
   # The operator gives node containers no resources and the custom resources have no field for them, so a LimitRange
   # sets them. Limits are the §10.1 Paladin sizing; requests follow actual devnet use (infra/devnet/README.md).
   k apply -f - <<EOF

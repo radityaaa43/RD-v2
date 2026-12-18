@@ -363,7 +363,7 @@ const fragment = (abi: JsonFragment[], name: string) => {
   return found;
 };
 
-// Upstream v1.0.0 public ABI the adapter reads: Noto's configuration.
+// Upstream v1.0.1-rc.2 public ABI the adapter reads: Noto's configuration.
 const notoBuildConfig = { type: 'function', name: 'buildConfig', stateMutability: 'view', inputs: [{ name: 'data', type: 'bytes' }], outputs: [{ name: '', type: 'bytes' }] };
 const instanceRegisteredTopic = eventTopic('InstanceRegistered(bytes32,string,address,address,address)');
 const notoPrivateAbi = createRequire(import.meta.url)('@lfdecentralizedtrust/paladin-sdk/build/domains/abis/INotoPrivate.json').abi as JsonFragment[];
