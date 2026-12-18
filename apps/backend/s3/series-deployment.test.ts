@@ -1,7 +1,7 @@
 // S3 (spec §11.2): SRBI Series deployed as dynamic Asset Instances (#91, spec §2.2, §4.2, §5.1) through BI's backend
 // against the devnet's real Paladin nodes and private IPFS swarm: the bond steps, an interrupted deployment resumed
 // (AC-02.4), a second Series from the same Product with no code change (AC-N01.1 at S3), the first Tranche approved on
-// the hook, and a bank backend discovering both Series with their terms (AC-02.6). Each run deploys its own AssetRegistry
+// the hook, and two bank backends (Bank BRI and Bank Mandiri nodes) discovering both Series with their terms (AC-02.6). Each run deploys its own AssetRegistry
 // and settlement guard, so runs never meet.
 import { TransactionType } from '@lfdecentralizedtrust/paladin-sdk';
 import { id as keccakText } from 'ethers';
@@ -13,7 +13,6 @@ import { startStack, type Session } from '../test/stack.ts';
 import { fixture, fn, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 
 const bi = nodeOf('bi');
-const bri = nodeOf('bri');
 const minutes = (n: number) => n * 60_000;
 
 // 8 July 2027 is a holiday, so the business day before the 9 July Maturity is 7 July.
@@ -124,7 +123,10 @@ describe('SRBI Series deployment on the devnet', () => {
     const active = await until(() => instance(id), (i) => i.status === 'ACTIVE' || i.failure !== null, minutes(15));
 
     expect(active).toMatchObject({ status: 'ACTIVE', seriesCode: 'SRBI-002' });
-    for (const field of ['instanceId', 'group', 'module', 'hook', 'noto'] as const) expect(active[field]).not.toBe(deployed[0]![field]);
+    // Contracts in a private EVM take addresses from their deployer and nonce, so the module and hook of two groups may
+    // share an address: the group, its notary and the Noto are what keep the instances apart.
+    for (const field of ['instanceId', 'group', 'noto', 'termsManifestCid'] as const) expect(active[field]).not.toBe(deployed[0]![field]);
+    expect(groupOf(active).id).not.toBe(groupOf(deployed[0]!).id);
     const notaries = deployed.concat(active).map((i) => (i.steps.find((s) => s.step === 'resolve-signing-identities')!.verification.addresses as Record<string, string>)[`${i.seriesCode.toLowerCase()}.notary`]);
     expect(new Set(notaries).size).toBe(2);
     deployed.push(active);
@@ -152,8 +154,9 @@ describe('SRBI Series deployment on the devnet', () => {
     expect((await post(`/v1/tranches/${tranche.id}/approve`, approver)).statusCode).toBe(409);
   }, minutes(5));
 
-  test('a bank backend discovers both Series from AssetRegistry and shows their verified terms (AC-02.6)', async () => {
-    const bank = await startStack('bank', { paladin: paladinAdapter(bri.paladinUrl), ipfs: ipfsAdapter(bri.ipfsUrl) }, { assetRegistryAddress: registry, registryPollMs: 2000 });
+  test.each(['bri', 'mandiri'])("the %s bank backend discovers both Series from AssetRegistry and shows their verified terms (AC-02.6)", async (org) => {
+    const node = nodeOf(org);
+    const bank = await startStack('bank', { paladin: paladinAdapter(node.paladinUrl), ipfs: ipfsAdapter(node.ipfsUrl) }, { assetRegistryAddress: registry, registryPollMs: 2000 });
     try {
       const viewer = await bank.signIn('bank.viewer');
       const page = await until(
@@ -170,7 +173,7 @@ describe('SRBI Series deployment on the devnet', () => {
         expect(item).toMatchObject({ moduleVersion: 'discount-module/1.0.0', tradingCutoff: '2027-07-07T17:00:00.000Z', maturityDate: '2027-07-08T17:00:00.000Z', freezeWindow: null });
       }
       for (const t of terms) expect(t).toMatchObject({ verified: true, problems: [] });
-      saveEvidence('series-deployment', { registry, instances: deployed.map(({ id, instanceId, seriesCode, group, module, hook, noto, termsManifestCid }) => ({ id, instanceId, seriesCode, group, module, hook, noto, termsManifestCid })), bankView: page.items });
+      saveEvidence(`series-deployment-${org}`, { registry, instances: deployed.map(({ id, instanceId, seriesCode, group, module, hook, noto, termsManifestCid }) => ({ id, instanceId, seriesCode, group, module, hook, noto, termsManifestCid })), bankView: page.items });
     } finally {
       await bank.stop();
     }

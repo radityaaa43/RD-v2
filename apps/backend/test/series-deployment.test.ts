@@ -221,7 +221,8 @@ describe('a second SRBI Series from the same Product (AC-N01.1)', () => {
     const [one, two] = await Promise.all([env.until(a, (i) => i.status === 'ACTIVE'), env.until(b, (i) => i.status === 'ACTIVE')]);
 
     expect([one.seriesCode, two.seriesCode]).toEqual(['SRBI-001', 'SRBI-002']);
-    for (const field of ['instanceId', 'group', 'module', 'hook', 'noto', 'termsManifestCid']) expect(one[field]).not.toBe(two[field]);
+    for (const field of ['instanceId', 'group', 'noto', 'termsManifestCid']) expect(one[field]).not.toBe(two[field]);
+    expect(env.ledger.hooks.get(one.hook)!.group.id).not.toBe(env.ledger.hooks.get(two.hook)!.group.id);
     expect(env.ledger.hooks.get(two.hook)!.notary).toBe(await env.paladin.resolveSigningIdentity('srbi-002.notary'));
     expect(env.ledger.hooks.get(one.hook)!.notary).not.toBe(env.ledger.hooks.get(two.hook)!.notary);
     expect(env.ledger.modules.get(two.module)!.hook).toBe(two.hook);
