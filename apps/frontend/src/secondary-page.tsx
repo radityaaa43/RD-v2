@@ -1,6 +1,6 @@
 // Secondary market (DESIGN.md sidebar, DFABI; spec §5.7, §5.8 agreement). A bank: its Trade Proposals and the ones it
-// received, each under its own maker-checker, and their Secondary Settlement by FoP transfer, with the ledger evidence on the
-// record. BI: the Secondary Settlements its notary node sees on the ledger (#107's supervisory view); never the negotiation.
+// received, each under its own maker-checker, and their Secondary Settlement by FoP transfer or by DvP atom, with the ledger
+// evidence on the record; either bank cancels a DvP until it settles. BI: the Secondary Settlements its notary node sees on the ledger (#107's supervisory view); never the negotiation.
 import { useEffect, useState, type FormEvent } from 'react';
 import { getJson, send, usePoll, type Instruction, type Organization, type Page, type Problem, type RegistryInstance, type SecondaryTrade, type Session } from './api.ts';
 import { wibInstant } from './auctions-page.tsx';
@@ -91,6 +91,7 @@ function ProposalForm({ organization, session, onSent, revising }: { organizatio
   const [problem, setProblem] = useState<Problem>();
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
+  const [mode, setMode] = useState<'FOP' | 'DVP'>(revising?.settlementMode ?? 'FOP');
   const buyers = Object.entries(names).filter(([id]) => id !== organization.id && id !== 'bi');
   const series = (registry.data?.items ?? []).filter((i) => i.status === 'ACTIVE' && i.seriesCode !== 'RD');
 
@@ -107,8 +108,9 @@ function ProposalForm({ organization, session, onSent, revising }: { organizatio
     setBusy(true);
     const payload = {
       ...(revising ? { tradeId: revising.tradeId, buyer: revising.buyer, seriesCode: revising.seriesCode } : { buyer: String(data.get('buyer')), seriesCode: String(data.get('seriesCode')) }),
-      settlementMode: 'FOP',
+      settlementMode: mode,
       nominal,
+      ...(mode === 'DVP' ? { cleanPrice: String(data.get('cleanPrice')).trim().replace(',', '.') } : {}),
       settlementDate: String(data.get('settlementDate')),
       deadline: wibInstant(String(data.get('deadline'))),
     };
@@ -150,7 +152,27 @@ function ProposalForm({ organization, session, onSent, revising }: { organizatio
           {registry.problem && <ProblemNotice problem={registry.problem} />}
         </>
       )}
-      <p className="helper">Free of payment (FoP): the DFABI moves in one transfer once the buyer accepts. Any payment is outside the sandbox.</p>
+      <label>
+        Settlement mode
+        <select name="settlementMode" value={mode} onChange={(event) => setMode(event.target.value as 'FOP' | 'DVP')}>
+          <option value="FOP">Free of payment (FoP)</option>
+          <option value="DVP">Delivery versus payment (DvP)</option>
+        </select>
+      </label>
+      {mode === 'FOP' ? (
+        <p className="helper">Free of payment (FoP): the DFABI moves in one transfer once the buyer accepts. Any payment is outside the sandbox.</p>
+      ) : (
+        <>
+          <p className="helper">
+            Delivery versus payment (DvP): DFABI against RD in one atom, both legs or neither. Both banks compute accrued interest and the Settlement Amount from the
+            Series terms; a cum-coupon trade must settle before the Record Date.
+          </p>
+          <label>
+            Clean price (% of Nominal)
+            <input name="cleanPrice" inputMode="decimal" placeholder="99,25" autoComplete="off" required defaultValue={revising?.cleanPrice ?? undefined} />
+          </label>
+        </>
+      )}
       <label>
         Nominal (Rp)
         <input name="nominal" inputMode="numeric" placeholder="1.000.000.000" autoComplete="off" required defaultValue={revising?.nominal.replace(/\B(?=(\d{3})+(?!\d))/g, '.')} />
@@ -160,7 +182,7 @@ function ProposalForm({ organization, session, onSent, revising }: { organizatio
         <input name="settlementDate" type="date" required defaultValue={revising?.settlementDate} />
       </label>
       <label>
-        Trade deadline (WIB)
+        {mode === 'DVP' ? 'Settlement deadline, D_trade (WIB)' : 'Trade deadline (WIB)'}
         <input name="deadline" type="datetime-local" required />
       </label>
       {problem && <ProblemNotice problem={problem} />}
@@ -253,6 +275,8 @@ function TradeDetail({ trade: t, organization, session, names, onChanged }: { tr
   const [problem, setProblem] = useState<Problem>();
   const [sent, setSent] = useState<string>();
   const [rejecting, setRejecting] = useState(false);
+  const [cancelling, setCancelling] = useState(false);
+  const dvp = t.settlementMode === 'DVP';
 
   const respond = async (operation: 'trade.acceptance' | 'trade.rejection', reason?: string) => {
     const result = await send('POST', '/v1/instructions', { operation, payload: { tradeId: t.tradeId, version: t.version, ...(reason ? { reason } : {}) } }, session.csrfToken);
@@ -266,6 +290,16 @@ function TradeDetail({ trade: t, organization, session, names, onChanged }: { tr
   const reject = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     void respond('trade.rejection', String(new FormData(event.currentTarget).get('reason')));
+  };
+  const cancel = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const result = await send('POST', `/v1/secondary-trades/${t.tradeId}/cancel`, { reason: String(new FormData(event.currentTarget).get('reason')) }, session.csrfToken);
+    setProblem(result.problem);
+    if (!result.problem) {
+      setSent('Cancellation sent: the atom is cancelled and every lock returns to its owner.');
+      setCancelling(false);
+      onChanged();
+    }
   };
 
   return (
@@ -288,14 +322,24 @@ function TradeDetail({ trade: t, organization, session, names, onChanged }: { tr
           <dt>Series</dt>
           <dd>{t.seriesCode}</dd>
           <dt>Settlement mode</dt>
-          <dd>Free of payment (FoP)</dd>
+          <dd>{dvp ? 'Delivery versus payment (DvP)' : 'Free of payment (FoP)'}</dd>
           <dt>Nominal</dt>
           <dd>{formatNominal(t.nominal)}</dd>
+          {dvp && (
+            <>
+              <dt>Clean price</dt>
+              <dd className="tabular">{t.cleanPrice}%</dd>
+              <dt>Accrued interest</dt>
+              <dd className="tabular">{formatRupiah(t.accruedInterest ?? '0')}</dd>
+              <dt>Settlement Amount</dt>
+              <dd className="tabular">{formatRupiah(t.settlementAmount ?? '0')}</dd>
+            </>
+          )}
           <dt>Settlement date</dt>
           <dd>
             {formatDate(t.settlementDate)} · Business Calendar version {t.calendarVersion}
           </dd>
-          <dt>Trade deadline</dt>
+          <dt>{dvp ? 'Settlement deadline (D_trade)' : 'Trade deadline'}</dt>
           <dd>{businessTime.format(new Date(t.deadline))} WIB</dd>
           <dt>Proposal commitment</dt>
           <dd className="mono" title={t.commitment}>
@@ -305,7 +349,7 @@ function TradeDetail({ trade: t, organization, session, names, onChanged }: { tr
           <dd>{t.acceptance ? `Version ${t.acceptance.version}, binding its commitment` : 'Not accepted'}</dd>
           {t.failure && (
             <>
-              <dt>{['REJECTED', 'EXPIRED', 'FAILED'].includes(t.status) ? 'Reason' : 'Waiting on'}</dt>
+              <dt>{['REJECTED', 'EXPIRED', 'CANCELLED', 'FAILED'].includes(t.status) ? 'Reason' : 'Waiting on'}</dt>
               <dd>{t.failure}</dd>
             </>
           )}
@@ -322,7 +366,23 @@ function TradeDetail({ trade: t, organization, session, names, onChanged }: { tr
                 Reject
               </button>
             )}
+            {actions.includes('cancel') && (
+              <button type="button" className="quiet" onClick={() => setCancelling(true)}>
+                Cancel trade
+              </button>
+            )}
           </div>
+        )}
+        {cancelling && (
+          <form className="request-form" onSubmit={cancel}>
+            <label>
+              Reason for cancelling
+              <input name="reason" maxLength={500} required autoComplete="off" />
+            </label>
+            <button type="submit" className="quiet">
+              Cancel this trade
+            </button>
+          </form>
         )}
         {rejecting && (
           <form className="request-form" onSubmit={reject}>
@@ -365,10 +425,53 @@ function TradeDetail({ trade: t, organization, session, names, onChanged }: { tr
       <section className="card">
         <h2>Secondary Settlement</h2>
         <dl className="facts">
-          <dt>Transfer</dt>
-          <dd>
-            From the DFABI Holding Wallet of <Bank id={t.seller} names={names} /> to that of <Bank id={t.buyer} names={names} />; no RD leg
-          </dd>
+          {dvp ? (
+            <>
+              <dt>DFABI leg</dt>
+              <dd>
+                From the DFABI Holding Wallet of <Bank id={t.seller} names={names} /> to that of <Bank id={t.buyer} names={names} />
+                {t.dfabiLockId && (
+                  <>
+                    {' '}
+                    · lock{' '}
+                    <span className="mono" title={t.dfabiLockId}>
+                      {middleTruncate(t.dfabiLockId)}
+                    </span>
+                  </>
+                )}
+              </dd>
+              <dt>RD leg</dt>
+              <dd>
+                {formatRupiah(t.settlementAmount ?? '0')} from the RD Settlement Wallet of <Bank id={t.buyer} names={names} /> to that of <Bank id={t.seller} names={names} />
+                {t.rdLockId && (
+                  <>
+                    {' '}
+                    · lock{' '}
+                    <span className="mono" title={t.rdLockId}>
+                      {middleTruncate(t.rdLockId)}
+                    </span>
+                  </>
+                )}
+              </dd>
+              <dt>Atom</dt>
+              <dd>
+                {t.atom ? (
+                  <span className="mono" title={t.atom}>
+                    {middleTruncate(t.atom)}
+                  </span>
+                ) : (
+                  'Not created yet'
+                )}
+              </dd>
+            </>
+          ) : (
+            <>
+              <dt>Transfer</dt>
+              <dd>
+                From the DFABI Holding Wallet of <Bank id={t.seller} names={names} /> to that of <Bank id={t.buyer} names={names} />; no RD leg
+              </dd>
+            </>
+          )}
           <dt>Ledger transaction</dt>
           <dd>
             {t.ledger ? (

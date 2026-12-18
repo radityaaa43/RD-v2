@@ -47,7 +47,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
 async function startMessaging() {
   if (!config.messaging || !peers) return async () => {};
   const { port, tls, signingKeyId, signingKey } = config.messaging;
-  const messaging = { organizationId: config.organization.id, pool, peers, tls, signingKeyId, signingKey, now: () => new Date(), chainId: config.chainId, mockDetp };
+  const messaging = { organizationId: config.organization.id, pool, peers, tls, signingKeyId, signingKey, now: () => new Date(), chainId: config.chainId, mockDetp, ipfs };
   const peer = await buildPeerApp(messaging, { logLevel: config.logLevel });
   await peer.app.listen({ host: '0.0.0.0', port });
   // Peer trust changes (rotation, revocation) are approved out of band (spec §8.8), then applied by replacing the peer

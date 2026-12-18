@@ -85,6 +85,7 @@ describe('BI: who reads what (spec §8.4)', () => {
       'GET /v1/reconciliation/runs': [...biBusiness, 'bi.policy-admin'],
       'GET /v1/rd/policy': ['bi.supervisor', 'bi.policy-admin'],
       'GET /v1/rd/policy/versions': ['bi.supervisor', 'bi.policy-admin'],
+      'GET /v1/dfabi/policy/changes': ['bi.supervisor', 'bi.policy-admin'],
       'GET /v1/users': ['bi.user-admin'],
       // Every bank's holdings and movements as BI's notary sees them, and the audit log: the BI Supervisor alone.
       'GET /v1/supervision/ledger': ['bi.supervisor'],

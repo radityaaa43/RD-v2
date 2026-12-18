@@ -21,6 +21,7 @@ import { outboxRoutes } from './messaging.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
 import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { primaryAwardRoutes, primaryAwards } from './primary-awards.ts';
+import { dfabiPolicy, dfabiPolicyRoutes } from './dfabi-policy.ts';
 import { productRoutes } from './products.ts';
 import { rdPolicyRoutes } from './rd-policy.ts';
 import { reconciliation, reconciliationRoutes } from './reconciliation.ts';
@@ -129,7 +130,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   app.register(productRoutes, { pool });
   app.register(seriesRoutes, { pool, ipfs, dltPlatformIdentifier: config.dltPlatformIdentifier ?? 'besu-qbft:1337' });
   app.register(userRoutes, { pool, role: config.organization.role });
-  app.register(instructionRoutes, { pool, organization: config.organization, chainId: config.chainId, now });
+  app.register(instructionRoutes, { pool, organization: config.organization, chainId: config.chainId, ipfs, now });
   app.register(auditRoutes, { pool });
   app.register(outboxRoutes, { pool });
   app.register(registryRoutes, { pool, ipfs });
@@ -230,6 +231,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     organization: config.organization,
     chainId: config.chainId,
     paladin,
+    besu,
     mockDetp,
     factory: config.atomFactoryAddress,
     guard: config.settlementGuardAddress,
@@ -240,10 +242,27 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   });
   app.addHook('onReady', async () => awarding.start());
   app.register(primaryAwardRoutes, { pool, paladin, organization: config.organization });
-  // Secondary FoP (spec §5.7): agreed bank to bank, the seller transfers; BI only sees what reaches the ledger.
+  // Secondary FoP and DvP (spec §5.7, §5.8): agreed bank to bank, the seller transfers or creates the atom; BI only sees
+  // what reaches the ledger, and changes DFABI market status and DvP eligibility through its Policy Administrator.
   if (config.organization.role === 'bank') {
-    const trading = secondaryTrades({ pool, engine, organization: config.organization, chainId: config.chainId, paladin, now, log: app.log });
+    const trading = secondaryTrades({
+      pool,
+      engine,
+      organization: config.organization,
+      chainId: config.chainId,
+      paladin,
+      besu,
+      factory: config.atomFactoryAddress,
+      guard: config.settlementGuardAddress,
+      now,
+      log: app.log,
+    });
     app.addHook('onReady', async () => trading.start());
+  }
+  if (config.organization.role === 'bi') {
+    const policing = dfabiPolicy({ pool, engine, paladin, log: app.log });
+    app.addHook('onReady', async () => policing.start());
+    app.register(dfabiPolicyRoutes, { pool });
   }
   app.register(secondaryTradeRoutes, { pool, organization: config.organization });
   app.register(supervisionRoutes, { pool, paladin, organization: config.organization, peers });

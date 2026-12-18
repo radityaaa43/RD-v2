@@ -9,7 +9,7 @@ import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.
 import { call, credentials, peerEntry, signed, startPeerStack } from './peer-stack.ts';
 import { scriptedBesu } from './scripted-besu.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
-import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
+import { deployScriptedRegistry, scriptedFactory, scriptedGuard, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
 
 const rdTerms = {
@@ -67,6 +67,7 @@ export async function startIssuanceStacks(
   briConfig: Partial<Config> = {},
   biConfig: Partial<Config> = {},
   biAdapters: Partial<AppOptions> = {},
+  briAdapters: Partial<AppOptions> = {},
 ) {
   const biCreds = credentials('bi');
   const briCreds = credentials('bri');
@@ -77,11 +78,12 @@ export async function startIssuanceStacks(
   const rtgs = await startMockRtgs();
   await rtgs.app.listen({ host: '127.0.0.1', port: 0 });
   const mockRtgs = mockRtgsAdapter(`http://127.0.0.1:${(rtgs.app.server.address() as AddressInfo).port}`, apiToken);
-  const polling = { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20 };
+  // Every Organization's settlement guard and atom factory: each party verifies an atom against both before it delegates.
+  const polling = { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20, settlementGuardAddress: scriptedGuard, atomFactoryAddress: scriptedFactory };
   const briScript: PaladinScript = { node: 'bri', blockHeight: 1, submitted: [] };
   const [bi, bri] = await Promise.all([
     startPeerStack('bi', biCreds, { paladin: biPaladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs: wrapRtgs(mockRtgs), ...biAdapters }, { ...polling, notoBaseline: ledger.baseline, leaseGuardAddress, ...biConfig }),
-    startPeerStack('bank', briCreds, { paladin: scriptedPaladin(briScript, ledger) }, { ...polling, ...briConfig }),
+    startPeerStack('bank', briCreds, { paladin: scriptedPaladin(briScript, ledger), besu: scriptedBesu(ledger), ...briAdapters }, { ...polling, ...briConfig }),
   ]);
   // BI's peer directory holds every bank of the approved configuration; only Bank BRI runs here.
   await bi.reloadPeers([peerEntry(briCreds, bri.url), ...['mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1'))]);

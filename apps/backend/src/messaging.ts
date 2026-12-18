@@ -12,8 +12,9 @@ import { receiveConversionRequest, receiveConversionResult, receiveConversionSta
 import { receiveConversionCancel, receiveConversionLock, receiveRedemptionResult, receiveRedemptionStatus } from './redemptions.ts';
 import { receiveInstanceCompromised } from './integrity.ts';
 import { receiveAwardAtom, receiveAwardNotification, receiveAwardPrepared } from './primary-awards.ts';
-import { receiveTradeAcceptance, receiveTradeProposal, receiveTradeRejection, receiveTradeTransfer } from './secondary-trades.ts';
+import { receiveTradeAcceptance, receiveTradeProposal, receiveTradeRejection, receiveTradeTransfer, receiveTradePrepared, receiveTradeAtom, receiveTradeCancellation } from './secondary-trades.ts';
 import { fingerprint, isEnvelope, payloadProblem, signEnvelope, verifyEnvelope, type Envelope } from './business-message.ts';
+import type { IpfsAdapter } from './ipfs.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
 import { peerTrustChanges, type Peer, type PeerDirectory } from './peers.ts';
 import { errorResponses, Problem, registerProblemHandlers } from './problem.ts';
@@ -33,6 +34,8 @@ export interface Messaging {
   chainId: number;
   /** BI's way to Mock D-ETP, for the bids banks send; absent on a bank. */
   mockDetp?: MockDetpAdapter;
+  /** This Organization's IPFS node: a bank reads the Series terms a DvP Trade Proposal is priced on. */
+  ipfs?: IpfsAdapter;
 }
 
 declare module 'fastify' {
@@ -123,6 +126,9 @@ const handlers: Record<string, (db: pg.PoolClient, e: Envelope, m: Messaging) =>
   'trade.acceptance': (db, e, m) => receiveTradeAcceptance(db, e, m),
   'trade.rejection': (db, e, m) => receiveTradeRejection(db, e, m),
   'trade.transfer': (db, e, m) => receiveTradeTransfer(db, e, m),
+  'trade.prepared': (db, e, m) => receiveTradePrepared(db, e, m),
+  'trade.atom': (db, e, m) => receiveTradeAtom(db, e, m),
+  'trade.cancellation': (db, e, m) => receiveTradeCancellation(db, e, m),
 };
 
 /** The listener other Organizations' backends deliver Business Messages to: mTLS with per-peer pinned certificates. */

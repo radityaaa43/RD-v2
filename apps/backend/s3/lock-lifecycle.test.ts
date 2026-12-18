@@ -4,6 +4,7 @@
 // Every Paladin call goes through an RPC trace, which T32-A inspects at the end.
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { atomSigningIdentity, verifyAtom } from '../src/atoms.ts';
+import { besuAdapter } from '../src/besu.ts';
 import { paladinAdapter, type PaladinAdapter, type PreparedLock } from '../src/paladin.ts';
 import { besu, nodeOf, rpcTrace, runId, saveEvidence, sdk } from './devnet.ts';
 import { DENOMINATION, deploySettlementFixture, RD_MINTED, SRBI_MINTED } from './settlement-fixture.ts';
@@ -63,14 +64,17 @@ describe('Noto lock lifecycle and per-atom Signing Identities between BI and Ban
     const names = { bi: atomSigningIdentity('bi', ref), bri: atomSigningIdentity('bri', ref) };
     const ids = { bi: await bi.resolveSigningIdentity(names.bi), bri: await bri.resolveSigningIdentity(names.bri) };
     const now = Number((await besu<{ timestamp: string }>('eth_getBlockByNumber', ['latest', false])).timestamp);
-    const { atom } = await bi.createAtom(key, f.factory, names.bi, {
-      kind: 'PRIMARY',
+    const settlement = {
+      kind: 'PRIMARY' as const,
       seriesInstance: f.srbi.instanceId,
       rdInstance: f.rd.instanceId,
       deadline: now + deadlineSeconds,
       tradeCommitment: `0x${'ab'.repeat(32)}`,
-    }, legs, [ids.bi, ids.bri], [ids.bi, ids.bri]);
-    return { atom, names, ids, deadline: now + deadlineSeconds };
+    };
+    const { atom, receipt } = await bi.createAtom(key, f.factory, names.bi, settlement, legs, [ids.bi, ids.bri], [ids.bi, ids.bri]);
+    // What every verifier checks besides its legs (spec §5.0): the factory deployed it, and it calls the guard first.
+    const deployed = { factory: f.factory, deployment: receipt.transactionHash, settlement: { ...settlement, guard: f.guard } };
+    return { atom, names, ids, deadline: now + deadlineSeconds, deployed };
   }
 
   const balance = (adapter: PaladinAdapter, noto: string, owner: string, expected: bigint) =>
@@ -79,15 +83,16 @@ describe('Noto lock lifecycle and per-atom Signing Identities between BI and Ban
   test('lock → prepareUnlock → delegateLock → spendLock settles both legs; Bank BRI verifies the prepared outputs addressed to it before delegating (T15, T24)', async () => {
     const ref = `${runId}-a`;
     const legs = await prepareLegs(ref);
-    const { atom, names, ids } = await createAtom(ref, [legs.srbi, legs.rd]);
+    const { atom, names, ids, deployed } = await createAtom(ref, [legs.srbi, legs.rd]);
 
-    // T15: Bank BRI checks, on its own node, the outputs the atom's SRBI leg creates and that its own RD leg and release
-    // are exactly what it prepared; BI checks the RD leg for its Treasury the same way.
-    const briView = { receive: [{ noto: f.srbi.noto, owner: f.wallets.briHolding, amount: NOMINAL.toString() }], give: [legs.rd], identity: ids.bri };
-    expect(await verifyAtom(bri, atom, briView)).toEqual([]);
-    expect(await verifyAtom(bi, atom, { receive: [{ noto: f.rd.noto, owner: f.wallets.treasury, amount: PRICE.toString() }], give: [legs.srbi], identity: ids.bi })).toEqual([]);
+    // T15: Bank BRI checks, on its own nodes, the outputs the atom's SRBI leg creates and that its own RD leg and release
+    // are exactly what it prepared; BI checks the RD leg for its Treasury the same way. Both read the atom's code on Besu.
+    const [biBesu, briBesu] = [besuAdapter(nodeOf('bi').besuUrl), besuAdapter(nodeOf('bri').besuUrl)];
+    const briView = { receive: [{ noto: f.srbi.noto, owner: f.wallets.briHolding, amount: NOMINAL.toString() }], give: [legs.rd], identity: ids.bri, ...deployed };
+    expect(await verifyAtom(bri, briBesu, atom, briView)).toEqual([]);
+    expect(await verifyAtom(bi, biBesu, atom, { receive: [{ noto: f.rd.noto, owner: f.wallets.treasury, amount: PRICE.toString() }], give: [legs.srbi], identity: ids.bi, ...deployed })).toEqual([]);
     const wrongAmount = { ...briView, receive: [{ ...briView.receive[0]!, amount: (NOMINAL + DENOMINATION).toString() }] };
-    expect((await verifyAtom(bri, atom, wrongAmount)).length).toBeGreaterThan(0);
+    expect((await verifyAtom(bri, briBesu, atom, wrongAmount)).length).toBeGreaterThan(0);
     // A non-party bank's node holds none of the prepared outputs.
     const outputs = (await bri.atom(atom)).legs.flatMap((l) => l.outputs);
     for (const bank of ['mandiri', 'bca']) {

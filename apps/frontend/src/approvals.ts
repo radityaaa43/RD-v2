@@ -41,7 +41,18 @@ interface Page<T> {
 interface PendingInstruction {
   id: string;
   operation: string;
-  payload: { amount?: string; reason?: string; nominal?: string; price?: string; yield?: string; seriesCode?: string; version?: number };
+  payload: {
+    amount?: string;
+    reason?: string;
+    nominal?: string;
+    price?: string;
+    yield?: string;
+    seriesCode?: string;
+    version?: number;
+    open?: boolean;
+    organizationId?: string;
+    eligible?: boolean;
+  };
   status: string;
   makerId: string;
   createdAt: string;
@@ -59,6 +70,12 @@ const instructionKinds: Record<string, { what: string; view?: View; subject: (p:
   'trade.proposal': { what: 'Trade Proposal', view: 'secondary', subject: (p) => `${p.seriesCode} · Nominal ${formatNominal(p.nominal ?? '0')}` },
   'trade.acceptance': { what: 'Trade Acceptance', view: 'secondary', subject: (p) => `Version ${p.version}` },
   'trade.rejection': { what: 'Trade Rejection', view: 'secondary', subject: (p) => `Version ${p.version}` },
+  'dfabi.market-status': { what: 'DFABI market status', view: 'policy', subject: (p) => `${p.seriesCode} · ${p.open ? 'open the market' : 'close the market'}` },
+  'dfabi.eligibility': {
+    what: 'DFABI DvP eligibility',
+    view: 'policy',
+    subject: (p) => `${p.seriesCode} · ${p.organizationId} DFABI Holding Wallet ${p.eligible ? 'eligible' : 'not eligible'}`,
+  },
   'rd.conversion-pause.lift': { what: 'Lift of the conversion pause', view: 'reconciliation', subject: (p) => p.reason ?? '' },
   'rd.issuance.void': { what: 'Void of an RD Issuance', view: 'conversions', subject: () => 'Compensation step' },
   'rd.issuance.reversal': { what: 'Reversal of an RD Issuance', view: 'conversions', subject: () => 'Compensation step' },

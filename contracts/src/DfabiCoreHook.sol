@@ -392,6 +392,8 @@ contract DfabiCoreHook is INotoHooks {
     ) external fromNoto(prepared) {
         if (sender != from) revert Unauthorized();
         _checkNewOperation(from);
+        // Spec §5.8: a bank's DvP leg needs the Series' market open; the custodian's Primary Award leg does not.
+        if (from != custodian && !marketOpen) revert MarketClosed();
         _checkDenomination(amount);
         if (balanceOf[from] < amount) revert InsufficientBalance();
         _locks.open(balanceOf, lockId, from, amount);
