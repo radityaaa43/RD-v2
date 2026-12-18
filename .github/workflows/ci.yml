@@ -44,3 +44,5 @@ jobs:
       - run: forge fmt --check
       - run: forge build --deny warnings
       - run: forge test
+      - name: Backend contract artifacts match the sources
+        run: ./export-artifacts.sh && git diff --exit-code ../apps/backend/contracts

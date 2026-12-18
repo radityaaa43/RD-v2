@@ -1,8 +1,11 @@
 // The Paladin adapter (spec §3.3, ADR-0015): the only code that imports the Paladin SDK. It speaks to this Organization's own
 // node and answers in domain terms, so SDK shapes never leave this file. Tests use test/scripted-paladin.ts in its place.
+import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type paladinSdk from '@lfdecentralizedtrust/paladin-sdk';
-import { Algorithms, Verifiers } from '@lfdecentralizedtrust/paladin-sdk';
+import { Algorithms, notoConstructorABI, TransactionType, Verifiers } from '@lfdecentralizedtrust/paladin-sdk';
+import type { ITransactionInput } from '@lfdecentralizedtrust/paladin-sdk';
+import { AbiCoder, dataSlice, id as eventTopic, type JsonFragment } from 'ethers';
 
 // The SDK is CommonJS exporting its client as `exports.default`. Node and Vitest disagree on what a default import of it
 // gives; require gives the same everywhere.
@@ -10,16 +13,158 @@ const { default: PaladinClient } = createRequire(import.meta.url)('@lfdecentrali
 
 export type NodeHealth = { ok: true; node: string; blockHeight: number } | { ok: false; problem: string };
 
+/** A confirmed, successful ledger transaction. Every write below takes a key: the same key never submits twice. */
+export interface LedgerReceipt {
+  transactionId: string;
+  transactionHash: string;
+  blockNumber: number;
+  /** The contract the transaction deployed, if it deployed one. */
+  contractAddress?: string;
+}
+
+/** A BI-only Pente group: its Paladin id and its address on Besu, which is the on-chain notary authority. */
+export interface HookGroup {
+  id: string;
+  address: string;
+}
+
+/** The RD core hook's constructor (#76): Signing Identity names, resolved by the node, plus the registry binding. */
+export interface CoreHookArguments {
+  deployer: string;
+  notary: string;
+  minter: string;
+  conversionRegistrar: string;
+  policyAdmin: string;
+  registry: string;
+  instanceId: string;
+}
+
+export interface NotoArguments {
+  deployer: string;
+  notary: string;
+  name: string;
+  symbol: string;
+  group: HookGroup;
+  hook: string;
+}
+
+/** What the ledger says about a deployed Noto: its configuration and the implementation behind its proxy. */
+export interface NotoInspection {
+  name: string;
+  symbol: string;
+  /** The notary on Besu: in hooks mode, the hook group's address. */
+  notary: string;
+  implementation: string;
+  /** The Noto factory's default implementation, the deployment baseline. */
+  baselineImplementation: string;
+}
+
+export type HookMethod = 'bindNoto' | 'initializePolicy' | 'activate';
+
+export const registryStatuses = ['NONE', 'DEPLOYED', 'ACTIVE', 'TRADING_CLOSED', 'MATURED', 'RETIRED', 'COMPROMISED'] as const;
+export type RegistryStatus = (typeof registryStatuses)[number];
+
+/** An `AssetRegistry` registration (spec §2.6), immutable once registered. */
+export interface Registration {
+  seriesCode: string;
+  termsVersion: string;
+  termsManifestCid: string;
+  moduleVersion: string;
+  noto: string;
+  group: string;
+  hook: string;
+}
+
+export interface RegistryEntry {
+  status: RegistryStatus;
+  registration: Registration;
+}
+
 export interface PaladinAdapter {
   /** Whether the node answers, its transport name and the last base-ledger block it has confirmed. */
   health(): Promise<NodeHealth>;
   /** The ledger (Ethereum) address of a Signing Identity held in the node's key manager; the key never leaves the node. */
   resolveSigningIdentity(signingIdentity: string): Promise<string>;
+  /** Creates a Pente group whose only member is the notary, with external calls enabled. */
+  createHookGroup(key: string, notary: string): Promise<HookGroup & { receipt: LedgerReceipt }>;
+  /** Deploys the RD core hook into a group, inactive. */
+  deployCoreHook(key: string, group: HookGroup, args: CoreHookArguments): Promise<LedgerReceipt>;
+  /** Deploys a Noto in hooks mode whose notary authority on Besu is the group. */
+  deployNoto(key: string, args: NotoArguments): Promise<LedgerReceipt>;
+  inspectNoto(noto: string, deployTransactionHash: string): Promise<NotoInspection>;
+  /** One of the hook's deployment-time methods, from a BI Signing Identity. */
+  sendToHook(key: string, group: HookGroup, hook: string, from: string, method: HookMethod, args: unknown[]): Promise<LedgerReceipt>;
+  hookActive(group: HookGroup, hook: string): Promise<boolean>;
+  deployAssetRegistry(key: string, registrar: string): Promise<LedgerReceipt>;
+  registerInstance(key: string, registry: string, registrar: string, instanceId: string, registration: Registration): Promise<LedgerReceipt>;
+  registryEntry(registry: string, instanceId: string): Promise<RegistryEntry>;
+  /** Instance ids from the registry's `InstanceRegistered` events in blocks from `fromBlock` on, oldest first. */
+  registeredInstances(registry: string, fromBlock: number): Promise<{ instanceId: string; blockNumber: number }[]>;
 }
+
+/** ABI and creation bytecode exported from contracts/ (contracts/export-artifacts.sh). */
+const artifact = (name: string) =>
+  JSON.parse(readFileSync(new URL(`../contracts/${name}.json`, import.meta.url), 'utf8')) as { abi: JsonFragment[]; bytecode: string };
+const coreHook = artifact('RdCoreHook');
+const assetRegistry = artifact('AssetRegistry');
+const fragment = (abi: JsonFragment[], name: string) => {
+  const found = abi.find((e) => e.name === name || (name === 'constructor' && e.type === 'constructor'));
+  if (!found) throw new Error(`no ${name} in ABI`);
+  return found;
+};
+
+// Upstream v1.0.0 public ABIs the adapter reads: Noto's configuration, the ERC-1967 upgrade event, the Noto factory.
+const notoBuildConfig = { type: 'function', name: 'buildConfig', stateMutability: 'view', inputs: [{ name: 'data', type: 'bytes' }], outputs: [{ name: '', type: 'bytes' }] };
+const upgradedEvent = { type: 'event', name: 'Upgraded', anonymous: false, inputs: [{ name: 'implementation', type: 'address', indexed: true }] };
+const factoryGetImplementation = { type: 'function', name: 'getImplementation', stateMutability: 'view', inputs: [{ name: 'name', type: 'string' }], outputs: [{ name: 'implementation', type: 'address' }] };
+const instanceRegisteredTopic = eventTopic('InstanceRegistered(bytes32,string,address,address,address)');
+
+/** The SDK's ABI type, from its CommonJS copy of ethers. */
+type SdkAbi = NonNullable<ITransactionInput['abi']>;
+
+/** Calls never sign; they still name a sender, which the node resolves like any other. */
+const caller = 'rd-v2.query';
+const receiptWaitMs = 120_000;
+
+type Receipt = { success: boolean; transactionHash: string; blockNumber: number | string; contractAddress?: string; failureMessage?: string; domainReceipt?: { receipt?: { contractAddress?: string } } };
+
+/** The first output of a call: the node keys unnamed outputs "0". */
+const firstOutput = (result: unknown) => (result && typeof result === 'object' ? ((result as Record<string, unknown>)['0'] ?? Object.values(result)[0]) : result);
 
 export function paladinAdapter(url: string): PaladinAdapter {
   // Errors are handled here; the SDK's own handler would log every failed call a second time.
   const client = new PaladinClient({ url, onError: () => {} });
+
+  let nodeName: Promise<string> | undefined;
+  /** Identities other nodes must reach (the notary, group members) are named with this node: `rd.notary@bi`. */
+  const qualified = async (name: string) => `${name}@${await (nodeName ??= client.transport.nodeName())}`;
+  const resolve = (name: string) => client.ptx.resolveVerifier(name, Algorithms.ECDSA_SECP256K1, Verifiers.ETH_ADDRESS);
+
+  /**
+   * Submits once per idempotency key: a key Paladin already holds is the same transaction, so a resumed saga finds the
+   * write whose reply it lost. Waits for the receipt and fails on a reverted one.
+   */
+  async function submit(key: string, send: () => Promise<string>): Promise<{ id: string; receipt: Receipt }> {
+    try {
+      const existing = (await client.ptx.getTransactionByIdempotencyKey(key)) as { id: string } | null;
+      const id = existing?.id ?? (await send());
+      const receipt = (await client.pollForReceipt(id, receiptWaitMs, true)) as Receipt | undefined;
+      if (!receipt) throw new Error(`no receipt within ${receiptWaitMs / 1000}s`);
+      if (!receipt.success) throw new Error(`reverted: ${receipt.failureMessage}`);
+      return { id, receipt };
+    } catch (err) {
+      // eslint-disable-next-line preserve-caught-error -- the cause is an SDK error, a shape that stays inside the adapter
+      throw new Error(`${key}: ${problemOf(err)}`);
+    }
+  }
+  const ledgerReceipt = (id: string, receipt: Receipt, contractAddress?: string): LedgerReceipt => ({
+    transactionId: id,
+    transactionHash: receipt.transactionHash,
+    blockNumber: Number(receipt.blockNumber),
+    contractAddress,
+  });
+  const callPublic = async (to: string, abi: JsonFragment, data: Record<string, unknown>) =>
+    firstOutput(await client.ptx.call({ type: TransactionType.PUBLIC, abi: [abi] as SdkAbi, function: abi.name, from: caller, to, data }));
 
   return {
     async health() {
@@ -39,6 +184,150 @@ export function paladinAdapter(url: string): PaladinAdapter {
         // eslint-disable-next-line preserve-caught-error -- the cause is an SDK error, a shape that stays inside the adapter
         throw new Error(`Paladin could not resolve Signing Identity ${signingIdentity}: ${problemOf(err)}`);
       }
+    },
+
+    async createHookGroup(key, notary) {
+      // The group's name is the key: a group created before a lost reply is found by it, never created twice.
+      const [existing] = (await client.pgroup.queryGroups({ eq: [{ field: 'name', value: key }], limit: 1 })) as { id: string; genesisTransaction: string }[];
+      const group =
+        existing ??
+        ((await client.pgroup.createGroup({
+          domain: 'pente',
+          name: key,
+          members: [await qualified(notary)],
+          configuration: { evmVersion: 'shanghai', externalCallsEnabled: 'true' },
+          transactionOptions: { idempotencyKey: key },
+        })) as { id: string; genesisTransaction: string });
+      const { receipt } = await submit(`${key}/genesis`, async () => group.genesisTransaction);
+      return { id: group.id, address: receipt.contractAddress!, receipt: ledgerReceipt(group.genesisTransaction, receipt, receipt.contractAddress) };
+    },
+
+    async deployCoreHook(key, group, args) {
+      const [notary, minter, conversionRegistrar, policyAdmin] = await Promise.all(
+        [args.notary, args.minter, args.conversionRegistrar, args.policyAdmin].map(resolve),
+      );
+      const { id, receipt } = await submit(key, () =>
+        client.pgroup.sendTransaction({
+          idempotencyKey: key,
+          domain: 'pente',
+          group: group.id,
+          from: args.deployer,
+          bytecode: coreHook.bytecode,
+          function: fragment(coreHook.abi, 'constructor'),
+          input: { notary_: notary, minter_: minter, conversionRegistrar_: conversionRegistrar, policyAdmin_: policyAdmin, registry_: args.registry, instanceId_: args.instanceId },
+        }),
+      );
+      return ledgerReceipt(id, receipt, receipt.domainReceipt?.receipt?.contractAddress);
+    },
+
+    async deployNoto(key, args) {
+      const { members } = (await client.pgroup.getGroupById('pente', args.group.id)) as { members: string[] };
+      const { id, receipt } = await submit(key, () =>
+        client.ptx.sendTransaction({
+          idempotencyKey: key,
+          type: TransactionType.PRIVATE,
+          domain: 'noto',
+          abi: [notoConstructorABI(true)],
+          function: '',
+          from: args.deployer,
+          data: {
+            name: args.name,
+            symbol: args.symbol,
+            notary: members[0],
+            notaryMode: 'hooks',
+            options: { hooks: { privateGroup: { salt: args.group.id, members }, publicAddress: args.group.address, privateAddress: args.hook } },
+          },
+        }),
+      );
+      return ledgerReceipt(id, receipt, receipt.contractAddress);
+    },
+
+    async inspectNoto(noto, deployTransactionHash) {
+      const config = (await callPublic(noto, notoBuildConfig, { data: '0x' })) as string;
+      // NotoConfig_V1 behind its 4-byte config id: name, symbol, decimals, notary, variant, data.
+      const [name, symbol, , notary] = AbiCoder.defaultAbiCoder().decode(['string', 'string', 'uint8', 'address', 'uint64', 'bytes'], dataSlice(config, 4));
+      const events = (await client.bidx.decodeTransactionEvents(deployTransactionHash, [upgradedEvent] as SdkAbi, '')) as { address: string; soliditySignature?: string; data?: { implementation?: string } }[];
+      const upgraded = events.find((e) => e.address.toLowerCase() === noto.toLowerCase() && e.data?.implementation);
+      if (!upgraded) throw new Error(`no ERC-1967 Upgraded event for ${noto}`);
+      const [deployTx] = (await client.bidx.queryIndexedTransactions({ eq: [{ field: 'hash', value: deployTransactionHash }], limit: 1 })) as { to: string }[];
+      const baselineImplementation = (await callPublic(deployTx!.to, factoryGetImplementation, { name: 'default' })) as string;
+      return { name, symbol, notary, implementation: upgraded.data!.implementation!, baselineImplementation };
+    },
+
+    async sendToHook(key, group, hook, from, method, args) {
+      const { id, receipt } = await submit(key, () =>
+        client.pgroup.sendTransaction({ idempotencyKey: key, domain: 'pente', group: group.id, from, to: hook, function: fragment(coreHook.abi, method), input: args }),
+      );
+      return ledgerReceipt(id, receipt);
+    },
+
+    async hookActive(group, hook) {
+      const result = await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, 'active'), input: [] });
+      return String(firstOutput(result)) === 'true';
+    },
+
+    async deployAssetRegistry(key, registrar) {
+      const registrarAddress = await resolve(registrar);
+      const { id, receipt } = await submit(key, () =>
+        client.ptx.sendTransaction({
+          idempotencyKey: key,
+          type: TransactionType.PUBLIC,
+          abi: assetRegistry.abi as SdkAbi,
+          bytecode: assetRegistry.bytecode,
+          function: '',
+          from: registrar,
+          data: { registrar_: registrarAddress },
+        }),
+      );
+      return ledgerReceipt(id, receipt, receipt.contractAddress);
+    },
+
+    async registerInstance(key, registry, registrar, instanceId, registration) {
+      const { id, receipt } = await submit(key, () =>
+        client.ptx.sendTransaction({
+          idempotencyKey: key,
+          type: TransactionType.PUBLIC,
+          abi: [fragment(assetRegistry.abi, 'register')] as SdkAbi,
+          function: 'register',
+          from: registrar,
+          to: registry,
+          data: { instanceId, registration },
+        }),
+      );
+      return ledgerReceipt(id, receipt);
+    },
+
+    async registryEntry(registry, instanceId) {
+      const entry = (await callPublic(registry, fragment(assetRegistry.abi, 'instance'), { instanceId })) as {
+        registration: Registration;
+        status: string | number;
+      };
+      return { status: registryStatuses[Number(entry.status)]!, registration: entry.registration };
+    },
+
+    async registeredInstances(registry, fromBlock) {
+      // ponytail: up to 1000 events per poll; the checkpoint moves past them and the next poll takes the rest.
+      const events = (await client.bidx.queryIndexedEvents({
+        eq: [{ field: 'signature', value: instanceRegisteredTopic }],
+        gte: [{ field: 'blockNumber', value: fromBlock }],
+        sort: ['blockNumber', 'logIndex'],
+        limit: 1000,
+      })) as { transactionHash: string }[];
+      const found: { instanceId: string; blockNumber: number }[] = [];
+      for (const hash of new Set(events.map((e) => e.transactionHash))) {
+        const decoded = (await client.bidx.decodeTransactionEvents(hash, assetRegistry.abi as SdkAbi, '')) as {
+          address: string;
+          blockNumber: number;
+          soliditySignature?: string;
+          data?: { instanceId?: string };
+        }[];
+        for (const e of decoded) {
+          if (e.address.toLowerCase() === registry.toLowerCase() && e.soliditySignature?.startsWith('event InstanceRegistered') && e.data?.instanceId) {
+            found.push({ instanceId: e.data.instanceId, blockNumber: Number(e.blockNumber) });
+          }
+        }
+      }
+      return found;
     },
   };
 }
