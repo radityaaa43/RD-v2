@@ -82,7 +82,7 @@ export interface MessagingConfig {
 }
 
 /** Modules only BI's backend serves (spec §3.1). The role switches them on; backend authorization refuses them elsewhere. */
-export const biOnlyModules = ['product-series', 'mock-rtgs', 'business-calendar', 'mock-detp'] as const;
+export const biOnlyModules = ['product-series', 'mock-rtgs', 'business-calendar', 'mock-detp', 'rd-policy'] as const;
 
 export function modulesFor(role: Role): readonly string[] {
   return role === 'bi' ? biOnlyModules : [];

@@ -56,9 +56,23 @@ abstract contract RdCoreHookBase is Test {
         );
     }
 
+    /// Spec §6.2 defaults: only the circulation cap is active, Rp10 triliun at ledger scale 4.
+    uint256 constant RP_10_TRILIUN = 10_000_000_000_000 * 10_000;
+
+    function _defaultLimits() internal pure returns (RdCoreHook.Limits memory) {
+        return RdCoreHook.Limits({
+            totalCirculation: RP_10_TRILIUN,
+            perIssuance: 0,
+            perRedemption: 0,
+            perTransfer: 0,
+            maximumBalance: 0,
+            minimumBalance: 0
+        });
+    }
+
     function _initializePolicy() internal {
         vm.prank(policyAdmin);
-        hook.initializePolicy(1);
+        hook.initializePolicy(1, _defaultLimits());
     }
 
     function _activate() internal {

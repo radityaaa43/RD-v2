@@ -4,6 +4,7 @@
 // the SRBI deployment saga exists (#91) both instances are deployed here with the SDK, the way the sagas do.
 import { id as keccakText } from 'ethers';
 import { fixture, type PaladinClient, runId, sdk } from './devnet.ts';
+import { defaultRdPolicy } from '../src/rd-policy.ts';
 
 const WAIT_MS = 120_000;
 /** Rp1,000,000 at ledger scale 4: the SRBI Denomination here. */
@@ -53,6 +54,7 @@ export async function deploySettlementFixture(bi: PaladinClient, bri: PaladinCli
     notaryName: string,
     hookAbi: Instance['hookAbi'],
     deployHook: (group: Instance['group']) => Promise<string>,
+    policy: Record<string, unknown> = {},
   ): Promise<Instance> {
     // Group members and the notary are reached across nodes, so they are named with their node.
     const notary = resolve(bi, `${notaryName}@bi`);
@@ -72,7 +74,7 @@ export async function deploySettlementFixture(bi: PaladinClient, bri: PaladinCli
     const send = (from: string, name: string, data: Record<string, unknown>) =>
       done(group.sendTransaction({ from, to: hook, methodAbi: fn(hookAbi, name), data }), `${code} ${name}`);
     await send(deployer, 'bindNoto', { noto_: noto.address });
-    await send(policyAdmin, 'initializePolicy', { policyVersion_: 1 });
+    await send(policyAdmin, 'initializePolicy', { policyVersion_: 1, ...policy });
     const instanceId = keccakText(`${runId}/${code}`);
     const registered = await bi.ptx.sendTransaction({
       type: sdk.TransactionType.PUBLIC,
@@ -102,6 +104,7 @@ export async function deploySettlementFixture(bi: PaladinClient, bri: PaladinCli
         inputs: { notary_: rdNotary, minter_: rdMinter, conversionRegistrar_: rdRegistrar, policyAdmin_: rdPolicyAdmin, registry_: registry, instanceId_: keccakText(`${runId}/RD`) },
       })
       .waitForDeploy(WAIT_MS),
+    { limits_: defaultRdPolicy.limits },
   );
 
   // SRBI: Discount Module and DFABI core hook, bound to each other before the hook is activated.

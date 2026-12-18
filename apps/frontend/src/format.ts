@@ -20,3 +20,8 @@ export function rupiahToRaw(text: string): string | null {
   const raw = BigInt(`${match[1]!.replaceAll('.', '')}${(match[2] ?? '').padEnd(2, '0')}00`);
   return raw > 0n ? raw.toString() : null;
 }
+
+/** A typed Garuda limit as raw ledger units: empty means not active ('0'); otherwise as rupiahToRaw. */
+export function limitToRaw(text: string): string | null {
+  return text.trim() === '' ? '0' : rupiahToRaw(text);
+}
