@@ -38,6 +38,9 @@ interface Hook {
   active: boolean;
   /** Conversion References by the commitment a mint carries as its data. */
   references: Map<string, { wallet: string; amount: string; rtgsConfirmation: string; status: 'REGISTERED' | 'USED' }>;
+  conversionPaused: boolean;
+  /** The hook's mirror, moved only by its own callbacks; Noto balances on the ledger stay canonical. */
+  mirror: Map<string, bigint>;
 }
 
 interface Registry {
@@ -78,6 +81,15 @@ export class ScriptedLedger {
   readonly baseline = { implementation: this.implementation, codeHash: hash('noto-implementation-code') };
   /** Every `setPaused` a hook accepted. The RD core hook has none yet (#83), so it refuses the call. */
   readonly paused = new Set<string>();
+
+  /** A mint on Noto that bypasses the hook (T7 c): canonical Noto supply grows, the hook's mirror does not. */
+  bypassMint(noto: string, owner: string, amount: bigint) {
+    const balances = this.balances.get(noto) ?? new Map<string, bigint>();
+    this.balances.set(noto, balances);
+    balances.set(owner, (balances.get(owner) ?? 0n) + amount);
+    const block = ++this.block;
+    this.transfers.push({ noto, transactionHash: hash(`bypass/${block}`), blockNumber: block, logIndex: 0, inputs: [], outputs: [hash(`bypass-state/${block}`)] });
+  }
 }
 
 const address = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex').slice(0, 40)}`;
@@ -161,6 +173,8 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           instanceId: args.instanceId,
           active: false,
           references: new Map(),
+          conversionPaused: false,
+          mirror: new Map(),
         });
         return { ...receipt, contractAddress: hook };
       }),
@@ -201,6 +215,9 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (conversionType !== 0 || BigInt(amount) <= 0n || /^0x0*$/.test(rtgsConfirmation)) refuse('InvalidReference');
           if (hook.references.has(key)) refuse('AlreadyRegistered');
           hook.references.set(key, { wallet, amount, rtgsConfirmation, status: 'REGISTERED' });
+        } else if (method === 'setConversionPaused') {
+          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
+          hook.conversionPaused = args[0] as boolean;
         } else if (method === 'setPaused') {
           refuse('no setPaused on the RD core hook');
         } else {
@@ -267,6 +284,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         const [hookAddress, hook] = [...ledger.hooks].find(([, h]) => h.noto === noto) ?? refuse('no hook for this Noto');
         if (!hook.active) refuse('NotActive');
         if (resolve(from) !== hook.minter) refuse('Unauthorized');
+        if (hook.conversionPaused) refuse('ConversionPaused');
         const reference = hook.references.get(data);
         if (reference?.status !== 'REGISTERED') refuse('InvalidReference');
         if (reference!.wallet !== resolve(to) || reference!.amount !== amount) refuse('ReferenceMismatch');
@@ -274,6 +292,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         const balances = ledger.balances.get(noto) ?? new Map<string, bigint>();
         ledger.balances.set(noto, balances);
         balances.set(resolve(to), (balances.get(resolve(to)) ?? 0n) + BigInt(amount));
+        hook.mirror.set(resolve(to), (hook.mirror.get(resolve(to)) ?? 0n) + BigInt(amount));
         ledger.minters.set(hookAddress, [...(ledger.minters.get(hookAddress) ?? []), resolve(from)]);
         ledger.transfers.push({ noto, transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber, logIndex: 0, inputs: [], outputs: [hash(`state/${key}`)] });
         return receipt;
@@ -282,6 +301,21 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     async notoBalance(noto, owner) {
       up();
       return String(ledger.balances.get(noto)?.get(resolve(owner)) ?? 0n);
+    },
+
+    async notoSupply(noto) {
+      up();
+      const balances = [...(ledger.balances.get(noto) ?? [])].filter(([, b]) => b > 0n);
+      return { total: String(balances.reduce((sum, [, b]) => sum + b, 0n)), balances: Object.fromEntries(balances.map(([o, b]) => [o, String(b)])) };
+    },
+
+    async hookMirror(_group, hookAddress, owners) {
+      up();
+      const hook = hookAt(hookAddress);
+      return {
+        totalSupply: String([...hook.mirror.values()].reduce((sum, b) => sum + b, 0n)),
+        balances: Object.fromEntries(owners.map((o) => [o, String(hook.mirror.get(o) ?? 0n)])),
+      };
     },
 
     async notoTransfers(noto, fromBlock) {
