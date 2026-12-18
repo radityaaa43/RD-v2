@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { sidebar } from './navigation.ts';
+
+const bi = { role: 'bi' as const, modules: ['product-series', 'mock-rtgs', 'business-calendar', 'mock-detp'] };
+const bank = { role: 'bank' as const, modules: [] };
+const labels = (groups: ReturnType<typeof sidebar>) => groups.map((g) => [g.label, g.items.map((i) => i.label)]);
+
+test('a BI Approver gets the BI stack, Approvals included', () => {
+  assert.deepEqual(labels(sidebar(bi, ['bi.approver'])), [
+    ['Workspace', ['Dashboard', 'Approvals']],
+    ['Rupiah Digital', ['Conversions', 'Supply & backing']],
+    ['DFABI', ['Products & series', 'Auctions']],
+    ['Operations', ['Reconciliation']],
+  ]);
+});
+
+test('a BI Operator approves nothing, so has no Approvals', () => {
+  assert.deepEqual(sidebar(bi, ['bi.operator'])[0]!.items.map((i) => i.label), ['Dashboard']);
+});
+
+test('the Issuer Representative sees only what it may use; empty groups are left out', () => {
+  assert.deepEqual(labels(sidebar(bi, ['bi.issuer-rep'])), [
+    ['Workspace', ['Dashboard', 'Approvals']],
+    ['DFABI', ['Products & series']],
+  ]);
+});
+
+test('a BI Policy Administrator reaches Reconciliation for the conversion pause', () => {
+  assert.deepEqual(labels(sidebar(bi, ['bi.policy-admin'])), [
+    ['Workspace', ['Dashboard']],
+    ['Operations', ['Reconciliation']],
+  ]);
+});
+
+test('a bank gets the bank stack: RD wallet, Conversions and Auctions, no BI-only module', () => {
+  assert.deepEqual(labels(sidebar(bank, ['bank.approver'])), [
+    ['Workspace', ['Dashboard', 'Approvals']],
+    ['Rupiah Digital', ['RD wallet', 'Conversions']],
+    ['DFABI', ['Auctions']],
+  ]);
+  assert.deepEqual(labels(sidebar(bank, ['bank.user-admin'])), [['Workspace', ['Dashboard']]]);
+});
+
+test('a BI module the backend reports disabled is not offered', () => {
+  assert.deepEqual(labels(sidebar({ role: 'bi', modules: ['product-series'] }, ['bi.operator'])), [
+    ['Workspace', ['Dashboard']],
+    ['Rupiah Digital', ['Conversions']],
+    ['DFABI', ['Products & series']],
+    ['Operations', ['Reconciliation']],
+  ]);
+});

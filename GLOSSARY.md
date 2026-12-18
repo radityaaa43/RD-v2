@@ -51,6 +51,10 @@ A **Fixed Income Bond** **Product**: fixed-coupon government instrument, simulat
 The face amount of a **DFABI** holding or movement, in rupiah. Holdings are counted in Nominal, not in notes.
 _Avoid_: units, quantity of notes
 
+**Portfolio**:
+A bank's **DFABI** holdings across every **Series**, in **Nominal**, held in its **DFABI Holding Wallet**. A console section on a bank stack.
+_Avoid_: securities account, custody
+
 **Denomination**:
 The smallest Nominal increment a **Series** may be issued, held or moved in, such as Rp1,000,000. Unit count is Nominal divided by Denomination.
 _Avoid_: lot, face value per unit
@@ -192,6 +196,14 @@ The part of each **Organization**'s application that brings every **Settlement A
 
 **Recovery Console**:
 Where an **Organization**'s **Users** monitor **Settlement Attempts** and approve recovery actions within their own authority.
+
+**Secondary Market**:
+Where banks trade **DFABI** with each other after the **Primary Award**: **Trade Proposals**, **Trade Acceptances** and their **Secondary Settlements**. A console section; in page text prefer the specific term.
+_Avoid_: OTC desk, exchange
+
+**Asset Servicing**:
+BI's and each bank's handling of a **Series** after issuance: **Coupon Events**, **Redemption Events** and the **Treasury Wallet** payments behind them. A console section; in page text prefer the specific term.
+_Avoid_: corporate actions
 
 **Coupon Event**:
 One scheduled **Coupon Payment** of a **Series**, from its **Record Date** snapshot until every **Entitlement** is paid or settled.

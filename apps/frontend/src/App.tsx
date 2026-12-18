@@ -26,6 +26,7 @@ import { InstanceDetail } from './asset-instance.tsx';
 import { AuctionsPage } from './auctions-page.tsx';
 import { formatRupiah, rupiahToRaw } from './format.ts';
 import { nextStep } from './conversion-steps.ts';
+import { sidebar } from './navigation.ts';
 import { ProductsPage } from './products-page.tsx';
 import {
   bankMarkLetters,
@@ -66,13 +67,9 @@ export function App() {
       </>
     );
   }
-  // The menu follows what the backend reports; the backend still refuses disabled modules on its own.
-  const productsEnabled = organization.modules.includes('product-series');
-  // Supply is BI's: its RD Asset Instance and Mock RTGS (DESIGN.md sidebar); a bank sees discovered instances on its Dashboard.
-  const supplyEnabled = productsEnabled && organization.modules.includes('mock-rtgs');
-  // BI runs Auctions in Mock D-ETP; every bank sees those it is told of.
-  const auctionsEnabled = organization.role === 'bank' || organization.modules.includes('mock-detp');
-  const approvalsEnabled = session.data.user.roles.some((r) => checkerRoles.includes(r));
+  // The menu follows the Organization, what its backend reports enabled and the User's Business Roles (navigation.ts).
+  const groups = sidebar(organization, session.data.user.roles);
+  const can = (page: View) => groups.some((g) => g.items.some((i) => i.view === page));
 
   return (
     <>
@@ -81,33 +78,35 @@ export function App() {
       </TopBar>
       <div className="shell">
         <nav className="sidebar" aria-label="Main">
-          <NavRow label="Dashboard" active={view === 'dashboard'} onClick={() => go('dashboard')} />
-          {approvalsEnabled && <NavRow label="Approvals" active={view === 'approvals'} onClick={() => go('approvals')} badge={approvals.data?.length} />}
-          <p className="eyebrow">Rupiah Digital</p>
-          <NavRow label="Conversions" active={view === 'conversions'} onClick={() => go('conversions')} />
-          {supplyEnabled && <NavRow label="Supply" active={view === 'supply'} onClick={() => go('supply')} />}
-          {(productsEnabled || auctionsEnabled) && <p className="eyebrow">DFABI</p>}
-          {productsEnabled && <NavRow label="Products & series" active={view === 'products'} onClick={() => go('products')} />}
-          {auctionsEnabled && <NavRow label="Auctions" active={view === 'auctions'} onClick={() => go('auctions')} />}
-          {organization.role === 'bi' && (
-            <>
-              <p className="eyebrow">Operations</p>
-              <NavRow label="Reconciliation" active={view === 'reconciliation'} onClick={() => go('reconciliation')} />
-            </>
-          )}
+          {groups.map((group) => (
+            <div key={group.label}>
+              <p className="eyebrow">{group.label}</p>
+              {group.items.map((item) => (
+                <NavRow
+                  key={item.view}
+                  label={item.label}
+                  active={view === item.view}
+                  onClick={() => go(item.view)}
+                  badge={item.view === 'approvals' ? approvals.data?.length : undefined}
+                />
+              ))}
+            </div>
+          ))}
         </nav>
         <main className="content">
-          {view === 'approvals' && approvalsEnabled ? (
+          {view === 'approvals' && can('approvals') ? (
             <ApprovalsPage approvals={approvals.data} problem={approvals.problem} go={go} />
-          ) : view === 'conversions' ? (
+          ) : view === 'wallet' && can('wallet') ? (
+            <RdWalletPage />
+          ) : view === 'conversions' && can('conversions') ? (
             <ConversionsPage organization={organization} session={session.data} />
-          ) : view === 'products' && productsEnabled ? (
+          ) : view === 'products' && can('products') ? (
             <ProductsPage key={focus} session={session.data} focus={focus} />
-          ) : view === 'auctions' && auctionsEnabled ? (
+          ) : view === 'auctions' && can('auctions') ? (
             <AuctionsPage key={focus} session={session.data} isBank={organization.role === 'bank'} focus={focus} />
-          ) : view === 'supply' && supplyEnabled ? (
+          ) : view === 'supply' && can('supply') ? (
             <SupplyPage key={focus} session={session.data} focus={focus} />
-          ) : view === 'reconciliation' && organization.role === 'bi' ? (
+          ) : view === 'reconciliation' && can('reconciliation') ? (
             <ReconciliationPage session={session.data} />
           ) : (
             <DashboardPage organization={organization} />
@@ -369,6 +368,44 @@ function ConversionsPage({ organization, session }: { organization: Organization
               </span>
             </div>
           </>
+        )}
+      </section>
+    </>
+  );
+}
+
+const walletFunctions: Record<string, string> = { 'rd.settlement': 'RD Settlement Wallet', 'dfabi.holding': 'DFABI Holding Wallet' };
+
+/** A bank's RD wallet: its RD Settlement Wallet balance, read from the ledger, and the Wallets it holds. */
+function RdWalletPage() {
+  const wallets = usePoll<{ id: string; function: string }[]>('/v1/wallets');
+  return (
+    <>
+      <PageHeader crumb="Rupiah Digital" title="RD wallet" />
+      <RdBalanceCard />
+      <section className="card" aria-live="polite">
+        <h2>Wallets</h2>
+        {wallets.problem ? (
+          <ProblemNotice problem={wallets.problem} />
+        ) : !wallets.data ? (
+          <div className="skeleton" />
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Wallet</th>
+                <th scope="col">Reference</th>
+              </tr>
+            </thead>
+            <tbody>
+              {wallets.data.map((w) => (
+                <tr key={w.id}>
+                  <td>{walletFunctions[w.function] ?? w.function}</td>
+                  <td className="mono">{w.id}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         )}
       </section>
     </>
@@ -844,7 +881,7 @@ function SupplyPage({ session, focus }: { session: Session; focus?: string }) {
 
   return (
     <>
-      <PageHeader crumb="Rupiah Digital" title="Supply">
+      <PageHeader crumb="Rupiah Digital" title="Supply & backing">
         {canCreate && !creating && (
           <button type="button" className="primary" onClick={() => setCreating(true)}>
             Create Asset Instance

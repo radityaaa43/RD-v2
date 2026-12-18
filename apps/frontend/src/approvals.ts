@@ -4,7 +4,7 @@ import { decidesAwards, decidesInstruction, decidesTranche, seriesActions, type 
 import { instanceActions } from './asset-instance-actions.ts';
 import { formatNominal, formatRupiah } from './format.ts';
 
-export type View = 'dashboard' | 'approvals' | 'conversions' | 'supply' | 'products' | 'auctions' | 'reconciliation';
+export type View = 'dashboard' | 'approvals' | 'wallet' | 'conversions' | 'supply' | 'products' | 'auctions' | 'reconciliation';
 
 export interface Approval {
   key: string;
