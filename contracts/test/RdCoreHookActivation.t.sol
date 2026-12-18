@@ -51,21 +51,21 @@ contract RdCoreHookActivationTest is RdCoreHookBase {
         for (uint256 i; i < others.length; i++) {
             vm.expectRevert(RdCoreHook.Unauthorized.selector);
             vm.prank(others[i]);
-            hook.initializePolicy(1);
+            hook.initializePolicy(1, _defaultLimits());
         }
     }
 
     function test_policyIsInitializedOnceWithANonZeroVersion() public {
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
         vm.prank(policyAdmin);
-        hook.initializePolicy(0);
+        hook.initializePolicy(0, _defaultLimits());
 
         _initializePolicy();
         assertEq(hook.policyVersion(), 1);
 
         vm.expectRevert(RdCoreHook.AlreadyInitialized.selector);
         vm.prank(policyAdmin);
-        hook.initializePolicy(2);
+        hook.initializePolicy(2, _defaultLimits());
     }
 
     function test_notoIsBoundOnce() public {
