@@ -19,6 +19,8 @@ contract RdCoreHook is INotoHooks {
     bytes4 internal constant NOTO_TRANSFER = bytes4(keccak256("transfer(bytes32,bytes32[],bytes32[],bytes,bytes)"));
     bytes4 internal constant NOTO_CREATE_LOCK = bytes4(keccak256("createLock(bytes,bytes32,bytes32,bytes)"));
     bytes4 internal constant NOTO_UPDATE_LOCK = bytes4(keccak256("updateLock(bytes32,bytes,bytes32,bytes32,bytes)"));
+    /// @dev One sen at ledger scale 4 (spec §2.7): every RD settlement amount is a multiple of it.
+    uint256 internal constant SEN = 100;
     bytes4 internal constant NOTO_DELEGATE_LOCK = bytes4(keccak256("delegateLock(bytes32,bytes,address,bytes)"));
 
     error InvalidConfiguration();
@@ -47,6 +49,8 @@ contract RdCoreHook is INotoHooks {
     error MaximumBalanceExceeded();
     error BelowMinimumBalance();
     error ConversionPaused();
+    error NotEligible();
+    error NotWholeSen();
 
     enum ConversionType {
         ISSUANCE,
@@ -109,6 +113,8 @@ contract RdCoreHook is INotoHooks {
 
     Limits internal _limits;
     mapping(address wallet => bool) public frozen;
+    /// @notice The RD eligibility registry (spec §6.1 rule 3): a transfer needs an eligible sender and recipient.
+    mapping(address wallet => bool) public eligible;
     bool public paused;
     /// @notice The market status flag BI toggles (spec §6.1 rule 6); open from policy initialization.
     bool public marketOpen;
@@ -225,6 +231,10 @@ contract RdCoreHook is INotoHooks {
         frozen[wallet] = frozen_;
     }
 
+    function setEligible(uint256 version, address wallet, bool eligible_) external policyChange(version) {
+        eligible[wallet] = eligible_;
+    }
+
     function _setLimits(Limits calldata l) internal {
         if (l.minimumBalance != 0 && l.maximumBalance != 0 && l.minimumBalance > l.maximumBalance) {
             revert InvalidConfiguration();
@@ -315,8 +325,9 @@ contract RdCoreHook is INotoHooks {
         _submit(prepared, NOTO_MINT);
     }
 
-    /// @notice A Wallet moves only its own RD, unpaused, on an open market, between unfrozen Wallets, within BI's
-    ///         per-transfer and balance limits. Eligibility arrives with the RD transfer ticket.
+    /// @notice A Wallet moves only its own RD (spec §5.3), in whole sen, unpaused, on an open market, between eligible
+    ///         unfrozen Wallets, within BI's per-transfer and balance limits. Any refusal reverts the whole Noto
+    ///         transfer (T5). Mint and the lock paths do not check eligibility yet: a DvP RD leg (#93, #97) adds it.
     function onTransfer(
         address sender,
         address from,
@@ -327,8 +338,10 @@ contract RdCoreHook is INotoHooks {
     ) external fromNoto(prepared) {
         if (sender != from) revert Unauthorized();
         if (_isSigningIdentity(to)) revert InvalidRecipient();
+        if (amount % SEN != 0) revert NotWholeSen();
         _requireOpen(from);
         _requireOpen(to);
+        if (!eligible[from] || !eligible[to]) revert NotEligible();
         if (_exceeds(amount, _limits.perTransfer)) revert TransferLimitExceeded();
         if (from != to) _checkMaximumBalance(to, amount);
         _checkMinimumBalance(from, amount);
