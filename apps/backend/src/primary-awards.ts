@@ -424,6 +424,15 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
 
   // ---- BI ----
 
+  /**
+   * Eligibility is granted automatically, derived from an approved Award (decisions item 3): each grant is audited once,
+   * by the key it was sent under, with no User behind it.
+   */
+  async function auditGrant(key: string, target: string) {
+    const { rowCount } = await pool.query(`SELECT 1 FROM audit_event WHERE action = 'grant-dfabi-eligibility' AND correlation_id = $1`, [key]);
+    if (!rowCount) await audit(pool, { id: key, user: null }, 'grant-dfabi-eligibility', 'allowed', target, null);
+  }
+
   /** Mints each approved mint authorization's total to the custodian, once per Tranche Reference; final on its Noto Transfer. */
   async function mint(paladin: PaladinAdapter) {
     if (barrier && !barrier.open()) return; // held: nothing is sent before BI's mirror is reconciled
@@ -436,7 +445,9 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
       const series = await biSeriesInstance(pool, m.series_code);
       if (!series) continue;
       const custodianAddress = await paladin.resolveSigningIdentity(custodian!);
-      await paladin.sendToHook(`dfabi-eligibility/${series.instanceId}/custodian`, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setEligible', [custodianAddress, true]);
+      const eligibilityKey = `dfabi-eligibility/${series.instanceId}/custodian`;
+      await paladin.sendToHook(eligibilityKey, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setEligible', [custodianAddress, true]);
+      await auditGrant(eligibilityKey, `dfabi-eligibility ${series.instanceId} ${custodian} for Tranche ${m.tranche_reference}`);
       const receipt = await paladin.mintNoto(
         `dfabi-mint/${m.tranche_reference}`,
         series.noto,
@@ -542,6 +553,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
         paladin.sendToHook(key, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setEligible', [await paladin.resolveSigningIdentity(holdingName), true]),
       );
       if (eligible.status !== 'success') return wait(w, `the DFABI Holding Wallet is not eligible yet: ${eligible.status === 'failed' ? eligible.failure : 'submitted, not confirmed'}`);
+      await auditGrant(keyOf(attempt, 'eligibility'), `dfabi-eligibility ${series.instanceId} ${w.organization_id}.dfabi.holding for Award ${w.award_reference}`);
       let locked: { lockId: string } | undefined;
       const lock = await engine.submit(attempt, 'lock', async (key) => (locked = await paladin.lockNoto(key, series.noto, custodian!, nominalRaw(w))).receipt, { newOperation: true });
       if (lock.status === 'pending') return wait(w, `the DFABI lock's outcome is unknown: ${lock.reason ?? 'submitted, not confirmed'}`);

@@ -176,6 +176,20 @@ describe('a Primary Award settles as one atomic DvP between BI and Bank BRI', ()
     expect(await s.ledger.balances.get(seriesNoto)?.get(s.ledger.addressOf('bi', 'bi.custodian'))).toBe(0n);
   });
 
+  it('writes an audit event for each automatic eligibility grant: the custodian and the winning Holding Wallet', async () => {
+    const supervisor = await s.bi.stack.signIn('bi.supervisor');
+    const events: { action: string; target: string | null }[] = [];
+    let cursor: string | null = null;
+    do {
+      const page: { items: typeof events; nextCursor: string | null } = (await s.bi.stack.app.inject({ method: 'GET', url: `/v1/audit-events?limit=100${cursor ? `&cursor=${cursor}` : ''}`, cookies: supervisor.cookies })).json();
+      events.push(...page.items);
+      cursor = page.nextCursor;
+    } while (cursor);
+    const grants = events.filter((e) => e.action === 'grant-dfabi-eligibility').map((e) => e.target);
+    expect(grants.filter((t) => t?.includes('bi.custodian for Tranche'))).toHaveLength(1);
+    expect(grants.filter((t) => t?.includes(`bri.dfabi.holding for Award ${award.awardReference}`))).toHaveLength(1);
+  });
+
   it('both sides follow AWARDED → … → SETTLED, the status coming from their own node', async () => {
     expect(settled.bi.history.map((h) => h.status)).toEqual(forward);
     // Bank BRI first hears of the Award in the notification; it never executes, BI does.
