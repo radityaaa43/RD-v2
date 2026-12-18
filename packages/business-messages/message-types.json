@@ -293,5 +293,87 @@
         "reason": { "type": "string", "maxLength": 200, "description": "Why Mock D-ETP refused the bid" }
       }
     }
+  },
+  "award.notification": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "award.notification v1: an approved Award and BI's prepared DFABI leg (spec §5.6 steps 2 and 3), BI to the winning bank only; the bank verifies the Award commitment and the prepared outputs addressed to it on its own node before it locks its RD",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "awardReference",
+        "auctionId",
+        "bidId",
+        "seriesCode",
+        "seriesInstance",
+        "rdInstance",
+        "trancheReference",
+        "nominal",
+        "price",
+        "settlementAmount",
+        "settlementDate",
+        "calendarVersion",
+        "deadline",
+        "salt",
+        "commitment",
+        "dfabiLock"
+      ],
+      "properties": {
+        "awardReference": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "auctionId": { "type": "string", "format": "uuid" },
+        "bidId": { "type": "string", "format": "uuid", "description": "The bank's own bid (its Instruction id)" },
+        "seriesCode": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "seriesInstance": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "rdInstance": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "trancheReference": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "nominal": { "type": "string", "pattern": "^[1-9][0-9]{0,17}$", "description": "Rupiah" },
+        "price": { "type": "string", "pattern": "^[0-9]{1,4}(\\.[0-9]{1,4})?$", "description": "Percent of face" },
+        "settlementAmount": { "type": "string", "pattern": "^[1-9][0-9]*00$", "maxLength": 78, "description": "RD, raw ledger units (scale 4), whole sen" },
+        "settlementDate": { "type": "string", "format": "date" },
+        "calendarVersion": { "type": "integer", "minimum": 1 },
+        "deadline": { "type": "integer", "minimum": 1, "description": "D_trade, Besu seconds: the atom's deadline" },
+        "salt": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "commitment": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The Award commitment the atom binds" },
+        "dfabiLock": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["lockId", "spendOutputs"],
+          "properties": {
+            "lockId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+            "spendOutputs": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" } }
+          }
+        }
+      }
+    }
+  },
+  "award.prepared": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "award.prepared v1: the prepared settlement reference (spec §5.6 step 5), the winning bank to BI: its RD leg, locked and prepared to BI's Treasury Wallet, and its per-atom Signing Identity",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["awardReference", "lockId", "spendCall", "cancelCall", "spendOutputs", "executor"],
+      "properties": {
+        "awardReference": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "lockId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "spendCall": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "Noto spendLock calldata: the RD leg" },
+        "cancelCall": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "Noto cancelLock calldata: the return of the lock to the bank" },
+        "spendOutputs": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" } },
+        "executor": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The bank's per-atom Signing Identity address: an executor and canceller of the atom" }
+      }
+    }
+  },
+  "award.atom": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "award.atom v1: the atom reference for verification (spec §5.6 steps 6 and 7), BI to the winning bank; the bank verifies the atom on its own node before it delegates",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["awardReference", "atom"],
+      "properties": {
+        "awardReference": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "atom": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$" }
+      }
+    }
   }
 }

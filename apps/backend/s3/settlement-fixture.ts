@@ -155,6 +155,14 @@ export async function deploySettlementFixture(bi: PaladinClient, bri: PaladinCli
     'SRBI mint',
   );
 
+  // RD eligibility (#82, #93): Bank BRI's RD Settlement Wallet locks the RD leg, BI's Treasury Wallet receives it.
+  for (const [version, wallet] of [[2, wallets.briSettlement], [3, wallets.treasury]] as const) {
+    await done(
+      rd.group.sendTransaction({ from: policyAdmin, to: rd.hook, methodAbi: fn(rd.hookAbi, 'setEligible'), data: { version, wallet, eligible_: true } }),
+      'RD setEligible',
+    );
+  }
+
   // RD minted to Bank BRI's RD Settlement Wallet against a registered Conversion Reference.
   const reference = keccakText(`${runId}/conversion`);
   await done(

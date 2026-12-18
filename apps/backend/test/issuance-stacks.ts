@@ -2,6 +2,7 @@
 // on one shared ledger that enforces the RD core hook. RD is deployed and active before any issuance (spec §5.1).
 import type { AddressInfo } from 'node:net';
 import { expect } from 'vitest';
+import type { AppOptions } from '../src/app.ts';
 import type { Config } from '../src/config.ts';
 import { mockRtgsAdapter, type MockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
@@ -65,6 +66,7 @@ export async function startIssuanceStacks(
   wrapRtgs: (adapter: MockRtgsAdapter) => MockRtgsAdapter = (a) => a,
   briConfig: Partial<Config> = {},
   biConfig: Partial<Config> = {},
+  biAdapters: Partial<AppOptions> = {},
 ) {
   const biCreds = credentials('bi');
   const briCreds = credentials('bri');
@@ -78,7 +80,7 @@ export async function startIssuanceStacks(
   const polling = { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20 };
   const briScript: PaladinScript = { node: 'bri', blockHeight: 1, submitted: [] };
   const [bi, bri] = await Promise.all([
-    startPeerStack('bi', biCreds, { paladin: biPaladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs: wrapRtgs(mockRtgs) }, { ...polling, notoBaseline: ledger.baseline, leaseGuardAddress, ...biConfig }),
+    startPeerStack('bi', biCreds, { paladin: biPaladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs: wrapRtgs(mockRtgs), ...biAdapters }, { ...polling, notoBaseline: ledger.baseline, leaseGuardAddress, ...biConfig }),
     startPeerStack('bank', briCreds, { paladin: scriptedPaladin(briScript, ledger) }, { ...polling, ...briConfig }),
   ]);
   // BI's peer directory holds every bank of the approved configuration; only Bank BRI runs here.

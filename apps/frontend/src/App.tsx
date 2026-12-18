@@ -33,6 +33,7 @@ import { formatRupiah, limitToRaw, rupiahToRaw } from './format.ts';
 import { nextStep } from './conversion-steps.ts';
 import { sidebar } from './navigation.ts';
 import { ProductsPage } from './products-page.tsx';
+import { SettlementsPage } from './settlements-page.tsx';
 import {
   bankMarkLetters,
   Bank,
@@ -114,6 +115,8 @@ export function App() {
             <AuctionsPage key={focus} session={session.data} isBank={organization.role === 'bank'} focus={focus} />
           ) : view === 'supply' && can('supply') ? (
             <SupplyPage key={focus} session={session.data} focus={focus} />
+          ) : view === 'settlements' && can('settlements') ? (
+            <SettlementsPage isBank={organization.role === 'bank'} />
           ) : view === 'reconciliation' && can('reconciliation') ? (
             <ReconciliationPage session={session.data} />
           ) : view === 'policy' && can('policy') ? (

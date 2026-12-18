@@ -19,6 +19,7 @@ contract RdCoreHookLockTest is RdCoreHookBase {
     function setUp() public override {
         super.setUp();
         _deployActive();
+        _makeEligible(treasury);
         _register(REF, bri, AMOUNT);
         _mint(minter, bri, AMOUNT, REF);
     }
@@ -63,6 +64,31 @@ contract RdCoreHookLockTest is RdCoreHookBase {
         assertEq(hook.balanceOf(treasury), AMOUNT);
         assertEq(hook.totalSupply(), AMOUNT);
         assertEq(hook.lockOf(LOCK).owner, address(0));
+    }
+
+    /// A DvP RD leg obeys RD eligibility (#82, #93): only an eligible Wallet locks or prepares a spend, and only to eligible
+    /// recipients. The return to the owner is recovery and never checked (AC-13.3).
+    function test_onlyEligibleWalletsLockAndReceiveAPreparedSpend() public {
+        address stranger = makeAddr("stranger");
+        _makeIneligible(bri);
+        vm.expectRevert(RdCoreHook.NotEligible.selector);
+        _lock(bri, bri, AMOUNT);
+
+        _makeEligible(bri);
+        _lock(bri, bri, AMOUNT);
+        vm.expectRevert(RdCoreHook.NotEligible.selector);
+        _prepare(bri, _to(stranger, AMOUNT));
+
+        _makeIneligible(bri);
+        vm.expectRevert(RdCoreHook.NotEligible.selector);
+        _prepare(bri, _to(treasury, AMOUNT));
+        _prepare(bri, _to(bri, AMOUNT));
+    }
+
+    function _makeIneligible(address wallet) internal {
+        uint256 next = hook.policyVersion() + 1;
+        vm.prank(policyAdmin);
+        hook.setEligible(next, wallet, false);
     }
 
     function test_aCancelledLockReturnsToItsOwner() public {

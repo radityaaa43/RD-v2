@@ -1,10 +1,21 @@
 // The Approvals queue (DESIGN.md sidebar): every pending maker-checker decision the signed-in User may take, across
 // modules, read from each module's own list. The rules are the ones the record pages offer; the backend still decides.
-import { decidesAwards, decidesInstruction, decidesTranche, seriesActions, type User } from './dfabi-actions.ts';
+import { decidesAwards, decidesInstruction, decidesMint, decidesTranche, seriesActions, type User } from './dfabi-actions.ts';
 import { instanceActions } from './asset-instance-actions.ts';
 import { formatDate, formatNominal, formatRupiah } from './format.ts';
 
-export type View = 'dashboard' | 'approvals' | 'wallet' | 'conversions' | 'transfers' | 'supply' | 'products' | 'auctions' | 'reconciliation' | 'policy';
+export type View =
+  | 'dashboard'
+  | 'approvals'
+  | 'wallet'
+  | 'conversions'
+  | 'transfers'
+  | 'supply'
+  | 'products'
+  | 'auctions'
+  | 'settlements'
+  | 'reconciliation'
+  | 'policy';
 
 export interface Approval {
   key: string;
@@ -154,6 +165,22 @@ export async function pendingApprovals(get: Get, organization: { role: 'bi' | 'b
         );
         return queued.flat();
       }),
+    );
+  }
+
+  if (products && organization.modules.includes('mock-detp') && has('bi.approver')) {
+    sources.push(
+      get<{ id: string; trancheReference: string; amount: string; status: string; makerId: string; createdAt: string }[]>('/v1/mint-authorizations').then((mints) =>
+        mints
+          .filter((m) => decidesMint(m, user))
+          .map((m) => ({
+            key: `mint-authorization/${m.id}`,
+            what: 'Mint authorization',
+            subject: `${m.trancheReference} · Nominal ${formatNominal(m.amount)}`,
+            requestedAt: m.createdAt,
+            view: 'auctions' as const,
+          })),
+      ),
     );
   }
 

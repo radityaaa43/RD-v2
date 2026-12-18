@@ -10,6 +10,7 @@ import {
   type Auction,
   type Awards,
   type Instruction,
+  type MintAuthorization,
   type OwnBid,
   type Page,
   type Problem,
@@ -17,7 +18,7 @@ import {
   type Session,
   type Tranche,
 } from './api.ts';
-import { awardsFrom, bidWindow, canSetAwards, decidesAwards, decidesInstruction } from './dfabi-actions.ts';
+import { awardsFrom, bidWindow, canProposeMint, canSetAwards, decidesAwards, decidesInstruction, decidesMint } from './dfabi-actions.ts';
 import { formatNominal, formatRupiah, nominalFromText } from './format.ts';
 import { Bank, businessTime, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, time, useOrganizationNames } from './ui.tsx';
 
@@ -150,6 +151,7 @@ function BiAuctions({ session, focus }: { session: Session; focus?: string }) {
           <AuctionTable auctions={auctions.data} selected={selected} onSelect={setSelected} state={(a) => a.status ?? 'UNKNOWN'} />
         )}
       </section>
+      <MintAuthorizations session={session} auctions={auctions.data} />
       {selected && <BiAuctionDetail key={selected} id={selected} session={session} onChanged={auctions.reload} />}
     </>
   );
@@ -162,6 +164,105 @@ async function approvedTranches(): Promise<Tranche[]> {
   const active = instances.items.filter((i) => i.seriesId && i.status === 'ACTIVE');
   const pages = await Promise.all(active.map((i) => getJson<Page<Tranche>>(`/v1/series/${i.seriesId}/tranches?limit=100`)));
   return pages.flatMap((p) => p.items).filter((t) => t.status === 'APPROVED');
+}
+
+/** Where a Tranche's latest mint authorization stands on the ledger. */
+function mintState(latest?: MintAuthorization) {
+  if (latest?.status !== 'APPROVED') return '—';
+  if (!latest.minted) return 'Minting to the Custodian Wallet';
+  return (
+    <>
+      Minted to the Custodian Wallet,{' '}
+      <span className="mono" title={latest.minted.transactionHash}>
+        {middleTruncate(latest.minted.transactionHash)}
+      </span>{' '}
+      in block {latest.minted.blockNumber}
+    </>
+  );
+}
+
+/**
+ * Mint authorizations (spec §5.6), one row per approved Tranche: once every Auction of it has approved Awards a BI Operator
+ * proposes the mint of their total Nominal; a BI Approver, never the maker, approves it, and BI mints it to the Custodian
+ * Wallet, from where each Primary Award delivers.
+ */
+function MintAuthorizations({ session, auctions }: { session: Session; auctions?: Auction[] }) {
+  const tranches = usePollTask('approved-tranches', approvedTranches);
+  const mints = usePoll<MintAuthorization[]>('/v1/mint-authorizations');
+  const [problem, setProblem] = useState<Problem>();
+  const [busy, setBusy] = useState(false);
+  const failed = tranches.problem ?? mints.problem;
+
+  const act = async (path: string) => {
+    setBusy(true);
+    const result = await send('POST', path, undefined, session.csrfToken);
+    setBusy(false);
+    setProblem(result.problem);
+    mints.reload();
+  };
+
+  return (
+    <section className="card" aria-live="polite">
+      <h2>Mint authorizations</h2>
+      {failed ? (
+        <ProblemNotice problem={failed} />
+      ) : !tranches.data || !mints.data ? (
+        <div className="skeleton" />
+      ) : tranches.data.length === 0 ? (
+        <Empty line="No approved Tranche yet" helper="Once every Auction of a Tranche has approved Awards, a BI Operator proposes its mint to the Custodian Wallet." />
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Tranche</th>
+              <th scope="col" className="num">Awarded Nominal</th>
+              <th scope="col">Status</th>
+              <th scope="col">Mint</th>
+              <th scope="col">
+                <span className="visually-hidden">Decision</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {tranches.data.map((t) => {
+              // Newest first, as the backend lists them.
+              const own = mints.data!.filter((m) => m.trancheId === t.id);
+              const latest = own[0];
+              const auctionStatuses = (auctions ?? []).filter((a) => a.trancheReference === t.trancheReference).map((a) => a.status ?? '');
+              return (
+                <tr key={t.id}>
+                  <td>{t.trancheReference}</td>
+                  <td className="num">{latest ? formatNominal(latest.amount) : '—'}</td>
+                  <td>{latest ? <StatusPill status={latest.status} /> : '—'}</td>
+                  <td>{mintState(latest)}</td>
+                  <td className="num">
+                    {canProposeMint(auctionStatuses, own, session.user) && (
+                      <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/tranches/${t.id}/mint-authorizations`)}>
+                        Propose mint authorization
+                      </button>
+                    )}
+                    {latest && decidesMint(latest, session.user) ? (
+                      <>
+                        <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/mint-authorizations/${latest.id}/reject`)}>
+                          Reject
+                        </button>
+                        <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/mint-authorizations/${latest.id}/approve`)}>
+                          Approve mint
+                        </button>
+                      </>
+                    ) : (
+                      latest?.status === 'PENDING_APPROVAL' && <span className="helper">Awaiting a BI Approver</span>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+      {problem && <ProblemNotice problem={problem} />}
+    </section>
+  );
 }
 
 function CreateAuctionForm({ session, onDone }: { session: Session; onDone: (created?: Auction) => void }) {

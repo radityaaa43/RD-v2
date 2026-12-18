@@ -43,7 +43,13 @@ const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
         { view: 'auctions', label: 'Auctions', roles: biReaders, modules: ['mock-detp'] },
       ],
     },
-    { label: 'Operations', items: [{ view: 'reconciliation', label: 'Reconciliation', roles: [...biReaders, 'bi.policy-admin'] }] },
+    {
+      label: 'Operations',
+      items: [
+        { view: 'settlements', label: 'Settlements', roles: biReaders },
+        { view: 'reconciliation', label: 'Reconciliation', roles: [...biReaders, 'bi.policy-admin'] },
+      ],
+    },
     {
       label: 'Governance',
       items: [{ view: 'policy', label: 'Policies & limits', roles: ['bi.policy-admin', 'bi.supervisor'], modules: ['rd-policy'] }],
@@ -66,6 +72,7 @@ const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
       ],
     },
     { label: 'DFABI', items: [{ view: 'auctions', label: 'Auctions', roles: bankReaders }] },
+    { label: 'Operations', items: [{ view: 'settlements', label: 'Settlements', roles: bankReaders }] },
   ],
 };
 

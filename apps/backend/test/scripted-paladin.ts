@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { keccak256 } from 'ethers';
+import { hexlify, Interface, keccak256, toUtf8Bytes, toUtf8String } from 'ethers';
+import { atomCommitment } from '../src/atoms.ts';
 import type {
   Atom,
+  AtomSettlement,
   HookGroup,
   LedgerReceipt,
   NodeHealth,
@@ -53,7 +55,7 @@ interface Hook {
   paused: boolean;
   marketOpen: boolean;
   frozen: Set<string>;
-  /** RD only: Wallet addresses eligible to send and receive an RD transfer. */
+  /** Wallet addresses eligible to send, lock and receive: RD's versioned list, the DFABI hook's unversioned one. */
   eligible: Set<string>;
   active: boolean;
   /** DFABI only: the configuration fixed at deployment, the raw Denomination as a decimal string. */
@@ -81,6 +83,8 @@ interface Module {
   tranches: Map<string, bigint>;
   /** The amount authorized to mint per Tranche Reference, raw ledger units. */
   authorized: Map<string, bigint>;
+  /** Tranche References already minted: never twice. */
+  minted: Set<string>;
 }
 
 /** The `VERSION` of each exported module artifact the double can deploy. */
@@ -119,7 +123,7 @@ export class ScriptedLedger {
   /** The `data` each Noto transfer carried on the base ledger, by transaction hash. */
   readonly notoData = new Map<string, string>();
   /** Noto coin states of transfers by id (owner an address), with the nodes that hold them: the owner's and the notary's. */
-  readonly states = new Map<string, { noto: string; owner: string; amount: bigint; spent: boolean; holders: string[] }>();
+  readonly states = new Map<string, { noto: string; owner: string; amount: bigint; spent: boolean; holders: string[]; confirmed?: boolean }>();
   indexing = true;
   /** The ledger address of a Signing Identity held on a node. */
   addressOf = (node: string, name: string) => address(`${node}/${name}`);
@@ -135,7 +139,7 @@ export class ScriptedLedger {
    */
   readonly locks = new Map<
     string,
-    { noto: string; owner: string; amount: bigint; spender: string; recipients?: { to: string; amount: bigint }[]; active: boolean; burn?: boolean }
+    { noto: string; owner: string; amount: bigint; spender: string; recipients?: { to: string; amount: bigint }[]; outputs?: string[]; active: boolean; burn?: boolean }
   >();
   /** Each lock's end on Besu (LockSpent, LockCancelled). While `indexing` is false, none is in a confirmed block a node indexed. */
   readonly lockEvents: NotoLockEvent[] = [];
@@ -144,7 +148,9 @@ export class ScriptedLedger {
   /** While set, a delegate's burn of a burn-lock reverts: the burn cannot land, the lock stays. */
   burnsRevert = false;
   /** RestrictedAtoms by address (executors and cancellers are addresses). */
-  readonly atoms = new Map<string, Omit<Atom, 'address' | 'commitment'>>();
+  readonly atoms = new Map<string, Omit<Atom, 'address' | 'commitment' | 'guard'>>();
+  /** What each atom's settlement guard checks, as BI created it, with the trade commitment the atom binds. */
+  readonly atomSettlements = new Map<string, AtomSettlement & { createdAt: number }>();
   /** Locks whose release by an atom fails (LegReleaseFailed): the atom's transaction still succeeds. */
   readonly failingReleases = new Set<string>();
   /** Each lease guard's lease (spec §9.6): until when, in seconds, and who renewed it last. */
@@ -161,6 +167,8 @@ export class ScriptedLedger {
   unlock(lockId: string, how: 'spend' | 'cancel') {
     const lock = this.locks.get(lockId)!;
     lock.active = false;
+    // A spend confirms the outputs prepared for its recipients.
+    if (how === 'spend') for (const id of lock.outputs ?? []) this.states.get(id)!.confirmed = true;
     for (const { to, amount } of how === 'spend' ? lock.recipients! : [{ to: lock.owner, amount: lock.amount }]) this.fund(lock.noto, to, amount);
   }
 
@@ -190,6 +198,9 @@ export class ScriptedLedger {
 const address = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex').slice(0, 40)}`;
 const noMetadata: RegistryMetadata = { tradingCutoff: 0, maturityDate: 0, freezeWindowStart: 0, freezeWindowEnd: 0, paused: false };
 const hash = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex')}`;
+/** A lock's prepared spend or cancel: opaque calldata the double alone reads back. */
+const lockCall = (how: 'spend' | 'cancel', lockId: string) => hexlify(toUtf8Bytes(`${how}:${lockId}`));
+const guardCheck = new Interface(['function checkAtom(uint8 kind, bytes32 seriesInstance, bytes32 rdInstance, uint64 deadline, uint64 createdAt)']);
 
 /**
  * Stands in for the Paladin adapter in S1 tests (spec §11.2): same interface, answers read from the script on every call.
@@ -309,7 +320,16 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         const version = moduleVersions[artifact] ?? refuse(`no artifact ${artifact}`);
         const { deployedBytecode } = JSON.parse(readFileSync(new URL(`../contracts/${artifact}.json`, import.meta.url), 'utf8')) as { deployedBytecode: string };
         const module = address(`module/${key}`);
-        ledger.modules.set(module, { group, deployer: resolve(deployer), version, codehash: keccak256(deployedBytecode), cumulativeCap: 0n, tranches: new Map(), authorized: new Map() });
+        ledger.modules.set(module, {
+          group,
+          deployer: resolve(deployer),
+          version,
+          codehash: keccak256(deployedBytecode),
+          cumulativeCap: 0n,
+          tranches: new Map(),
+          authorized: new Map(),
+          minted: new Set(),
+        });
         return { ...receipt, contractAddress: module };
       }),
 
@@ -408,6 +428,11 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           } else if (args[2]) hook.frozen.add(args[1] as string);
           else hook.frozen.delete(args[1] as string);
           hook.policyVersion = args[0] as number;
+        } else if (hook.kind === 'dfabi' && method === 'setEligible') {
+          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
+          if (!hook.policyVersion) refuse('PolicyNotInitialized');
+          if (args[1]) hook.eligible.add(args[0] as string);
+          else hook.eligible.delete(args[0] as string);
         } else if (method === 'approveTranche') {
           if (hook.kind !== 'dfabi') refuse('no such method');
           if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
@@ -559,6 +584,20 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         const [hookAddress, hook] = [...ledger.hooks].find(([, h]) => h.noto === noto) ?? refuse('no hook for this Noto');
         if (!hook.active) refuse('NotActive');
         if (resolve(from) !== hook.minter) refuse('Unauthorized');
+        if (hook.kind === 'dfabi') {
+          // The DFABI core hook's onMint (#90): only to the custodian, the authorized amount of an approved Tranche, once.
+          const module = ledger.modules.get(hook.module!)!;
+          if (resolve(to) !== hook.custodian) refuse('InvalidRecipient');
+          if (!module.tranches.has(data)) refuse('InvalidTranche');
+          if (module.minted.has(data)) refuse('AlreadyMinted');
+          if (module.authorized.get(data) !== BigInt(amount)) refuse('NotAuthorized');
+          module.minted.add(data);
+          ledger.fund(noto, resolve(to), BigInt(amount));
+          hook.mirror.set(resolve(to), (hook.mirror.get(resolve(to)) ?? 0n) + BigInt(amount));
+          ledger.minters.set(hookAddress, [...(ledger.minters.get(hookAddress) ?? []), resolve(from)]);
+          ledger.transfers.push({ noto, transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber, logIndex: 0, inputs: [], outputs: [hash(`state/${key}`)] });
+          return receipt;
+        }
         if (hook.paused) refuse('TokenPaused');
         if (!hook.marketOpen) refuse('MarketClosed');
         if (hook.frozen.has(resolve(to))) refuse('WalletFrozen');
@@ -671,6 +710,9 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     // The Noto lock lifecycle (spec §5.0) and RestrictedAtom (§4.5), with the rules the Recovery Engine depends on.
     lockNoto: (key, noto, owner, amount) =>
       write('lockNoto', key, (receipt) => {
+        const hook = [...ledger.hooks.values()].find((h) => h.noto === noto);
+        // Both core hooks (#87, #93): a lock starts a new settlement, so only an eligible Wallet locks.
+        if (hook && !hook.eligible.has(resolve(owner))) refuse('NotEligible');
         const balances = ledger.balances.get(noto) ?? new Map<string, bigint>();
         if ((balances.get(resolve(owner)) ?? 0n) < BigInt(amount)) refuse('insufficient funds');
         balances.set(resolve(owner), balances.get(resolve(owner))! - BigInt(amount));
@@ -700,7 +742,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         balances.set(resolve(owner), held - BigInt(amount));
         const lockId = hash(`lock/${key}`);
         ledger.locks.set(lockId, { noto, owner: resolve(owner), amount: BigInt(amount), spender: notaryOf(noto), recipients: [], active: true, burn: true });
-        return { noto, lockId, spendCall: `spend:${lockId}`, cancelCall: `cancel:${lockId}`, receipt };
+        return { noto, lockId, spendCall: lockCall('spend', lockId), cancelCall: lockCall('cancel', lockId), receipt };
       }),
 
     prepareUnlock: (key, noto, owner, lockId, recipients) =>
@@ -711,9 +753,18 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         if (lock!.spender !== (ledger.notos.get(noto)?.notary ?? address(`notary/${noto}`))) refuse('LockDelegated');
         if (recipients.reduce((sum, r) => sum + BigInt(r.amount), 0n) !== lock!.amount) refuse('AmountMismatch');
         if (lock!.burn && rdHookOf(noto) && recipients.some((r) => resolve(r.to) !== lock!.owner)) refuse('InvalidDelegate');
+        const hook = [...ledger.hooks.values()].find((h) => h.noto === noto);
+        const toOwner = recipients.every((r) => resolve(r.to) === lock!.owner);
+        if (hook && !toOwner && [lock!.owner, ...recipients.map((r) => resolve(r.to))].some((a) => !hook.eligible.has(a))) refuse('NotEligible');
         lock!.burn = false;
         lock!.recipients = recipients.map((r) => ({ to: resolve(r.to), amount: BigInt(r.amount) }));
-        return { noto, lockId, spendCall: `spend:${lockId}`, cancelCall: `cancel:${lockId}`, spendOutputs: [hash(`out/${key}`)], receipt };
+        // Each recipient's output is prepared on its own node (and the notary's), unconfirmed until the spend.
+        lock!.outputs = recipients.map((r, i) => {
+          const id = hash(`out/${key}/${i}`);
+          ledger.states.set(id, { noto, owner: resolve(r.to), amount: BigInt(r.amount), spent: false, confirmed: false, holders: [r.to.split('@')[1] ?? script.node, 'bi'] });
+          return id;
+        });
+        return { noto, lockId, spendCall: lockCall('spend', lockId), cancelCall: lockCall('cancel', lockId), spendOutputs: lock!.outputs, receipt };
       }),
 
     delegateLock: (key, noto, owner, lockId, delegate) =>
@@ -733,7 +784,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
 
     spendLock: (key, delegate, _noto, call) =>
       write('spendLock', key, (receipt) => {
-        const [how, lockId] = call.split(':') as ['spend' | 'cancel', string];
+        const [how, lockId] = toUtf8String(call).split(':') as ['spend' | 'cancel', string];
         const lock = ledger.locks.get(lockId);
         if (!lock?.active) refuse('LockNotActive');
         if (lock!.spender !== resolve(delegate)) refuse('NotLockSpender');
@@ -758,7 +809,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       return ids.flatMap((id) => {
         const s = ledger.states.get(id);
         if (!s || s.noto !== noto || !s.holders.includes(script.node)) return [];
-        return [{ id, owner: s.owner, amount: String(s.amount), confirmed: true, spent: s.spent }];
+        return [{ id, owner: s.owner, amount: String(s.amount), confirmed: s.confirmed ?? true, spent: s.spent }];
       });
     },
 
@@ -772,14 +823,25 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           executors: executors.map((e) => e.toLowerCase()),
           cancellers: cancellers.map((c) => c.toLowerCase()),
         });
-        void settlement;
+        ledger.atomSettlements.set(atom, { ...settlement, createdAt: receipt.blockNumber });
         return { atom, receipt };
       }),
 
     async atom(addressOf) {
       up();
       const atom = ledger.atoms.get(addressOf) ?? refuse('no atom');
-      return { address: addressOf, commitment: hash(`commitment/${addressOf}`), ...structuredClone(atom) };
+      const { tradeCommitment, createdAt, ...checked } = ledger.atomSettlements.get(addressOf) ?? {
+        kind: 'PRIMARY',
+        seriesInstance: hash('none'),
+        rdInstance: hash('none'),
+        deadline: 0,
+        tradeCommitment: hash('none'),
+        createdAt: 0,
+      };
+      const word = (v: string) => v || hash('none'); // a test that names no settlement
+      const call = guardCheck.encodeFunctionData('checkAtom', [['PRIMARY', 'SECONDARY', 'REDEMPTION'].indexOf(checked.kind), word(checked.seriesInstance), word(checked.rdInstance), checked.deadline, createdAt]);
+      const view = { ...structuredClone(atom), guard: { ...checked, address: address('settlement-guard'), call, createdAt } };
+      return { address: addressOf, commitment: atomCommitment(word(tradeCommitment), view), ...view };
     },
 
     executeAtom: (key, atomAddress, executor) =>

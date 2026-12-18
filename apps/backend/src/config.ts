@@ -50,6 +50,10 @@ export interface Config {
   assetRegistryAddress?: string;
   /** The public settlement guard on Besu (spec §4.6), bound into every DFABI core hook at deployment. */
   settlementGuardAddress?: string;
+  /** The `RestrictedAtomFactory` on Besu (spec §4.5): BI creates every Primary Award atom through it. */
+  atomFactoryAddress?: string;
+  /** The atom deadline `D_trade` (spec §6.2: 30 minutes), locked into each Primary Award's Settlement Attempt. */
+  atomDeadlineMs?: number;
   /** The lease guard on Besu (spec §9.6), bound into every core hook at deployment; BI's backend renews its lease. */
   leaseGuardAddress?: string;
   /** How often BI's backend renews the lease (spec §6.2: 5 minutes). */
@@ -169,6 +173,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
       : undefined,
     assetRegistryAddress: env.ASSET_REGISTRY_ADDRESS || undefined,
     settlementGuardAddress: env.SETTLEMENT_GUARD_ADDRESS || undefined,
+    atomFactoryAddress: env.ATOM_FACTORY_ADDRESS || undefined,
+    atomDeadlineMs: env.ATOM_DEADLINE_MS ? Number(env.ATOM_DEADLINE_MS) : undefined,
     leaseGuardAddress: env.LEASE_GUARD_ADDRESS || undefined,
     leaseRenewMs: env.LEASE_RENEW_MS ? Number(env.LEASE_RENEW_MS) : undefined,
     leaseValidMs: env.LEASE_VALID_MS ? Number(env.LEASE_VALID_MS) : undefined,

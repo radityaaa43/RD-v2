@@ -57,40 +57,52 @@ const toTranche = (r: TrancheRow) => ({
 
 const mintAuthorizationSchema = {
   type: 'object',
-  required: ['id', 'trancheId', 'amount', 'status', 'makerId', 'checkerId', 'createdAt', 'decidedAt'],
+  required: ['id', 'trancheId', 'trancheReference', 'amount', 'status', 'makerId', 'checkerId', 'createdAt', 'decidedAt', 'minted'],
   properties: {
     id: { type: 'string', format: 'uuid' },
     trancheId: { type: 'string', format: 'uuid' },
+    trancheReference: { type: 'string' },
     amount: { type: 'string', description: "Nominal in rupiah: the total of the Tranche's approved Awards" },
     status: { type: 'string', enum: ['PENDING_APPROVAL', 'APPROVED', 'REJECTED'] },
     makerId: { type: 'string', format: 'uuid' },
     checkerId: { type: ['string', 'null'] },
     createdAt: { type: 'string', format: 'date-time' },
     decidedAt: { type: ['string', 'null'], format: 'date-time' },
+    minted: {
+      type: ['object', 'null'],
+      description: "The mint to bi.custodian once final: its Noto Transfer's transaction and block (spec §5.6)",
+      properties: { transactionHash: { type: 'string' }, blockNumber: { type: 'integer' } },
+    },
   },
 } as const;
 
 interface MintAuthorizationRow {
   id: string;
   tranche_id: string;
+  tranche_reference: string;
   amount: string;
   status: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
   maker_id: string;
   checker_id: string | null;
   created_at: Date;
   decided_at: Date | null;
+  minted: { transactionHash: string; blockNumber: number } | null;
 }
 
 const toMintAuthorization = (r: MintAuthorizationRow) => ({
   id: r.id,
   trancheId: r.tranche_id,
+  trancheReference: r.tranche_reference,
   amount: r.amount,
   status: r.status,
   makerId: r.maker_id,
   checkerId: r.checker_id,
   createdAt: r.created_at.toISOString(),
   decidedAt: r.decided_at?.toISOString() ?? null,
+  minted: r.minted,
 });
+/** A mint authorization with its Tranche Reference. */
+const mintColumns = 'm.*, t.tranche_reference FROM mint_authorization m JOIN tranche t ON t.id = m.tranche_id';
 
 const columns = '*, created_at::text AS created_at_key';
 const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } };
@@ -252,7 +264,7 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
   );
 
   const findMint = async (id: string) => {
-    const { rows } = await pool.query<MintAuthorizationRow>('SELECT * FROM mint_authorization WHERE id = $1', [id]);
+    const { rows } = await pool.query<MintAuthorizationRow>(`SELECT ${mintColumns} WHERE m.id = $1`, [id]);
     if (!rows[0]) throw new Problem(404, 'mint-authorization-not-found', 'Mint authorization not found');
     return rows[0];
   };
@@ -290,7 +302,7 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
       }
       if (total === 0n) await refuse(request, 'propose-mint-authorization', target, new Problem(409, 'nothing-awarded', 'The Tranche has no approved Award to mint for'));
       const { rows } = await pool
-        .query<MintAuthorizationRow>('INSERT INTO mint_authorization (tranche_id, amount, maker_id) VALUES ($1, $2, $3) RETURNING *', [
+        .query<MintAuthorizationRow>(`INSERT INTO mint_authorization (tranche_id, amount, maker_id) VALUES ($1, $2, $3) RETURNING *, '${tranche.tranche_reference.replaceAll("'", "''")}' AS tranche_reference`, [
           tranche.id,
           total!.toString(),
           request.user!.id,
@@ -302,6 +314,16 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
       await audit(pool, request, 'propose-mint-authorization', 'allowed', `mint-authorization ${rows[0]!.id}`);
       return reply.code(201).send(toMintAuthorization(rows[0]!));
     },
+  );
+
+  app.get(
+    '/v1/mint-authorizations',
+    {
+      config: { access: ['bi.operator', 'bi.approver', 'bi.supervisor'], module },
+      schema: { summary: 'Every mint authorization, newest first, with its mint once final', response: { 200: { type: 'array', items: mintAuthorizationSchema }, ...errors } },
+    },
+    // ponytail: unpaged; one per Tranche, and a Series has one Tranche in core scope.
+    async () => (await pool.query<MintAuthorizationRow>(`SELECT ${mintColumns} ORDER BY m.created_at DESC, m.id`)).rows.map(toMintAuthorization),
   );
 
   for (const decision of ['approve', 'reject'] as const) {
@@ -350,7 +372,7 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
         );
         if (!rows[0]) throw new Problem(409, 'wrong-status', 'The mint authorization is no longer PENDING_APPROVAL');
         await audit(pool, request, action, 'allowed', target);
-        return toMintAuthorization(rows[0]);
+        return toMintAuthorization({ ...rows[0], tranche_reference: mint.tranche_reference });
       },
     );
   }

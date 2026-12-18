@@ -347,7 +347,8 @@ contract RdCoreHook is INotoHooks {
 
     /// @notice A Wallet moves only its own RD (spec §5.3), in whole sen, unpaused, on an open market, between eligible
     ///         unfrozen Wallets, within BI's per-transfer and balance limits. Any refusal reverts the whole Noto
-    ///         transfer (T5). Mint and the lock paths do not check eligibility yet: a DvP RD leg (#93, #97) adds it.
+    ///         transfer (T5). The lock paths check eligibility too (a DvP RD leg); a mint reaches only a registered
+    ///         reference's Wallet.
     function onTransfer(
         address sender,
         address from,
@@ -437,8 +438,8 @@ contract RdCoreHook is INotoHooks {
         revert Unsupported();
     }
 
-    /// @notice A Wallet locks only its own RD, never more than its unlocked balance, unpaused, on an open market, unfrozen,
-    ///         keeping its minimum spendable balance: a lock starts a new settlement.
+    /// @notice A Wallet locks only its own RD, never more than its unlocked balance, unpaused, on an open market, eligible,
+    ///         unfrozen, keeping its minimum spendable balance: a lock starts a new settlement.
     function onLock(
         address sender,
         bytes32 lockId,
@@ -449,6 +450,7 @@ contract RdCoreHook is INotoHooks {
     ) external fromNoto(prepared) {
         if (sender != from) revert Unauthorized();
         _requireOpen(from);
+        if (!eligible[from]) revert NotEligible();
         _checkMinimumBalance(from, amount);
         _locks.open(balanceOf, lockId, from, amount);
         _submitNew(prepared, NOTO_CREATE_LOCK);
@@ -530,7 +532,7 @@ contract RdCoreHook is INotoHooks {
     }
 
     /// @notice The lock's owner prepares its spend, for exactly the locked amount, never to a Signing Identity. A spend to
-    ///         others is a new settlement: open parties, BI's per-transfer limit, and each recipient's maximum balance with
+    ///         others is a new settlement: open eligible parties, BI's per-transfer limit, and each recipient's maximum balance with
     ///         the spend counted as its committed incoming settlement. A spend back to the owner is a recovery: no policy.
     function onPrepareUnlock(
         address sender,
@@ -551,11 +553,13 @@ contract RdCoreHook is INotoHooks {
         _releaseIncoming(lockId); // a lock prepared again replaces its earlier spend
         if (!toOwner) {
             _requireOpen(sender);
+            if (!eligible[sender]) revert NotEligible();
             uint256 outgoing;
             for (uint256 i; i < recipients.length; i++) {
                 UnlockRecipient calldata r = recipients[i];
                 if (r.to == sender) continue;
                 _requireOpen(r.to);
+                if (!eligible[r.to]) revert NotEligible();
                 _checkMaximumBalance(r.to, r.amount);
                 incomingOf[r.to] += r.amount;
                 _incoming[lockId].push(r);

@@ -230,6 +230,8 @@ export interface Atom {
   address: string;
   status: (typeof atomStatuses)[number];
   commitment: string;
+  /** Operation 0, the settlement guard call the factory wrote: its target, its calldata and what it checks. */
+  guard: Omit<AtomSettlement, 'tradeCommitment'> & { address: string; call: string; createdAt: number };
   /** One Noto `spendLock` per leg, after the guard call. */
   legs: { noto: string; lockId: string; call: string; outputs: string[] }[];
   /** The stored `cancelLock` of each lock. */
@@ -316,7 +318,7 @@ export interface PaladinAdapter {
     factory: string,
     from: string,
     settlement: AtomSettlement,
-    legs: PreparedLock[],
+    legs: Omit<PreparedLock, 'receipt'>[],
     executors: string[],
     cancellers: string[],
   ): Promise<{ atom: string; receipt: LedgerReceipt }>;
@@ -353,6 +355,8 @@ const leaseGuard = artifact('LeaseGuard');
 const groupAbi = [...coreHook.abi, ...dfabiHook.abi, ...artifact('DiscountModule').abi];
 const atomFactory = artifact('RestrictedAtomFactory');
 const restrictedAtom = artifact('RestrictedAtom');
+/** SettlementDeadlineGuard.checkAtom, the operation the factory writes first into every atom. */
+const guardCheck = new Interface(['function checkAtom(uint8 kind, bytes32 seriesInstance, bytes32 rdInstance, uint64 deadline, uint64 createdAt)']);
 const fragment = (abi: JsonFragment[], name: string) => {
   const found = abi.find((e) => e.name === name || (name === 'constructor' && e.type === 'constructor'));
   if (!found) throw new Error(`no ${name} in ABI`);
@@ -986,7 +990,9 @@ export function paladinAdapter(url: string): PaladinAdapter {
         ['status', 'commitment', 'getOperations', 'getCancelOperations', 'getExecutors', 'getCancellers'].map(read),
       );
       // Operation 0 is the settlement guard call the factory wrote; every later one is a leg's spendLock.
-      const legs = (operations as { contractAddress: string; callData: string }[]).slice(1).map((op) => {
+      const [guardOp, ...legOps] = operations as { contractAddress: string; callData: string }[];
+      const [kind, seriesInstance, rdInstance, deadline, createdAt] = guardCheck.decodeFunctionData('checkAtom', hex(guardOp!.callData)).map(String) as string[];
+      const legs = legOps.map((op) => {
         const call = hex(op.callData);
         const decoded = lockCall(call);
         return { noto: lower(op.contractAddress), lockId: decoded.lockId, call, outputs: spendOutputs(decoded.args) };
@@ -995,6 +1001,15 @@ export function paladinAdapter(url: string): PaladinAdapter {
         address: lower(address),
         status: atomStatuses[Number(status)]!,
         commitment: hex(commitment),
+        guard: {
+          address: lower(guardOp!.contractAddress),
+          call: hex(guardOp!.callData),
+          kind: atomKinds[Number(kind)]!,
+          seriesInstance: seriesInstance!.toLowerCase(),
+          rdInstance: rdInstance!.toLowerCase(),
+          deadline: Number(deadline),
+          createdAt: Number(createdAt),
+        },
         legs,
         releases: (cancelOperations as { contractAddress: string; lockId: string; callData: string }[]).map((op) => ({
           noto: lower(op.contractAddress),
