@@ -1,6 +1,6 @@
 // The Approvals queue (DESIGN.md sidebar): every pending maker-checker decision the signed-in User may take, across
 // modules, read from each module's own list. The rules are the ones the record pages offer; the backend still decides.
-import { decidesAwards, decidesInstruction, decidesMint, decidesTranche, seriesActions, type User } from './dfabi-actions.ts';
+import { decidesAwards, decidesInstruction, decidesInventoryBurn, decidesMint, decidesTranche, seriesActions, type User } from './dfabi-actions.ts';
 import { instanceActions } from './asset-instance-actions.ts';
 import { formatDate, formatNominal, formatRupiah } from './format.ts';
 
@@ -178,6 +178,19 @@ export async function pendingApprovals(get: Get, organization: { role: 'bi' | 'b
             what: 'Mint authorization',
             subject: `${m.trancheReference} · Nominal ${formatNominal(m.amount)}`,
             requestedAt: m.createdAt,
+            view: 'auctions' as const,
+          })),
+      ),
+    );
+    sources.push(
+      get<{ id: string; trancheReference: string; amount: string; status: string; makerId: string; createdAt: string }[]>('/v1/inventory-burns').then((burns) =>
+        burns
+          .filter((b) => decidesInventoryBurn(b, user))
+          .map((b) => ({
+            key: `inventory-burn/${b.id}`,
+            what: 'Inventory burn',
+            subject: `${b.trancheReference} · unsold Nominal ${formatNominal(b.amount)}`,
+            requestedAt: b.createdAt,
             view: 'auctions' as const,
           })),
       ),
