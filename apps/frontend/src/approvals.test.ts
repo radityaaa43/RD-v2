@@ -45,6 +45,10 @@ const biData: Record<string, unknown> = {
     { id: 'm2', trancheReference: 'SRBI-002-T1', amount: '3000000000', status: 'PENDING_APPROVAL', makerId: 'operator', createdAt: '2026-12-18T08:00:00Z' },
     { id: 'm1', trancheReference: 'SRBI-001-T1', amount: '1000000000', status: 'REJECTED', makerId: 'operator', createdAt: '2026-12-18T07:30:00Z' },
   ],
+  '/v1/redemption-events': [
+    { id: 'r1', seriesCode: 'SBN-SIM-001', total: '40000000000000', status: 'PENDING_APPROVAL', makerId: 'operator', checkerId: null, createdAt: '2026-12-18T09:30:00Z', decidedAt: null },
+    { id: 'r2', seriesCode: 'SBN-SIM-002', total: '20000000000000', status: 'PENDING_ISSUER_APPROVAL', makerId: 'operator', checkerId: 'approver-2', createdAt: '2026-12-18T07:00:00Z', decidedAt: '2026-12-18T09:40:00Z' },
+  ],
   '/v1/inventory-burns': [
     { id: 'b1', trancheReference: 'SRBI-001-T1', amount: '2000000000', status: 'PENDING_APPROVAL', makerId: 'operator', createdAt: '2026-12-18T09:00:00Z' },
     { id: 'b0', trancheReference: 'SRBI-000-T1', amount: '1000000000', status: 'APPROVED', makerId: 'operator', createdAt: '2026-12-18T06:30:00Z' },
@@ -76,8 +80,10 @@ test('a BI Approver sees every pending decision across modules, oldest first, ea
       ['Mint authorization', 'auctions', undefined],
       ['Release of a held Coupon Event', 'asset-servicing', undefined],
       ['Inventory burn', 'auctions', undefined],
+      ['Redemption Entitlements', 'asset-servicing', 'r1'],
     ],
   );
+  assert.equal(queue.find((a) => a.what === 'Redemption Entitlements')?.subject, 'SBN-SIM-001 Redemption · Rp 4.000.000.000');
   assert.equal(queue.find((a) => a.what === 'Inventory burn')?.subject, 'SRBI-001-T1 · unsold Nominal Rp 2.000.000.000');
   assert.equal(queue.find((a) => a.what === 'Mint authorization')?.subject, 'SRBI-002-T1 · Nominal Rp 3.000.000.000');
   assert.equal(queue.find((a) => a.what === 'Tranche')?.subject, 'SRBI-002-T1 · cap Rp 5.000.000.000');
@@ -89,9 +95,12 @@ test("the Issuer Representative sees only the Issuer's approvals, and reads noth
   const queue = await pendingApprovals(get, bi, issuerRep);
   assert.deepEqual(
     queue.map((a) => [a.what, a.subject, a.focus]),
-    [["Issuer's approval of Series terms", 'SBN Simulasi 001 · terms version 2', 's2']],
+    [
+      ["Issuer's approval of Series terms", 'SBN Simulasi 001 · terms version 2', 's2'],
+      ["Issuer's approval of Redemption Entitlements", 'SBN-SIM-002 Redemption · Rp 2.000.000.000', 'r2'],
+    ],
   );
-  assert.deepEqual(asked, ['/v1/series?limit=100', '/v1/series/s2']);
+  assert.deepEqual(asked, ['/v1/series?limit=100', '/v1/redemption-events', '/v1/series/s2']);
 });
 
 test('nobody is queued their own submission', async () => {

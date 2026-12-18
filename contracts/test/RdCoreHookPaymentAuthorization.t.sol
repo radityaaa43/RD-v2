@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: Apache-2.0
+pragma solidity ^0.8.28;
+
+import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
+import {RdCoreHook} from "../src/RdCoreHook.sol";
+import {RdCoreHookBase} from "./RdCoreHookBase.sol";
+
+/// The Redemption atom's RD leg (spec §5.10, FR-11, T21 and T22 at S2): the Treasury Wallet's lock pays out only under a
+/// `REDEMPTION` payment authorization. Preparing the lock reserves it (`AUTHORIZED → RESERVED`); the
+/// `handleDelegateUnlock` callback consumes it when the atom spent the lock, or releases it when the lock came back.
+contract RdCoreHookPaymentAuthorizationTest is RdCoreHookBase {
+    bytes32 constant FUNDING = keccak256("redemption funding");
+    bytes32 constant EVENT = keccak256("redemption event");
+    bytes32 constant AUTH = keccak256("redemption entitlement bri");
+    bytes32 constant LOCK = keccak256("treasury lock 1");
+    bytes32 constant LOCK_2 = keccak256("treasury lock 2");
+    uint256 constant AMOUNT = 10_000_000_000; // Rp1,000,000 at ledger scale 4
+    address atom = makeAddr("atom");
+    address atom2 = makeAddr("atom 2");
+
+    function setUp() public override {
+        super.setUp();
+        _deployActive();
+        _makeEligible(treasury);
+        // Redemption funding: one mint to the Treasury Wallet for the whole event.
+        _register(FUNDING, treasury, 2 * AMOUNT);
+        _mint(minter, treasury, 2 * AMOUNT, FUNDING);
+    }
+
+    function _to(address to, uint256 amount) internal pure returns (INotoHooks.UnlockRecipient[] memory r) {
+        r = new INotoHooks.UnlockRecipient[](1);
+        r[0] = INotoHooks.UnlockRecipient(to, amount);
+    }
+
+    function _authorize(bytes32 id, RdCoreHook.PaymentType paymentType, address beneficiary, uint256 amount) internal {
+        vm.prank(policyAdmin);
+        hook.registerPaymentAuthorization(id, paymentType, EVENT, beneficiary, amount);
+    }
+
+    function _lock(bytes32 lockId) internal {
+        vm.prank(notary);
+        hook.onLock(treasury, lockId, treasury, AMOUNT, "", _prepared(NOTO_CREATE_LOCK));
+    }
+
+    function _prepare(bytes32 lockId, INotoHooks.UnlockRecipient[] memory recipients, bytes memory data) internal {
+        vm.prank(notary);
+        hook.onPrepareUnlock(treasury, lockId, recipients, data, _prepared(NOTO_UPDATE_LOCK));
+    }
+
+    function _delegate(bytes32 lockId, address delegate) internal {
+        vm.prank(notary);
+        hook.onDelegateLock(treasury, lockId, delegate, _prepared(NOTO_DELEGATE_LOCK));
+    }
+
+    function _unlocked(bytes32 lockId, address spender, INotoHooks.UnlockRecipient[] memory recipients) internal {
+        vm.prank(notary);
+        hook.handleDelegateUnlock(spender, lockId, recipients, "");
+    }
+
+    function _status(bytes32 id) internal view returns (RdCoreHook.AuthorizationStatus) {
+        return hook.paymentAuthorization(id).status;
+    }
+
+    /// A reserved leg: the Treasury lock prepared to Bank BRI under the authorization, delegated to `atom_`.
+    function _reservedLeg(bytes32 lockId, address atom_) internal {
+        _lock(lockId);
+        _prepare(lockId, _to(bri, AMOUNT), abi.encode(AUTH));
+        _delegate(lockId, atom_);
+    }
+
+    function test_onlyThePolicyAdministratorRegistersAnAuthorizationAndEachIdOnce() public {
+        vm.expectRevert(RdCoreHook.Unauthorized.selector);
+        vm.prank(conversionRegistrar);
+        hook.registerPaymentAuthorization(AUTH, RdCoreHook.PaymentType.REDEMPTION, EVENT, bri, AMOUNT);
+
+        _authorize(AUTH, RdCoreHook.PaymentType.REDEMPTION, bri, AMOUNT);
+        RdCoreHook.PaymentAuthorization memory a = hook.paymentAuthorization(AUTH);
+        assertEq(uint8(a.status), uint8(RdCoreHook.AuthorizationStatus.AUTHORIZED));
+        assertEq(a.beneficiary, bri);
+        assertEq(a.amount, AMOUNT);
+        assertEq(a.eventId, EVENT);
+
+        vm.expectRevert(RdCoreHook.AlreadyRegistered.selector);
+        _authorize(AUTH, RdCoreHook.PaymentType.REDEMPTION, mandiri, AMOUNT);
+        // Never to a Signing Identity or the Treasury Wallet itself, never in fractions of a sen.
+        vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
+        _authorize(keccak256("x"), RdCoreHook.PaymentType.REDEMPTION, redemptionDelegate, AMOUNT);
+        vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
+        _authorize(keccak256("y"), RdCoreHook.PaymentType.REDEMPTION, treasury, AMOUNT);
+        vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
+        _authorize(keccak256("z"), RdCoreHook.PaymentType.REDEMPTION, bri, AMOUNT + 1);
+        // A coupon is authorized only against its funded event, by `bi.coupon.servicer` (#100).
+        vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
+        _authorize(keccak256("coupon entitlement"), RdCoreHook.PaymentType.COUPON, bri, AMOUNT);
+    }
+
+    /// T21 at S2: AUTHORIZED → RESERVED by the lock, → CONSUMED by the callback of the atom's spend.
+    function test_theAtomsSpendConsumesTheAuthorizationTheTreasuryLockReserved() public {
+        _authorize(AUTH, RdCoreHook.PaymentType.REDEMPTION, bri, AMOUNT);
+        _reservedLeg(LOCK, atom);
+        assertEq(uint8(_status(AUTH)), uint8(RdCoreHook.AuthorizationStatus.RESERVED));
+        assertEq(hook.paymentAuthorization(AUTH).lockId, LOCK);
+
+        _unlocked(LOCK, atom, _to(bri, AMOUNT));
+        assertEq(uint8(_status(AUTH)), uint8(RdCoreHook.AuthorizationStatus.CONSUMED));
+        assertEq(hook.balanceOf(bri), AMOUNT);
+        assertEq(hook.balanceOf(treasury), AMOUNT, "the rest of the event's funds stay in the Treasury");
+        assertEq(hook.totalSupply(), 2 * AMOUNT, "a Redemption payment moves RD; it mints and burns nothing");
+
+        // Consumed is final: no new lock may reserve it.
+        _lock(LOCK_2);
+        vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
+        _prepare(LOCK_2, _to(bri, AMOUNT), abi.encode(AUTH));
+    }
+
+    /// T22 at S2: a cancelled atom returns the lock; the callback releases the authorization, which then serves a new attempt.
+    function test_aReturnedLockReleasesTheAuthorizationForANewAttempt() public {
+        _authorize(AUTH, RdCoreHook.PaymentType.REDEMPTION, bri, AMOUNT);
+        _reservedLeg(LOCK, atom);
+        _unlocked(LOCK, atom, _to(treasury, AMOUNT));
+        assertEq(uint8(_status(AUTH)), uint8(RdCoreHook.AuthorizationStatus.RELEASED));
+        assertEq(hook.paymentAuthorization(AUTH).lockId, bytes32(0));
+        assertEq(hook.balanceOf(treasury), 2 * AMOUNT);
+
+        _reservedLeg(LOCK_2, atom2);
+        assertEq(uint8(_status(AUTH)), uint8(RdCoreHook.AuthorizationStatus.RESERVED));
+        _unlocked(LOCK_2, atom2, _to(bri, AMOUNT));
+        assertEq(uint8(_status(AUTH)), uint8(RdCoreHook.AuthorizationStatus.CONSUMED));
+    }
+
+    /// T22: a RESERVED authorization is never reserved again, so an atom final whose callback has not landed yet can
+    /// never pay twice: the authorization stays RESERVED until its own lock's callback.
+    function test_aReservedAuthorizationIsNeverReservedAgain() public {
+        _authorize(AUTH, RdCoreHook.PaymentType.REDEMPTION, bri, AMOUNT);
+        _reservedLeg(LOCK, atom);
+        _lock(LOCK_2);
+        vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
+        _prepare(LOCK_2, _to(bri, AMOUNT), abi.encode(AUTH));
+        assertEq(uint8(_status(AUTH)), uint8(RdCoreHook.AuthorizationStatus.RESERVED));
+        assertEq(hook.paymentAuthorization(AUTH).lockId, LOCK);
+    }
+
+    /// Ordinary Treasury locks cannot bypass the authorization: without one, or against its beneficiary or amount, or
+    /// under a `COUPON` authorization (paid by transfer, never by a lock), the prepared spend is refused.
+    function test_aTreasuryLockPaysOutOnlyUnderAMatchingRedemptionAuthorization() public {
+        _authorize(AUTH, RdCoreHook.PaymentType.REDEMPTION, bri, AMOUNT);
+        _lock(LOCK);
+        vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
+        _prepare(LOCK, _to(bri, AMOUNT), "");
+        vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
+        _prepare(LOCK, _to(bri, AMOUNT), abi.encode(keccak256("unregistered")));
+        vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
+        _prepare(LOCK, _to(mandiri, AMOUNT), abi.encode(AUTH));
+        // A lock of the event's whole funds cannot pay one beneficiary a partial amount and keep the rest.
+        INotoHooks.UnlockRecipient[] memory split = new INotoHooks.UnlockRecipient[](2);
+        split[0] = INotoHooks.UnlockRecipient(bri, AMOUNT / 2);
+        split[1] = INotoHooks.UnlockRecipient(treasury, AMOUNT / 2);
+        vm.expectRevert(RdCoreHook.InvalidAuthorization.selector);
+        _prepare(LOCK, split, abi.encode(AUTH));
+        assertEq(uint8(_status(AUTH)), uint8(RdCoreHook.AuthorizationStatus.AUTHORIZED));
+    }
+
+    /// Recovery needs no authorization (spec §6.4): the Treasury prepares its own lock back to itself and takes it back.
+    function test_theTreasuryRecoversItsOwnLockWithoutAnAuthorization() public {
+        _lock(LOCK);
+        _prepare(LOCK, _to(treasury, AMOUNT), "");
+        _delegate(LOCK, treasury);
+        _unlocked(LOCK, treasury, _to(treasury, AMOUNT));
+        assertEq(hook.balanceOf(treasury), 2 * AMOUNT);
+    }
+
+    /// A reserved lock the Treasury recovers itself (never delegated to the atom) releases the authorization too.
+    function test_aReservedLockRecoveredByTheTreasuryReleasesTheAuthorization() public {
+        _authorize(AUTH, RdCoreHook.PaymentType.REDEMPTION, bri, AMOUNT);
+        _lock(LOCK);
+        _prepare(LOCK, _to(bri, AMOUNT), abi.encode(AUTH));
+        _prepare(LOCK, _to(treasury, AMOUNT), "");
+        assertEq(
+            uint8(_status(AUTH)), uint8(RdCoreHook.AuthorizationStatus.RESERVED), "still reserved until the lock ends"
+        );
+        _delegate(LOCK, treasury);
+        _unlocked(LOCK, treasury, _to(treasury, AMOUNT));
+        assertEq(uint8(_status(AUTH)), uint8(RdCoreHook.AuthorizationStatus.RELEASED));
+    }
+}

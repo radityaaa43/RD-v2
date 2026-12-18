@@ -336,7 +336,7 @@ describe('paying a Coupon Event', () => {
     await expect(paladin.transferNoto('wrong-amount', s.noto, 'bi.rd.treasury', 'mandiri.rd.settlement@mandiri', String(raw(65_001)), key)).rejects.toThrow(/AuthorizationMismatch/);
     rdHook().eligible.delete(mandiriWallet);
     expect(rdBalance('bi', 'bi.rd.treasury')).toBe(raw(65_000));
-    expect(rdHook().authorizations.get(mandiri.entitlementId)).toMatchObject({ consumed: false });
+    expect(rdHook().authorizations.get(mandiri.entitlementId)).toMatchObject({ status: 'AUTHORIZED' });
   });
 
   it('tells the paid bank its Entitlement is paid, with the ledger evidence', async () => {

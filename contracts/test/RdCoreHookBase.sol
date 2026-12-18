@@ -26,6 +26,7 @@ abstract contract RdCoreHookBase is Test {
     address policyAdmin = makeAddr("bi.policy.admin");
     address redemptionDelegate = makeAddr("bi.rd.redemption");
     address couponServicer = makeAddr("bi.coupon.servicer");
+    address treasury = makeAddr("bi.rd.treasury");
     address registrar = makeAddr("bi.asset.registrar");
     address leaseKeeper = makeAddr("bi.lease.keeper");
     address group = makeAddr("rd group");
@@ -50,6 +51,7 @@ abstract contract RdCoreHookBase is Test {
             policyAdmin,
             redemptionDelegate,
             couponServicer,
+            treasury,
             address(registry),
             address(lease),
             RD

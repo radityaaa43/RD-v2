@@ -15,6 +15,8 @@ import {
   decidesInventoryBurn,
   decidesMint,
   decidesTranche,
+  redeems,
+  redemptionEventActions,
   seriesActions,
   tradeActions,
 } from './dfabi-actions.ts';
@@ -207,3 +209,21 @@ test('a Bank Operator cancels a Primary Award only before its atom is final (T16
   assert.equal(cancelsAward({ status: 'PREPARED' }, { id: 'viewer', roles: ['bank.viewer'] }), false);
 });
 
+test('a BI Approver, never the maker, then the Issuer Representative, neither maker nor checker, decide a Redemption Event', () => {
+  const pending = { status: 'PENDING_APPROVAL', makerId: operator.id, checkerId: null };
+  assert.deepEqual(redemptionEventActions(pending, approver), ['approve', 'reject']);
+  assert.deepEqual(redemptionEventActions({ ...pending, makerId: approver.id }, approver), []);
+  assert.deepEqual(redemptionEventActions(pending, issuerRep), []);
+  const issuer = { status: 'PENDING_ISSUER_APPROVAL', makerId: operator.id, checkerId: approver.id };
+  assert.deepEqual(redemptionEventActions(issuer, issuerRep), ['issuer-approve', 'reject']);
+  assert.deepEqual(redemptionEventActions({ ...issuer, checkerId: issuerRep.id }, issuerRep), []);
+  assert.deepEqual(redemptionEventActions(issuer, approver), []);
+  assert.deepEqual(redemptionEventActions({ ...issuer, status: 'FUNDED' }, issuerRep), []);
+});
+
+test("only a Bank Operator redeems its bank's open Redemption", () => {
+  const bankOperator = { id: 'bank-operator', roles: ['bank.operator'] };
+  assert.equal(redeems({ status: 'OPEN' }, bankOperator), true);
+  assert.equal(redeems({ status: 'DELEGATED' }, bankOperator), false);
+  assert.equal(redeems({ status: 'OPEN' }, { id: 'viewer', roles: ['bank.viewer'] }), false);
+});

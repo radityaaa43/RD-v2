@@ -24,6 +24,7 @@ import { primaryAwardRoutes, primaryAwards } from './primary-awards.ts';
 import { couponEventRoutes, couponEventScheduler } from './coupon-events.ts';
 import { couponPayments } from './coupon-payments.ts';
 import { defaultConversionTimeLimitMs } from './conversions.ts';
+import { maturityRedemptionRoutes, maturityRedemptions } from './maturity-redemptions.ts';
 import { productRoutes } from './products.ts';
 import { rdPolicyRoutes } from './rd-policy.ts';
 import { reconciliation, reconciliationRoutes } from './reconciliation.ts';
@@ -180,6 +181,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   app.addHook('onClose', async () => engine.stop());
   if (config.organization.role === 'bi') {
     const custodian = config.organization.wallets.find((w) => w.function === 'custodian')!.signingIdentity;
+    const treasury = config.organization.wallets.find((w) => w.function === 'rd.treasury')!.signingIdentity;
     const deployments = createDeployments({
       pool,
       paladin,
@@ -190,6 +192,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       guard: config.settlementGuardAddress,
       leaseGuard: config.leaseGuardAddress,
       custodian,
+      treasury,
       calendars: () => heldVersions(pool),
       log: app.log,
     });
@@ -285,6 +288,32 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   app.register(secondaryTradeRoutes, { pool, organization: config.organization });
   // Coupon Events (spec §5.9): BI's scheduler takes, registers and pays them (below); each bank reads its own.
   app.register(couponEventRoutes, { pool, checkpointOf: recordDateCheckpoint });
+  // Maturity and Redemption (spec §5.10): BI funds each Redemption Event once and pays each holder by atom from Maturity.
+  const redeemingAtMaturity = maturityRedemptions({
+    pool,
+    engine,
+    organization: config.organization,
+    chainId: config.chainId,
+    paladin,
+    mockRtgs,
+    factory: config.atomFactoryAddress,
+    guard: config.settlementGuardAddress,
+    registry: config.assetRegistryAddress,
+    atomDeadlineMs: config.atomDeadlineMs,
+    now,
+    barrier,
+    log: app.log,
+  });
+  app.addHook('onReady', async () => redeemingAtMaturity.start());
+  app.register(maturityRedemptionRoutes, {
+    pool,
+    organization: config.organization,
+    paladin,
+    besu,
+    peers,
+    registry: config.assetRegistryAddress,
+    custodian: config.organization.wallets.find((w) => w.function === 'custodian')?.signingIdentity,
+  });
   app.register(supervisionRoutes, { pool, paladin, organization: config.organization, peers });
   app.register(calendarChangeRoutes, { pool, now, peers });
   app.register(calendarVersionRoutes, {
