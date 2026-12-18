@@ -29,6 +29,10 @@ All of it runs in namespace `rd-v2-devnet` of the kind cluster `rd-v2-devnet`. O
 
 Ports are on 127.0.0.1 only. Organization *i* gets Paladin RPC 35548+100*i* and Besu RPC 35545+100*i* (BI 35548 and 35545, Bank BRI 35648 and 35645, Bank Mandiri 35748 and 35745, Bank BCA 35848 and 35845). The NodePorts inside the cluster are 4000 lower.
 
+## CI
+
+The workflow `S3 devnet` (`.github/workflows/s3-devnet.yml`) runs `devnet:up` and `devnet:smoke` with BI and Bank BRI on every pull request that touches the adapter, the S3 tests or this folder, on `main`, and on demand. It pulls the Paladin image with the secret `GHCR_READ_TOKEN`: run `infra/devnet/setup-ci-secret.sh` to set it, and again when the token expires.
+
 ## Isolation
 
 - The script calls kubectl and helm only with the `kind-rd-v2-devnet` context. It never uses your current context.

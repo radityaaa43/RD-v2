@@ -77,7 +77,7 @@ _Avoid_: terms file, metadata JSON
 ## Parties
 
 **Organization**:
-One of the four sandbox participants: BI, Bank A, Bank B, Bank C.
+One of the four sandbox participants: BI, Bank BRI, Bank Mandiri, Bank BCA (ids `bi`, `bri`, `mandiri`, `bca`). The specification, ADRs and tickets call the three banks Bank A, Bank B and Bank C: Bank A is Bank BRI, Bank B is Bank Mandiri, Bank C is Bank BCA.
 _Avoid_: tenant, node (a node is infrastructure an Organization runs)
 
 **User**:

@@ -215,7 +215,9 @@ down() { kind delete cluster --name "$CLUSTER"; }
 
 smoke() {
   local urls=() i
-  for i in "${!ORGS[@]}"; do urls+=("${ORGS[$i]}=http://127.0.0.1:$(host_port "$(paladin_port "$i")")"); done
+  for i in "${!ORGS[@]}"; do
+    urls+=("${ORGS[$i]}=http://127.0.0.1:$(host_port "$(paladin_port "$i")"),http://127.0.0.1:$(host_port "$(besu_port "$i")")")
+  done
   # §10.1 on every node, read from the configuration the operator generated for it.
   local org setting block
   for org in "${ORGS[@]}"; do

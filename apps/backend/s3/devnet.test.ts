@@ -1,24 +1,42 @@
 // S3 smoke test (spec §11.2): the Paladin adapter against the real nodes of the local devnet. Needs a running devnet;
-// run it with `pnpm devnet:smoke`, which also passes the node URLs.
+// run it with `pnpm devnet:smoke`, which also passes the node URLs. S3 tests may call the SDK and node RPC directly.
 import { readFileSync } from 'node:fs';
 import { describe, expect, test } from 'vitest';
 import { parseOrganizationConfig } from '../src/config.ts';
 import { paladinAdapter } from '../src/paladin.ts';
 
-// "bi=http://127.0.0.1:35548 bri=http://127.0.0.1:35648 ...": one Paladin node per Organization, set by devnet.sh smoke.
+// "bi=<Paladin RPC>,<Besu RPC> bri=..." for every Organization, set by devnet.sh smoke.
 if (!process.env.DEVNET_NODES) throw new Error('Run the S3 tests with pnpm devnet:smoke, which sets DEVNET_NODES');
 const nodes = process.env.DEVNET_NODES
   .split(' ')
   .map((entry) => {
-    const [org = '', url = ''] = entry.split('=');
-    return { org, adapter: paladinAdapter(url), signingIdentities: signingIdentitiesOf(org) };
+    const [org = '', urls = ''] = entry.split('=');
+    const [paladinUrl = '', besuUrl = ''] = urls.split(',');
+    return { org, besuUrl, adapter: paladinAdapter(paladinUrl), signingIdentities: signingIdentitiesOf(org) };
   });
+
+/** One JSON-RPC call to a Besu node. */
+async function besu(url: string, method: string, params: unknown[] = []) {
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+  });
+  return ((await res.json()) as { result: unknown }).result;
+}
 
 /** The Organization's Signing Identities from its local configuration. */
 function signingIdentitiesOf(org: string) {
   const file = new URL(`../../../infra/local/organizations/${org}.json`, import.meta.url);
   return parseOrganizationConfig(JSON.parse(readFileSync(file, 'utf8'))).wallets.map((w) => w.signingIdentity);
 }
+
+describe('Besu network of the devnet', () => {
+  test.each(nodes)('$org Besu runs chain id 1337 with one QBFT validator per Organization', async ({ besuUrl }) => {
+    expect(await besu(besuUrl, 'eth_chainId')).toBe('0x539');
+    expect(await besu(besuUrl, 'qbft_getValidatorsByBlockNumber', ['latest'])).toHaveLength(nodes.length);
+  });
+});
 
 describe('Paladin adapter on the devnet', () => {
   test.each(nodes)('$org node is healthy, names itself and follows the chain', async ({ org, adapter }) => {

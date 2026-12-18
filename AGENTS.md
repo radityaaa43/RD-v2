@@ -16,6 +16,10 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 
 `docs/spec/sandbox-rd-dfabi-specification-v2.md` (~180 KB) is the specification; tickets cite it by section (`§6.5`). Read one section by its heading: `grep -n '^#.*6\.5' docs/spec/sandbox-rd-dfabi-specification-v2.md`.
 
+### Paladin and Besu
+
+Paladin and Besu work runs against the local devnet (`infra/devnet/README.md`). The default kube context is the shared cluster: RD-v2 stays off it.
+
 ### Coding standards
 
 `CODING_STANDARDS.md` holds the judgement rules a review enforces.
