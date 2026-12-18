@@ -302,10 +302,11 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
       }
       if (total === 0n) await refuse(request, 'propose-mint-authorization', target, new Problem(409, 'nothing-awarded', 'The Tranche has no approved Award to mint for'));
       const { rows } = await pool
-        .query<MintAuthorizationRow>(`INSERT INTO mint_authorization (tranche_id, amount, maker_id) VALUES ($1, $2, $3) RETURNING *, '${tranche.tranche_reference.replaceAll("'", "''")}' AS tranche_reference`, [
+        .query<MintAuthorizationRow>('INSERT INTO mint_authorization (tranche_id, amount, maker_id) VALUES ($1, $2, $3) RETURNING *, $4::text AS tranche_reference', [
           tranche.id,
           total!.toString(),
           request.user!.id,
+          tranche.tranche_reference,
         ])
         .catch(async (err: { code?: string }) => {
           if (err.code !== '23505') throw err;
