@@ -312,8 +312,10 @@ contract FixedCouponModuleTest is DfabiCoreHookBase {
     }
 
     function test_aCouponEventStaysRegistrableAfterTheTradingCutoffAndMaturity() public {
-        vm.prank(policyAdmin);
+        vm.startPrank(policyAdmin);
+        hook.setStatus(AssetRegistry.Status.TRADING_CLOSED);
         hook.setStatus(AssetRegistry.Status.MATURED);
+        vm.stopPrank();
         _register(_event(1, COMMITMENT), _batch());
         _pay(BRI_ENTITLEMENT);
         assertTrue(coupons.paid(EVENT, BRI_ENTITLEMENT));

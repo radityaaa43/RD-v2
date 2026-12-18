@@ -37,8 +37,13 @@ contract DfabiCoreHookRedemptionTest is DfabiCoreHookBase {
     }
 
     function _setStatus(AssetRegistry.Status to) internal {
-        vm.prank(policyAdmin);
+        vm.startPrank(policyAdmin);
+        // The lifecycle runs in order (spec §5.11): MATURED only from TRADING_CLOSED.
+        if (to == AssetRegistry.Status.MATURED && hook.status() == AssetRegistry.Status.ACTIVE) {
+            hook.setStatus(AssetRegistry.Status.TRADING_CLOSED);
+        }
         hook.setStatus(to);
+        vm.stopPrank();
     }
 
     function _burnLock(address sender, address from, uint256 amount) internal {
