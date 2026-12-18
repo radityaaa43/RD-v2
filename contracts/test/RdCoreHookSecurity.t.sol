@@ -96,7 +96,7 @@ contract RdCoreHookSecurityTest is RdCoreHookBase {
         bytes32 lockId = keccak256("lock");
 
         vm.startPrank(notary);
-        vm.expectRevert(RdCoreHook.Unsupported.selector);
+        vm.expectRevert(RdCoreHook.InvalidAuthorization.selector); // a burn only under a payment authorization
         hook.onBurn(bri, bri, 1, "", p);
         vm.expectRevert(RdCoreHook.Unsupported.selector);
         hook.onPrepareMintUnlock(minter, lockId, recipients, "", p);

@@ -13,8 +13,8 @@ import {TransferLocks} from "./TransferLocks.sol";
 ///      the only external calls are the prepared Noto call (Noto address and expected selector), the lease guard's check
 ///      before it on every new operation (§9.6) and the registry's activation; no upstream `NotoLocks` is used. The
 ///      transfer-lock path of a DvP leg (spec §5.0) and the RD Redemption burn-lock (spec §5.4: `createBurnLock`,
-///      delegated only to `bi.rd.redemption`) are open; direct burn, mint-lock, prepared burn of a plain lock and direct
-///      unlock paths are refused.
+///      delegated only to `bi.rd.redemption`) are open, and so is a burn under a typed payment authorization (the Primary
+///      Award proceeds sweep, spec §5.11); mint-lock, prepared burn of a plain lock and direct unlock paths are refused.
 contract RdCoreHook is INotoHooks {
     using TransferLocks for TransferLocks.Book;
 
@@ -55,6 +55,7 @@ contract RdCoreHook is INotoHooks {
     error InvalidDelegate();
     error NotEligible();
     error NotWholeSen();
+    error InvalidAuthorization();
 
     enum ConversionType {
         ISSUANCE,
@@ -66,6 +67,28 @@ contract RdCoreHook is INotoHooks {
         REGISTERED,
         USED,
         VOIDED
+    }
+
+    /// @notice The typed payment authorizations of the Treasury Wallet (spec §4.3). Only `ISSUANCE_PROCEEDS_SWEEP` is
+    ///         consumed so far, by the proceeds sweep's burn; `COUPON` and `REDEMPTION` arrive with their payments.
+    enum PaymentType {
+        COUPON,
+        REDEMPTION,
+        ISSUANCE_PROCEEDS_SWEEP
+    }
+
+    enum AuthorizationStatus {
+        NONE,
+        AUTHORIZED,
+        CONSUMED
+    }
+
+    /// @notice A single-use payment from one Wallet, consumed in the same Pente transition as its Noto call (T19-A).
+    struct PaymentAuthorization {
+        PaymentType paymentType;
+        address from;
+        uint256 amount;
+        AuthorizationStatus status;
     }
 
     /// @notice A funded Conversion Reference: the destination Wallet and amount Mock RTGS confirmed.
@@ -130,6 +153,8 @@ contract RdCoreHook is INotoHooks {
 
     /// @dev Keyed by the commitment the mint carries as its Noto `data`; the plaintext reference never goes on-ledger.
     mapping(bytes32 key => ConversionReference) internal _references;
+    /// @dev Keyed by the commitment of the payment's Conversion Reference, which the Noto call carries as its `data`.
+    mapping(bytes32 key => PaymentAuthorization) internal _payments;
 
     /// @notice The mirror: derived from hook callbacks and reconciled against Noto, never a source of ownership.
     ///         `balanceOf` is the unlocked balance; locked RD is in `lockedBalanceOf` until its lock is spent or returned.
@@ -316,6 +341,24 @@ contract RdCoreHook is INotoHooks {
         _references[key].status = ReferenceStatus.VOIDED;
     }
 
+    function paymentAuthorization(bytes32 key) external view returns (PaymentAuthorization memory) {
+        return _payments[key];
+    }
+
+    /// @notice Authorizes one payment from `from` of exactly `amount`, in whole sen, once per key. `bi.rd.conversion.registrar`
+    ///         records it after BI's maker-checker approved the business instruction; the paying Wallet never authorizes
+    ///         itself.
+    function authorizePayment(bytes32 key, PaymentType paymentType, address from, uint256 amount)
+        external
+        onlyActive
+        onlyConversionRegistrar
+    {
+        if (from == address(0) || _isSigningIdentity(from) || amount == 0) revert InvalidAuthorization();
+        if (amount % SEN != 0) revert NotWholeSen();
+        if (_payments[key].status != AuthorizationStatus.NONE) revert AlreadyRegistered();
+        _payments[key] = PaymentAuthorization(paymentType, from, amount, AuthorizationStatus.AUTHORIZED);
+    }
+
     /// @notice Mints only for `bi.rd.minter`, consuming one registered issuance reference bound to `to` and `amount`.
     function onMint(
         address sender,
@@ -430,12 +473,31 @@ contract RdCoreHook is INotoHooks {
         emit PenteExternalCall(leaseGuard, abi.encodeCall(LeaseGuard.check, (noto, _locks.delegated)));
     }
 
-    function onBurn(address, address, uint256, bytes calldata, PreparedTransaction calldata prepared)
-        external
-        view
-        fromNoto(prepared)
-    {
-        revert Unsupported();
+    /// @notice The Primary Award proceeds sweep (spec §5.11): a Wallet burns its own RD only under an
+    ///         `ISSUANCE_PROCEEDS_SWEEP` authorization for exactly that Wallet and amount, consumed in this transition. A
+    ///         new conversion: not while conversions are paused, unpaused, on an open market, unfrozen.
+    function onBurn(
+        address sender,
+        address from,
+        uint256 amount,
+        bytes calldata data,
+        PreparedTransaction calldata prepared
+    ) external fromNoto(prepared) {
+        if (sender != from) revert Unauthorized();
+        if (data.length != 32) revert InvalidAuthorization();
+        // casting to bytes32 is safe because data is exactly 32 bytes
+        // forge-lint: disable-next-line(unsafe-typecast)
+        PaymentAuthorization storage auth = _payments[bytes32(data)];
+        if (
+            auth.status != AuthorizationStatus.AUTHORIZED || auth.paymentType != PaymentType.ISSUANCE_PROCEEDS_SWEEP
+                || auth.from != from || auth.amount != amount
+        ) revert InvalidAuthorization();
+        if (conversionPaused) revert ConversionPaused();
+        _requireOpen(from);
+        auth.status = AuthorizationStatus.CONSUMED;
+        balanceOf[from] -= amount;
+        totalSupply -= amount;
+        _submitNew(prepared, NOTO_TRANSFER);
     }
 
     /// @notice A Wallet locks only its own RD, never more than its unlocked balance, unpaused, on an open market, eligible,
