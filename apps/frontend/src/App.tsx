@@ -17,6 +17,7 @@ import {
   type TermsManifest,
 } from './api.ts';
 import { formatRupiah, rupiahToRaw } from './format.ts';
+import { nextStep } from './conversion-steps.ts';
 
 type View = 'dashboard' | 'conversions' | 'asset-instances' | 'products' | 'rtgs';
 
@@ -347,6 +348,7 @@ function ConversionsPage({ organization, session }: { organization: Organization
       {isBank && <RdBalanceCard />}
       {isBank && roles.includes('bank.operator') && <IssuanceRequestCard session={session} />}
       {isBank && (roles.includes('bank.approver') || roles.includes('bank.operator')) && <PendingIssuancesCard session={session} />}
+      {!isBank && (roles.includes('bi.approver') || roles.includes('bi.operator')) && <PendingCompensationsCard session={session} />}
       <section className="card" aria-live="polite">
         <h2>RD Issuance</h2>
         {conversions.problem ? (
@@ -369,6 +371,8 @@ function ConversionsPage({ organization, session }: { organization: Organization
                   <th scope="col">Wallet</th>
                   <th scope="col" className="num">Amount</th>
                   <th scope="col">Status</th>
+                  {!isBank && <th scope="col">Settlement Attempt</th>}
+                  <th scope="col">Next step</th>
                 </tr>
               </thead>
               <tbody>
@@ -387,7 +391,12 @@ function ConversionsPage({ organization, session }: { organization: Organization
                     <td className="mono">{c.wallet}</td>
                     <td className="num">{formatRupiah(c.amount)}</td>
                     <td>
-                      <StatusPill status={c.status} />
+                      <StatusPill status={c.status} /> {c.overdueAt && <StatusPill status="OVERDUE" />}
+                    </td>
+                    {!isBank && <td>{c.attempt ? <StatusPill status={c.attempt.status} /> : '—'}</td>}
+                    <td>
+                      {nextStep(c, organization.role)}{' '}
+                      {roles.includes('bi.operator') && c.actions.length > 0 && <CompensationButton conversion={c} session={session} onDone={conversions.reload} />}
                     </td>
                   </tr>
                 ))}
@@ -521,6 +530,102 @@ function PendingIssuancesCard({ session }: { session: Session }) {
                     </>
                   ) : (
                     <span className="helper">Awaiting a Bank Approver</span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {problem && <ProblemNotice problem={problem} />}
+    </section>
+  );
+}
+
+const compensations = {
+  'request-void': { operation: 'rd.issuance.void', label: 'Request void' },
+  'request-reversal': { operation: 'rd.issuance.reversal', label: 'Request reversal' },
+} as const;
+
+/** A BI Operator asks for the next void-before-compensate step; a BI Approver approves it below (spec §5.2). */
+function CompensationButton({ conversion, session, onDone }: { conversion: Conversion; session: Session; onDone: () => void }) {
+  const [problem, setProblem] = useState<Problem>();
+  const { operation, label } = compensations[conversion.actions[0]!];
+  const ask = async () => {
+    const result = await send('POST', '/v1/instructions', { operation, payload: { conversionId: conversion.id } }, session.csrfToken);
+    setProblem(result.problem);
+    onDone();
+  };
+  return (
+    <>
+      <button type="button" className="quiet" onClick={ask}>
+        {label}
+      </button>
+      {problem && <ProblemNotice problem={problem} />}
+    </>
+  );
+}
+
+const compensationNames: Record<string, string> = { 'rd.issuance.void': 'Void', 'rd.issuance.reversal': 'Reversal' };
+
+/** Void and reversal requests awaiting a BI Approver; nobody is offered Approve on their own request. */
+function PendingCompensationsCard({ session }: { session: Session }) {
+  const instructions = usePoll<Page<Instruction>>('/v1/instructions?limit=100');
+  const [problem, setProblem] = useState<Problem>();
+  const pending = instructions.data?.items.filter((i) => i.operation in compensationNames && i.status === 'pending') ?? [];
+  const canDecide = session.user.roles.includes('bi.approver');
+
+  const decide = async (id: string, decision: 'approve' | 'reject') => {
+    const result = await send('POST', `/v1/instructions/${id}/${decision}`, undefined, session.csrfToken);
+    setProblem(result.problem);
+    instructions.reload();
+  };
+
+  if (!instructions.data && !instructions.problem) return null;
+  return (
+    <section className="card" aria-live="polite">
+      <h2>Compensation awaiting approval</h2>
+      {instructions.problem ? (
+        <ProblemNotice problem={instructions.problem} />
+      ) : pending.length === 0 ? (
+        <div className="empty">
+          <p>Nothing awaiting approval</p>
+          <p className="helper">A void, and then a reversal, each wait here for a BI Approver.</p>
+        </div>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th scope="col" className="num">Requested</th>
+              <th scope="col">Step</th>
+              <th scope="col">Conversion</th>
+              <th scope="col">
+                <span className="visually-hidden">Decision</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {pending.map((i) => (
+              <tr key={i.id}>
+                <td className="num">
+                  {businessDate.format(new Date(i.createdAt))} {time.format(new Date(i.createdAt))}
+                </td>
+                <td>{compensationNames[i.operation]}</td>
+                <td className="mono" title={i.payload.conversionId}>
+                  {i.payload.conversionId ? middleTruncate(i.payload.conversionId) : '—'}
+                </td>
+                <td className="num">
+                  {canDecide && i.makerId !== session.user.id ? (
+                    <>
+                      <button type="button" className="quiet" onClick={() => decide(i.id, 'reject')}>
+                        Reject
+                      </button>
+                      <button type="button" className="quiet" onClick={() => decide(i.id, 'approve')}>
+                        Approve
+                      </button>
+                    </>
+                  ) : (
+                    <span className="helper">Awaiting a BI Approver</span>
                   )}
                 </td>
               </tr>
@@ -740,6 +845,13 @@ const statusTone: Record<string, string> = {
   ACTIVE: 'success',
   ISSUED: 'success',
   REJECTED: 'danger',
+  SETTLED: 'success',
+  FAILED: 'danger',
+  OVERDUE: 'pending',
+  UNKNOWN: 'neutral',
+  CANCELLED: 'neutral',
+  VOIDED: 'neutral',
+  COMPENSATED: 'neutral',
   DRAFT: 'neutral',
   APPROVED: 'success',
   ABANDONED: 'neutral',

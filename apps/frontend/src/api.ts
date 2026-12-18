@@ -93,6 +93,12 @@ export interface Conversion {
   conversionReference: string | null;
   status: string;
   failure: string | null;
+  /** When it passed the conversion settlement time limit and escalated. */
+  overdueAt: string | null;
+  /** BI only: the Settlement Attempt the issuance runs as. */
+  attempt: { status: string; attemptNumber: number } | null;
+  /** What this Organization may start now, under maker-checker. */
+  actions: ('request-void' | 'request-reversal')[];
   createdAt: string;
 }
 
@@ -100,7 +106,7 @@ export interface Conversion {
 export interface Instruction {
   id: string;
   operation: string;
-  payload: { amount?: string };
+  payload: { amount?: string; conversionId?: string };
   status: 'pending' | 'approved' | 'rejected';
   makerId: string;
   createdAt: string;
