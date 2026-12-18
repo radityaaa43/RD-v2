@@ -293,6 +293,9 @@ EOF
   for org in "${ORGS[@]}"; do
     wait_for "registration of $org" registered "$org"
   done
+  for org in "${ORGS[@]}"; do
+    wait_for "paladin-$org on its final configuration" settled "$org"
+  done
   ipfs_up
   echo "devnet: ready"
   for i in "${!ORGS[@]}"; do
@@ -312,6 +315,20 @@ contracts_deployed() {
   [[ -n $statuses ]] && ! grep -qvx Success <<<"$statuses"
 }
 registered() { [[ $(k get paladinregistration "$1" -o jsonpath='{.status.publishCount}') -ge 1 ]]; }
+# Once the domain and registry contracts are deployed the operator rewrites each node's configuration and rolls its pod: a node
+# has settled when its configuration names every contract, its pod template carries that configuration (the operator's
+# config-sum is the md5 of the configuration file) and the rollout is complete.
+settled() {
+  local conf sum sts
+  conf=$(k get configmap "paladin-$1" -o json | jq -j '.data["pldconf.paladin.yaml"]')
+  sum=$(k get configmap "paladin-$1" -o json | jq -j '.data["pldconf.paladin.yaml"]' | md5sum | cut -d' ' -f1) # exact bytes
+  [[ $(grep -c 'registryAddress: 0x' <<<"$conf") -eq 2 ]] || return 1 # noto and pente
+  grep -q 'contractAddress: 0x' <<<"$conf" || return 1 # evm-registry
+  sts=$(k get statefulset "paladin-$1" -o json)
+  [[ $(jq -r '.spec.template.metadata.annotations["core.paladin.io/config-sum"]' <<<"$sts") == "md5-$sum" ]] || return 1
+  jq -e '.status.observedGeneration == .metadata.generation and .status.updateRevision == .status.currentRevision
+    and .status.readyReplicas == .spec.replicas' <<<"$sts" >/dev/null
+}
 
 down() { kind delete cluster --name "$CLUSTER"; }
 
