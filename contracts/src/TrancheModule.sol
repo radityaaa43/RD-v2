@@ -34,7 +34,7 @@ abstract contract TrancheModule is IContractModule {
     /// @notice The one hook this module serves; set once by the deployment identity, never swapped.
     address public hook;
 
-    /// @notice The cumulative Series cap; it grows only through an approved Tranche (reopening).
+    /// @notice The cumulative Series cap, fixed by the first approved Tranche; it never changes once set (no reopening).
     uint256 public cumulativeCap;
     /// @notice Everything minted for the Series so far, counted against `cumulativeCap`.
     uint256 public issued;
@@ -55,10 +55,10 @@ abstract contract TrancheModule is IContractModule {
         return _tranches[trancheReference];
     }
 
-    /// @notice Approves a Tranche with its fixed cap; a reopening may raise the cumulative cap, never lower it.
+    /// @notice Approves a Tranche with its fixed cap, within the cumulative cap, which never changes once set.
     function approveTranche(bytes32 trancheReference, uint256 cap, uint256 cumulativeCap_) external onlyHook {
         if (trancheReference == bytes32(0) || cap == 0 || cap > cumulativeCap_) revert InvalidTranche();
-        if (cumulativeCap_ < cumulativeCap) revert InvalidTranche();
+        if (cumulativeCap != 0 && cumulativeCap_ != cumulativeCap) revert InvalidTranche();
         if (_tranches[trancheReference].cap != 0) revert TrancheAlreadyApproved();
         _tranches[trancheReference].cap = cap;
         cumulativeCap = cumulativeCap_;

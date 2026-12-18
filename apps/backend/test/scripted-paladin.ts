@@ -19,7 +19,9 @@ export interface PaladinScript {
   node: string;
   blockHeight: number;
   down?: boolean;
-  /** The next call to this adapter method fails once: before it reaches the ledger, or after (the reply is lost). */
+  /**
+   * The next call to this adapter method fails once: before it reaches the ledger, or after (the reply is lost).
+   */
   interrupt?: { method: keyof PaladinAdapter; after?: boolean; skip?: number };
   /** Every adapter write that reached the ledger, in order; a repeated key does not reach it again. */
   submitted?: string[];
@@ -106,6 +108,8 @@ export class ScriptedLedger {
   readonly proxies = new Map<string, { implementation: string; upgrades: { implementation: string; blockNumber: number }[] }>();
   /** keccak256 of the runtime bytecode at an address; an address without an entry has no code. */
   readonly code = new Map<string, string>([[this.implementation, hash('noto-implementation-code')]]);
+  /** The approved Noto baseline (spec §3.6): the implementation every Noto on this ledger is deployed behind. */
+  readonly baseline = { implementation: this.implementation, codeHash: hash('noto-implementation-code') };
   /** Every `setPaused` a hook accepted. The RD core hook has none yet (#83), so it refuses the call. */
   readonly paused = new Set<string>();
 
@@ -291,7 +295,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       const found = ledger.notos.get(noto);
       if (!found) throw new Error(`no Noto at ${noto}`);
       const { name, symbol, notary } = found;
-      return { name, symbol, notary, implementation: ledger.implementation, baselineImplementation: ledger.implementation };
+      return { name, symbol, notary };
     },
 
     sendToHook: (key, group, hookAddress, from, method, args) =>
@@ -385,13 +389,6 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       if (ledger.failures.has(key)) return { status: 'failed', failure: ledger.failures.get(key)! };
       return ledger.queued.has(key) ? { status: 'pending' } : null;
     },
-
-    deployAssetRegistry: (key, registrar) =>
-      write('deployAssetRegistry', key, (receipt) => {
-        const registry = address(`registry/${key}`);
-        ledger.registries.set(registry, { registrar: resolve(registrar), entries: new Map(), latest: new Map(), registered: [] });
-        return { ...receipt, contractAddress: registry };
-      }),
 
     registerInstance: (key, registryAddress, registrar, instanceId, registration: Registration) =>
       write('registerInstance', key, (receipt) => {
@@ -512,4 +509,11 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     executeAtom: notScripted,
     cancelAtom: notScripted,
   };
+}
+
+/** Deploys an `AssetRegistry` on the scripted ledger, as the S3 helper does on the devnet; returns its address. */
+export function deployScriptedRegistry(script: PaladinScript, ledger: ScriptedLedger, registrar: string): string {
+  const registry = address(`registry/${ledger.registries.size}`);
+  ledger.registries.set(registry, { registrar: ledger.addressOf(script.node, registrar), entries: new Map(), latest: new Map(), registered: [] });
+  return registry;
 }

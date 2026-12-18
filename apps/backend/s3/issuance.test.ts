@@ -6,6 +6,7 @@ import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { hexlify, id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { besuAdapter } from '../src/besu.ts';
 import { rdSigningIdentities } from '../src/deployments.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { mockRtgsAdapter, type MockRtgsAdapter } from '../src/mock-rtgs.ts';
@@ -13,7 +14,7 @@ import { paladinAdapter, type HookGroup, type PaladinAdapter } from '../src/pala
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { clock, credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
 import type { Session } from '../test/stack.ts';
-import { nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployAssetRegistry, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 
 const bi = nodeOf('bi');
 const bri = nodeOf('bri');
@@ -57,7 +58,8 @@ describe('RD Issuance between BI and Bank BRI on the devnet', () => {
   const held = { mint: false };
 
   beforeAll(async () => {
-    const registry = (await biPaladin.deployAssetRegistry(`${run}/issuance/asset-registry`, rdSigningIdentities.registrar)).contractAddress!;
+    const biPaladin = paladinAdapter(bi.paladinUrl);
+    const registry = await deployAssetRegistry('bi', `${run}/issuance/asset-registry`, rdSigningIdentities.registrar);
     rtgs = await startMockRtgs();
     await rtgs.app.listen({ host: '127.0.0.1', port: 0 });
     mockRtgs = mockRtgsAdapter(`http://127.0.0.1:${(rtgs.app.server.address() as AddressInfo).port}`, apiToken);
@@ -68,10 +70,11 @@ describe('RD Issuance between BI and Bank BRI on the devnet', () => {
         biCreds,
         {
           paladin: { ...biPaladin, mintNoto: (...args) => (held.mint ? Promise.reject(new Error('no receipt within 120s (held by the test)')) : biPaladin.mintNoto(...args)) },
+          besu: besuAdapter(bi.besuUrl),
           ipfs: ipfsAdapter(bi.ipfsUrl),
           mockRtgs,
         },
-        polling,
+        { ...polling, notoBaseline: await approvedNotoBaseline() },
       ),
       startPeerStack('bank', briCreds, { paladin: paladinAdapter(bri.paladinUrl) }, polling),
     ]);

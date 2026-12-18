@@ -1,6 +1,7 @@
 // What every S3 test (spec §11.2) needs from the local devnet: its nodes, raw Besu and kubectl access, the Paladin SDK, the
 // S3 contract fixtures and a place for evidence. S3 tests may call the SDK and node RPC directly.
 import { execFileSync } from 'node:child_process';
+import { keccak256 } from 'ethers';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -100,3 +101,35 @@ export async function rpcTrace(target: string) {
 
 /** A fresh name per run, so identities and contracts are never reused (spec §11.7). */
 export const runId = `s3-${Date.now().toString(36)}`;
+
+/**
+ * Deploys an `AssetRegistry` from an Organization's node (BI's), with `registrar` as its registrar; returns its address.
+ * Each S3 run deploys its own, so runs never meet. Production configuration names the registry instead.
+ */
+export async function deployAssetRegistry(org: string, key: string, registrar: string): Promise<string> {
+  const artifact = JSON.parse(readFileSync(new URL('../contracts/AssetRegistry.json', import.meta.url), 'utf8')) as { abi: Abi; bytecode: string };
+  const paladin = paladinOf(org);
+  const registrarAddress = await paladin.ptx.resolveVerifier(registrar, sdk.Algorithms.ECDSA_SECP256K1, sdk.Verifiers.ETH_ADDRESS);
+  const id = await paladin.ptx.sendTransaction({
+    idempotencyKey: key,
+    type: sdk.TransactionType.PUBLIC,
+    abi: artifact.abi as never,
+    bytecode: artifact.bytecode,
+    function: '',
+    from: registrar,
+    data: { registrar_: registrarAddress },
+  });
+  const receipt = (await paladin.pollForReceipt(id, 120_000)) as { success: boolean; contractAddress?: string; failureMessage?: string } | undefined;
+  if (!receipt?.success || !receipt.contractAddress) throw new Error(`AssetRegistry deployment failed: ${receipt?.failureMessage ?? 'no receipt'}`);
+  return receipt.contractAddress;
+}
+
+/**
+ * The devnet's approved Noto baseline: the implementation the operator deployed as Noto's default, which T35 matches to
+ * upstream source on every smoke run, and the keccak256 of its runtime bytecode.
+ */
+export async function approvedNotoBaseline() {
+  const deployment = JSON.parse(kubectl('get', 'smartcontractdeployment', 'noto', '-o', 'json')) as { status: { contractAddress: string } };
+  const implementation = deployment.status.contractAddress.toLowerCase();
+  return { implementation, codeHash: keccak256(await besu<string>('eth_getCode', [implementation, 'latest'])) };
+}

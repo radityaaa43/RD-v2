@@ -7,7 +7,8 @@ import { mockRtgsAdapter, type MockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { clock, credentials, peerEntry, startPeerStack } from './peer-stack.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
-import { scriptedPaladin, ScriptedLedger } from './scripted-paladin.ts';
+import { scriptedBesu } from './scripted-besu.ts';
+import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
 
 const rdTerms = {
@@ -106,11 +107,11 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
 
   beforeAll(async () => {
     const biPaladin = scriptedPaladin({ node: 'bi', blockHeight: 1 }, ledger);
-    const registry = (await biPaladin.deployAssetRegistry('bootstrap-registry', 'bi.asset.registrar')).contractAddress!;
+    const registry = deployScriptedRegistry({ node: 'bi', blockHeight: 1 }, ledger, 'bi.asset.registrar');
     ({ rtgs, adapter: mockRtgs } = await rtgsService());
     const polling = { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20, reconciliationIntervalMs: 50 };
     [bi, bri] = await Promise.all([
-      startPeerStack('bi', biCreds, { paladin: biPaladin, ipfs: scriptedIpfs(), mockRtgs }, polling),
+      startPeerStack('bi', biCreds, { paladin: biPaladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs }, { ...polling, notoBaseline: ledger.baseline }),
       startPeerStack('bank', briCreds, { paladin: scriptedPaladin({ node: 'bri', blockHeight: 1 }, ledger) }, polling),
     ]);
     bi.reloadPeers([peerEntry(briCreds, bri.url)]);

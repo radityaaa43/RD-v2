@@ -6,11 +6,12 @@
 import { TransactionType } from '@lfdecentralizedtrust/paladin-sdk';
 import { id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { besuAdapter } from '../src/besu.ts';
 import { rdSigningIdentities } from '../src/deployments.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter, type PaladinAdapter } from '../src/paladin.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { fixture, fn, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployAssetRegistry, fixture, fn, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 
 const bi = nodeOf('bi');
 const minutes = (n: number) => n * 60_000;
@@ -66,12 +67,16 @@ describe('SRBI Series deployment on the devnet', () => {
   const deployed: Instance[] = [];
 
   beforeAll(async () => {
-    registry = (await biPaladin.deployAssetRegistry(`${run}/series-registry`, rdSigningIdentities.registrar)).contractAddress!;
+    registry = await deployAssetRegistry('bi', `${run}/series-registry`, rdSigningIdentities.registrar);
     const { abi, bytecode } = fixture('SettlementDeadlineGuard.sol', 'SettlementDeadlineGuard');
     const client = paladinOf('bi');
     const guardTx = await client.ptx.sendTransaction({ type: TransactionType.PUBLIC, abi, bytecode, function: '', from: `${run}.guard-deployer`, data: { registry_: registry } } as never);
     const guard = ((await client.pollForReceipt(guardTx, minutes(2))) as { contractAddress: string }).contractAddress;
-    biStack = await startStack('bi', { paladin: adapter, ipfs: ipfsAdapter(bi.ipfsUrl) }, { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 2000 });
+    biStack = await startStack(
+      'bi',
+      { paladin: adapter, besu: besuAdapter(bi.besuUrl), ipfs: ipfsAdapter(bi.ipfsUrl) },
+      { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 2000, notoBaseline: await approvedNotoBaseline() },
+    );
     await biStack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
     operator = await biStack.signIn('bi.operator');
     approver = await biStack.signIn('bi.approver');

@@ -49,7 +49,7 @@ contract DfabiCoreHookActivationTest is DfabiCoreHookBase {
         }
     }
 
-    function test_aZeroDenominationOrMissingAddressIsRefused() public {
+    function test_aZeroDenominationInstanceIdOrMissingAddressIsRefused() public {
         DfabiCoreHook.Configuration memory c = _configuration();
         c.denomination = 0;
         vm.expectRevert(DfabiCoreHook.InvalidConfiguration.selector);
@@ -60,6 +60,10 @@ contract DfabiCoreHookActivationTest is DfabiCoreHookBase {
         new DfabiCoreHook(c);
         c = _configuration();
         c.guard = address(0);
+        vm.expectRevert(DfabiCoreHook.InvalidConfiguration.selector);
+        new DfabiCoreHook(c);
+        c = _configuration();
+        c.instanceId = bytes32(0);
         vm.expectRevert(DfabiCoreHook.InvalidConfiguration.selector);
         new DfabiCoreHook(c);
     }
@@ -112,7 +116,7 @@ contract DfabiCoreHookActivationTest is DfabiCoreHookBase {
         for (uint256 i; i < callers.length; i++) {
             vm.startPrank(callers[i]);
             vm.expectRevert(TrancheModule.Unauthorized.selector);
-            module.approveTranche(keccak256("t"), DENOMINATION, DENOMINATION);
+            module.approveTranche(keccak256("t"), DENOMINATION, SERIES_CAP);
             vm.expectRevert(TrancheModule.Unauthorized.selector);
             module.authorizeMint(keccak256("t"), DENOMINATION);
             vm.expectRevert(TrancheModule.Unauthorized.selector);

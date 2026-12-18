@@ -3,7 +3,8 @@
 import { id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { scriptedIpfs } from './scripted-ipfs.ts';
-import { scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
+import { scriptedBesu } from './scripted-besu.ts';
+import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
 
 
@@ -23,12 +24,12 @@ const srbiTerms = (n: number) => ({ name: `SRBI test ${n}`, tokenSymbol: `SRBIT$
 async function biStack(ledger = new ScriptedLedger(), swarm = new Map<string, Uint8Array>()) {
   const script: PaladinScript = { node: 'bi', blockHeight: 1, submitted: [] };
   const paladin = scriptedPaladin(script, ledger);
-  const registry = (await paladin.deployAssetRegistry('bootstrap-registry', 'bi.asset.registrar')).contractAddress!;
+  const registry = deployScriptedRegistry(script, ledger, 'bi.asset.registrar');
   script.submitted = [];
   const stack = await startStack(
     'bi',
-    { paladin, ipfs: scriptedIpfs(swarm) },
-    { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 20 },
+    { paladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(swarm) },
+    { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 20, notoBaseline: ledger.baseline },
   );
   await stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   const operator = await stack.signIn('bi.operator');

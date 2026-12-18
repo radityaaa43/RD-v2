@@ -96,7 +96,7 @@ abstract contract RestrictedAtomBase is GuardFixture {
         returns (RestrictedAtomFactory.Settlement memory)
     {
         return RestrictedAtomFactory.Settlement({
-            kind: kind, seriesInstance: SERIES, rdInstance: RD, deadline: deadline, commitment: TRADE_COMMITMENT
+            kind: kind, seriesInstance: SERIES, rdInstance: RD, deadline: deadline, tradeCommitment: TRADE_COMMITMENT
         });
     }
 

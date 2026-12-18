@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { validateBdt } from '../src/bdt.ts';
 import { documentCid, type IpfsAdapter } from '../src/ipfs.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
-import { scriptedPaladin, ScriptedLedger } from './scripted-paladin.ts';
+import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
 
 type Stack = Awaited<ReturnType<typeof startStack>>;
@@ -34,7 +34,7 @@ async function biEnvironment() {
     cat: (cid) => node.cat(cid),
   };
   const paladin = scriptedPaladin({ node: 'bi', blockHeight: 1 }, ledger);
-  const registry = (await paladin.deployAssetRegistry('bootstrap-registry', 'bi.asset.registrar')).contractAddress!;
+  const registry = deployScriptedRegistry({ node: 'bi', blockHeight: 1 }, ledger, 'bi.asset.registrar');
   const stack = await startStack('bi', { paladin, ipfs: adapter }, { assetRegistryAddress: registry, registryPollMs: 20 });
   const sessions = {
     operator: await stack.signIn('bi.operator'),

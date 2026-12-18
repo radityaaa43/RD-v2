@@ -5,8 +5,9 @@ import { expect } from 'vitest';
 import { mockRtgsAdapter, type MockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { call, credentials, peerEntry, signed, startPeerStack } from './peer-stack.ts';
+import { scriptedBesu } from './scripted-besu.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
-import { scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
+import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
 
 const rdTerms = {
@@ -59,13 +60,13 @@ export async function startIssuanceStacks(wrapRtgs: (adapter: MockRtgsAdapter) =
   const ledger = new ScriptedLedger();
   const biScript: PaladinScript = { node: 'bi', blockHeight: 1, submitted: [] };
   const biPaladin = scriptedPaladin(biScript, ledger);
-  const registry = (await biPaladin.deployAssetRegistry('bootstrap-registry', 'bi.asset.registrar')).contractAddress!;
+  const registry = deployScriptedRegistry(biScript, ledger, 'bi.asset.registrar');
   const rtgs = await startMockRtgs();
   await rtgs.app.listen({ host: '127.0.0.1', port: 0 });
   const mockRtgs = mockRtgsAdapter(`http://127.0.0.1:${(rtgs.app.server.address() as AddressInfo).port}`, apiToken);
   const polling = { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20 };
   const [bi, bri] = await Promise.all([
-    startPeerStack('bi', biCreds, { paladin: biPaladin, ipfs: scriptedIpfs(), mockRtgs: wrapRtgs(mockRtgs) }, polling),
+    startPeerStack('bi', biCreds, { paladin: biPaladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs: wrapRtgs(mockRtgs) }, { ...polling, notoBaseline: ledger.baseline }),
     startPeerStack('bank', briCreds, { paladin: scriptedPaladin({ node: 'bri', blockHeight: 1 }, ledger) }, polling),
   ]);
   bi.reloadPeers([peerEntry(briCreds, bri.url)]);

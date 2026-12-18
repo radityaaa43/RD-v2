@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS movement (
   account_id text NOT NULL REFERENCES account,
   amount numeric(38, 0) NOT NULL CHECK (amount > 0),
   confirmed_at timestamptz NOT NULL DEFAULT now(),
+  -- Keyed per type, not per reference: an Issuance debits a Giro Account and credits the RD technical account under one reference (§7.3).
   UNIQUE (reference, type)
 );
 
