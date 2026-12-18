@@ -279,8 +279,8 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
     });
 
   /** Records what the attempt waits on; the conversion keeps its status and the next poll looks again. */
-  async function wait(c: ConversionRow, why: string) {
-    await pool.query('UPDATE conversion SET failure = $2, updated_at = now() WHERE id = $1', [c.id, `${c.status}: ${why}`.slice(0, 500)]);
+  async function wait(c: ConversionRow, why: string, db: pg.Pool | pg.PoolClient = pool) {
+    await db.query('UPDATE conversion SET failure = $2, updated_at = now() WHERE id = $1', [c.id, `${c.status}: ${why}`.slice(0, 500)]);
     return false;
   }
 
@@ -408,8 +408,12 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
       return wait(c, mint.reason ? `the mint's outcome is unknown: ${mint.reason}` : 'the mint is submitted but not confirmed; waiting for canonical state');
     }
     if (mint.status === 'failed') {
-      await engine.mark(attempt, 'FAILED');
-      return wait(c, `the mint reverted: ${mint.failure}`);
+      // The status and its reason in one write: a reader never sees a reverted mint with an earlier poll's reason.
+      await transaction(pool, async (db) => {
+        await engine.mark(attempt, 'FAILED', null, db);
+        await wait(c, `the mint reverted: ${mint.failure}`, db);
+      });
+      return false;
     }
     const { rows } = await pool.query<{ block_number: string }>(
       'SELECT block_number FROM ledger_event WHERE listener = $1 AND transaction_hash = $2',

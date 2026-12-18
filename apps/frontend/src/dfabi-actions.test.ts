@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { awardsFrom, bidWindow, canDeploySeries, canProposeTranche, canSetAwards, decidesAwards, decidesInstruction, decidesTranche, seriesActions } from './dfabi-actions.ts';
+
+const operator = { id: 'operator', roles: ['bi.operator'] };
+const otherOperator = { id: 'operator-2', roles: ['bi.operator'] };
+const approver = { id: 'approver', roles: ['bi.approver'] };
+const issuerRep = { id: 'issuer-rep', roles: ['bi.issuer-rep'] };
+const supervisor = { id: 'supervisor', roles: ['bi.supervisor'] };
+const version = (status: string, checkerId: string | null = null) => ({ status, makerId: operator.id, checkerId });
+
+test('only its maker submits a draft terms version', () => {
+  assert.deepEqual(seriesActions(version('DRAFT'), operator), ['submit']);
+  assert.deepEqual(seriesActions(version('DRAFT'), otherOperator), []);
+  assert.deepEqual(seriesActions(version('DRAFT'), approver), []);
+});
+
+test('a BI Approver approves or rejects a submitted version, never its maker', () => {
+  assert.deepEqual(seriesActions(version('PENDING_APPROVAL'), approver), ['approve', 'reject']);
+  assert.deepEqual(seriesActions(version('PENDING_APPROVAL'), { id: operator.id, roles: ['bi.approver'] }), []);
+  assert.deepEqual(seriesActions(version('PENDING_APPROVAL'), issuerRep), []);
+});
+
+test("the Issuer Representative gives or refuses the Issuer's approval, never as maker or checker", () => {
+  assert.deepEqual(seriesActions(version('PENDING_ISSUER_APPROVAL', approver.id), issuerRep), ['issuer-approve', 'reject']);
+  assert.deepEqual(seriesActions(version('PENDING_ISSUER_APPROVAL', issuerRep.id), issuerRep), []);
+  assert.deepEqual(seriesActions(version('PENDING_ISSUER_APPROVAL', approver.id), approver), []);
+});
+
+test('a BI Operator prepares a change of terms once no version is open; readers do nothing', () => {
+  assert.deepEqual(seriesActions(version('APPROVED', approver.id), otherOperator), ['change-terms']);
+  assert.deepEqual(seriesActions(version('REJECTED', approver.id), operator), ['change-terms']);
+  for (const status of ['DRAFT', 'PENDING_APPROVAL', 'PENDING_ISSUER_APPROVAL', 'APPROVED']) assert.deepEqual(seriesActions(version(status), supervisor), []);
+});
+
+test('a BI Operator creates the Asset Instance of an approved Series that has no live one', () => {
+  const approved = { inForce: { termsVersion: 1 } };
+  assert.equal(canDeploySeries(approved, [], operator), true);
+  assert.equal(canDeploySeries(approved, [{ status: 'ABANDONED' }], operator), true);
+  assert.equal(canDeploySeries(approved, [{ status: 'ABANDONED' }, { status: 'DRAFT' }], operator), false);
+  assert.equal(canDeploySeries({ inForce: null }, [], operator), false);
+  assert.equal(canDeploySeries(approved, [], approver), false);
+});
+
+test('a BI Operator proposes the Tranche of an active Series once, again only after a rejection', () => {
+  assert.equal(canProposeTranche('ACTIVE', [], operator), true);
+  assert.equal(canProposeTranche('ACTIVE', [{ status: 'REJECTED' }], operator), true);
+  assert.equal(canProposeTranche('ACTIVE', [{ status: 'PENDING_APPROVAL' }], operator), false);
+  assert.equal(canProposeTranche('DEPLOYED', [], operator), false);
+  assert.equal(canProposeTranche('ACTIVE', [], approver), false);
+});
+
+test('a BI Approver decides a pending Tranche or proposed Awards, never their maker', () => {
+  assert.equal(decidesTranche({ status: 'PENDING_APPROVAL', makerId: operator.id }, approver), true);
+  assert.equal(decidesTranche({ status: 'PENDING_APPROVAL', makerId: approver.id }, approver), false);
+  assert.equal(decidesTranche({ status: 'APPROVED', makerId: operator.id }, approver), false);
+  assert.equal(decidesTranche({ status: 'PENDING_APPROVAL', makerId: operator.id }, otherOperator), false);
+  assert.equal(decidesAwards({ status: 'PROPOSED', makerId: operator.id }, approver), true);
+  assert.equal(decidesAwards({ status: 'PROPOSED', makerId: approver.id }, approver), false);
+  assert.equal(decidesAwards({ status: 'APPROVED', makerId: operator.id }, approver), false);
+  assert.equal(decidesAwards({ status: null, makerId: null }, approver), false);
+});
+
+test('a BI Operator sets Awards once the bid window has ended, until they are approved', () => {
+  assert.equal(canSetAwards('CLOSED', operator), true);
+  assert.equal(canSetAwards('AWARDS_PROPOSED', operator), true);
+  for (const status of ['SCHEDULED', 'OPEN', 'AWARDED']) assert.equal(canSetAwards(status, operator), false);
+  assert.equal(canSetAwards('CLOSED', approver), false);
+});
+
+test('the bid window: scheduled before it opens, open until it ends, then closed', () => {
+  const auction = { windowStart: '2026-12-18T02:00:00Z', windowEnd: '2026-12-18T04:00:00Z' };
+  assert.equal(bidWindow(auction, new Date('2026-12-18T01:59:59Z')), 'SCHEDULED');
+  assert.equal(bidWindow(auction, new Date('2026-12-18T02:00:00Z')), 'OPEN');
+  assert.equal(bidWindow(auction, new Date('2026-12-18T03:59:59Z')), 'OPEN');
+  assert.equal(bidWindow(auction, new Date('2026-12-18T04:00:00Z')), 'CLOSED');
+});
+
+test('a checker of the operation decides a pending Instruction, never its maker', () => {
+  const bid = { operation: 'auction.bid', status: 'pending', makerId: 'bank-operator' };
+  const bankApprover = { id: 'bank-approver', roles: ['bank.approver'] };
+  assert.equal(decidesInstruction(bid, bankApprover), true);
+  assert.equal(decidesInstruction({ ...bid, status: 'approved' }, bankApprover), false);
+  assert.equal(decidesInstruction({ ...bid, makerId: bankApprover.id }, bankApprover), false);
+  assert.equal(decidesInstruction(bid, approver), false);
+  assert.equal(decidesInstruction({ operation: 'rd.issuance.void', status: 'pending', makerId: operator.id }, approver), true);
+  assert.equal(decidesInstruction({ operation: 'unknown', status: 'pending', makerId: operator.id }, approver), false);
+});
+
+test('Awards go to the top N ranked bids, in full but for an optional partial fill on the last', () => {
+  const bids = [
+    { id: 'b1', nominal: '1000000000', price: null, yield: '6.1' },
+    { id: 'b2', nominal: '3000000000', price: null, yield: '6.2' },
+    { id: 'b3', nominal: '2000000000', price: null, yield: '6.3' },
+  ];
+  const prices = { b1: '98.5', b2: '98.4', b3: '98.3' };
+  assert.deepEqual(awardsFrom(bids, { count: 2, lastNominal: '1.000.000.000', prices }, 'YIELD'), {
+    awards: [
+      { bidId: 'b1', nominal: '1000000000', price: '98.5', yield: '6.1' },
+      { bidId: 'b2', nominal: '1000000000', price: '98.4', yield: '6.2' },
+    ],
+  });
+  const priced = [{ id: 'p1', nominal: '5000000', price: '99.1', yield: null }];
+  assert.deepEqual(awardsFrom(priced, { count: 1, lastNominal: '', prices: {} }, 'PRICE'), { awards: [{ bidId: 'p1', nominal: '5000000', price: '99.1' }] });
+  assert.deepEqual(awardsFrom(bids, { count: 0, lastNominal: '', prices }, 'YIELD'), { problem: 'Award between 1 and 3 of the ranked bids' });
+  assert.deepEqual(awardsFrom(bids, { count: 4, lastNominal: '', prices }, 'YIELD'), { problem: 'Award between 1 and 3 of the ranked bids' });
+  assert.deepEqual(awardsFrom(bids, { count: 1, lastNominal: '1.000,50', prices }, 'YIELD'), { problem: "Enter the last bid's Award Nominal in whole rupiah" });
+  assert.deepEqual(awardsFrom(bids, { count: 1, lastNominal: '2.000.000.000', prices }, 'YIELD'), { problem: "A partial fill stays below the last bid's Nominal" });
+});

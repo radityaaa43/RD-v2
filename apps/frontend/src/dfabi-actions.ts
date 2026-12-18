@@ -1,0 +1,110 @@
+import { nominalFromText } from './format.ts';
+
+/** What a User may do with DFABI records, as BI's backend and Mock D-ETP enforce it (spec §5.1, §5.5, maker-checker). */
+export interface User {
+  id: string;
+  roles: string[];
+}
+
+export type SeriesAction = 'submit' | 'approve' | 'issuer-approve' | 'reject' | 'change-terms';
+
+/**
+ * The actions on a Series' latest terms version: its maker submits a draft; a BI Approver who is not the maker decides it;
+ * for a Product that needs it, the Issuer Representative, neither maker nor checker, decides it next; once no version is
+ * open a BI Operator prepares a change of terms. The backend still decides.
+ */
+export function seriesActions(latest: { status: string; makerId: string; checkerId: string | null }, user: User): SeriesAction[] {
+  const has = (role: string) => user.roles.includes(role);
+  switch (latest.status) {
+    case 'DRAFT':
+      return has('bi.operator') && latest.makerId === user.id ? ['submit'] : [];
+    case 'PENDING_APPROVAL':
+      return has('bi.approver') && latest.makerId !== user.id ? ['approve', 'reject'] : [];
+    case 'PENDING_ISSUER_APPROVAL':
+      return has('bi.issuer-rep') && ![latest.makerId, latest.checkerId].includes(user.id) ? ['issuer-approve', 'reject'] : [];
+    case 'APPROVED':
+    case 'REJECTED':
+      return has('bi.operator') ? ['change-terms'] : [];
+    default:
+      return [];
+  }
+}
+
+/** A BI Operator creates the Asset Instance of an approved Series while none of its instances is live or in preparation. */
+export function canDeploySeries(series: { inForce: object | null }, instances: { status: string }[], user: User): boolean {
+  return user.roles.includes('bi.operator') && series.inForce !== null && instances.every((i) => i.status === 'ABANDONED');
+}
+
+/** A BI Operator proposes the one Tranche of an active Series; after a rejection, again (spec §2.1, reopening is Extended). */
+export function canProposeTranche(instanceStatus: string, tranches: { status: string }[], user: User): boolean {
+  return user.roles.includes('bi.operator') && instanceStatus === 'ACTIVE' && tranches.every((t) => t.status === 'REJECTED');
+}
+
+export function decidesTranche(tranche: { status: string; makerId: string }, user: User): boolean {
+  return user.roles.includes('bi.approver') && tranche.status === 'PENDING_APPROVAL' && tranche.makerId !== user.id;
+}
+
+export function decidesAwards(awards: { status: string | null; makerId: string | null }, user: User): boolean {
+  return user.roles.includes('bi.approver') && awards.status === 'PROPOSED' && awards.makerId !== user.id;
+}
+
+/** Awards are set once the bid window has ended, and changed until a BI Approver approves them. */
+export function canSetAwards(auctionStatus: string, user: User): boolean {
+  return user.roles.includes('bi.operator') && (auctionStatus === 'CLOSED' || auctionStatus === 'AWARDS_PROPOSED');
+}
+
+/** Where an Auction's bid window stands at `now`; Mock D-ETP takes bids from its start until, not at, its end. */
+export function bidWindow(auction: { windowStart: string; windowEnd: string }, now: Date): 'SCHEDULED' | 'OPEN' | 'CLOSED' {
+  if (now < new Date(auction.windowStart)) return 'SCHEDULED';
+  return now < new Date(auction.windowEnd) ? 'OPEN' : 'CLOSED';
+}
+
+/** The checker roles of each Instruction operation (apps/backend/src/operations.ts). */
+export const instructionCheckers: Record<string, string> = {
+  'rd.transfer': 'bank.approver',
+  'rd.issuance': 'bank.approver',
+  'auction.bid': 'bank.approver',
+  'rd.conversion-pause.lift': 'bi.approver',
+  'rd.issuance.void': 'bi.approver',
+  'rd.issuance.reversal': 'bi.approver',
+};
+
+export function decidesInstruction(instruction: { operation: string; status: string; makerId: string }, user: User): boolean {
+  const checker = instructionCheckers[instruction.operation];
+  return instruction.status === 'pending' && checker !== undefined && user.roles.includes(checker) && instruction.makerId !== user.id;
+}
+
+export interface AwardInput {
+  bidId: string;
+  nominal: string;
+  price: string;
+  yield?: string;
+}
+
+/**
+ * The Awards a BI Operator sets: the top `count` bids in Mock D-ETP's ranking, each in full but the last, which may be
+ * filled in part; each at the price entered (else its bid's price); in a yield Auction each carries its bid's yield.
+ * Mock D-ETP checks the rest (ranking, Denomination, limits, pricing method).
+ */
+export function awardsFrom(
+  ranked: { id: string; nominal: string; price: string | null; yield: string | null }[],
+  { count, lastNominal, prices }: { count: number; lastNominal: string; prices: Record<string, string | undefined> },
+  quote: 'PRICE' | 'YIELD',
+): { awards: AwardInput[] } | { problem: string } {
+  if (!Number.isInteger(count) || count < 1 || count > ranked.length) return { problem: `Award between 1 and ${ranked.length} of the ranked bids` };
+  const last = ranked[count - 1]!;
+  let partial: string | null = null;
+  if (lastNominal.trim()) {
+    partial = nominalFromText(lastNominal);
+    if (!partial) return { problem: "Enter the last bid's Award Nominal in whole rupiah" };
+    if (BigInt(partial) >= BigInt(last.nominal)) return { problem: "A partial fill stays below the last bid's Nominal" };
+  }
+  return {
+    awards: ranked.slice(0, count).map((bid) => ({
+      bidId: bid.id,
+      nominal: bid === last && partial ? partial : bid.nominal,
+      price: (prices[bid.id] ?? bid.price ?? '').trim(),
+      ...(quote === 'YIELD' && bid.yield ? { yield: bid.yield } : {}),
+    })),
+  };
+}

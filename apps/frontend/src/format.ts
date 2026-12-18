@@ -25,3 +25,19 @@ export function rupiahToRaw(text: string): string | null {
 export function limitToRaw(text: string): string | null {
   return text.trim() === '' ? '0' : rupiahToRaw(text);
 }
+
+/** A Nominal typed with Indonesian grouping ("1.000.000") as whole rupiah, or null when it is not a positive whole amount. */
+export function nominalFromText(text: string): string | null {
+  const raw = rupiahToRaw(text);
+  return raw?.endsWith('0000') ? raw.slice(0, -4) : null;
+}
+
+/** A Nominal (whole rupiah, as the backend gives it) in full form. */
+export function formatNominal(rupiah: string): string {
+  return formatRupiah(`${rupiah}0000`);
+}
+
+/** A business date as the backend gives it (`2026-12-21`), shown as `21 Dec 2026` (DESIGN.md §7, WIB). */
+export function formatDate(date: string): string {
+  return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' }).format(new Date(`${date}T00:00:00+07:00`));
+}

@@ -37,13 +37,13 @@ One kubo node per Organization (`ipfs-bi`, `ipfs-bri`, ...), image `ipfs/kubo:v0
 
 ## CI
 
-The workflow `S3 devnet` (`.github/workflows/s3-devnet.yml`) runs `devnet:up` and `devnet:smoke` with BI and Bank BRI on every pull request that touches the adapter, the S3 tests or this folder, on `main`, and on demand. It pulls the Paladin image with the secret `GHCR_READ_TOKEN`: run `infra/devnet/setup-ci-secret.sh` to set it, and again when the token expires.
+GitHub CI runs no devnet (ADR-0022). Run S3 on this host: `flock /home/ecs-user/project/rd/rd-v2-impl-notes/devnet.lock pnpm devnet:smoke`, and S4 with `pnpm s4:smoke`.
 
 ## Isolation
 
 - The script calls kubectl and helm only with the `kind-rd-v2-devnet` context. It never uses your current context.
 - The devnet has its own genesis and Besu validators and no peer outside the cluster. It is not connected to any other track's Paladin or Besu network, and it never touches the shared nodes `paladin-node1` to `paladin-node4`.
-- Each backend is the sole RPC client of its own node: `compose.yaml` here gives each of the four backends only its own node's URL (`PALADIN_URL`). Both backends join kind's shared Docker network `kind` to reach the node, so on that network they can reach each other and every NodePort. Run it with `docker compose -f infra/local/compose.yaml -f infra/devnet/compose.yaml up --build --detach`; each backend logs its node's health on start. The backends run outside the cluster, so the devnet has no NetworkPolicy. Configuration is the only boundary here; the S4 deployment closes node RPC with NetworkPolicy (spec §3.3).
+- Each backend is the sole RPC client of its own node: `compose.yaml` here gives each of the four backends only its own node's URL (`PALADIN_URL`). Both backends join kind's shared Docker network `kind` to reach the node, so on that network they can reach each other and every NodePort. Run it with `docker compose -f infra/local/compose.yaml -f infra/devnet/compose.yaml up --build --detach`; each backend logs its node's health on start. Configuration is the only boundary for these Compose backends. The local four-Organization deployment (`infra/s4`, `pnpm s4:up`) runs the backends in the cluster and adds NetworkPolicy here: each node's RPC opens to its own Organization's backend, the operator and the host only (spec §3.3), so once it is applied the Compose backends on network `kind` are refused.
 
 ## Sizing, from actual use
 
