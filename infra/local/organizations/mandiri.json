@@ -5,5 +5,6 @@
   "wallets": [
     { "id": "mandiri.rd.settlement", "function": "rd.settlement", "signingIdentity": "mandiri.rd.settlement" },
     { "id": "mandiri.dfabi.holding", "function": "dfabi.holding", "signingIdentity": "mandiri.dfabi.holding" }
-  ]
+  ],
+  "rdTransferLimits": { "daily": "100000000000000", "counterparties": { "bri": "50000000000000", "bca": "50000000000000" } }
 }

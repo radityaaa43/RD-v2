@@ -24,7 +24,7 @@ describe('audit log on a bank stack', () => {
       method: 'POST',
       url: '/v1/instructions',
       ...operator,
-      payload: { operation: 'rd.transfer', payload: { to: 'mandiri.rd.settlement', amount: '1000' } },
+      payload: { operation: 'rd.transfer', payload: { recipient: 'mandiri', amount: '1000' } },
     });
     await stack.app.inject({ method: 'POST', url: `/v1/instructions/${instruction.json().id}/approve`, ...approver });
     await stack.app.inject({ method: 'GET', url: '/v1/users', cookies: operator.cookies }); // refused

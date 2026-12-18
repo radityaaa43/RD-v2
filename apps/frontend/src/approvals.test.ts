@@ -101,6 +101,7 @@ test("a Bank Approver sees its bank's pending Instructions with what they ask", 
     '/v1/instructions?limit=100': page([
       { id: 'b1', operation: 'auction.bid', payload: { auctionId: 'au1', nominal: '1000000000', price: '98.5' }, status: 'pending', makerId: 'bank-operator', createdAt: '2026-12-18T01:00:00Z' },
       { id: 'b2', operation: 'rd.issuance', payload: { amount: '1000000000' }, status: 'pending', makerId: 'bank-operator', createdAt: '2026-12-18T02:00:00Z' },
+      { id: 'b3', operation: 'rd.transfer', payload: { recipient: 'mandiri', amount: '2500000' }, status: 'pending', makerId: 'bank-operator', createdAt: '2026-12-18T03:00:00Z' },
     ]),
   });
   const queue = await pendingApprovals(get, bank, { id: 'bank-approver', roles: ['bank.approver'] });
@@ -109,6 +110,7 @@ test("a Bank Approver sees its bank's pending Instructions with what they ask", 
     [
       ['Auction bid', 'Nominal Rp 1.000.000.000 at price 98.5%', 'auctions'],
       ['RD Issuance request', 'Rp 100.000', 'conversions'],
+      ['RD transfer', 'Rp 250', 'transfers'],
     ],
   );
 });
