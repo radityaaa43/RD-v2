@@ -7,10 +7,12 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { audit } from './audit.ts';
 import type { Envelope } from './business-message.ts';
-import { bankOrganizationIds, type OrganizationConfig } from './config.ts';
+import { biOrganizationId, type OrganizationConfig } from './config.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
-import { MockDetpRefusal, type AwardInput, type MockDetpAdapter } from './mock-detp.ts';
+import { MockDetpRefusal, type AwardInput, type Convention, type MockDetpAdapter } from './mock-detp.ts';
+import type { PeerDirectory } from './peers.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
+import type { ProductConfiguration } from './products.ts';
 
 const module = 'mock-detp';
 const uuid = { type: 'string', format: 'uuid' } as const;
@@ -23,7 +25,7 @@ const auctionFields = {
   id: uuid,
   seriesCode: { type: 'string' },
   trancheReference: { type: 'string' },
-  date: { type: 'string', format: 'date', description: 'The settlement date of its Awards' },
+  settlementDate: { type: 'string', format: 'date', description: 'The settlement date of its Awards, distinct from the bid window' },
   targetNominal: { type: 'string' },
   denomination: { type: 'string' },
   windowStart: { type: 'string', format: 'date-time' },
@@ -35,10 +37,15 @@ const announced = Object.keys(auctionFields);
 
 const auctionSchema = {
   type: 'object',
-  required: [...announced, 'supplyCap', 'participants', 'status', 'createdBy', 'createdAt'],
+  required: [...announced, 'supplyCap', 'convention', 'participants', 'status', 'createdBy', 'createdAt'],
   properties: {
     ...auctionFields,
     supplyCap: { type: 'string', description: "The Tranche's approved cap, in rupiah" },
+    convention: {
+      type: 'object',
+      additionalProperties: true,
+      description: "The Series' calculation convention, against which Mock D-ETP checks every price, yield and settlement amount",
+    },
     participants: { type: 'array', items: { type: 'string' } },
     status: { type: 'string', enum: ['SCHEDULED', 'OPEN', 'CLOSED', 'AWARDS_PROPOSED', 'AWARDED'] },
     createdBy: uuid,
@@ -73,7 +80,7 @@ const awardsSchema = {
           nominal: { type: 'string', description: 'Rupiah' },
           price: { type: 'string', description: 'Percent of face' },
           yield: nullable,
-          settlementAmount: { type: 'string', description: 'RD, raw ledger units (scale 4)' },
+          settlementAmount: { type: 'string', description: 'RD, raw ledger units (scale 4), whole sen' },
           settlementDate: { type: 'string', format: 'date' },
         },
       },
@@ -116,7 +123,10 @@ const asProblem = (err: unknown) =>
     : new Problem(502, 'mock-detp-unavailable', 'Mock D-ETP did not answer');
 
 /** Auction routes: BI's reach Mock D-ETP through its adapter; a bank's read what BI told it and its own bids. */
-export async function auctionRoutes(app: FastifyInstance, { pool, organization, mockDetp }: { pool: pg.Pool; organization: OrganizationConfig; mockDetp?: MockDetpAdapter }) {
+export async function auctionRoutes(
+  app: FastifyInstance,
+  { pool, organization, mockDetp, peers }: { pool: pg.Pool; organization: OrganizationConfig; mockDetp?: MockDetpAdapter; peers?: PeerDirectory },
+) {
   if (organization.role === 'bank') return bankRoutes(app, pool);
   const readers = ['bi.operator', 'bi.approver', 'bi.supervisor'] as const;
   const detp = () => {
@@ -139,7 +149,7 @@ export async function auctionRoutes(app: FastifyInstance, { pool, organization, 
   };
 
   app.post<{
-    Body: { trancheId: string; date: string; targetNominal: string; windowStart: string; windowEnd: string; method: 'MULTIPLE_PRICE' | 'UNIFORM_PRICE'; quote: 'PRICE' | 'YIELD'; participants: string[] };
+    Body: { trancheId: string; settlementDate: string; targetNominal: string; windowStart: string; windowEnd: string; method: 'MULTIPLE_PRICE' | 'UNIFORM_PRICE'; quote: 'PRICE' | 'YIELD'; participants: string[] };
   }>(
     '/v1/auctions',
     {
@@ -148,17 +158,23 @@ export async function auctionRoutes(app: FastifyInstance, { pool, organization, 
         summary: 'Create an Auction in Mock D-ETP for an approved Tranche (BI Operator); each eligible bank is told of it',
         body: {
           type: 'object',
-          required: ['trancheId', 'date', 'targetNominal', 'windowStart', 'windowEnd', 'method', 'quote', 'participants'],
+          required: ['trancheId', 'settlementDate', 'targetNominal', 'windowStart', 'windowEnd', 'method', 'quote', 'participants'],
           additionalProperties: false,
           properties: {
             trancheId: uuid,
-            date: auctionFields.date,
+            settlementDate: auctionFields.settlementDate,
             targetNominal: rupiah,
             windowStart: auctionFields.windowStart,
             windowEnd: auctionFields.windowEnd,
             method: auctionFields.method,
             quote: auctionFields.quote,
-            participants: { type: 'array', minItems: 1, uniqueItems: true, items: { type: 'string', enum: bankOrganizationIds }, description: 'The eligible banks' },
+            participants: {
+              type: 'array',
+              minItems: 1,
+              uniqueItems: true,
+              items: { type: 'string', pattern: '^[a-z]{1,32}$' },
+              description: 'The eligible banks, from the approved Organization configuration (peer directory)',
+            },
           },
         },
         response: { 201: auctionSchema, ...errors, 422: problemResponse, 502: problemResponse },
@@ -166,23 +182,45 @@ export async function auctionRoutes(app: FastifyInstance, { pool, organization, 
     },
     async (request, reply) => {
       const { trancheId, participants, ...terms } = request.body;
-      const { rows } = await pool.query<{ series_code: string; tranche_reference: string; cap: string; denomination: string; status: string }>(
-        `SELECT a.series_code, t.tranche_reference, t.cap::text AS cap, a.terms->>'denomination' AS denomination, t.status
-           FROM tranche t JOIN asset_instance a ON a.id = t.asset_instance_id WHERE t.id = $1`,
+      const refuse = async (problem: Problem): Promise<never> => {
+        await audit(pool, request, 'create-auction', 'refused', `tranche ${trancheId}`);
+        throw problem;
+      };
+      const banks = (peers?.organizationIds() ?? []).filter((id) => id !== biOrganizationId);
+      if (!participants.every((p) => banks.includes(p))) {
+        await refuse(new Problem(422, 'unknown-participant', 'A participant is not a bank of the approved Organization configuration'));
+      }
+      const { rows } = await pool.query<{
+        series_code: string;
+        tranche_reference: string;
+        cap: string;
+        denomination: string;
+        status: string;
+        mint_authorized: boolean;
+        terms: { issueDate: string; maturityDate: string; couponRate?: string; firstCouponDate?: string };
+        configuration: ProductConfiguration;
+      }>(
+        `SELECT a.series_code, t.tranche_reference, t.cap::text AS cap, a.terms->>'denomination' AS denomination, t.status,
+                EXISTS (SELECT 1 FROM mint_authorization m WHERE m.tranche_id = t.id AND m.status <> 'REJECTED') AS mint_authorized,
+                st.terms, p.configuration
+           FROM tranche t JOIN asset_instance a ON a.id = t.asset_instance_id
+           JOIN series_terms st ON st.series_id = a.series_id AND st.version = a.terms_version
+           JOIN series s ON s.id = a.series_id JOIN product p ON p.id = s.product_id
+          WHERE t.id = $1`,
         [trancheId],
       );
       const tranche = rows[0];
-      if (tranche?.status !== 'APPROVED') {
-        await audit(pool, request, 'create-auction', 'refused', `tranche ${trancheId}`);
-        throw new Problem(409, 'tranche-not-approved', 'An Auction needs an approved Tranche');
-      }
+      if (tranche?.status !== 'APPROVED') await refuse(new Problem(409, 'tranche-not-approved', 'An Auction needs an approved Tranche'));
+      // The mint authorization fixes the Tranche's awarded total: no Auction is added after it.
+      if (tranche!.mint_authorized) await refuse(new Problem(409, 'mint-authorized', "The Tranche's mint is authorized: it takes no further Auction"));
       const auction = await relay(request, null, `tranche ${trancheId}`, (d) =>
         d.createAuction({
           ...terms,
-          seriesCode: tranche.series_code,
-          trancheReference: tranche.tranche_reference,
-          supplyCap: tranche.cap,
-          denomination: tranche.denomination,
+          seriesCode: tranche!.series_code,
+          trancheReference: tranche!.tranche_reference,
+          supplyCap: tranche!.cap,
+          denomination: tranche!.denomination,
+          convention: conventionOf(tranche!.configuration, tranche!.terms),
           participants,
           actor: request.user!.id,
         }),
@@ -291,6 +329,14 @@ export async function auctionRoutes(app: FastifyInstance, { pool, organization, 
         ),
     );
   }
+}
+
+/** The calculation convention of a Series (spec §2.5): its Product's, with the dates and coupon of its approved terms. */
+function conventionOf(c: ProductConfiguration, t: { issueDate: string; maturityDate: string; couponRate?: string; firstCouponDate?: string }): Convention {
+  const dates = { issueDate: t.issueDate, maturityDate: t.maturityDate };
+  return c.interestType === 'ZERO_COUPON'
+    ? { type: 'true-discount-act-360', ...dates }
+    : { type: 'fixed-coupon-act-act-icma', ...dates, couponRate: t.couponRate!, firstCouponDate: t.firstCouponDate! };
 }
 
 async function bankRoutes(app: FastifyInstance, pool: pg.Pool) {

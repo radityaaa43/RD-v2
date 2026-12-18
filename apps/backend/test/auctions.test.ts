@@ -2,6 +2,7 @@
 // the real Mock D-ETP service, and a deployed SRBI Series with an approved Tranche on a scripted ledger. Bank BCA is not
 // invited to the Auction: it must see nothing of it.
 import type { AddressInfo } from 'node:net';
+import { id as keccakText } from 'ethers';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { OrganizationConfig } from '../src/config.ts';
 import { mockDetpAdapter } from '../src/mock-detp.ts';
@@ -37,10 +38,13 @@ let biApprover: Session;
 let sessions: Record<'bri' | 'mandiri' | 'bca', { operator: Session; approver: Session }>;
 let tranche: { id: string; trancheReference: string; cap: string };
 let unapprovedTranche: { id: string };
+let mintTranche: { id: string; trancheReference: string };
+let scriptedLedger: ScriptedLedger;
 
 beforeAll(async () => {
   creds = { bi: credentials('bi'), bri: credentials('bri'), mandiri: credentials('mandiri'), bca: credentials('bca') };
   const ledger = new ScriptedLedger();
+  scriptedLedger = ledger;
   const script = { node: 'bi', blockHeight: 1, submitted: [] };
   const paladin = scriptedPaladin(script, ledger);
   const registry = deployScriptedRegistry(script, ledger, 'bi.asset.registrar');
@@ -95,6 +99,7 @@ beforeAll(async () => {
   const created = await deployedSeries(1);
   tranche = await post(`/v1/tranches/${created.id}/approve`, biApprover);
   unapprovedTranche = await deployedSeries(2);
+  mintTranche = await post(`/v1/tranches/${(await deployedSeries(3)).id}/approve`, biApprover);
 }, 30_000);
 
 afterAll(async () => {
@@ -126,7 +131,7 @@ async function openAuction(overrides: object = {}) {
     ...biOperator,
     payload: {
       trancheId: tranche.id,
-      date: '2027-01-08',
+      settlementDate: '2027-01-08',
       targetNominal: '30000000000',
       windowStart: new Date(Date.now() - 60_000).toISOString(),
       windowEnd: new Date(Date.now() + hour).toISOString(),
@@ -152,25 +157,27 @@ async function bid(id: keyof typeof banks, payload: object) {
 }
 
 describe('a BI Operator creates an Auction in Mock D-ETP', () => {
-  it('for an approved Tranche, with its Series, Tranche, date, target Nominal, bid window and pricing method; only the eligible banks are told', async () => {
+  it('for an approved Tranche, with its Series, Tranche, settlement date, target Nominal, bid window, pricing method and the Series convention; only the eligible banks are told', async () => {
     const auction = await openAuction({ method: 'UNIFORM_PRICE' });
 
     expect(auction).toMatchObject({
       seriesCode: 'SRBI-001',
       trancheReference: tranche.trancheReference,
-      date: '2027-01-08',
+      settlementDate: '2027-01-08',
       targetNominal: '30000000000',
       supplyCap: '50000000000',
       denomination: '1000000000',
       method: 'UNIFORM_PRICE',
       quote: 'PRICE',
+      // The SRBI Product's approved convention and the Series' dates (Terms Manifest).
+      convention: { type: 'true-discount-act-360', issueDate: '2027-01-08', maturityDate: '2027-07-09' },
       participants: ['bri', 'mandiri'],
       status: 'OPEN',
     });
     expect((await biGet(`/v1/auctions/${auction.id}`, biApprover)).json()).toMatchObject({ id: auction.id, status: 'OPEN' });
     for (const id of ['bri', 'mandiri'] as const) {
       expect((await bankGet(id, '/v1/auctions')).json()).toContainEqual(
-        expect.objectContaining({ id: auction.id, seriesCode: 'SRBI-001', denomination: '1000000000', method: 'UNIFORM_PRICE', quote: 'PRICE' }),
+        expect.objectContaining({ id: auction.id, seriesCode: 'SRBI-001', settlementDate: '2027-01-08', denomination: '1000000000', method: 'UNIFORM_PRICE', quote: 'PRICE' }),
       );
     }
     expect((await bankGet('bca', '/v1/auctions')).json()).toEqual([]);
@@ -179,7 +186,7 @@ describe('a BI Operator creates an Auction in Mock D-ETP', () => {
   it('refuses a Tranche that is not approved, and a User who is not a BI Operator', async () => {
     const payload = {
       trancheId: unapprovedTranche.id,
-      date: '2027-01-08',
+      settlementDate: '2027-01-08',
       targetNominal: '30000000000',
       windowStart: new Date().toISOString(),
       windowEnd: new Date(Date.now() + hour).toISOString(),
@@ -194,6 +201,27 @@ describe('a BI Operator creates an Auction in Mock D-ETP', () => {
     expect(pending.statusCode).toBe(409);
     expect(pending.json().type).toBe('urn:rd-v2:problem:tranche-not-approved');
     expect(byApprover.statusCode).toBe(403);
+  });
+
+  it('takes its participants from the approved Organization configuration: a bank outside the peer directory is refused', async () => {
+    const res = await bi.stack.app.inject({
+      method: 'POST',
+      url: '/v1/auctions',
+      ...biOperator,
+      payload: {
+        trancheId: tranche.id,
+        settlementDate: '2027-01-08',
+        targetNominal: '30000000000',
+        windowStart: new Date().toISOString(),
+        windowEnd: new Date(Date.now() + hour).toISOString(),
+        method: 'MULTIPLE_PRICE',
+        quote: 'PRICE',
+        participants: ['bri', 'danamon'],
+      },
+    });
+
+    expect(res.statusCode).toBe(422);
+    expect(res.json().type).toBe('urn:rd-v2:problem:unknown-participant');
   });
 });
 
@@ -321,5 +349,50 @@ describe('Awards are set by hand from the ranked bids and approved under maker-c
     });
     expect((await biGet(`/v1/auctions/${auction.id}`)).json().status).toBe('AWARDED');
     expect([fromBri.status, fromMandiri.status]).toEqual(['ACCEPTED', 'ACCEPTED']);
+  });
+});
+
+describe('mint authorization for a Tranche waits until all its Awards are final (decisions of 2026-12-18)', () => {
+  const authorize = (session: Session) => bi.stack.app.inject({ method: 'POST', url: `/v1/tranches/${mintTranche.id}/mint-authorizations`, ...session });
+  const decideMint = (id: string, session: Session, decision: 'approve' | 'reject') =>
+    bi.stack.app.inject({ method: 'POST', url: `/v1/mint-authorizations/${id}/${decision}`, ...session });
+
+  it('is refused until every Auction of the Tranche has approved Awards; then a BI Approver authorizes the awarded total on the hook, once', async () => {
+    const noAuction = await authorize(biOperator);
+    const auction = await openAuction({ trancheId: mintTranche.id, participants: ['bri'] });
+    await bid('bri', { auctionId: auction.id, nominal: '10000000000', price: '98.25' });
+    const whileOpen = await authorize(biOperator);
+    detpClock.offsetMs = 2 * hour;
+    const awardsUrl = `/v1/auctions/${auction.id}/awards`;
+    const [ranked] = (await biGet(`/v1/auctions/${auction.id}/bids`)).json() as { id: string }[];
+    await bi.stack.app.inject({ method: 'PUT', url: awardsUrl, ...biOperator, payload: { awards: [{ bidId: ranked!.id, nominal: '4000000000', price: '98.25' }] } });
+    const whileProposed = await authorize(biOperator);
+    await bi.stack.app.inject({ method: 'POST', url: `${awardsUrl}/approve`, ...biApprover });
+
+    const proposed = await authorize(biOperator);
+    const twice = await authorize(biOperator);
+    const byMaker = await decideMint(proposed.json().id, biOperator, 'approve');
+    const approved = await decideMint(proposed.json().id, biApprover, 'approve');
+    detpClock.offsetMs = 0;
+    const laterAuction = await bi.stack.app.inject({
+      method: 'POST',
+      url: '/v1/auctions',
+      ...biOperator,
+      payload: { trancheId: mintTranche.id, settlementDate: '2027-01-08', targetNominal: '1000000000', windowStart: new Date().toISOString(), windowEnd: new Date(Date.now() + hour).toISOString(), method: 'MULTIPLE_PRICE', quote: 'PRICE', participants: ['bri'] },
+    });
+
+    for (const refused of [noAuction, whileOpen, whileProposed]) {
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json().type).toBe('urn:rd-v2:problem:awards-not-final');
+    }
+    expect(proposed.statusCode).toBe(201);
+    expect(proposed.json()).toMatchObject({ trancheId: mintTranche.id, amount: '4000000000', status: 'PENDING_APPROVAL', makerId: biOperator.user.id });
+    expect(twice.json().type).toBe('urn:rd-v2:problem:mint-authorization-exists');
+    expect(byMaker.statusCode).toBe(403);
+    expect(approved.json()).toMatchObject({ status: 'APPROVED', checkerId: biApprover.user.id });
+    // bi.policy.admin fixed the amount on the Series' hook in raw ledger units: Rp4 bn.
+    expect([...scriptedLedger.modules.values()].find((m) => m.authorized.size)?.authorized.get(keccakText(mintTranche.trancheReference))).toBe(40_000_000_000_000n);
+    expect(laterAuction.statusCode).toBe(409);
+    expect(laterAuction.json().type).toBe('urn:rd-v2:problem:mint-authorized');
   });
 });
