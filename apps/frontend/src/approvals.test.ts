@@ -48,6 +48,10 @@ const biData: Record<string, unknown> = {
     { id: 'b1', trancheReference: 'SRBI-001-T1', amount: '2000000000', status: 'PENDING_APPROVAL', makerId: 'operator', createdAt: '2026-12-18T09:00:00Z' },
     { id: 'b0', trancheReference: 'SRBI-000-T1', amount: '1000000000', status: 'APPROVED', makerId: 'operator', createdAt: '2026-12-18T06:30:00Z' },
   ],
+  '/v1/coupon-events': [
+    { id: 'c2', seriesCode: 'SBN-SIM-001', couponDate: '2027-07-15', total: '1625000000', status: 'PENDING_APPROVAL', makerId: 'operator', createdAt: '2026-12-18T09:00:00Z' },
+    { id: 'c1', seriesCode: 'SBN-SIM-001', couponDate: '2027-07-15', total: null, status: 'SNAPSHOT_FAILED', makerId: 'operator', createdAt: '2026-12-18T08:30:00Z' },
+  ],
   '/v1/proceeds-sweeps': [
     { id: 'w1', trancheReference: 'SRBI-001-T1', amount: '9825000000000', status: 'PENDING_APPROVAL', makerId: 'operator', createdAt: '2026-12-18T10:00:00Z' },
     { id: 'w0', trancheReference: 'SRBI-000-T1', amount: '9825000000000', status: 'SWEPT', makerId: 'operator', createdAt: '2026-12-18T06:45:00Z' },
@@ -78,11 +82,13 @@ test('a BI Approver sees every pending decision across modules, oldest first, ea
       ['Awards', 'auctions', 'au1'],
       ['Mint authorization', 'auctions', undefined],
       ['Inventory burn', 'auctions', undefined],
-      ['Proceeds sweep', 'servicing', undefined],
+      ['Coupon Entitlements', 'asset-servicing', 'c2'],
+      ['Proceeds sweep', 'asset-servicing', undefined],
     ],
   );
   assert.equal(queue.find((a) => a.what === 'Proceeds sweep')?.subject, 'SRBI-001-T1 · Rp 982.500.000');
   assert.equal(queue.find((a) => a.what === 'Inventory burn')?.subject, 'SRBI-001-T1 · unsold Nominal Rp 2.000.000.000');
+  assert.equal(queue.find((a) => a.what === 'Coupon Entitlements')?.subject, 'SBN-SIM-001 coupon of 15 Jul 2027 · Rp 162.500');
   assert.equal(queue.find((a) => a.what === 'Mint authorization')?.subject, 'SRBI-002-T1 · Nominal Rp 3.000.000.000');
   assert.equal(queue.find((a) => a.what === 'Tranche')?.subject, 'SRBI-002-T1 · cap Rp 5.000.000.000');
   assert.equal(queue.find((a) => a.what === 'Awards')?.subject, 'SRBI-002 Auction of 21 Dec 2026');
@@ -105,10 +111,11 @@ test('nobody is queued their own submission', async () => {
     '/v1/auctions/au1/awards': { status: 'PROPOSED', makerId: 'approver', checkerId: null, awards: [] },
     '/v1/mint-authorizations': [{ id: 'm2', trancheReference: 'SRBI-002-T1', amount: '3000000000', status: 'PENDING_APPROVAL', makerId: 'approver', createdAt: '2026-12-18T08:00:00Z' }],
     '/v1/inventory-burns': [{ id: 'b1', trancheReference: 'SRBI-001-T1', amount: '2000000000', status: 'PENDING_APPROVAL', makerId: 'approver', createdAt: '2026-12-18T09:00:00Z' }],
+    '/v1/coupon-events': [{ id: 'c2', seriesCode: 'SBN-SIM-001', couponDate: '2027-07-15', total: '1625000000', status: 'PENDING_APPROVAL', makerId: 'approver', createdAt: '2026-12-18T09:00:00Z' }],
     '/v1/proceeds-sweeps': [{ id: 'w1', trancheReference: 'SRBI-001-T1', amount: '9825000000000', status: 'PENDING_APPROVAL', makerId: 'approver', createdAt: '2026-12-18T10:00:00Z' }],
   });
   const queue = await pendingApprovals(get, bi, approver);
-  assert.equal(queue.some((a) => a.focus === 's1' || a.focus === 'au1' || a.key === 'mint-authorization/m2' || a.key === 'inventory-burn/b1' || a.key === 'proceeds-sweep/w1'), false);
+  assert.equal(queue.some((a) => a.focus === 's1' || a.focus === 'au1' || a.key === 'mint-authorization/m2' || a.key === 'inventory-burn/b1' || a.focus === 'c2' || a.key === 'proceeds-sweep/w1'), false);
 });
 
 test('a maker approves nothing and reads nothing', async () => {

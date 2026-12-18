@@ -14,6 +14,7 @@ import type { HookGroup, HookKind, LedgerReceipt, PaladinAdapter, RegistryMetada
 import { Problem } from './problem.ts';
 import { contractModules, type ProductConfiguration } from './products.ts';
 import { defaultRdPolicy, recordInitialPolicy } from './rd-policy.ts';
+import { checkpointInstant } from './record-snapshot.ts';
 
 /**
  * BI's Signing Identities for RD deployment (spec §2.3). Names in BI's key manager; the keys never leave the node. The
@@ -80,10 +81,10 @@ const wibMidnight = (date: string) => Date.parse(`${date}T00:00:00+07:00`) / 100
 /**
  * A bond Series' registry metadata at deployment (spec §2.5, §2.6), in Besu seconds: Maturity at the start of its WIB day
  * and the trading cutoff at the end of the last trading day by the Product's rule, on the Business Calendar version in
- * effect on the Maturity date. No Record Date freeze window: it is a Product convention, off by default, and set per
- * Record Date by the coupon flow.
+ * effect on the Maturity date. The Record Date freeze window is a Product convention, off by default: when the Product
+ * enables it, the first coupon's window; the coupon flow moves it to the next coupon once a Coupon Event is approved.
  */
-export function bondRegistryMetadata(configuration: ProductConfiguration, maturityDate: string, calendars: readonly CalendarVersion[]) {
+export function bondRegistryMetadata(configuration: ProductConfiguration, maturityDate: string, calendars: readonly CalendarVersion[], firstCouponDate?: string) {
   const calendar = versionInEffect(calendars, maturityDate);
   if (!calendar) throw new Error(`no Business Calendar version is in effect on ${maturityDate}`);
   // SRBI: the business day before Maturity. SBN: the final coupon's Record Date, its Record Date offset before the final
@@ -98,8 +99,19 @@ export function bondRegistryMetadata(configuration: ProductConfiguration, maturi
     freezeWindowStart: 0,
     freezeWindowEnd: 0,
     paused: false,
+    ...(configuration.recordDateFreezeWindow && firstCouponDate ? couponFreezeWindow(configuration, firstCouponDate, calendars) : {}),
   };
   return { metadata, calendarVersion: calendar.version };
+}
+
+/**
+ * A coupon's Record Date freeze window (spec §5.9, AssetRegistry), Besu seconds: from its Record Date Checkpoint to the start
+ * of the payment date, WIB, on the Business Calendar version in effect on the payment date.
+ */
+export function couponFreezeWindow(configuration: Pick<ProductConfiguration, 'recordDateOffsetBusinessDays'>, couponDate: string, calendars: readonly CalendarVersion[]) {
+  const calendar = versionInEffect(calendars, couponDate);
+  if (!calendar) throw new Error(`no Business Calendar version is in effect on ${couponDate}`);
+  return { freezeWindowStart: checkpointInstant(addBusinessDays(calendar, couponDate, -configuration.recordDateOffsetBusinessDays)), freezeWindowEnd: wibMidnight(couponDate) };
 }
 
 export interface RdTerms {
@@ -138,7 +150,7 @@ interface InstanceRow {
 
 /** The approved terms version a Series' instance is bound to, with its pinned documents and its Product. */
 interface BondTerms {
-  terms: { name: string; tokenSymbol: string; denomination: string; maturityDate: string };
+  terms: { name: string; tokenSymbol: string; denomination: string; maturityDate: string; firstCouponDate?: string };
   bdt_cid: string;
   terms_manifest_cid: string;
   contract_module: keyof typeof contractModules;
@@ -383,7 +395,7 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
             }
             const problems = await validateBdt(new TextDecoder().decode(await fetchVerified(ipfs, b.bdt_cid)));
             if (problems.length) throw new Error(`the BDT document fails validation: ${problems.join('; ')}`);
-            const { metadata, calendarVersion } = bondRegistryMetadata(b.configuration, b.terms.maturityDate, await calendars());
+            const { metadata, calendarVersion } = bondRegistryMetadata(b.configuration, b.terms.maturityDate, await calendars(), b.terms.firstCouponDate);
             return {
               reference: b.terms_manifest_cid,
               verification: { termsManifestCid: b.terms_manifest_cid, bdtCid: b.bdt_cid, verifiedAgainstDocuments: true, metadata, calendarVersion },
