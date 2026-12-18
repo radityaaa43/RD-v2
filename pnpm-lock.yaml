@@ -41,6 +41,15 @@ importers:
       '@node-rs/argon2':
         specifier: ^2.2.2
         version: 2.2.2
+      '@rd-v2/business-messages':
+        specifier: workspace:*
+        version: link:../../packages/business-messages
+      ajv:
+        specifier: ^8.20.0
+        version: 8.20.0
+      ajv-formats:
+        specifier: ^3.0.1
+        version: 3.0.1(ajv@8.20.0)
       axios:
         specifier: ^1.22.0
         version: 1.22.0
@@ -94,6 +103,8 @@ importers:
       vite:
         specifier: ^8.4.4
         version: 8.4.4(@types/node@22.20.8)(yaml@2.9.1)
+
+  packages/business-messages: {}
 
   services/mock-rtgs:
     dependencies:

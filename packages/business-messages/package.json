@@ -1,0 +1,11 @@
+{
+  "name": "@rd-v2/business-messages",
+  "private": true,
+  "description": "The shared Business Message contract (spec §7.2, ADR-0019): envelope schema, versioned message type schemas and cross-Organization test vectors. Data only, so every backend reads the same bytes.",
+  "type": "module",
+  "exports": {
+    "./envelope.schema.json": "./envelope.schema.json",
+    "./message-types.json": "./message-types.json",
+    "./test-vectors.json": "./test-vectors.json"
+  }
+}

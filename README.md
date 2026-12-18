@@ -71,3 +71,10 @@ the SDK directly, for example to deploy contracts:
 ```sh
 pnpm devnet:up && pnpm devnet:smoke   # see infra/devnet/README.md; pnpm devnet:down removes it
 ```
+
+Business Messages between Organizations (spec §7.2, ADR-0019) arrive on a second listener, `PEER_PORT`, over mTLS. Each
+Organization pins every peer's certificates and signing keys in its own peer directory (`PEERS_CONFIG`, a JSON list read
+by `apps/backend/src/peers.ts`); there is no shared CA. After you edit the file to rotate or revoke a certificate or key,
+send the backend `SIGHUP` to reload it. The listener also needs `TLS_KEY_FILE`, `TLS_CERT_FILE`,
+`MESSAGE_SIGNING_KEY_FILE` (an Ed25519 PKCS#8 PEM, never a ledger Signing Identity) and `MESSAGE_SIGNING_KEY_ID`. The
+envelope schema, message type schemas and cross-Organization test vectors are in `packages/business-messages`.
