@@ -562,14 +562,19 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
   };
 }
 
-/** BI's active RD Asset Instance, as its deployment saga recorded it. */
-export async function rdInstance(db: pg.Pool | pg.PoolClient) {
+/**
+ * BI's active RD Asset Instance, as its deployment saga recorded it. `orCompromised`: also a COMPROMISED one, for the work
+ * a COMPROMISED instance keeps open (spec §5.11): cancel, recovery, the credit of a final burn, void, reversal, and
+ * reconciliation of its canonical supply.
+ */
+export async function rdInstance(db: pg.Pool | pg.PoolClient, { orCompromised = false } = {}) {
   const { rows } = await db.query<{ instance_id: string; group_id: string; group_address: string; hook_address: string; noto_address: string; noto_block: string }>(
     `SELECT a.instance_id, g.verification->>'groupId' AS group_id, a.group_address, a.hook_address, a.noto_address, n.receipt->>'blockNumber' AS noto_block
        FROM asset_instance a
        JOIN deployment_step g ON g.asset_instance_id = a.id AND g.step = 'create-hook-group'
        JOIN deployment_step n ON n.asset_instance_id = a.id AND n.step = 'deploy-noto'
-      WHERE a.series_code = 'RD' AND a.status = 'ACTIVE'`,
+      WHERE a.series_code = 'RD' AND (a.status = 'ACTIVE' OR ($1 AND a.status = 'COMPROMISED'))`,
+    [orCompromised],
   );
   const r = rows[0];
   return r && { instanceId: r.instance_id, group: { id: r.group_id, address: r.group_address } satisfies HookGroup, hook: r.hook_address, noto: r.noto_address, notoBlock: Number(r.noto_block) };

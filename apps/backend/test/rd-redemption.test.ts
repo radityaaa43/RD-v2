@@ -155,6 +155,25 @@ describe('RD Redemption between Bank BRI and BI', { timeout: 60_000 }, () => {
     invariantHolds(await nextRun());
   });
 
+  it('credits a final burn and reconciles canonical supply after the RD Asset Instance becomes COMPROMISED (#103, §5.11)', async () => {
+    creditFailures = 1_000_000;
+    const giroBefore = await env.giro();
+    const requestId = await requestRedemption('1000000000');
+    await atBiUntil(requestId, (c) => c.status === 'CREDIT_PENDING' && !!c.failure);
+    await env.bi.stack.pool.query(`UPDATE asset_instance SET status = 'COMPROMISED' WHERE series_code = 'RD'`);
+    try {
+      const run = await nextRun();
+      expect(BigInt(run.s!)).toBeGreaterThan(0n); // canonical Noto, never S = 0
+      invariantHolds(run);
+      creditFailures = 0;
+      await atBiUntil(requestId, (c) => c.status === 'REDEEMED');
+      expect(await env.giro()).toBe(giroBefore + 1000000000n);
+    } finally {
+      creditFailures = 0;
+      await env.bi.stack.pool.query(`UPDATE asset_instance SET status = 'ACTIVE' WHERE series_code = 'RD'`);
+    }
+  });
+
   it('credits only on the canonical burn: a burn not yet indexed in a confirmed block gets no credit', async () => {
     env.ledger.indexing = false;
     const giroBefore = await env.giro();

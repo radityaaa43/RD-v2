@@ -302,7 +302,7 @@ export async function trancheDistribution(pool: pg.Pool, paladin: PaladinAdapter
        FROM primary_award w WHERE tranche_reference = $1`,
     [trancheReference, operationType],
   );
-  const [series, rd] = [await biSeriesInstance(pool, rows[0]?.series_code ?? ''), await rdInstance(pool)];
+  const [series, rd] = [await biSeriesInstance(pool, rows[0]?.series_code ?? ''), await rdInstance(pool, { orCompromised: true })];
   const locks = new Map<string, string>();
   for (const w of rows) {
     for (const l of w.locks ?? []) locks.set(l.lockId, l.noto);
@@ -334,7 +334,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
 
   /** The Award's Series and RD Noto as this Organization knows them: its own Asset Instances on BI, AssetRegistry on a bank. */
   async function notos(w: AwardRow) {
-    const [series, rd] = bi ? [await biSeriesInstance(pool, w.series_code), await rdInstance(pool)] : [await registered(pool, w.series_code), await registered(pool, 'RD')];
+    const [series, rd] = bi ? [await biSeriesInstance(pool, w.series_code), await rdInstance(pool, { orCompromised: true })] : [await registered(pool, w.series_code), await registered(pool, 'RD')];
     return { series: series?.noto, rd: rd?.noto };
   }
 
@@ -510,7 +510,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
 
   async function biStep(w: AwardRow, paladin: PaladinAdapter): Promise<boolean> {
     const series = await biSeriesInstance(pool, w.series_code);
-    const rd = await rdInstance(pool);
+    const rd = await rdInstance(pool, { orCompromised: true }); // cancel and recovery stay open on a COMPROMISED RD (§5.11)
     if (!series || !rd) return wait(w, 'the Series or RD has no active Asset Instance');
     if (w.status === 'CANCELLING') return stopStep(w, paladin);
     if (w.status === 'AWARDED' && !(await engine.find(operationType, w.award_reference))) {

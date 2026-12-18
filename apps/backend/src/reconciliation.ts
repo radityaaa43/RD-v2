@@ -114,7 +114,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     const technical = (await mockRtgs.accounts()).find((a) => a.id === 'bi.rd.technical');
     if (!technical) throw new Error('Mock RTGS has no RD technical account');
     const t = BigInt(technical.balance);
-    const rd = await rdInstance(pool);
+    const rd = await rdInstance(pool, { orCompromised: true });
     const supply = rd ? await paladin.notoSupply(rd.noto) : { total: '0', balances: {} };
     const s = BigInt(supply.total);
 

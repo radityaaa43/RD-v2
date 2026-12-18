@@ -251,7 +251,7 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
         pollMs,
         log,
         source: async () => {
-          const rd = await rdInstance(pool);
+          const rd = await rdInstance(pool, { orCompromised: true });
           return rd ? { listener: notoTransfersListener(rd.noto), startBlock: rd.notoBlock, read: (from) => paladin.notoTransfers(rd.noto, from) } : null;
         },
       })
@@ -335,7 +335,8 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
       return true;
     }
 
-    const rd = await rdInstance(pool);
+    // A COMPROMISED instance refuses the registration and mint itself; its void and reversal stay open (spec §5.11).
+    const rd = await rdInstance(pool, { orCompromised: true });
     if (!rd) throw new Error('RD has no active Asset Instance');
 
     if (c.status === 'FUNDED') {
