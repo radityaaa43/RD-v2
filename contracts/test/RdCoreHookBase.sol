@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: Apache-2.0
+pragma solidity ^0.8.28;
+
+import {Test, Vm} from "forge-std/Test.sol";
+import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
+import {IPenteExternalCall} from "paladin/domains/interfaces/IPenteExternalCall.sol";
+import {AssetRegistry} from "../src/AssetRegistry.sol";
+import {RdCoreHook} from "../src/RdCoreHook.sol";
+
+/// Shared fixture. `_transition` stands in for Pente: it runs one private call and replays every
+/// `PenteExternalCall` the hook emits as a base-ledger call from the group address; a failed external
+/// call reverts the whole transition, as Pente does.
+abstract contract RdCoreHookBase is Test {
+    bytes32 constant RD = keccak256("rd");
+    bytes4 constant NOTO_MINT = bytes4(keccak256("mint(bytes32,bytes32[],bytes,bytes)"));
+    bytes4 constant NOTO_TRANSFER = bytes4(keccak256("transfer(bytes32,bytes32[],bytes32[],bytes,bytes)"));
+
+    address deployer = makeAddr("deployment identity");
+    address notary = makeAddr("rd.notary");
+    address minter = makeAddr("bi.rd.minter");
+    address conversionRegistrar = makeAddr("bi.rd.conversion.registrar");
+    address policyAdmin = makeAddr("bi.policy.admin");
+    address registrar = makeAddr("bi.asset.registrar");
+    address group = makeAddr("rd group");
+    address noto = makeAddr("rd noto");
+    address bri = makeAddr("bri.rd.settlement");
+    address mandiri = makeAddr("mandiri.rd.settlement");
+
+    AssetRegistry registry;
+    RdCoreHook hook;
+
+    function setUp() public virtual {
+        registry = new AssetRegistry(registrar);
+        vm.prank(deployer);
+        hook = new RdCoreHook(notary, minter, conversionRegistrar, policyAdmin, address(registry), RD);
+    }
+
+    function _bindAndRegister() internal {
+        vm.prank(deployer);
+        hook.bindNoto(noto);
+        vm.prank(registrar);
+        registry.register(
+            RD,
+            AssetRegistry.Registration({
+                seriesCode: "RD",
+                termsVersion: "1",
+                termsManifestCid: "bafyrdterms",
+                moduleVersion: "rd-core-hook/1.0.0",
+                noto: noto,
+                group: group,
+                hook: address(hook)
+            })
+        );
+    }
+
+    function _initializePolicy() internal {
+        vm.prank(policyAdmin);
+        hook.initializePolicy(1);
+    }
+
+    function _activate() internal {
+        _transition(deployer, abi.encodeCall(RdCoreHook.activate, ()));
+    }
+
+    function _deployActive() internal {
+        _bindAndRegister();
+        _initializePolicy();
+        _activate();
+    }
+
+    function _transition(address caller, bytes memory privateCall) internal {
+        vm.recordLogs();
+        vm.prank(caller);
+        (bool ok, bytes memory ret) = address(hook).call(privateCall);
+        if (!ok) _bubble(ret);
+        Vm.Log[] memory logs = vm.getRecordedLogs();
+        for (uint256 i; i < logs.length; i++) {
+            if (logs[i].emitter != address(hook) || logs[i].topics[0] != IPenteExternalCall.PenteExternalCall.selector)
+            {
+                continue;
+            }
+            address target = address(uint160(uint256(logs[i].topics[1])));
+            bytes memory encodedCall = abi.decode(logs[i].data, (bytes));
+            if (target.code.length == 0) continue; // the Noto token is not modelled at S2
+            vm.prank(group);
+            (ok, ret) = target.call(encodedCall);
+            if (!ok) _bubble(ret);
+        }
+    }
+
+    function _bubble(bytes memory ret) internal pure {
+        assembly {
+            revert(add(ret, 32), mload(ret))
+        }
+    }
+
+    function _prepared(bytes4 selector) internal view returns (INotoHooks.PreparedTransaction memory) {
+        return INotoHooks.PreparedTransaction({contractAddress: noto, encodedCall: abi.encodePacked(selector, "args")});
+    }
+
+    function _register(bytes32 ref, address wallet, uint256 amount) internal {
+        vm.prank(conversionRegistrar);
+        hook.registerConversionReference(
+            ref, RdCoreHook.ConversionType.ISSUANCE, wallet, amount, keccak256(abi.encode("rtgs", ref))
+        );
+    }
+
+    function _mint(address sender, address to, uint256 amount, bytes32 ref) internal {
+        vm.prank(notary);
+        hook.onMint(sender, to, amount, abi.encode(ref), _prepared(NOTO_MINT));
+    }
+
+    function _transfer(address sender, address from, address to, uint256 amount) internal {
+        vm.prank(notary);
+        hook.onTransfer(sender, from, to, amount, "", _prepared(NOTO_TRANSFER));
+    }
+}
