@@ -148,7 +148,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   if (besu) {
     const registry = config.assetRegistryAddress;
     const bi = config.organization.role === 'bi' && paladin && registry ? { paladin, registry, peers } : undefined;
-    const monitor = integrityMonitor({ pool, besu, pollMs: config.integrityPollMs ?? 15_000, log: app.log, bi });
+    const monitor = integrityMonitor({ pool, besu, pollMs: config.integrityPollMs ?? 15_000, log: app.log, bi, baseline: config.notoBaseline });
     app.addHook('onReady', async () => monitor.start());
     app.addHook('onClose', async () => monitor.stop());
   }

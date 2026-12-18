@@ -29,7 +29,7 @@ async function until<T>(read: () => Promise<T>, done: (value: T) => boolean): Pr
 }
 
 /** BI and Bank BRI with peer listeners, one ledger and one swarm, and an RD Asset Instance BI has deployed and activated. */
-async function world() {
+async function world(briBaseline?: { implementation: string; codeHash: string }) {
   const ledger = new ScriptedLedger();
   const swarm = new Map<string, Uint8Array>();
   const script: PaladinScript = { node: 'bi', blockHeight: 1, submitted: [] };
@@ -41,7 +41,7 @@ async function world() {
   const briCreds = credentials('bri');
   const [bi, bri] = await Promise.all([
     startPeerStack('bi', biCreds, { paladin, ipfs: scriptedIpfs(swarm), besu: scriptedBesu(ledger) }, configured),
-    startPeerStack('bank', briCreds, { paladin: scriptedPaladin({ node: 'bri', blockHeight: 1 }, ledger), besu: scriptedBesu(ledger, briBesu) }, configured),
+    startPeerStack('bank', briCreds, { paladin: scriptedPaladin({ node: 'bri', blockHeight: 1 }, ledger), besu: scriptedBesu(ledger, briBesu) }, { ...configured, notoBaseline: briBaseline ?? ledger.baseline }),
   ]);
   // Bank Mandiri and Bank BCA are in BI's peer directory but not running: their messages stay retrying.
   await bi.reloadPeers([peerEntry(briCreds, bri.url), peerEntry(credentials('mandiri'), 'https://127.0.0.1:1'), peerEntry(credentials('bca'), 'https://127.0.0.1:1')]);
@@ -67,11 +67,25 @@ async function world() {
   const atBi = seenBy(bi.stack, operator);
   const atBri = seenBy(bri.stack, briOperator);
   await until(atBi, (r) => r?.integrityStatus === 'CLEAN');
-  await until(atBri, (r) => r?.integrityStatus === 'CLEAN');
+  if (!briBaseline) await until(atBri, (r) => r?.integrityStatus === 'CLEAN');
   const proxy = ledger.proxies.get(active.noto)!;
 
   return { ledger, script, paladin, registry, bi, bri, briBesu, operator, briOperator, briApprover, active, instance, atBi, atBri, proxy };
 }
+
+describe('the deployment baseline (§8.7)', () => {
+  it('compares each Noto proxy with the configured deployment baseline, never trusting what it sees first', async () => {
+    const ledger = new ScriptedLedger(); // the same seeds: its implementation and code hash are the world's
+    const w = await world({ implementation: ledger.baseline.implementation, codeHash: '0x' + 'ee'.repeat(32) });
+    try {
+      const seen = await until(w.atBri, (r) => r?.integrityStatus === 'COMPROMISED');
+      expect(seen.compromise).toMatchObject({ source: 'integrity-check', reasons: ['bytecode-changed'] });
+      expect((await w.atBi()).integrityStatus).toBe('CLEAN');
+    } finally {
+      await Promise.all([w.bi.stop(), w.bri.stop()]);
+    }
+  });
+});
 
 describe('implementation integrity monitoring (§8.7)', () => {
   let w: Awaited<ReturnType<typeof world>>;

@@ -9,6 +9,7 @@ import type { Envelope } from './business-message.ts';
 import { rdSigningIdentities } from './deployments.ts';
 import { enqueueMessage } from './messaging.ts';
 import type { PaladinAdapter } from './paladin.ts';
+import type { NotoBaseline } from './config.ts';
 import type { PeerDirectory } from './peers.ts';
 import { Problem } from './problem.ts';
 import { changeRdPolicy } from './rd-policy.ts';
@@ -44,10 +45,12 @@ export interface IntegrityOptions {
   log: FastifyBaseLogger;
   /** BI's backend only: its node and the registry, to mirror COMPROMISED on the registry and attempt a hook pause; the banks to notify. */
   bi?: { paladin: PaladinAdapter; registry: string; peers?: PeerDirectory };
+  /** The approved deployment baseline (config `NOTO_IMPLEMENTATION`, `NOTO_IMPLEMENTATION_CODEHASH`): what every Noto must run. */
+  baseline?: NotoBaseline;
 }
 
 /** Checks every known Noto proxy on start (so on every backend restart) and then every `pollMs`. */
-export function integrityMonitor({ pool, besu, pollMs, log, bi }: IntegrityOptions) {
+export function integrityMonitor({ pool, besu, pollMs, log, bi, baseline }: IntegrityOptions) {
   async function check(row: Row) {
     const seen = await besu.inspectProxy(row.noto_address, Number(row.upgrades_next_block));
     let { baseline_implementation: implementation, baseline_code_hash: codeHash } = row;
@@ -57,15 +60,16 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi }: IntegrityOptio
       // The proxy's first `Upgraded` event is its constructor's: the legitimate initialization, never an upgrade.
       const [initialization, ...later] = upgrades;
       if (!initialization) return; // not indexed by this node yet
-      implementation = initialization.implementation;
-      codeHash = implementation === seen.implementation ? seen.codeHash : await besu.codeHash(implementation);
-      baselineBlock = initialization.blockNumber;
+      // The configured deployment baseline when there is one: never trust on first use what the proxy shows.
+      implementation = baseline?.implementation.toLowerCase() ?? initialization.implementation;
+      codeHash = baseline?.codeHash.toLowerCase() ?? (implementation === seen.implementation ? seen.codeHash : await besu.codeHash(implementation));
       upgrades = later;
+      baselineBlock = initialization.blockNumber;
     }
     const reasons: CompromiseReason[] = [];
     if (upgrades.length > 0) reasons.push('upgraded');
-    if (seen.implementation !== implementation) reasons.push('implementation-changed');
-    if (seen.codeHash !== codeHash) reasons.push('bytecode-changed');
+    if (seen.implementation.toLowerCase() !== implementation.toLowerCase()) reasons.push('implementation-changed');
+    if (seen.codeHash.toLowerCase() !== codeHash.toLowerCase()) reasons.push('bytecode-changed');
 
     await pool.query(
       `UPDATE registry_instance SET baseline_implementation = $2, baseline_code_hash = $3, baseline_block = $4, upgrades_next_block = $5
