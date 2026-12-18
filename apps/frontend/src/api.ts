@@ -175,6 +175,30 @@ export interface DfabiBalance {
   circulatingSupply?: string;
 }
 
+/** A secondary trade of a bank, as seller or buyer (spec §5.7, §5.8): its current Trade Proposal version and settlement. */
+export interface SecondaryTrade {
+  tradeId: string;
+  version: number;
+  side: 'SELL' | 'BUY';
+  seller: string;
+  buyer: string;
+  seriesCode: string;
+  settlementMode: 'FOP';
+  /** Whole rupiah. */
+  nominal: string;
+  settlementDate: string;
+  calendarVersion: number;
+  /** The FoP trade deadline. */
+  deadline: string;
+  commitment: string;
+  status: string;
+  history: { status: string; version: number; at: string }[];
+  acceptance: { version: number; commitment: string } | null;
+  failure: string | null;
+  ledger: LedgerEvidence | null;
+  attempt: { status: string } | null;
+}
+
 /** A bank's own bid, with BI's answer from Mock D-ETP. */
 export interface OwnBid {
   id: string;
@@ -292,7 +316,20 @@ export interface Conversion {
 export interface Instruction {
   id: string;
   operation: string;
-  payload: { amount?: string; reason?: string; conversionId?: string; recipient?: string; auctionId?: string; nominal?: string; price?: string; yield?: string };
+  payload: {
+    amount?: string;
+    reason?: string;
+    conversionId?: string;
+    recipient?: string;
+    auctionId?: string;
+    nominal?: string;
+    price?: string;
+    yield?: string;
+    tradeId?: string;
+    version?: number;
+    buyer?: string;
+    seriesCode?: string;
+  };
   status: 'pending' | 'approved' | 'rejected';
   makerId: string;
   createdAt: string;

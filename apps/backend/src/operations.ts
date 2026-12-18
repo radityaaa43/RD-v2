@@ -5,6 +5,7 @@ import { requestIssuance, startCompensation } from './conversions.ts';
 import { rdSigningIdentities } from './deployments.ts';
 import { liftConversionPause } from './reconciliation.ts';
 import { requestRedemption } from './redemptions.ts';
+import { approveProposal, approveResponse, checkProposal, checkResponse, proposalPayload, responsePayload, type ProposalPayload } from './secondary-trades.ts';
 import { approveTransfer, checkTransfer, type TransferPayload } from './transfers.ts';
 import type { BusinessRole } from './roles.ts';
 
@@ -28,9 +29,9 @@ export interface Operation {
   /** JSON Schema of the instruction payload; it never carries a Signing Identity. */
   payload: object;
   /** Refuses, with a Problem, an instruction that cannot be carried out now; runs on submission. */
-  check?: (db: pg.Pool, payload: object, organization: OrganizationConfig) => Promise<void>;
+  check?: (db: pg.Pool, payload: object, organization: OrganizationConfig, now: Date) => Promise<unknown>;
   /** Runs in the approval's transaction: an approval with no business effect, or an effect without approval, never commits. */
-  approved?: (db: pg.PoolClient, instruction: { id: string; payload: object }, organization: OrganizationConfig, chainId: number) => Promise<void>;
+  approved?: (db: pg.PoolClient, instruction: { id: string; payload: object }, organization: OrganizationConfig, chainId: number, now: Date) => Promise<void>;
 }
 
 const conversionPayload = {
@@ -111,6 +112,37 @@ export const operations = {
     // Arrow functions: auctions.ts reaches this module through messaging.ts, so its exports are read at call time.
     check: (db, payload) => checkBid(db, payload),
     approved: (db, instruction) => submitBid(db, instruction),
+  },
+  // Secondary FoP (spec §5.7, §5.8): the seller's Trade Proposal, one version, sent on approval to the buyer only. Its
+  // DFABI Holding Wallet signs the transfer once the buyer accepts. The buyer's Trade Acceptance or Rejection answers one
+  // version; both travel as signed Business Messages, off the ledger.
+  'trade.proposal': {
+    makers: ['bank.operator'],
+    checkers: ['bank.approver'],
+    walletFunction: 'dfabi.holding',
+    method: 'transfer',
+    payload: proposalPayload,
+    // Arrow functions: secondary-trades.ts reaches this module through messaging.ts, so its exports are read at call time.
+    check: (db, payload, organization, now) => checkProposal(db, payload as ProposalPayload, organization, now),
+    approved: (db, instruction, organization, chainId, now) => approveProposal(db, instruction, organization, chainId, now),
+  },
+  'trade.acceptance': {
+    makers: ['bank.operator'],
+    checkers: ['bank.approver'],
+    signingIdentity: null,
+    method: 'trade.acceptance',
+    payload: responsePayload(false),
+    check: (db, payload, _organization, now) => checkResponse(db, payload as { tradeId: string; version: number }, now),
+    approved: (db, instruction, _organization, _chainId, now) => approveResponse(db, instruction, true, now),
+  },
+  'trade.rejection': {
+    makers: ['bank.operator'],
+    checkers: ['bank.approver'],
+    signingIdentity: null,
+    method: 'trade.rejection',
+    payload: responsePayload(true),
+    check: (db, payload, _organization, now) => checkResponse(db, payload as { tradeId: string; version: number }, now),
+    approved: (db, instruction, _organization, _chainId, now) => approveResponse(db, instruction, false, now),
   },
   // Lifting the RD conversion pause (spec §5.4, §9.8): a BI Policy Administrator makes it, a BI Approver checks it;
   // `bi.policy.admin` then clears the pause on the RD core hook.

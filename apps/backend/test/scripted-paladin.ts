@@ -627,17 +627,34 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         const [, hook] = [...ledger.hooks].find(([, h]) => h.noto === noto) ?? refuse('no hook for this Noto');
         const [sender, recipient, value] = [resolve(from), resolve(to), BigInt(amount)];
         if (!hook.active) refuse('NotActive');
-        if (value % 100n !== 0n) refuse('NotWholeSen');
-        if (hook.paused) refuse('TokenPaused');
-        if (!hook.marketOpen) refuse('MarketClosed');
-        if (hook.frozen.has(sender) || hook.frozen.has(recipient)) refuse('WalletFrozen');
-        if (!hook.eligible.has(sender) || !hook.eligible.has(recipient)) refuse('NotEligible');
         const balances = ledger.balances.get(noto) ?? new Map<string, bigint>();
-        const exceeds = (v: bigint, limit: string) => limit !== '0' && v > BigInt(limit);
-        if (exceeds(value, hook.limits!.perTransfer)) refuse('TransferLimitExceeded');
-        if (exceeds((balances.get(recipient) ?? 0n) + value, hook.limits!.maximumBalance)) refuse('MaximumBalanceExceeded');
         const held = balances.get(sender) ?? 0n;
-        if (held < value + BigInt(hook.limits!.minimumBalance)) refuse(held < value ? 'insufficient funds' : 'BelowMinimumBalance');
+        if (hook.kind === 'dfabi') {
+          // The DFABI core hook's onTransfer (#90), then the public settlement guard's checkTransfer on Besu time (§5.7).
+          if (hook.paused) refuse('SeriesPaused');
+          if (!hook.marketOpen) refuse('MarketClosed');
+          if (!hook.eligible.has(sender) || !hook.eligible.has(recipient)) refuse('NotEligible');
+          if (hook.frozen.has(sender) || hook.frozen.has(recipient)) refuse('WalletFrozen');
+          if (value === 0n || value % BigInt(hook.denomination!) !== 0n) refuse('NotDenominationMultiple');
+          if (held < value) refuse('InsufficientBalance');
+          const entry = ledger.registries.get(hook.registry)?.entries.get(hook.instanceId);
+          if (!entry) refuse('InstanceNotRegistered');
+          if (entry!.status === 'COMPROMISED') refuse('InstanceCompromised');
+          const besuNow = Math.floor(Date.now() / 1000);
+          const { tradingCutoff, freezeWindowStart, freezeWindowEnd } = entry!.metadata;
+          if (tradingCutoff !== 0 && besuNow >= tradingCutoff) refuse('TradingCutoffPassed');
+          if (besuNow >= freezeWindowStart && besuNow < freezeWindowEnd) refuse('InsideFreezeWindow');
+        } else {
+          if (value % 100n !== 0n) refuse('NotWholeSen');
+          if (hook.paused) refuse('TokenPaused');
+          if (!hook.marketOpen) refuse('MarketClosed');
+          if (hook.frozen.has(sender) || hook.frozen.has(recipient)) refuse('WalletFrozen');
+          if (!hook.eligible.has(sender) || !hook.eligible.has(recipient)) refuse('NotEligible');
+          const exceeds = (v: bigint, limit: string) => limit !== '0' && v > BigInt(limit);
+          if (exceeds(value, hook.limits!.perTransfer)) refuse('TransferLimitExceeded');
+          if (exceeds((balances.get(recipient) ?? 0n) + value, hook.limits!.maximumBalance)) refuse('MaximumBalanceExceeded');
+          if (held < value + BigInt(hook.limits!.minimumBalance)) refuse(held < value ? 'insufficient funds' : 'BelowMinimumBalance');
+        }
         balances.set(sender, held - value);
         balances.set(recipient, (balances.get(recipient) ?? 0n) + value);
         hook.mirror.set(sender, (hook.mirror.get(sender) ?? 0n) - value);

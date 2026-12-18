@@ -53,3 +53,9 @@ const walletFunctions: Record<string, string> = {
 
 /** A Wallet as people name it (GLOSSARY.md): `bri.rd.settlement` is Bank BRI's RD Settlement Wallet. */
 export const walletName = (p: Party) => (p.wallet && walletFunctions[p.wallet.slice(`${p.organizationId}.`.length)]) ?? p.wallet ?? '';
+
+const holdingOf = (p: Party | null) => !!p?.organizationId && p.wallet === `${p.organizationId}.dfabi.holding`;
+
+/** Secondary Settlements as BI sees them on the ledger: DFABI moving from one bank's DFABI Holding Wallet to another's. */
+export const secondarySettlements = (ledger: SupervisedLedger) =>
+  ledger.movements.filter((m) => m.kind === 'transfer' && holdingOf(m.from) && holdingOf(m.to) && m.from!.organizationId !== m.to!.organizationId);

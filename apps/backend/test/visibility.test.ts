@@ -118,6 +118,7 @@ describe('a bank: who reads what (spec §6.5)', () => {
       'GET /v1/rd/transfer-limits': bankBusiness,
       'GET /v1/dfabi/balances': bankBusiness,
       'GET /v1/primary-awards': bankBusiness,
+      'GET /v1/secondary-trades': bankBusiness,
       'GET /v1/auctions': bankBusiness,
       'GET /v1/bids': bankBusiness,
       'GET /v1/calendar-versions': bankBusiness,

@@ -12,6 +12,7 @@ import {
   decidesMint,
   decidesTranche,
   seriesActions,
+  tradeActions,
 } from './dfabi-actions.ts';
 
 const operator = { id: 'operator', roles: ['bi.operator'] };
@@ -136,4 +137,25 @@ test('Awards go to the top N ranked bids, in full but for an optional partial fi
   assert.deepEqual(awardsFrom(bids, { count: 4, lastNominal: '', prices }, 'YIELD'), { problem: 'Award between 1 and 3 of the ranked bids' });
   assert.deepEqual(awardsFrom(bids, { count: 1, lastNominal: '1.000,50', prices }, 'YIELD'), { problem: "Enter the last bid's Award Nominal in whole rupiah" });
   assert.deepEqual(awardsFrom(bids, { count: 1, lastNominal: '2.000.000.000', prices }, 'YIELD'), { problem: "A partial fill stays below the last bid's Nominal" });
+});
+
+test("the buyer's Bank Operator accepts or rejects a proposal's current version before its deadline; the seller's proposes a new version until the transfer exists", () => {
+  const bankOperator = { id: 'bank-operator', roles: ['bank.operator'] };
+  const bankApprover = { id: 'bank-approver', roles: ['bank.approver'] };
+  const now = new Date('2027-01-08T03:00:00Z');
+  const trade = (side: 'SELL' | 'BUY', status: string, deadline = '2027-01-08T04:00:00Z') => ({ side, status, deadline });
+  assert.deepEqual(tradeActions(trade('BUY', 'PROPOSED'), bankOperator, now), ['accept', 'reject']);
+  assert.deepEqual(tradeActions(trade('BUY', 'PROPOSED', '2027-01-08T03:00:00Z'), bankOperator, now), []);
+  assert.deepEqual(tradeActions(trade('BUY', 'PROPOSED'), bankApprover, now), []);
+  assert.deepEqual(tradeActions(trade('BUY', 'ACCEPTED'), bankOperator, now), []);
+  for (const status of ['PROPOSED', 'ACCEPTED', 'REJECTED']) assert.deepEqual(tradeActions(trade('SELL', status), bankOperator, now), ['revise']);
+  for (const status of ['TRANSFER_PENDING', 'LEDGER_SETTLED', 'SETTLED', 'EXPIRED', 'FAILED']) assert.deepEqual(tradeActions(trade('SELL', status), bankOperator, now), []);
+});
+
+test('a Bank Approver decides Trade Proposals, Acceptances and Rejections, never its own', () => {
+  const bankApprover = { id: 'bank-approver', roles: ['bank.approver'] };
+  for (const operation of ['trade.proposal', 'trade.acceptance', 'trade.rejection']) {
+    assert.equal(decidesInstruction({ operation, status: 'pending', makerId: 'bank-operator' }, bankApprover), true);
+    assert.equal(decidesInstruction({ operation, status: 'pending', makerId: bankApprover.id }, bankApprover), false);
+  }
 });
