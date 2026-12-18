@@ -21,7 +21,8 @@ import { errorResponses as errors, Problem, problemResponse } from './problem.ts
 
 const module = 'product-series';
 const operationType = 'dfabi.proceeds-sweep';
-const keyOf = (trancheReference: string, step: 'authorize' | 'burn') => `proceeds-sweep/${trancheReference}/${step}`;
+/** Keyed by the sweep's own Conversion Reference: unique on the node, and reused by every retry of the sweep. */
+const keyOf = (reference: string, step: 'authorize' | 'burn') => `proceeds-sweep/${reference}/${step}`;
 /** The issuer's account in Mock RTGS (spec §3.5), by the Product's issuer. */
 const issuerAccounts: Record<string, string> = { BI: 'bi.monetary-operations', GOVERNMENT: 'government.rkun' };
 
@@ -132,7 +133,7 @@ export function proceedsSweeps({ pool, paladin, mockRtgs, treasury, barrier, log
       const rd = await rdInstance(pool);
       if (!rd) return wait(w.id, 'RD is not deployed');
       if (!w.authorization_receipt) {
-        const receipt = await paladin.sendToHook(keyOf(w.tranche_reference, 'authorize'), rd.group, rd.hook, rdSigningIdentities.conversionRegistrar, 'authorizePayment', [
+        const receipt = await paladin.sendToHook(keyOf(w.reference, 'authorize'), rd.group, rd.hook, rdSigningIdentities.conversionRegistrar, 'authorizePayment', [
           w.commitment,
           conversionTypes.ISSUANCE_PROCEEDS_SWEEP,
           w.wallet,
@@ -140,7 +141,7 @@ export function proceedsSweeps({ pool, paladin, mockRtgs, treasury, barrier, log
         ]);
         await pool.query('UPDATE proceeds_sweep SET authorization_receipt = $2 WHERE id = $1', [w.id, { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber }]);
       }
-      const receipt = await paladin.burnNoto(keyOf(w.tranche_reference, 'burn'), rd.noto, treasury, w.amount, w.commitment);
+      const receipt = await paladin.burnNoto(keyOf(w.reference, 'burn'), rd.noto, treasury, w.amount, w.commitment);
       const final = (await paladin.notoTransfers(rd.noto, receipt.blockNumber)).find((t) => t.transactionHash === receipt.transactionHash);
       if (!final) return wait(w.id, 'the burn is submitted; waiting for it in a confirmed block');
       await pool.query(`UPDATE proceeds_sweep SET status = 'CREDIT_PENDING', burned = $2, failure = NULL WHERE id = $1`, [

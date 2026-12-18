@@ -544,7 +544,7 @@ describe('Unsold inventory: BI burns it once distribution is terminal (spec §5.
     expect(s.ledger.balances.get(series.noto)?.get(custodian())).toBe(0n);
     expect((await biGet('/v1/dfabi/balances')).json()).toContainEqual(expect.objectContaining({ noto: series.noto, issuerInventory: '0', circulatingSupply: raw(sold!.nominal).toString() }));
     // Once per Tranche Reference: the burn went out under one key, and a second proposal is refused.
-    expect(s.ledger.receipts.has(`dfabi-inventory-burn/${burned.trancheReference}`)).toBe(true);
+    expect([...s.ledger.receipts.keys()].filter((k) => k.startsWith('dfabi-inventory-burn/') && k.endsWith(`/${burned.trancheReference}`))).toHaveLength(1);
     expect((await propose(series.tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:inventory-burn-exists' });
 
     // Reconciliation: M = N_s + N_b holds for the Tranche; a mint around the hook into bi.custodian breaks it.
@@ -697,7 +697,7 @@ describe('Primary Award proceeds sweep: the RD a Tranche received goes to the is
     expect(await credit(made.conversionReference)).toMatchObject({ account: 'bi.monetary-operations', amount: sold.settlementAmount });
     expect(await monetaryOperations()).toBe(issuerBefore + BigInt(sold.settlementAmount));
     // Once per Tranche: the authorization and the burn went out under one key each; a second proposal is refused.
-    expect(s.ledger.receipts.has(`proceeds-sweep/${made.trancheReference}/burn`)).toBe(true);
+    expect(s.ledger.receipts.has(`proceeds-sweep/${made.conversionReference}/burn`)).toBe(true);
     expect((await propose(tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:proceeds-sweep-exists' });
 
     // AC-03.4: a run after the sweep finds T = S + I_p + R_p.

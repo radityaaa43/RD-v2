@@ -12,7 +12,8 @@ import { errorResponses as errors, Problem, problemResponse } from './problem.ts
 
 const ledgerUnitsPerRupiah = 10_000n; // ADR-0003
 const module = 'product-series';
-const burnKey = (trancheReference: string) => `dfabi-inventory-burn/${trancheReference}`;
+// The Series' Asset Instance id keeps the key unique on a node that outlives this database (a Tranche Reference repeats).
+const burnKey = (instanceId: string, trancheReference: string) => `dfabi-inventory-burn/${instanceId}/${trancheReference}`;
 
 interface BurnRow {
   id: string;
@@ -100,10 +101,10 @@ export async function burnInventory({ pool, paladin, custodian, barrier, log }: 
   if (barrier && !barrier.open()) return; // a new operation: held until BI's mirror is reconciled (spec §9.6)
   const { rows } = await pool.query<BurnRow>(`SELECT ${burnColumns} WHERE b.status = 'APPROVED' AND b.burned IS NULL`);
   for (const b of rows) {
-    const key = burnKey(b.tranche_reference);
     try {
       const series = await biSeriesInstance(pool, b.series_code);
       if (!series) continue;
+      const key = burnKey(series.instanceId, b.tranche_reference);
       // Checked again before anything is sent; once sent, the node's answer under the key is the burn.
       if (!(await paladin.transaction(key))) {
         const now = await burnable(pool, paladin, custodian, b.tranche_reference, b.series_code);

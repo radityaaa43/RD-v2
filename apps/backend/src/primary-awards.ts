@@ -440,7 +440,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, mo
       const custodianAddress = await paladin.resolveSigningIdentity(custodian!);
       await paladin.sendToHook(`dfabi-eligibility/${series.instanceId}/custodian`, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setEligible', [custodianAddress, true]);
       const receipt = await paladin.mintNoto(
-        `dfabi-mint/${m.tranche_reference}`,
+        `dfabi-mint/${series.instanceId}/${m.tranche_reference}`,
         series.noto,
         dfabiSigningIdentities.minter,
         custodian!,
