@@ -35,7 +35,7 @@ contract DiscountModule is IContractModule {
     /// @notice The one hook this module serves; set once by the deployment identity, never swapped.
     address public hook;
 
-    /// @notice The cumulative Series cap, the hook's deployment value; it never changes once set (no reopening).
+    /// @notice The cumulative Series cap, fixed by the first approved Tranche; it never changes once set (no reopening).
     uint256 public cumulativeCap;
     /// @notice Everything minted for the Series so far, counted against `cumulativeCap`.
     uint256 public issued;

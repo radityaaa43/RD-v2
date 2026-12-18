@@ -64,8 +64,7 @@ abstract contract DfabiCoreHookBase is Test {
             guard: address(guard),
             instanceId: SERIES,
             module: address(module),
-            denomination: DENOMINATION,
-            cumulativeCap: SERIES_CAP
+            denomination: DENOMINATION
         });
     }
 
@@ -118,7 +117,7 @@ abstract contract DfabiCoreHookBase is Test {
     function _deployTradable(bytes32 ref, uint256 amount) internal {
         _deployActive();
         vm.startPrank(policyAdmin);
-        hook.approveTranche(ref, amount);
+        hook.approveTranche(ref, amount, SERIES_CAP);
         hook.authorizeMint(ref, amount);
         hook.setEligible(custodian, true);
         hook.setEligible(bri, true);

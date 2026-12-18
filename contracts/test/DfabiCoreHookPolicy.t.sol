@@ -15,7 +15,7 @@ contract DfabiCoreHookPolicyTest is DfabiCoreHookBase {
 
         vm.expectEmit(address(hook));
         emit DfabiCoreHook.TrancheApproved(2, TRANCHE, 10 * DENOMINATION);
-        hook.approveTranche(TRANCHE, 10 * DENOMINATION);
+        hook.approveTranche(TRANCHE, 10 * DENOMINATION, SERIES_CAP);
 
         vm.expectEmit(address(hook));
         emit DfabiCoreHook.MintAuthorized(3, TRANCHE, 7 * DENOMINATION);
@@ -46,7 +46,7 @@ contract DfabiCoreHookPolicyTest is DfabiCoreHookBase {
         _bindAndRegister();
         vm.startPrank(policyAdmin);
         vm.expectRevert(DfabiCoreHook.PolicyNotInitialized.selector);
-        hook.approveTranche(TRANCHE, DENOMINATION);
+        hook.approveTranche(TRANCHE, DENOMINATION, SERIES_CAP);
         vm.expectRevert(DfabiCoreHook.PolicyNotInitialized.selector);
         hook.authorizeMint(TRANCHE, DENOMINATION);
         vm.expectRevert(DfabiCoreHook.PolicyNotInitialized.selector);

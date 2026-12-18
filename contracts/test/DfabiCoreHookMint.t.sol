@@ -19,7 +19,7 @@ contract DfabiCoreHookMintTest is DfabiCoreHookBase {
         super.setUp();
         _deployActive();
         vm.startPrank(policyAdmin);
-        hook.approveTranche(TRANCHE, CAP);
+        hook.approveTranche(TRANCHE, CAP, SERIES_CAP);
         hook.authorizeMint(TRANCHE, AWARDED);
         vm.stopPrank();
     }
@@ -71,7 +71,7 @@ contract DfabiCoreHookMintTest is DfabiCoreHookBase {
         _mint(minter, custodian, AWARDED, keccak256("unknown tranche"));
 
         vm.prank(policyAdmin);
-        hook.approveTranche(SECOND_TRANCHE, CAP);
+        hook.approveTranche(SECOND_TRANCHE, CAP, SERIES_CAP);
         vm.expectRevert(DiscountModule.TrancheNotAuthorized.selector);
         _mint(minter, custodian, AWARDED, SECOND_TRANCHE);
     }
@@ -89,7 +89,7 @@ contract DfabiCoreHookMintTest is DfabiCoreHookBase {
 
     function test_theAuthorizedAmountStaysWithinTheTrancheCap() public {
         vm.startPrank(policyAdmin);
-        hook.approveTranche(SECOND_TRANCHE, CAP);
+        hook.approveTranche(SECOND_TRANCHE, CAP, SERIES_CAP);
         vm.expectRevert(DiscountModule.CapExceeded.selector);
         hook.authorizeMint(SECOND_TRANCHE, CAP + DENOMINATION);
         vm.stopPrank();
@@ -99,10 +99,10 @@ contract DfabiCoreHookMintTest is DfabiCoreHookBase {
         _mint(minter, custodian, AWARDED, TRANCHE);
         bytes32 third = keccak256("SRBI-2027-01/T3");
         vm.startPrank(policyAdmin);
-        hook.approveTranche(SECOND_TRANCHE, CAP);
+        hook.approveTranche(SECOND_TRANCHE, CAP, SERIES_CAP);
         hook.authorizeMint(SECOND_TRANCHE, CAP);
         // A third Tranche whose cap fits, but whose authorized amount would pass the cumulative cap.
-        hook.approveTranche(third, CAP);
+        hook.approveTranche(third, CAP, SERIES_CAP);
         hook.authorizeMint(third, 4 * DENOMINATION);
         vm.stopPrank();
         _mint(minter, custodian, CAP, SECOND_TRANCHE);
@@ -113,24 +113,23 @@ contract DfabiCoreHookMintTest is DfabiCoreHookBase {
     function test_aTrancheCapIsFixedOnceApprovedAndNeverPassesTheCumulativeCap() public {
         vm.startPrank(policyAdmin);
         vm.expectRevert(DiscountModule.TrancheAlreadyApproved.selector);
-        hook.approveTranche(TRANCHE, 2 * CAP);
+        hook.approveTranche(TRANCHE, 2 * CAP, SERIES_CAP);
         vm.expectRevert(DiscountModule.InvalidTranche.selector);
-        hook.approveTranche(SECOND_TRANCHE, SERIES_CAP + DENOMINATION);
+        hook.approveTranche(SECOND_TRANCHE, SERIES_CAP + DENOMINATION, SERIES_CAP);
         vm.expectRevert(DiscountModule.AlreadyAuthorized.selector);
         hook.authorizeMint(TRANCHE, CAP);
         vm.stopPrank();
     }
 
-    /// Reopening is [Extended] (AC-X.1): the cumulative cap is fixed at deployment and nothing raises it.
-    function test_theCumulativeCapIsFixedAtDeployment() public {
-        assertEq(hook.cumulativeCap(), SERIES_CAP);
-        DfabiCoreHook.Configuration memory c = _configuration();
-        c.cumulativeCap = 0;
-        vm.expectRevert(DfabiCoreHook.InvalidConfiguration.selector);
-        new DfabiCoreHook(c);
-        c.cumulativeCap = SERIES_CAP + 1;
-        vm.expectRevert(DfabiCoreHook.InvalidConfiguration.selector);
-        new DfabiCoreHook(c);
+    /// Reopening is [Extended] (AC-X.1): the first approved Tranche fixes the cumulative cap and nothing raises it.
+    function test_theFirstTrancheFixesTheCumulativeCap() public {
+        assertEq(module.cumulativeCap(), SERIES_CAP);
+        vm.startPrank(policyAdmin);
+        vm.expectRevert(DiscountModule.InvalidTranche.selector);
+        hook.approveTranche(keccak256("reopening"), CAP, SERIES_CAP + DENOMINATION);
+        vm.expectRevert(DfabiCoreHook.NotDenominationMultiple.selector);
+        hook.approveTranche(keccak256("odd cap"), CAP, SERIES_CAP + 1);
+        vm.stopPrank();
     }
 
     function test_onlyThePolicyAdminApprovesAndAuthorizesTranches() public {
@@ -138,7 +137,7 @@ contract DfabiCoreHookMintTest is DfabiCoreHookBase {
         for (uint256 i; i < others.length; i++) {
             vm.startPrank(others[i]);
             vm.expectRevert(DfabiCoreHook.Unauthorized.selector);
-            hook.approveTranche(SECOND_TRANCHE, CAP);
+            hook.approveTranche(SECOND_TRANCHE, CAP, SERIES_CAP);
             vm.expectRevert(DfabiCoreHook.Unauthorized.selector);
             hook.authorizeMint(TRANCHE, AWARDED);
             vm.stopPrank();

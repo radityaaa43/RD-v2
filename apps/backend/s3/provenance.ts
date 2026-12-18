@@ -112,7 +112,10 @@ export async function provenanceRecord() {
         upstreamPaladin: { solc: upstream.solcVersion, settings: COMPILER_SETTINGS, source: UPSTREAM_SOURCE },
         rdV2: {
           solc: /solc_version = "([^"]+)"/.exec(foundry)?.[1],
-          settings: { evmVersion: /evm_version = "([^"]+)"/.exec(foundry)?.[1], optimizer: { enabled: false } },
+          settings: {
+            evmVersion: /evm_version = "([^"]+)"/.exec(foundry)?.[1],
+            optimizer: { enabled: /^optimizer = true$/m.test(foundry), runs: Number(/optimizer_runs = (\d+)/.exec(foundry)?.[1]) },
+          },
           config: 'contracts/foundry.toml',
         },
       },

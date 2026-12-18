@@ -16,6 +16,7 @@ import {
   type RtgsEntry,
   type RdTerms,
   type Series,
+  type SeriesTerms,
   type Session,
   type TermsManifest,
 } from './api.ts';
@@ -231,7 +232,16 @@ function DiscoveredInstances({ accountsEnabled }: { accountsEnabled: boolean }) 
   const [selected, setSelected] = useState<InstanceRow>();
   const nameOf = useAccountNames(accountsEnabled);
   const { data, problem } = usePoll<Page<RegistryInstance>>('/v1/asset-registry?limit=50');
-  const rows = data?.items.map((i) => ({ key: i.instanceId, seriesCode: i.seriesCode, instanceId: i.instanceId, status: i.status, termsManifestCid: i.termsManifestCid, stoppedAt: null }));
+  const rows = data?.items.map((i) => ({
+    key: i.instanceId,
+    seriesCode: i.seriesCode,
+    instanceId: i.instanceId,
+    status: i.status,
+    termsManifestCid: i.termsManifestCid,
+    stoppedAt: null,
+    tradingCutoff: i.tradingCutoff,
+    maturityDate: i.maturityDate,
+  }));
   return (
     <>
       <InstanceTable
@@ -243,7 +253,7 @@ function DiscoveredInstances({ accountsEnabled }: { accountsEnabled: boolean }) 
         selected={selected}
         onSelect={setSelected}
       />
-      {selected?.termsManifestCid && <TermsManifestCard cid={selected.termsManifestCid} nameOf={nameOf} />}
+      <InstanceTerms row={selected} nameOf={nameOf} />
     </>
   );
 }
@@ -953,16 +963,16 @@ function SupplyPage({ session }: { session: Session }) {
         />
       )}
       <InstanceTable
-        title="RD Asset Instance"
+        title="Asset Instances"
         rows={instances.data?.items.map((i) => ({ key: i.id, seriesCode: i.seriesCode, instanceId: i.instanceId, status: i.status, termsManifestCid: i.termsManifestCid, stoppedAt: i.stoppedAt }))}
         problem={instances.problem}
         empty="No Asset Instance yet"
-        helper="A BI Operator creates the RD Asset Instance; a BI Approver approves its deployment."
+        helper="A BI Operator creates the Asset Instance of RD or of an approved Series; a BI Approver approves its deployment."
         selected={selected}
         onSelect={setSelected}
       />
       {selected && <InstanceDetail id={selected.key} session={session} nameOf={nameOf} onChanged={instances.reload} />}
-      {selected?.termsManifestCid && <TermsManifestCard cid={selected.termsManifestCid} nameOf={nameOf} />}
+      <InstanceTerms row={selected} nameOf={nameOf} />
       <section className="card" aria-live="polite">
         <h2>Mock RTGS accounts</h2>
         {accounts.problem ? (
@@ -1062,6 +1072,8 @@ interface InstanceRow {
   status: string;
   termsManifestCid: string | null;
   stoppedAt: string | null;
+  tradingCutoff?: string | null;
+  maturityDate?: string | null;
 }
 
 function InstanceTable({
@@ -1149,6 +1161,8 @@ const statusTone: Record<string, string> = {
   ABANDONED: 'neutral',
   RETIRED: 'neutral',
   COMPROMISED: 'danger',
+  VERIFIED: 'success',
+  UNVERIFIED: 'danger',
   EXPECTED: 'success',
   MISMATCH: 'danger',
 };
@@ -1321,6 +1335,12 @@ function CreateInstanceForm({ session, accounts, onDone }: { session: Session; a
 
 const businessTime = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' });
 
+/** The terms of the selected Asset Instance: RD's Terms Manifest, or a Series' terms in force. */
+function InstanceTerms({ row, nameOf }: { row?: InstanceRow; nameOf: (id: string) => string }) {
+  if (!row?.termsManifestCid) return null;
+  return row.seriesCode === 'RD' ? <TermsManifestCard cid={row.termsManifestCid} nameOf={nameOf} /> : <SeriesTermsCard row={row} />;
+}
+
 /** The Terms Manifest by CID, as this Organization's backend fetched it from its own IPFS node and verified it. */
 function TermsManifestCard({ cid, nameOf }: { cid: string; nameOf: (id: string) => string }) {
   const { data, problem } = usePoll<TermsManifest>(`/v1/terms-manifests/${cid}`);
@@ -1349,6 +1369,54 @@ function TermsManifestCard({ cid, nameOf }: { cid: string; nameOf: (id: string) 
           <dd>{data.termsVersion}</dd>
           <dt>CID</dt>
           <dd className="mono">{cid}</dd>
+        </dl>
+      )}
+    </section>
+  );
+}
+
+/**
+ * A Series' terms in force, fetched by this Organization's backend from its own IPFS node by the registry CID and checked
+ * against the CIDs, the BDT XSDs and the registry; trading cutoff and Maturity from the registry, where discovered.
+ */
+function SeriesTermsCard({ row }: { row: InstanceRow }) {
+  const { data, problem } = usePoll<SeriesTerms>(`/v1/asset-registry/${row.instanceId}/terms`);
+  return (
+    <section className="card">
+      <h2>Series terms</h2>
+      {problem ? (
+        <ProblemNotice problem={problem} />
+      ) : !data ? (
+        <div className="skeleton" />
+      ) : (
+        <dl className="facts">
+          <dt>Series</dt>
+          <dd>{data.seriesCode}</dd>
+          <dt>Token symbol</dt>
+          <dd>{data.manifest.extensionTerms?.tokenSymbol ?? '—'}</dd>
+          <dt>Terms version</dt>
+          <dd>{data.termsVersion}</dd>
+          {row.tradingCutoff && (
+            <>
+              <dt>Trading cutoff</dt>
+              <dd>{businessTime.format(new Date(row.tradingCutoff))}</dd>
+            </>
+          )}
+          {row.maturityDate && (
+            <>
+              <dt>Maturity</dt>
+              <dd>{businessDate.format(new Date(row.maturityDate))}</dd>
+            </>
+          )}
+          <dt>Documents</dt>
+          <dd>
+            <StatusPill status={data.verified ? 'VERIFIED' : 'UNVERIFIED'} />
+            {data.problems.length > 0 && <span className="helper"> {data.problems.join('; ')}</span>}
+          </dd>
+          <dt>BDT document CID</dt>
+          <dd className="mono">{data.bdtCid ?? '—'}</dd>
+          <dt>Terms Manifest CID</dt>
+          <dd className="mono">{data.termsManifestCid}</dd>
         </dl>
       )}
     </section>

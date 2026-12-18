@@ -39,6 +39,26 @@ export interface CoreHookArguments {
   instanceId: string;
 }
 
+/**
+ * The DFABI core hook's configuration (#90): Signing Identity names, resolved by the node, the public contracts it is
+ * bound to, its Contract Module and the Series Denomination in raw ledger units.
+ */
+export interface DfabiHookArguments {
+  deployer: string;
+  notary: string;
+  minter: string;
+  custodian: string;
+  policyAdmin: string;
+  registry: string;
+  guard: string;
+  instanceId: string;
+  module: string;
+  denomination: string;
+}
+
+/** The two core hooks: RD's tracks activation in `active`, the DFABI hook in its lifecycle `status`. */
+export type HookKind = 'rd' | 'dfabi';
+
 export interface NotoArguments {
   deployer: string;
   notary: string;
@@ -56,8 +76,11 @@ export interface NotoInspection {
   notary: string;
 }
 
-/** `setPaused` is the hook pause; the DFABI core hook has it, the RD core hook gains it with #83 and refuses it until then. */
-export type HookMethod = 'bindNoto' | 'initializePolicy' | 'activate' | 'registerConversionReference' | 'voidConversionReference' | 'setPaused' | 'setConversionPaused';
+/**
+ * Deployment-time and policy methods of the contracts in a hook group: `bindHook` is the Contract Module's, `setPaused` the
+ * hook pause (the DFABI core hook has it, the RD core hook gains it with #83 and refuses it until then).
+ */
+export type HookMethod = 'bindNoto' | 'initializePolicy' | 'activate' | 'bindHook' | 'approveTranche' | 'registerConversionReference' | 'voidConversionReference' | 'setPaused' | 'setConversionPaused';
 
 /** A Conversion Reference in the RD hook's private state (RdCoreHook.ReferenceStatus). */
 export const referenceStatuses = ['NONE', 'REGISTERED', 'USED', 'VOIDED'] as const;
@@ -100,9 +123,19 @@ export interface Registration {
   hook: string;
 }
 
+/** What `bi.asset.registrar` may change after registration (spec §2.6): Besu seconds, zero when not set. */
+export interface RegistryMetadata {
+  tradingCutoff: number;
+  maturityDate: number;
+  freezeWindowStart: number;
+  freezeWindowEnd: number;
+  paused: boolean;
+}
+
 export interface RegistryEntry {
   status: RegistryStatus;
   registration: Registration;
+  metadata: RegistryMetadata;
 }
 
 /** One recipient of a prepared unlock: a Wallet (`name@node`) and an amount in raw units. */
@@ -179,17 +212,24 @@ export interface PaladinAdapter {
   createHookGroup(key: string, notary: string): Promise<HookGroup & { receipt: LedgerReceipt }>;
   /** Deploys the RD core hook into a group, inactive. */
   deployCoreHook(key: string, group: HookGroup, args: CoreHookArguments): Promise<LedgerReceipt>;
+  /** Deploys a Contract Module (by its exported artifact name) into a group; it serves no hook until bound. */
+  deployModule(key: string, group: HookGroup, deployer: string, artifact: string): Promise<LedgerReceipt>;
+  /** Deploys the DFABI core hook into a group, inactive. */
+  deployDfabiHook(key: string, group: HookGroup, args: DfabiHookArguments): Promise<LedgerReceipt>;
+  /** The Contract Module a DFABI hook is bound to: its `VERSION` and its runtime code hash, read in the group. */
+  hookModule(group: HookGroup, hook: string): Promise<{ version: string; codehash: string }>;
   /** Deploys a Noto in hooks mode whose notary authority on Besu is the group. */
   deployNoto(key: string, args: NotoArguments): Promise<LedgerReceipt>;
   inspectNoto(noto: string): Promise<NotoInspection>;
   /** One of the hook's deployment-time methods, from a BI Signing Identity. */
   sendToHook(key: string, group: HookGroup, hook: string, from: string, method: HookMethod, args: unknown[]): Promise<LedgerReceipt>;
-  hookActive(group: HookGroup, hook: string): Promise<boolean>;
+  hookActive(group: HookGroup, hook: string, kind?: HookKind): Promise<boolean>;
   /** A Conversion Reference's status in the RD hook, from the hook group's confirmed private state on this node. */
   conversionReferenceStatus(group: HookGroup, hook: string, key: string): Promise<ReferenceStatus>;
   /** The transaction under an idempotency key, without waiting; null when this node never received it. */
   transaction(key: string): Promise<TransactionState | null>;
   registerInstance(key: string, registry: string, registrar: string, instanceId: string, registration: Registration): Promise<LedgerReceipt>;
+  updateRegistryMetadata(key: string, registry: string, registrar: string, instanceId: string, metadata: RegistryMetadata): Promise<LedgerReceipt>;
   /** One of the registrar's authorized status changes (`TRADING_CLOSED`, `MATURED`, `RETIRED`, `COMPROMISED`). */
   setRegistryStatus(key: string, registry: string, registrar: string, instanceId: string, to: RegistryStatus): Promise<LedgerReceipt>;
   registryEntry(registry: string, instanceId: string): Promise<RegistryEntry>;
@@ -243,7 +283,10 @@ export interface PaladinAdapter {
 const artifact = (name: string) =>
   JSON.parse(readFileSync(new URL(`../contracts/${name}.json`, import.meta.url), 'utf8')) as { abi: JsonFragment[]; bytecode: string };
 const coreHook = artifact('RdCoreHook');
+const dfabiHook = artifact('DfabiCoreHook');
 const assetRegistry = artifact('AssetRegistry');
+/** Every contract a hook group holds; a method name shared by several has the same signature in each. */
+const groupAbi = [...coreHook.abi, ...dfabiHook.abi, ...artifact('DiscountModule').abi];
 const atomFactory = artifact('RestrictedAtomFactory');
 const restrictedAtom = artifact('RestrictedAtom');
 const fragment = (abi: JsonFragment[], name: string) => {
@@ -254,7 +297,6 @@ const fragment = (abi: JsonFragment[], name: string) => {
 
 // Upstream v1.0.0 public ABI the adapter reads: Noto's configuration.
 const notoBuildConfig = { type: 'function', name: 'buildConfig', stateMutability: 'view', inputs: [{ name: 'data', type: 'bytes' }], outputs: [{ name: '', type: 'bytes' }] };
-const setPaused = { type: 'function', name: 'setPaused', stateMutability: 'nonpayable', inputs: [{ name: 'paused_', type: 'bool' }], outputs: [] };
 const instanceRegisteredTopic = eventTopic('InstanceRegistered(bytes32,string,address,address,address)');
 const notoPrivateAbi = createRequire(import.meta.url)('@lfdecentralizedtrust/paladin-sdk/build/domains/abis/INotoPrivate.json').abi as JsonFragment[];
 const notoPublic = new Interface(createRequire(import.meta.url)('@lfdecentralizedtrust/paladin-sdk/build/domains/abis/INoto.json').abi as JsonFragment[]);
@@ -416,6 +458,46 @@ export function paladinAdapter(url: string): PaladinAdapter {
       return ledgerReceipt(id, receipt, receipt.domainReceipt?.receipt?.contractAddress);
     },
 
+    async deployModule(key, group, deployer, name) {
+      const module = artifact(name);
+      const { id, receipt } = await submit(key, () =>
+        client.pgroup.sendTransaction({
+          idempotencyKey: key,
+          domain: 'pente',
+          group: group.id,
+          from: deployer,
+          bytecode: module.bytecode,
+          function: fragment(module.abi, 'constructor'),
+          input: {},
+        }),
+      );
+      return ledgerReceipt(id, receipt, receipt.domainReceipt?.receipt?.contractAddress);
+    },
+
+    async deployDfabiHook(key, group, args) {
+      const [notary, minter, custodian, policyAdmin] = await Promise.all([args.notary, args.minter, args.custodian, args.policyAdmin].map(resolve));
+      const { registry, guard, instanceId, module, denomination } = args;
+      const { id, receipt } = await submit(key, () =>
+        client.pgroup.sendTransaction({
+          idempotencyKey: key,
+          domain: 'pente',
+          group: group.id,
+          from: args.deployer,
+          bytecode: dfabiHook.bytecode,
+          function: fragment(dfabiHook.abi, 'constructor'),
+          input: { c: { notary, minter, custodian, policyAdmin, registry, guard, instanceId, module, denomination } },
+        }),
+      );
+      return ledgerReceipt(id, receipt, receipt.domainReceipt?.receipt?.contractAddress);
+    },
+
+    async hookModule(group, hook) {
+      const read = async (name: string) =>
+        firstOutput(await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(dfabiHook.abi, name), input: [] }));
+      const [version, codehash] = await Promise.all([read('moduleVersion'), read('moduleCodehash')]);
+      return { version: String(version), codehash: hex(codehash) };
+    },
+
     async deployNoto(key, args) {
       const { members } = (await client.pgroup.getGroupById('pente', args.group.id)) as { members: string[] };
       const { id, receipt } = await submit(key, () =>
@@ -447,15 +529,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
 
     async sendToHook(key, group, hook, from, method, args) {
       const { id, receipt } = await submit(key, () =>
-        client.pgroup.sendTransaction({
-          idempotencyKey: key,
-          domain: 'pente',
-          group: group.id,
-          from,
-          to: hook,
-          function: method === 'setPaused' ? setPaused : fragment(coreHook.abi, method),
-          input: args,
-        }),
+        client.pgroup.sendTransaction({ idempotencyKey: key, domain: 'pente', group: group.id, from, to: hook, function: fragment(groupAbi, method), input: args }),
       );
       return ledgerReceipt(id, receipt);
     },
@@ -469,9 +543,13 @@ export function paladinAdapter(url: string): PaladinAdapter {
       return { totalSupply: await read('totalSupply', []), balances };
     },
 
-    async hookActive(group, hook) {
-      const result = await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, 'active'), input: [] });
-      return String(firstOutput(result)) === 'true';
+    async hookActive(group, hook, kind = 'rd') {
+      const abi = kind === 'rd' ? coreHook.abi : dfabiHook.abi;
+      const result = firstOutput(
+        await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(abi, kind === 'rd' ? 'active' : 'status'), input: [] }),
+      );
+      // A DFABI hook leaves DEPLOYED only by its activation.
+      return kind === 'rd' ? String(result) === 'true' : registryStatuses[Number(result)] !== 'DEPLOYED';
     },
 
     async conversionReferenceStatus(group, hook, key) {
@@ -507,6 +585,21 @@ export function paladinAdapter(url: string): PaladinAdapter {
       return ledgerReceipt(id, receipt);
     },
 
+    async updateRegistryMetadata(key, registry, registrar, instanceId, metadata) {
+      const { id, receipt } = await submit(key, () =>
+        client.ptx.sendTransaction({
+          idempotencyKey: key,
+          type: TransactionType.PUBLIC,
+          abi: [fragment(assetRegistry.abi, 'updateMetadata')] as SdkAbi,
+          function: 'updateMetadata',
+          from: registrar,
+          to: registry,
+          data: { instanceId, metadata },
+        }),
+      );
+      return ledgerReceipt(id, receipt);
+    },
+
     async setRegistryStatus(key, registry, registrar, instanceId, to) {
       const { id, receipt } = await submit(key, () =>
         client.ptx.sendTransaction({
@@ -525,12 +618,21 @@ export function paladinAdapter(url: string): PaladinAdapter {
     async registryEntry(registry, instanceId) {
       const entry = (await callPublic(registry, fragment(assetRegistry.abi, 'instance'), { instanceId })) as {
         registration: Registration;
+        metadata: Record<keyof RegistryMetadata, string | number | boolean>;
         status: string | number;
       };
       const r = entry.registration;
+      const m = entry.metadata;
       return {
         status: registryStatuses[Number(entry.status)]!,
         registration: { ...r, noto: hex(r.noto), group: hex(r.group), hook: hex(r.hook) },
+        metadata: {
+          tradingCutoff: Number(m.tradingCutoff),
+          maturityDate: Number(m.maturityDate),
+          freezeWindowStart: Number(m.freezeWindowStart),
+          freezeWindowEnd: Number(m.freezeWindowEnd),
+          paused: String(m.paused) === 'true',
+        },
       };
     },
 

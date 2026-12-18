@@ -23,13 +23,20 @@ export function registryListener({ pool, paladin, registry, pollMs, log }: { poo
     const events = await paladin.registeredInstances(registry, fromBlock);
     const known = reconcile ? (await pool.query<{ instance_id: string }>('SELECT instance_id FROM registry_instance')).rows.map((r) => r.instance_id) : [];
     for (const instanceId of new Set([...events.map((e) => e.instanceId), ...known])) {
-      const { status, registration: r } = await paladin.registryEntry(registry, instanceId);
+      const { status, registration: r, metadata: m } = await paladin.registryEntry(registry, instanceId);
       if (status === 'NONE') continue;
+      // Metadata is mutable on the registry (spec §4.4), so it is refreshed like the status; zero is "not set".
+      const at = (seconds: number) => (seconds ? new Date(seconds * 1000) : null);
       await pool.query(
-        `INSERT INTO registry_instance (instance_id, series_code, terms_version, terms_manifest_cid, module_version, noto_address, group_address, hook_address, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         ON CONFLICT (instance_id) DO UPDATE SET status = excluded.status, reconciled_at = now()`,
-        [instanceId, r.seriesCode, r.termsVersion, r.termsManifestCid, r.moduleVersion, r.noto, r.group, r.hook, status],
+        `INSERT INTO registry_instance (instance_id, series_code, terms_version, terms_manifest_cid, module_version, noto_address, group_address, hook_address, status,
+                                        trading_cutoff, maturity_date, freeze_window_start, freeze_window_end)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+         ON CONFLICT (instance_id) DO UPDATE SET status = excluded.status, trading_cutoff = excluded.trading_cutoff, maturity_date = excluded.maturity_date,
+           freeze_window_start = excluded.freeze_window_start, freeze_window_end = excluded.freeze_window_end, reconciled_at = now()`,
+        [
+          instanceId, r.seriesCode, r.termsVersion, r.termsManifestCid, r.moduleVersion, r.noto, r.group, r.hook, status,
+          at(m.tradingCutoff), at(m.maturityDate), at(m.freezeWindowStart), at(m.freezeWindowEnd),
+        ],
       );
     }
     const next = Math.max(fromBlock, ...events.map((e) => e.blockNumber + 1));
@@ -59,6 +66,10 @@ interface RegistryRow {
   group_address: string;
   hook_address: string;
   status: string;
+  trading_cutoff: Date | null;
+  maturity_date: Date | null;
+  freeze_window_start: Date | null;
+  freeze_window_end: Date | null;
   baseline_implementation: string | null;
   baseline_code_hash: string | null;
   integrity_status: string;
@@ -88,6 +99,9 @@ const registryInstanceSchema = {
     'lastCleanCheck',
     'compromise',
     'compromisedAt',
+    'tradingCutoff',
+    'maturityDate',
+    'freezeWindow',
     'discoveredAt',
     'reconciledAt',
   ],
@@ -101,6 +115,14 @@ const registryInstanceSchema = {
     group: { type: 'string' },
     hook: { type: 'string' },
     status: { type: 'string', description: 'Registry status, as last reconciled' },
+    tradingCutoff: { type: ['string', 'null'], format: 'date-time', description: 'Bond Series only' },
+    maturityDate: { type: ['string', 'null'], format: 'date-time', description: 'Bond Series only' },
+    freezeWindow: {
+      type: ['object', 'null'],
+      description: 'The Record Date freeze window, when the Series has one',
+      required: ['start', 'end'],
+      properties: { start: { type: 'string', format: 'date-time' }, end: { type: 'string', format: 'date-time' } },
+    },
     integrityStatus: {
       type: 'string',
       enum: ['UNVERIFIED', 'CLEAN', 'COMPROMISED'],
@@ -148,6 +170,9 @@ export async function registryRoutes(app: FastifyInstance, { pool, ipfs }: { poo
           group: r.group_address,
           hook: r.hook_address,
           status: r.status,
+          tradingCutoff: r.trading_cutoff?.toISOString() ?? null,
+          maturityDate: r.maturity_date?.toISOString() ?? null,
+          freezeWindow: r.freeze_window_start && r.freeze_window_end ? { start: r.freeze_window_start.toISOString(), end: r.freeze_window_end.toISOString() } : null,
           integrityStatus: r.integrity_status,
           baselineImplementation: r.baseline_implementation,
           baselineCodeHash: r.baseline_code_hash,

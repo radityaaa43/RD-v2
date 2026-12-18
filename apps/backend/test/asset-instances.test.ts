@@ -182,7 +182,7 @@ describe('RD Asset Instance deployment saga', () => {
       'Pin the Terms Manifest',
       'Resolve Signing Identities',
       'Create the hook group',
-      'Deploy the RD core hook',
+      'Deploy the core hook',
       'Deploy Noto',
       'Verify Noto',
       'Bind Noto to the hook',

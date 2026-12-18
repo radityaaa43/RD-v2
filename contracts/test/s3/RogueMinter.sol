@@ -9,6 +9,8 @@ contract RogueMinter {
     event PenteExternalCall(address indexed contractAddress, bytes encodedCall);
 
     function mint(address noto, bytes32 txId, bytes32[] calldata outputs) external {
-        emit PenteExternalCall(noto, abi.encodeWithSignature("mint(bytes32,bytes32[],bytes,bytes)", txId, outputs, "", ""));
+        emit PenteExternalCall(
+            noto, abi.encodeWithSignature("mint(bytes32,bytes32[],bytes,bytes)", txId, outputs, "", "")
+        );
     }
 }

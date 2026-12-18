@@ -3,6 +3,7 @@
 # BI's deployment saga also needs the approved Noto baseline (spec §3.6): NOTO_IMPLEMENTATION and NOTO_IMPLEMENTATION_CODEHASH
 # from the environment, the implementation T35 verified (`kubectl --context kind-rd-v2-devnet -n rd-v2-devnet get
 # smartcontractdeployment noto`) and the keccak256 of its eth_getCode.
+# SETTLEMENT_GUARD_ADDRESS (spec §4.6) is set on bi-backend the same way; without it no Series deploys.
 # With the devnet up: docker compose -f infra/local/compose.yaml -f infra/devnet/compose.yaml up --build --detach
 # The backends join kind's Docker network and reach the node's RPC NodePort on the kind node.
 services:

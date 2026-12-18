@@ -74,7 +74,10 @@ describe('AC-N06.1: provenance record on the devnet', () => {
     expect(record.dependency.sdk).toBe('@lfdecentralizedtrust/paladin-sdk@1.0.0');
     expect(record.dependency.lockfile.hash).toMatch(/^sha256:[0-9a-f]{64}$/);
     expect(record.dependency.compilers.upstreamPaladin.solc).toMatch(/^0\.8\.30\+commit\./);
-    expect(record.dependency.compilers.rdV2).toMatchObject({ solc: '0.8.28', settings: { evmVersion: 'shanghai' } });
+    expect(record.dependency.compilers.rdV2).toMatchObject({
+      solc: '0.8.28',
+      settings: { evmVersion: 'shanghai', optimizer: { enabled: true, runs: 200 } },
+    });
 
     // Contract and deployment: every SmartContractDeployment, live on this chain, with every §3.7 field.
     expect(record.contracts.length).toBeGreaterThan(0);
