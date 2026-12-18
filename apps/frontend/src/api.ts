@@ -130,6 +130,25 @@ export interface MintAuthorization {
   minted: LedgerEvidence | null;
 }
 
+/** The burn of a Tranche's unsold inventory (spec §5.6): N_b = minted − settled, burned by bi.custodian once approved. */
+export interface InventoryBurn {
+  id: string;
+  trancheId: string;
+  trancheReference: string;
+  /** N_b, whole rupiah. */
+  amount: string;
+  /** N_s, whole rupiah. */
+  settled: string;
+  status: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
+  makerId: string;
+  checkerId: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+  /** The burn, once final. */
+  burned: LedgerEvidence | null;
+  failure: string | null;
+}
+
 /** One Entitlement of a Coupon Event (spec §5.9); nominal is DFABI and amount RD, raw ledger units. */
 export interface Entitlement {
   entitlementId: string;

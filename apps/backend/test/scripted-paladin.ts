@@ -140,8 +140,6 @@ export class ScriptedLedger {
   readonly coinHistory = new Map<string, NotoHistory>();
   /** Each block's Besu timestamp, seconds; tests move it to place a Checkpoint. */
   timestampOf = (block: number) => 1_800_000_000 + block * 2;
-  /** Besu time for the settlement guard's Redemption check, in seconds: real time unless a test moves it. */
-  besuNow = () => Math.floor(Date.now() / 1000);
   /** The ledger address of a Signing Identity held on a node. */
   addressOf = (node: string, name: string) => address(`${node}/${name}`);
   /** Each Noto's ERC-1967 proxy: the implementation slot and its `Upgraded` events. Tests change them to tamper. */
@@ -183,6 +181,8 @@ export class ScriptedLedger {
   readonly failingReleases = new Set<string>();
   /** Each lease guard's lease (spec §9.6): until when, in seconds, and who renewed it last. */
   readonly leases = new Map<string, { validUntil: number; keeper: string }>();
+  /** Besu time for the settlement guard; tests move it with their clock. */
+  now = () => Date.now();
 
   /** Gives an owner Noto balance outside any hook, for lock tests. */
   fund(noto: string, owner: string, amount: bigint) {
@@ -750,6 +750,23 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         return receipt;
       }),
 
+    // The DFABI core hook's onBurn (#94): only bi.custodian burns, its own spendable inventory, in Denomination multiples.
+    burnNoto: (key, noto, from, amount, data) =>
+      write('burnNoto', key, (receipt) => {
+        const hook = [...ledger.hooks.values()].find((h) => h.noto === noto) ?? refuse('no hook for this Noto');
+        const [sender, value] = [resolve(from), BigInt(amount)];
+        if (hook.kind !== 'dfabi' || sender !== hook.custodian) refuse('Unsupported');
+        if (!hook.active) refuse('StatusForbids');
+        if (value === 0n || value % BigInt(hook.denomination!) !== 0n) refuse('NotDenominationMultiple');
+        const balances = ledger.balances.get(noto) ?? new Map<string, bigint>();
+        if ((balances.get(sender) ?? 0n) < value) refuse('InsufficientBalance');
+        balances.set(sender, balances.get(sender)! - value);
+        hook.mirror.set(sender, (hook.mirror.get(sender) ?? 0n) - value);
+        ledger.notoData.set(receipt.transactionHash, data);
+        ledger.transfers.push({ noto, transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber, logIndex: 0, inputs: [hash(`in/${key}`)], outputs: [] });
+        return receipt;
+      }),
+
     async notoBalance(noto, owner) {
       up();
       return String(ledger.balances.get(noto)?.get(resolve(owner)) ?? 0n);
@@ -966,14 +983,15 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         const atom = ledger.atoms.get(atomAddress) ?? refuse('no atom');
         if (atom.status !== 'PENDING') refuse('AtomNotPending');
         if (!atom.executors.includes(resolve(executor))) refuse('NotExecutor');
-        // The settlement guard of a Redemption atom (spec §4.6, T23): t_maturity ≤ t_exec < D_redemption, on Besu time.
+        // The settlement guard, operation 0: no execution at or past the deadline (Besu time).
+        const deadline = ledger.atomSettlements.get(atomAddress)?.deadline;
+        if (deadline && ledger.now() / 1000 >= deadline) refuse('DeadlinePassed');
+        // A Redemption atom's guard (spec §4.6, T23) also needs t_maturity ≤ t_exec, from AssetRegistry.
         const settlement = ledger.atomSettlements.get(atomAddress);
         if (settlement?.kind === 'REDEMPTION') {
           const series = [...ledger.hooks.values()].find((h) => h.instanceId.toLowerCase() === settlement.seriesInstance.toLowerCase());
           const entry = series && ledger.registries.get(series.registry)?.entries.get(series.instanceId);
-          const besuNow = ledger.besuNow();
-          if (!entry?.metadata.maturityDate || besuNow < entry.metadata.maturityDate) refuse('NotMatured');
-          if (besuNow >= settlement.deadline) refuse('DeadlinePassed');
+          if (!entry?.metadata.maturityDate || ledger.now() / 1000 < entry.metadata.maturityDate) refuse('NotMatured');
         }
         if (atom.legs.some((l) => ledger.locks.get(l.lockId)?.spender !== atomAddress || !ledger.locks.get(l.lockId)?.active)) refuse('NotLockSpender');
         for (const l of atom.legs) ledger.unlock(l.lockId, 'spend');

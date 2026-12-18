@@ -143,7 +143,7 @@ beforeAll(async () => {
     const res = await biPost('/v1/rd/policy/changes', policyAdmin, { change: 'eligibility', organizationId, wallet, eligible: true });
     expect(res.statusCode).toBe(201);
   }
-  s.ledger.besuNow = () => Math.floor(clock.now().getTime() / 1000);
+  s.ledger.now = () => clock.now().getTime();
 }, 60_000);
 
 afterAll(() => s.stop());
