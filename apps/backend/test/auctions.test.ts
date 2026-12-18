@@ -5,7 +5,7 @@ import type { AddressInfo } from 'node:net';
 import { id as keccakText } from 'ethers';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { OrganizationConfig } from '../src/config.ts';
-import { mockDetpAdapter } from '../src/mock-detp.ts';
+import { mockDetpAdapter, type MockDetpAdapter } from '../src/mock-detp.ts';
 import { apiToken, detpClock, startMockDetp } from '../../../services/mock-detp/test/stack.ts';
 import { until, leaseGuardAddress } from './issuance-stacks.ts';
 import { call, credentials, peerEntry, signed, startPeerStack } from './peer-stack.ts';
@@ -39,7 +39,9 @@ let sessions: Record<'bri' | 'mandiri' | 'bca', { operator: Session; approver: S
 let tranche: { id: string; trancheReference: string; cap: string };
 let unapprovedTranche: { id: string };
 let mintTranche: { id: string; trancheReference: string };
+let raceTranche: { id: string; trancheReference: string };
 let scriptedLedger: ScriptedLedger;
+let mockDetp: MockDetpAdapter;
 
 beforeAll(async () => {
   creds = { bi: credentials('bi'), bri: credentials('bri'), mandiri: credentials('mandiri'), bca: credentials('bca') };
@@ -50,7 +52,7 @@ beforeAll(async () => {
   const registry = deployScriptedRegistry(script, ledger, 'bi.asset.registrar');
   detp = await startMockDetp();
   await detp.app.listen({ host: '127.0.0.1', port: 0 });
-  const mockDetp = mockDetpAdapter(`http://127.0.0.1:${(detp.app.server.address() as AddressInfo).port}`, apiToken);
+  mockDetp = mockDetpAdapter(`http://127.0.0.1:${(detp.app.server.address() as AddressInfo).port}`, apiToken);
   const [b, bri, mandiri, bca] = await Promise.all([
     startPeerStack(
       'bi',
@@ -100,6 +102,7 @@ beforeAll(async () => {
   tranche = await post(`/v1/tranches/${created.id}/approve`, biApprover);
   unapprovedTranche = await deployedSeries(2);
   mintTranche = await post(`/v1/tranches/${(await deployedSeries(3)).id}/approve`, biApprover);
+  raceTranche = await post(`/v1/tranches/${(await deployedSeries(4)).id}/approve`, biApprover);
 }, 30_000);
 
 afterAll(async () => {
@@ -394,5 +397,26 @@ describe('mint authorization for a Tranche waits until all its Awards are final 
     expect([...scriptedLedger.modules.values()].find((m) => m.authorized.size)?.authorized.get(keccakText(mintTranche.trancheReference))).toBe(40_000_000_000_000n);
     expect(laterAuction.statusCode).toBe(409);
     expect(laterAuction.json().type).toBe('urn:rd-v2:problem:mint-authorized');
+  });
+
+  it('approval re-checks the awarded total: an Auction that reached Mock D-ETP after the proposal refuses the approval', async () => {
+    const auction = await openAuction({ trancheId: raceTranche.id, participants: ['bri'] });
+    await bid('bri', { auctionId: auction.id, nominal: '10000000000', price: '98.25' });
+    detpClock.offsetMs = 2 * hour;
+    const [ranked] = (await biGet(`/v1/auctions/${auction.id}/bids`)).json() as { id: string }[];
+    await bi.stack.app.inject({ method: 'PUT', url: `/v1/auctions/${auction.id}/awards`, ...biOperator, payload: { awards: [{ bidId: ranked!.id, nominal: '4000000000', price: '98.25' }] } });
+    await bi.stack.app.inject({ method: 'POST', url: `/v1/auctions/${auction.id}/awards/approve`, ...biApprover });
+    const proposed = await bi.stack.app.inject({ method: 'POST', url: `/v1/tranches/${raceTranche.id}/mint-authorizations`, ...biOperator });
+    expect(proposed.statusCode).toBe(201);
+    // The race the backend's own check cannot close: an Auction created in Mock D-ETP between proposal and approval.
+    const a = await mockDetp.auction(auction.id);
+    const { seriesCode, trancheReference, settlementDate, targetNominal, supplyCap, denomination, method, quote, convention, participants } = a;
+    await mockDetp.createAuction({ seriesCode, trancheReference, settlementDate, targetNominal, supplyCap, denomination, method, quote, convention, participants, windowStart: new Date(Date.now() + hour).toISOString(), windowEnd: new Date(Date.now() + 3 * hour).toISOString(), actor: biOperator.user.id });
+
+    const approved = await bi.stack.app.inject({ method: 'POST', url: `/v1/mint-authorizations/${proposed.json().id}/approve`, ...biApprover });
+
+    expect(approved.statusCode).toBe(409);
+    expect(approved.json().type).toBe('urn:rd-v2:problem:awarded-total-changed');
+    expect([...scriptedLedger.modules.values()].some((m) => m.authorized.has(keccakText(raceTranche.trancheReference)))).toBe(false);
   });
 });

@@ -351,6 +351,10 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
         if (decision === 'approve') {
           if (!paladin) throw new Problem(502, 'paladin-unconfigured', 'This Organization has no Paladin node configured');
           const tranche = await find(mint.tranche_id);
+          // An Auction created after the proposal (the backend's check is a read before Mock D-ETP's create) changes the total.
+          if ((await awardedTotal(tranche.tranche_reference)) !== BigInt(mint.amount)) {
+            await refuse(request, action, target, new Problem(409, 'awarded-total-changed', "The Tranche's awarded total is no longer the proposed amount"));
+          }
           const { group, hook } = await hookOf(tranche.asset_instance_id);
           try {
             // The key makes a repeated approval the same transaction; the hook refuses a second authorization.
