@@ -18,6 +18,7 @@ import { instructionRoutes } from './instructions.ts';
 import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { productRoutes } from './products.ts';
 import { reconciliation, reconciliationRoutes } from './reconciliation.ts';
+import { recoveryEngine } from './recovery.ts';
 import { registryListener, registryRoutes } from './registry.ts';
 import { seriesRoutes } from './series.ts';
 import { userRoutes } from './users.ts';
@@ -111,12 +112,16 @@ export async function buildApp({ config, pool, paladin, ipfs, besu, mockRtgs, lo
     app.addHook('onReady', async () => monitor.start());
     app.addHook('onClose', async () => monitor.stop());
   }
+  // One Recovery Engine per Organization (spec §9.2): every flow's Settlement Attempts, each through its own handler.
+  const engine = recoveryEngine({ pool, paladin, pollMs: config.ledgerPollMs ?? 2000, recoveryGracePeriodMs: config.recoveryGracePeriodMs, now, log: app.log });
+  app.addHook('onReady', async () => engine.start());
+  app.addHook('onClose', async () => engine.stop());
   if (config.organization.role === 'bi') {
     const deployments = createDeployments({ pool, paladin, ipfs, registry: config.assetRegistryAddress, log: app.log });
     app.register(assetInstanceRoutes, { pool, deployments });
     // A restart interrupts deployments; they resume from their last recorded step.
     app.addHook('onReady', () => deployments.resumeAll());
-    const issuing = issuances({ pool, paladin, mockRtgs, pollMs: config.ledgerPollMs ?? 2000, timeLimitMs: config.conversionSettlementLimitMs, now, log: app.log });
+    const issuing = issuances({ pool, engine, paladin, mockRtgs, pollMs: config.ledgerPollMs ?? 2000, timeLimitMs: config.conversionSettlementLimitMs, now, log: app.log });
     app.addHook('onReady', async () => issuing.start());
     app.addHook('onClose', async () => issuing.stop());
     app.register(reconciliationRoutes, { pool });

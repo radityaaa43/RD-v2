@@ -1,0 +1,239 @@
+// The Recovery Engine in isolation (#88, spec §9.1 to §9.4, §9.9, ADR-0013) at S1: Settlement Attempts against the scripted
+// Paladin adapter, on BI's database. Canonical state decides every action; a timeout is UNKNOWN until the node answers.
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import type { PaladinAdapter } from '../src/paladin.ts';
+import { recoveryEngine } from '../src/recovery.ts';
+import { scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
+import { until } from './issuance-stacks.ts';
+import { startStack } from './stack.ts';
+
+describe('Recovery Engine', () => {
+  let stack: Awaited<ReturnType<typeof startStack>>;
+  let ledger: ScriptedLedger;
+  let script: PaladinScript;
+  let clock: Date;
+  let engine: ReturnType<typeof recoveryEngine>;
+  let n = 0;
+
+  beforeAll(async () => {
+    stack = await startStack('bi');
+  });
+  afterAll(async () => stack?.stop());
+  beforeEach(() => {
+    ledger = new ScriptedLedger();
+    script = { node: 'bi', blockHeight: 1, submitted: [] };
+    clock = new Date('2026-12-18T03:00:00Z');
+    bri = { node: 'bri', blockHeight: 1, submitted: [] };
+    mandiri = { node: 'mandiri', blockHeight: 1 };
+    biNode = scriptedPaladin(script, ledger);
+    briNode = scriptedPaladin(bri, ledger);
+    engine = recoveryEngine({ pool: stack.pool, paladin: biNode, now: () => clock, log: stack.app.log, pollMs: 10 });
+    ledger.fund(rd, ledger.addressOf('bi', 'bi.rd.treasury'), 10_000n);
+    ledger.fund(rd, ledger.addressOf('bri', 'bri.rd.settlement'), 10_000n);
+  });
+  afterEach(() => engine.stop());
+
+  const rd = `0x${'d1'.repeat(20)}`;
+  let bri: PaladinScript;
+  let mandiri: PaladinScript;
+  let biNode: PaladinAdapter;
+  let briNode: PaladinAdapter;
+  const balance = (node: PaladinAdapter, owner: string) => node.notoBalance(rd, owner);
+  const minutes = (m: number) => m * 60_000;
+
+  /** Locks and prepares `amount` of the owner's RD on its node, the way a flow's forward steps do. */
+  async function preparedLock(node: PaladinAdapter, ref: string, owner: string, to: string, amount = '1000') {
+    const { lockId } = await node.lockNoto(`${ref}/lock/${owner}`, rd, owner, amount);
+    const prepared = await node.prepareUnlock(`${ref}/prepare/${owner}`, rd, owner, lockId, [{ to, amount }]);
+    return { prepared, lock: { noto: rd, lockId, owner, amount, cancelCall: prepared.cancelCall } };
+  }
+
+  /** A DvP-shaped attempt between BI and Bank BRI: each prepares a lock to the other; BI creates the atom. */
+  async function dvp() {
+    const a = await open({ signingIdentities: ['bi.rd.treasury', 'bi.atom.x'] });
+    const ref = a.businessReference;
+    const biLeg = await preparedLock(biNode, ref, 'bi.rd.treasury', 'bri.rd.settlement@bri');
+    const briLeg = await preparedLock(briNode, ref, 'bri.rd.settlement', 'bi.rd.treasury@bi');
+    const parties = [await biNode.resolveSigningIdentity('bi.atom.x'), await briNode.resolveSigningIdentity('bri.atom.x')];
+    const { atom } = await biNode.createAtom(`${ref}/atom`, 'factory', 'bi.atom.x', { kind: 'PRIMARY', seriesInstance: '', rdInstance: '', deadline: 0, commitment: '' }, [biLeg.prepared, briLeg.prepared], parties, parties);
+    await engine.track(a, { lock: biLeg.lock });
+    await engine.track(a, { lock: { ...briLeg.lock, owner: 'bri.rd.settlement@bri', cancelCall: undefined } });
+    await engine.track(a, { atom: { address: atom, canceller: 'bi.atom.x' } });
+    const delegate = { bi: () => biNode.delegateLock(`${ref}/delegate/bi`, rd, 'bi.rd.treasury', biLeg.lock.lockId, atom), bri: () => briNode.delegateLock(`${ref}/delegate/bri`, rd, 'bri.rd.settlement', briLeg.lock.lockId, atom) };
+    return { a, atom, biLeg, briLeg, delegate };
+  }
+
+  /** A Settlement Attempt of a test flow whose deadline is D_trade (30 minutes) from now. */
+  const open = (extra: Partial<Parameters<typeof engine.open>[0]> = {}) =>
+    engine.open({
+      operationType: 'test.flow',
+      businessReference: `obligation-${++n}`,
+      parties: ['bi', 'bri'],
+      signingIdentities: ['bi.asset.registrar'],
+      deadline: new Date(clock.getTime() + 30 * 60_000),
+      dTradeMs: 30 * 60_000,
+      ...extra,
+    });
+
+  it('records the flow, parties, keys and the policy values locked when the attempt opens', async () => {
+    const a = await open({ idempotencyKeys: { write: 'fixed/write' } });
+    expect(a).toMatchObject({
+      operationType: 'test.flow',
+      attemptNumber: 1,
+      parties: ['bi', 'bri'],
+      signingIdentities: ['bi.asset.registrar'],
+      idempotencyKeys: { write: 'fixed/write' },
+      locks: [],
+      atom: null,
+      policy: { dTradeMs: 30 * 60_000, recoveryGracePeriodMs: 5 * 60_000 },
+      status: 'PENDING',
+    });
+    expect(await open({ businessReference: a.businessReference, dTradeMs: 1 })).toMatchObject({ id: a.id, policy: { dTradeMs: 30 * 60_000 } });
+  });
+
+  it('holds a timed-out write as UNKNOWN, asks the node instead of resending, and settles it from canonical state (T28)', async () => {
+    const a = await open();
+    const send = (key: string) => scriptedPaladin(script, ledger).deployAssetRegistry(key, 'bi.asset.registrar');
+    script.queue = 'deployAssetRegistry'; // the write waits in the node's queue: its submission times out
+
+    expect(await engine.submit(a, 'write', send)).toMatchObject({ status: 'pending' });
+    expect(await engine.find(a.operationType, a.businessReference)).toMatchObject({ status: 'UNKNOWN' });
+    expect(await engine.submit(await engine.get(a.id), 'write', send)).toMatchObject({ status: 'pending' });
+    expect(script.submitted).toEqual(['deployAssetRegistry']); // one submission, never a second under a new key
+    expect(ledger.queued.size).toBe(1);
+
+    script.queue = undefined;
+    ledger.flush(); // it had settled after all
+    const settled = await engine.submit(await engine.get(a.id), 'write', send);
+    expect(settled).toMatchObject({ status: 'success' });
+    expect(script.submitted).toEqual(['deployAssetRegistry']);
+    const after = await engine.get(a.id);
+    expect(after).toMatchObject({ status: 'PENDING', idempotencyKeys: { write: `test.flow/${a.businessReference}/1/write` } });
+    expect(settled.status === 'success' && after.transactions.write).toEqual(settled.status === 'success' && settled.receipt);
+  });
+
+  it('recovers a prepared, undelegated lock through the owner-authorized path of §9.4 once the grace period has passed, never before', async () => {
+    const a = await open({ signingIdentities: ['bi.rd.treasury'] });
+    const { lock } = await preparedLock(biNode, a.businessReference, 'bi.rd.treasury', 'bri.rd.settlement@bri');
+    await engine.track(a, { lock });
+    engine.start();
+
+    clock = new Date(a.deadline.getTime() + minutes(4)); // past the deadline, inside the grace period
+    expect(engine.executable(await engine.get(a.id))).toBe(false); // the grace period never extends execution rights
+    await new Promise((r) => setTimeout(r, 100));
+    expect(await biNode.notoLock(rd, lock.lockId)).toMatchObject({ active: true, prepared: true });
+    expect(await balance(biNode, 'bi.rd.treasury')).toBe('9000');
+
+    clock = new Date(a.deadline.getTime() + minutes(5)); // the grace period starts recovery
+    await until(() => engine.get(a.id), (x) => x.status === 'CANCELLED');
+    expect(await biNode.notoLock(rd, lock.lockId)).toEqual({ active: false });
+    expect(await balance(biNode, 'bi.rd.treasury')).toBe('10000');
+    expect(script.submitted).toEqual(['lockNoto', 'prepareUnlock', 'delegateLock', 'spendLock']); // delegate to itself, then cancelCall
+  });
+
+  it('recovers a lock that was never prepared through the matching Noto path: prepare back to the owner, then §9.4', async () => {
+    const a = await open({ signingIdentities: ['bi.rd.treasury'] });
+    const { lockId } = await biNode.lockNoto(`${a.businessReference}/lock`, rd, 'bi.rd.treasury', '1000');
+    await engine.track(a, { lock: { noto: rd, lockId, owner: 'bi.rd.treasury', amount: '1000' } });
+
+    expect(await engine.recover(a.id)).toBe('cancelled');
+    expect(await biNode.notoLock(rd, lockId)).toEqual({ active: false });
+    expect(await balance(biNode, 'bi.rd.treasury')).toBe('10000');
+  });
+
+  it("cancels a fully delegated atom while the counterparty and an uninvolved bank are offline: no hung lock (§9.9)", async () => {
+    const { a, biLeg, briLeg, delegate } = await dvp();
+    await delegate.bi();
+    await delegate.bri();
+    // Bank Mandiri, not a party, holds a lock of its own on the same Noto; then it goes offline too.
+    const mandiriNode = scriptedPaladin(mandiri, ledger);
+    ledger.fund(rd, ledger.addressOf('mandiri', 'mandiri.rd.settlement'), 1000n);
+    const unrelated = await mandiriNode.lockNoto('mandiri/own', rd, 'mandiri.rd.settlement', '1000');
+    bri.down = true;
+    mandiri.down = true;
+
+    expect(await engine.recover(a.id)).toBe('cancelled');
+    expect(await biNode.notoLock(rd, unrelated.lockId)).toMatchObject({ active: true }); // untouched
+    for (const leg of [biLeg, briLeg]) expect(await biNode.notoLock(rd, leg.lock.lockId)).toEqual({ active: false });
+    expect(await balance(biNode, 'bi.rd.treasury')).toBe('10000');
+    bri.down = false; // the owner's view completes when its node returns
+    expect(await balance(briNode, 'bri.rd.settlement')).toBe('10000');
+    expect(script.submitted).toContain('cancelAtom');
+  });
+
+  it("with some legs delegated, cancels the atom, and leaves another Organization's undelegated lock to its owner, who recovers it (§9.3, §9.9)", async () => {
+    const { a, atom, biLeg, briLeg, delegate } = await dvp();
+    await delegate.bi();
+    bri.down = true;
+
+    expect(await engine.recover(a.id)).toBe('awaiting-party');
+    expect(await biNode.notoLock(rd, biLeg.lock.lockId)).toEqual({ active: false });
+    expect(await biNode.notoLock(rd, briLeg.lock.lockId)).toMatchObject({ active: true, prepared: true }); // never forced
+    expect((await engine.get(a.id)).status).toBe('PENDING');
+
+    // Back online, Bank BRI's own engine recovers its lock (§9.4).
+    bri.down = false;
+    const briEngine = recoveryEngine({ pool: stack.pool, paladin: briNode, now: () => clock, log: stack.app.log });
+    const own = await briEngine.open({ operationType: 'test.flow', businessReference: `${a.businessReference}@bri`, parties: ['bi', 'bri'], signingIdentities: ['bri.rd.settlement', 'bri.atom.x'], deadline: a.deadline });
+    await briEngine.track(own, { lock: briLeg.lock });
+    await briEngine.track(own, { atom: { address: atom, canceller: 'bri.atom.x' } });
+    expect(await briEngine.recover(own.id)).toBe('cancelled');
+    expect(await biNode.notoLock(rd, briLeg.lock.lockId)).toEqual({ active: false });
+    expect(await balance(briNode, 'bri.rd.settlement')).toBe('10000');
+    expect(await engine.recover(a.id)).toBe('cancelled');
+  });
+
+  it('reconciles a final atom as settled and never cancels or executes it again', async () => {
+    const { a, atom, delegate } = await dvp();
+    await delegate.bi();
+    await delegate.bri();
+    await briNode.executeAtom(`${a.businessReference}/execute`, atom, 'bri.atom.x');
+
+    expect(await engine.recover(a.id)).toBe('settled');
+    expect(await engine.get(a.id)).toMatchObject({ status: 'SETTLED', finality: { atom, status: 'EXECUTED' } });
+    expect(script.submitted).not.toContain('cancelAtom');
+  });
+
+  it('retries a failed release until the lock returns', async () => {
+    const { a, briLeg, delegate } = await dvp();
+    await delegate.bi();
+    await delegate.bri();
+    ledger.failingReleases.add(briLeg.lock.lockId);
+
+    expect(await engine.recover(a.id)).toBe('waiting'); // cancelled; the release of Bank BRI's leg failed and is retried once
+    expect(await biNode.notoLock(rd, briLeg.lock.lockId)).toMatchObject({ active: true });
+    expect(await engine.recover(a.id)).toBe('waiting');
+    ledger.failingReleases.clear();
+    expect(await engine.recover(a.id)).toBe('waiting');
+    expect(await engine.recover(a.id)).toBe('cancelled');
+    expect(await balance(briNode, 'bri.rd.settlement')).toBe('10000');
+    expect(script.submitted!.filter((m) => m === 'retryRelease')).toHaveLength(3);
+  });
+
+  it('acts only with the decided authorizations: without a canceller of the atom it waits and escalates nothing by force', async () => {
+    const { a, briLeg, delegate } = await dvp();
+    await delegate.bri();
+    await stack.pool.query(`UPDATE settlement_attempt SET signing_identities = '{bi.rd.treasury}' WHERE id = $1`, [a.id]);
+
+    expect(await engine.recover(a.id)).toBe('awaiting-party');
+    expect(await biNode.notoLock(rd, briLeg.lock.lockId)).toMatchObject({ active: true });
+    expect(script.submitted).not.toContain('cancelAtom');
+  });
+
+  it('ends one attempt at a missed deadline, never the obligation: the next attempt has keys of its own, and one settles at most once', async () => {
+    const a = await open({ signingIdentities: ['bi.rd.treasury'] });
+    const { lock } = await preparedLock(biNode, a.businessReference, 'bi.rd.treasury', 'bri.rd.settlement@bri');
+    await engine.track(a, { lock });
+    const spec = { operationType: a.operationType, businessReference: a.businessReference, parties: a.parties, signingIdentities: a.signingIdentities, deadline: new Date(clock.getTime() + minutes(60)), dTradeMs: minutes(30) };
+    await expect(engine.next(spec)).rejects.toThrow(/still open/);
+    expect(await engine.recover(a.id)).toBe('cancelled');
+
+    const second = await engine.next(spec);
+    expect(second).toMatchObject({ attemptNumber: 2, status: 'PENDING', locks: [] });
+    const send = (key: string) => biNode.deployAssetRegistry(key, 'bi.asset.registrar');
+    await engine.submit(second, 'write', send);
+    expect((await engine.get(second.id)).idempotencyKeys.write).toBe(`test.flow/${a.businessReference}/2/write`);
+    await engine.mark(second, 'SETTLED');
+    await expect(engine.next(spec)).rejects.toThrow(/settles at most once/);
+  });
+});

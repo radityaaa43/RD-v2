@@ -107,7 +107,7 @@ describe('Noto lock lifecycle and per-atom Signing Identities between BI and Ban
 
     await bi.delegateLock(`${ref}/srbi/delegate`, f.srbi.noto, custodian, legs.srbi.lockId, atom);
     await bri.delegateLock(`${ref}/rd/delegate`, f.rd.noto, briSettlement, legs.rd.lockId, atom);
-    expect(await bi.notoLock(f.srbi.noto, legs.srbi.lockId)).toEqual({ active: true, spender: atom });
+    expect(await bi.notoLock(f.srbi.noto, legs.srbi.lockId)).toEqual({ active: true, spender: atom, prepared: true });
     const executed = await bri.executeAtom(`${ref}/execute`, atom, names.bri);
 
     expect(await bri.receiptOf(`${ref}/execute`)).toEqual({ status: 'success', receipt: executed });

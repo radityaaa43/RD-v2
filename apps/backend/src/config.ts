@@ -45,6 +45,8 @@ export interface Config {
   reconciliationIntervalMs?: number;
   /** The conversion settlement time limit (spec §6.2: 15 minutes), past which a pending conversion is OVERDUE. */
   conversionSettlementLimitMs?: number;
+  /** The recovery grace period (spec §6.2: 5 minutes), locked into each Settlement Attempt; it only delays automatic recovery. */
+  recoveryGracePeriodMs?: number;
   /** Mock RTGS, reached only by BI's backend through its adapter (spec §3.5). */
   mockRtgs?: { url: string; token: string };
   /** The listener and keys for Business Messages with other Organizations (spec §7.2); absent when PEER_PORT is unset. */
@@ -124,6 +126,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     dltPlatformIdentifier: env.DLT_PLATFORM_IDENTIFIER || undefined,
     reconciliationIntervalMs: env.RECONCILIATION_INTERVAL_MS ? Number(env.RECONCILIATION_INTERVAL_MS) : undefined,
     conversionSettlementLimitMs: env.CONVERSION_SETTLEMENT_LIMIT_MS ? Number(env.CONVERSION_SETTLEMENT_LIMIT_MS) : undefined,
+    recoveryGracePeriodMs: env.RECOVERY_GRACE_PERIOD_MS ? Number(env.RECOVERY_GRACE_PERIOD_MS) : undefined,
     mockRtgs: env.MOCK_RTGS_URL ? { url: env.MOCK_RTGS_URL, token: required('MOCK_RTGS_TOKEN') } : undefined,
     messaging: env.PEER_PORT ? loadMessagingConfig(env, organization, required) : undefined,
   };

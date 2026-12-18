@@ -128,8 +128,10 @@ describe('RD Issuance failure handling and recovery', () => {
     const stuck = await stuckIssuance('900000000');
     expect(stuck.actions).toEqual([]); // nothing to compensate yet: the mint may still land
 
+    expect(stuck.attempt).toMatchObject({ parties: ['bri', 'bi'], policy: { dTradeMs: null, recoveryGracePeriodMs: 300_000 }, escalatedAt: null });
+
     const escalated = await overdue(stuck.requestId);
-    expect(escalated).toMatchObject({ status: 'MINT_PENDING', attempt: { status: 'UNKNOWN' }, actions: ['request-void'] });
+    expect(escalated).toMatchObject({ status: 'MINT_PENDING', attempt: { status: 'UNKNOWN', escalatedAt: expect.any(String) }, actions: ['request-void'] });
     await new Promise((r) => setTimeout(r, 100));
     expect(await env.mockRtgs.find('reversal', stuck.conversionReference!)).toBeNull();
     expect(env.ledger.hooks.get(env.hook)!.references.get(stuck.commitment!)!.status).toBe('REGISTERED');
