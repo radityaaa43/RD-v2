@@ -334,8 +334,11 @@ export interface PaladinAdapter {
   /** One of the registrar's authorized status changes (`TRADING_CLOSED`, `MATURED`, `RETIRED`, `COMPROMISED`). */
   setRegistryStatus(key: string, registry: string, registrar: string, instanceId: string, to: RegistryStatus): Promise<LedgerReceipt>;
   registryEntry(registry: string, instanceId: string): Promise<RegistryEntry>;
-  /** Instance ids from the registry's `InstanceRegistered` events in blocks from `fromBlock` on, oldest first. */
-  registeredInstances(registry: string, fromBlock: number): Promise<{ instanceId: string; blockNumber: number }[]>;
+  /**
+   * Instance ids from the registry's `InstanceRegistered` and `StatusChanged` events in blocks from `fromBlock` on, oldest
+   * first; `registered` marks the registration.
+   */
+  registeredInstances(registry: string, fromBlock: number): Promise<{ instanceId: string; blockNumber: number; registered: boolean }[]>;
   /** A Noto mint from a Signing Identity to an owner (`name@node`), with 32 bytes of `data` for the hook. The receipt is progress only. */
   mintNoto(key: string, noto: string, from: string, to: string, amount: string, data: string): Promise<LedgerReceipt>;
   /** A Noto transfer from a local Signing Identity to an owner (`name@node`), with 32 bytes of `data` for the hook. The receipt is progress only. */
@@ -455,6 +458,7 @@ export const namedReverts = (failure: string) => failure.replace(/0x[0-9a-fA-F]{
 // Upstream v1.0.1-rc.2 public ABI the adapter reads: Noto's configuration.
 const notoBuildConfig = { type: 'function', name: 'buildConfig', stateMutability: 'view', inputs: [{ name: 'data', type: 'bytes' }], outputs: [{ name: '', type: 'bytes' }] };
 const instanceRegisteredTopic = eventTopic('InstanceRegistered(bytes32,string,address,address,address)');
+const statusChangedTopic = eventTopic('StatusChanged(bytes32,uint8,uint8)');
 const notoPrivateAbi = createRequire(import.meta.url)('@lfdecentralizedtrust/paladin-sdk/build/domains/abis/INotoPrivate.json').abi as JsonFragment[];
 const notoPublic = new Interface(createRequire(import.meta.url)('@lfdecentralizedtrust/paladin-sdk/build/domains/abis/INoto.json').abi as JsonFragment[]);
 /** The outputs of a Noto spend or cancel: `NotoSpendLockArgs` (txId, inputs, outputs, data, proof). */
@@ -887,13 +891,13 @@ export function paladinAdapter(url: string): PaladinAdapter {
 
     async registeredInstances(registry, fromBlock) {
       // ponytail: up to 1000 events per poll; the checkpoint moves past them and the next poll takes the rest.
-      const events = (await client.bidx.queryIndexedEvents({
-        eq: [{ field: 'signature', value: instanceRegisteredTopic }],
-        gte: [{ field: 'blockNumber', value: fromBlock }],
-        sort: ['blockNumber', 'logIndex'],
-        limit: 1000,
-      })) as { transactionHash: string }[];
-      const found: { instanceId: string; blockNumber: number }[] = [];
+      const query = (topic: string) =>
+        client.bidx.queryIndexedEvents({ eq: [{ field: 'signature', value: topic }], gte: [{ field: 'blockNumber', value: fromBlock }], sort: ['blockNumber', 'logIndex'], limit: 1000 }) as Promise<
+          { transactionHash: string; blockNumber: number }[]
+        >;
+      // A status change (spec §5.11) is discovered like a registration, so every backend reflects it at its next poll.
+      const events = [...(await query(instanceRegisteredTopic)), ...(await query(statusChangedTopic))].sort((a, b) => Number(a.blockNumber) - Number(b.blockNumber));
+      const found: { instanceId: string; blockNumber: number; registered: boolean }[] = [];
       for (const hash of new Set(events.map((e) => e.transactionHash))) {
         const decoded = (await client.bidx.decodeTransactionEvents(hash, assetRegistry.abi as SdkAbi, '')) as {
           address: string;
@@ -902,8 +906,9 @@ export function paladinAdapter(url: string): PaladinAdapter {
           data?: { instanceId?: string };
         }[];
         for (const e of decoded) {
-          if (e.address.toLowerCase() === registry.toLowerCase() && e.soliditySignature?.startsWith('event InstanceRegistered') && e.data?.instanceId) {
-            found.push({ instanceId: hex(e.data.instanceId), blockNumber: Number(e.blockNumber) });
+          const registered = e.soliditySignature?.startsWith('event InstanceRegistered') ?? false;
+          if (e.address.toLowerCase() === registry.toLowerCase() && (registered || e.soliditySignature?.startsWith('event StatusChanged')) && e.data?.instanceId) {
+            found.push({ instanceId: hex(e.data.instanceId), blockNumber: Number(e.blockNumber), registered });
           }
         }
       }

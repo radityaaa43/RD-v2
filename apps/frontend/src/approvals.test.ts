@@ -52,6 +52,11 @@ const biData: Record<string, unknown> = {
     { id: 'r1', seriesCode: 'SBN-SIM-001', total: '40000000000000', status: 'PENDING_APPROVAL', makerId: 'operator', checkerId: null, createdAt: '2026-12-18T09:30:00Z', decidedAt: null },
     { id: 'r2', seriesCode: 'SBN-SIM-002', total: '20000000000000', status: 'PENDING_ISSUER_APPROVAL', makerId: 'operator', checkerId: 'approver-2', createdAt: '2026-12-18T07:00:00Z', decidedAt: '2026-12-18T09:40:00Z' },
   ],
+  '/v1/retirements': [
+    { id: 'x1', seriesCode: 'SRBI-003', status: 'PENDING_APPROVAL', makerId: 'operator', checkerId: null, createdAt: '2026-12-18T10:30:00Z', decidedAt: null },
+    { id: 'x2', seriesCode: 'SBN-SIM-003', status: 'PENDING_ISSUER_APPROVAL', makerId: 'operator', checkerId: 'approver-2', createdAt: '2026-12-18T08:00:00Z', decidedAt: '2026-12-18T12:00:00Z' },
+    { id: 'x0', seriesCode: 'SRBI-000', status: 'RETIRED', makerId: 'operator', checkerId: 'approver-2', createdAt: '2026-12-18T06:00:00Z', decidedAt: '2026-12-18T06:10:00Z' },
+  ],
   '/v1/proceeds-sweeps': [
     { id: 'w1', trancheReference: 'SRBI-001-T1', amount: '9825000000000', status: 'PENDING_APPROVAL', makerId: 'operator', createdAt: '2026-12-18T10:00:00Z' },
     { id: 'w0', trancheReference: 'SRBI-000-T1', amount: '9825000000000', status: 'SWEPT', makerId: 'operator', createdAt: '2026-12-18T06:45:00Z' },
@@ -90,6 +95,7 @@ test('a BI Approver sees every pending decision across modules, oldest first, ea
       ['Redemption Entitlements', 'asset-servicing', 'r1'],
       ['RD policy change', 'approvals', undefined],
       ['Proceeds sweep', 'asset-servicing', undefined],
+      ['Retirement', 'asset-servicing', 'x1'],
       ['Mirror correction', 'reconciliation', undefined],
       ['Lift of a Series pause', 'reconciliation', undefined],
     ],
@@ -113,9 +119,10 @@ test("the Issuer Representative sees only the Issuer's approvals, and reads noth
     [
       ["Issuer's approval of Series terms", 'SBN Simulasi 001 · terms version 2', 's2'],
       ["Issuer's approval of Redemption Entitlements", 'SBN-SIM-002 Redemption · Rp 2.000.000.000', 'r2'],
+      ["Issuer's approval of a Retirement", 'SBN-SIM-003 Retirement', 'x2'],
     ],
   );
-  assert.deepEqual(asked, ['/v1/series?limit=100', '/v1/redemption-events', '/v1/series/s2']);
+  assert.deepEqual(asked, ['/v1/series?limit=100', '/v1/redemption-events', '/v1/retirements', '/v1/series/s2']);
 });
 
 test('nobody is queued their own submission', async () => {

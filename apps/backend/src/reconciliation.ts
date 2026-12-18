@@ -24,8 +24,8 @@ import { transaction } from './db.ts';
 type FindingClass = 'EXPECTED' | 'OVERDUE' | 'UNKNOWN' | 'MISMATCH';
 const scopes = ['RD_SUPPLY', 'RD_MIRROR', 'DFABI_DISTRIBUTION', 'DFABI_MIRROR', 'DFABI_SERIES', 'PAYMENT_AUTHORIZATION', 'SETTLEMENT_ATTEMPT'] as const;
 type Scope = (typeof scopes)[number];
-const triggers = ['RESTART', 'INTERVAL', 'CHECKPOINT', 'CORRECTION'] as const;
-/** Why a run started: the backend's start, its interval, a Record Date Checkpoint, or a mirror correction (spec §9.5, §9.7). */
+const triggers = ['RESTART', 'INTERVAL', 'CHECKPOINT', 'CORRECTION', 'RETIREMENT'] as const;
+/** Why a run started: the backend's start, its interval, a Record Date Checkpoint, a mirror correction or a Retirement (spec §9.5, §9.7, §5.11). */
 export type Trigger = (typeof triggers)[number];
 
 interface Finding {

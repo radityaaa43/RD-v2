@@ -41,6 +41,7 @@ import { seriesRoutes } from './series.ts';
 import { trancheRoutes } from './tranches.ts';
 import { inventoryBurnRoutes } from './inventory-burns.ts';
 import { proceedsSweepRoutes, proceedsSweeps } from './proceeds-sweeps.ts';
+import { retirementRoutes, retirements } from './retirements.ts';
 import { transferRoutes, transfers } from './transfers.ts';
 import { userRoutes } from './users.ts';
 
@@ -268,6 +269,9 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     app.register(mirrorCorrectionRoutes, { pool, paladin });
     const correcting = mirrorCorrections({ pool, engine, paladin, reconcile: (trigger) => reconcileNow!(trigger), log: app.log });
     app.addHook('onReady', async () => correcting.start());
+    // Retirement (spec §5.11): conditions, maker-checker and the Issuer's approval for SBN, then the hook and the registry.
+    app.register(retirementRoutes, { pool, paladin, registry: config.assetRegistryAddress, custodian });
+    engine.register(retirements({ pool, paladin, registry: config.assetRegistryAddress, custodian, reconcile: (trigger) => reconcileNow!(trigger), log: app.log }));
     // Also on every start: a restart is reconciled before the first interval (spec §9.5).
     app.addHook('onReady', async () => reconciling.start());
     app.addHook('onClose', async () => reconciling.stop());

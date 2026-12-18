@@ -66,17 +66,26 @@ contract AssetRegistryTest is Test {
         registry.register(keccak256("rd-2"), _registration());
     }
 
-    function test_aSeriesMayGetANewInstanceOnceTheLastIsRetired() public {
+    /// Active, then through the Series lifecycle (spec §5.11) up to `to`.
+    function _walkTo(AssetRegistry.Status to) internal {
         _register();
-        vm.prank(registrar);
-        registry.setStatus(RD, AssetRegistry.Status.RETIRED);
+        vm.prank(group);
+        registry.activate(RD);
+        for (uint8 s = uint8(AssetRegistry.Status.TRADING_CLOSED); s <= uint8(to); s++) {
+            vm.prank(registrar);
+            registry.setStatus(RD, AssetRegistry.Status(s));
+        }
+    }
+
+    function test_aSeriesMayGetANewInstanceOnceTheLastIsRetired() public {
+        _walkTo(AssetRegistry.Status.RETIRED);
 
         vm.prank(registrar);
         registry.register(keccak256("rd-2"), _registration());
     }
 
     function test_aSeriesGetsNoNewInstanceWhileTheLastIsOnlyClosedOrMatured() public {
-        _register();
+        _walkTo(AssetRegistry.Status.ACTIVE);
         AssetRegistry.Status[2] memory notFinal = [AssetRegistry.Status.TRADING_CLOSED, AssetRegistry.Status.MATURED];
         for (uint256 i; i < notFinal.length; i++) {
             vm.prank(registrar);
@@ -116,9 +125,7 @@ contract AssetRegistryTest is Test {
     }
 
     function test_retiredIsFinal() public {
-        _register();
-        vm.prank(registrar);
-        registry.setStatus(RD, AssetRegistry.Status.RETIRED);
+        _walkTo(AssetRegistry.Status.RETIRED);
 
         vm.expectRevert(AssetRegistry.InvalidStatus.selector);
         vm.prank(registrar);
@@ -155,7 +162,7 @@ contract AssetRegistryTest is Test {
     }
 
     function test_theRegistrarMakesAuthorizedStatusChanges() public {
-        _register();
+        _walkTo(AssetRegistry.Status.ACTIVE);
         AssetRegistry.Status[4] memory allowed = [
             AssetRegistry.Status.TRADING_CLOSED,
             AssetRegistry.Status.MATURED,
@@ -253,9 +260,7 @@ contract AssetRegistryTest is Test {
         vm.prank(registrar);
         registry.updateMetadata(RD, _metadata());
 
-        _register();
-        vm.prank(registrar);
-        registry.setStatus(RD, AssetRegistry.Status.RETIRED);
+        _walkTo(AssetRegistry.Status.RETIRED);
         vm.expectRevert(AssetRegistry.InvalidStatus.selector);
         vm.prank(registrar);
         registry.updateMetadata(RD, _metadata());

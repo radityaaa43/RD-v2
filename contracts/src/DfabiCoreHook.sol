@@ -6,6 +6,7 @@ import {AssetRegistry} from "./AssetRegistry.sol";
 import {IContractModule} from "./IContractModule.sol";
 import {ICouponModule} from "./ICouponModule.sol";
 import {LeaseGuard} from "./LeaseGuard.sol";
+import {SeriesLifecycle} from "./SeriesLifecycle.sol";
 import {SettlementDeadlineGuard} from "./SettlementDeadlineGuard.sol";
 import {TransferLocks} from "./TransferLocks.sol";
 
@@ -55,6 +56,7 @@ contract DfabiCoreHook is INotoHooks {
     error MarketClosed();
     error InsufficientBalance();
     error NotInReconciliationOrPause();
+    error SupplyOutstanding();
 
     /// @notice The Series configuration, fixed at deployment.
     struct Configuration {
@@ -294,17 +296,12 @@ contract DfabiCoreHook is INotoHooks {
         marketOpen = open;
     }
 
-    /// @notice BI's lifecycle status changes, by the registry's rule: never back to `DEPLOYED` or `ACTIVE`, `RETIRED`
-    ///         is final and `COMPROMISED` only retires. The lifecycle order arrives with the Series lifecycle ticket.
+    /// @notice BI's lifecycle status changes (spec §5.11), by the rule the registry mirrors (`SeriesLifecycle`), once
+    ///         active. Retirement is refused while the mirror holds any DFABI, locked or inventory included: zero supply is
+    ///         necessary, never sufficient, and BI's backend checks the rest of the conditions before it asks.
     function setStatus(AssetRegistry.Status to) external onlyPolicyAdmin {
-        AssetRegistry.Status from = status;
-        if (
-            from == AssetRegistry.Status.DEPLOYED || from == AssetRegistry.Status.RETIRED
-                || (from == AssetRegistry.Status.COMPROMISED && to != AssetRegistry.Status.RETIRED)
-                || to <= AssetRegistry.Status.ACTIVE
-        ) {
-            revert InvalidStatus();
-        }
+        if (status == AssetRegistry.Status.DEPLOYED || !SeriesLifecycle.allows(status, to)) revert InvalidStatus();
+        if (to == AssetRegistry.Status.RETIRED && totalSupply != 0) revert SupplyOutstanding();
         _setStatus(to);
     }
 

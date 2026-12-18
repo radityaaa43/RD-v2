@@ -5,6 +5,8 @@
 // the BI Approver and the Issuer Representative, and funded once from the Government's account. Each holder bank
 // burn-locks its own holding on its own node; BI locks the principal in the Treasury Wallet under a REDEMPTION Payment
 // Authorization; one REDEMPTION atom per holder executes from Maturity. Bank BCA holds nothing: its node sees nothing.
+// The registry mirrors the hook's TRADING_CLOSED and MATURED, and each holder bank's backend discovers them on its own node
+// (#102, spec §5.11). Once nothing is left, the hook and the registry move to RETIRED: never back, and no business operation.
 import type { AddressInfo } from 'node:net';
 import { TransactionType } from '@lfdecentralizedtrust/paladin-sdk';
 import { id as keccakText } from 'ethers';
@@ -22,6 +24,7 @@ import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, fixture, l
 import { approvedRdPolicyChange } from '../test/rd-policy-change.ts';
 
 const minutes = (n: number) => n * 60_000;
+const reverted = (error: string) => new RegExp(`${error}|${keccakText(`${error}()`).slice(2, 10)}`);
 const DENOMINATION = 10_000_000_000n; // Rp1,000,000 at ledger scale 4: the SBN preset's Denomination
 const [BRI_HELD, MANDIRI_HELD, MINTED] = [4n * DENOMINATION, 2n * DENOMINATION, 10n * DENOMINATION];
 const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
@@ -113,10 +116,23 @@ describe('Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank
     const res = await stack.stack.app.inject({ method: 'POST', url: `/v1/redemptions/${r!.entitlementId}/redeem`, ...session });
     expect(res.statusCode, res.body).toBe(200);
   };
+  /** Bank BRI's and Bank Mandiri's backends show the Series in `status`, as each discovered it from the registry. */
+  const reflects = (status: string) =>
+    Promise.all(
+      ([[briStack, briOperator], [mandiriStack, mandiriOperator]] as const).map(([s, session]) =>
+        until(
+          async () => (await s.stack.app.inject({ method: 'GET', url: '/v1/asset-registry', cookies: session.cookies })).json().items as { instanceId: string; status: string }[],
+          (items) => items.some((i) => i.instanceId.toLowerCase() === sbn.instanceId && i.status === status),
+          minutes(3),
+        ),
+      ),
+    );
   const besuNow = async () => (await besu.block('latest')).timestamp;
   const setMetadata = async (m: { tradingCutoff?: number; maturityDate?: number }) => {
     const { metadata } = await biPaladin.registryEntry(registry, sbn.instanceId);
     await biPaladin.updateRegistryMetadata(`${run}/redemption/metadata/${Date.now()}`, registry, rdSigningIdentities.registrar, sbn.instanceId, { ...metadata, ...m });
+    // The Redemption Event's snapshot of Maturity moves with it, as if the terms had said so from the start.
+    if (m.maturityDate) await biStack.stack.pool.query('UPDATE redemption_event SET maturity_date = $2 WHERE lower(instance_id) = $1', [sbn.instanceId, m.maturityDate]);
   };
 
   beforeAll(async () => {
@@ -191,6 +207,8 @@ describe('Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank
     await biPaladin.mintNoto(`${run}/redemption/mint`, sbn.noto, dfabiSigningIdentities.minter, 'bi.custodian', MINTED.toString(), tranche);
     await biPaladin.transferNoto(`${run}/redemption/sell/bri`, sbn.noto, 'bi.custodian', 'bri.dfabi.holding@bri', BRI_HELD.toString(), keccakText(`${run}/sell/bri`));
     await biPaladin.transferNoto(`${run}/redemption/sell/mandiri`, sbn.noto, 'bi.custodian', 'mandiri.dfabi.holding@mandiri', MANDIRI_HELD.toString(), keccakText(`${run}/sell/mandiri`));
+    // The unsold inventory is burned after the Awards, while the Series is ACTIVE (spec §5.6).
+    await biPaladin.burnNoto(`${run}/redemption/inventory-burn`, sbn.noto, 'bi.custodian', (MINTED - BRI_HELD - MANDIRI_HELD).toString(), tranche);
     for (const s of [briStack, mandiriStack]) {
       await until(async () => (await s.stack.app.inject({ method: 'GET', url: '/v1/asset-registry', cookies: (s === briStack ? briOperator : mandiriOperator).cookies })).json().items, (items: { seriesCode: string }[]) => items?.some((i) => i.seriesCode === sbn.seriesCode), minutes(3));
     }
@@ -224,6 +242,9 @@ describe('Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank
     expect(await biPaladin.notoBalance(rd.noto, 'bi.rd.treasury')).toBe(String(BRI_HELD + MANDIRI_HELD));
     const rows = await redemptions(biStack, operator);
     for (const r of rows) expect(await biPaladin.paymentAuthorization(rd.group, rd.hook, r.entitlementId)).toMatchObject({ status: 'AUTHORIZED', amount: r.nominal });
+    // Funding closed trading in the hook; the registry mirrors it and each holder bank's backend discovers it (#102).
+    expect((await biPaladin.registryEntry(registry, sbn.instanceId)).status).toBe('TRADING_CLOSED');
+    await reflects('TRADING_CLOSED');
     evidence.funded = funded;
   }, minutes(15));
 
@@ -273,12 +294,38 @@ describe('Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank
       expect(await adapter.notoBalance(sbn.noto, `${org}.dfabi.holding`)).toBe('0');
       expect(await adapter.notoBalance(rd.noto, `${org}.rd.settlement`)).toBe(String(held));
     }
-    // The DFABI supply drops to the custodian's unsold inventory; the Treasury Wallet paid out exactly what was funded.
-    expect((await biPaladin.notoSupply(sbn.noto)).total).toBe(String(MINTED - BRI_HELD - MANDIRI_HELD));
+    // Every holding redeemed, the inventory burned: no DFABI supply left; the Treasury Wallet paid out exactly what was funded.
+    expect((await biPaladin.notoSupply(sbn.noto)).total).toBe('0');
     expect(await biPaladin.notoBalance(rd.noto, 'bi.rd.treasury')).toBe('0');
     expect(await outsider.notoSupply(sbn.noto)).toEqual({ total: '0', balances: {} });
     expect(await outsider.notoSupply(rd.noto)).toEqual({ total: '0', balances: {} });
     const event = await until(async () => ((await biGet('/v1/redemption-events')) as { id: string; status: string }[]).find((e) => e.id === eventId)!, (e) => e.status === 'SETTLED', minutes(2));
     evidence.settled = { settled, event };
   }, minutes(15));
+
+  test('the registry mirrors MATURED; with nothing left the hook and the registry retire it, both banks discover RETIRED, and it never comes back (#102, AC-12.1)', async () => {
+    await until(async () => (await biPaladin.registryEntry(registry, sbn.instanceId)).status, (status) => status === 'MATURED', minutes(3));
+    await reflects('MATURED');
+
+    // BI's backend reads every ledger condition of §5.11 from the devnet: nothing outstanding, nothing locked, nothing held.
+    // The SBN's coupons were never paid in this run, so the request itself is refused (the full maker-checker path is S1).
+    const { conditions } = await biGet(`/v1/retirements/conditions?assetInstanceId=${sbn.id}`);
+    const met = Object.fromEntries((conditions as { condition: string; met: boolean }[]).map((c) => [c.condition, c.met]));
+    expect(met).toMatchObject({ 'redemptions-settled': true, 'supply-zero': true, 'no-custodian-inventory': true, 'no-open-lock': true, 'final-coupon-complete': false });
+    const refused = await post('/v1/retirements', operator, { assetInstanceId: sbn.id });
+    expect(refused.statusCode, refused.body).toBe(409);
+    expect(refused.json().type).toBe('urn:rd-v2:problem:retirement-conditions-unmet');
+
+    // The ledger half of a Retirement, the calls BI's Retirement makes once approved: the hook, then its registry mirror.
+    await biPaladin.sendToHook(`${run}/redemption/retired`, sbn.group, sbn.hook, dfabiSigningIdentities.policyAdmin, 'setStatus', [5]);
+    await biPaladin.setRegistryStatus(`${run}/redemption/registry-retired`, registry, dfabiSigningIdentities.registrar, sbn.instanceId, 'RETIRED');
+    await reflects('RETIRED');
+    // Irreversible, and no business operation: the registry refuses ACTIVE, the hook refuses ACTIVE and any new mint.
+    await expect(biPaladin.setRegistryStatus(`${run}/redemption/registry-reactivate`, registry, dfabiSigningIdentities.registrar, sbn.instanceId, 'ACTIVE')).rejects.toThrow(reverted('InvalidStatus'));
+    await expect(biPaladin.sendToHook(`${run}/redemption/reactivate`, sbn.group, sbn.hook, dfabiSigningIdentities.policyAdmin, 'setStatus', [2])).rejects.toThrow(reverted('InvalidStatus'));
+    await expect(biPaladin.mintNoto(`${run}/redemption/mint-retired`, sbn.noto, dfabiSigningIdentities.minter, 'bi.custodian', DENOMINATION.toString(), keccakText(`${run}/redemption/T1`))).rejects.toThrow(reverted('StatusForbids'));
+    // Nothing is deleted: the registry entry and its Terms Manifest stay for audit.
+    expect((await biPaladin.registryEntry(registry, sbn.instanceId)).registration.termsManifestCid).toBeTruthy();
+    expect(await outsider.notoSupply(sbn.noto)).toEqual({ total: '0', balances: {} });
+  }, minutes(10));
 });
