@@ -2,8 +2,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { buildApp } from '../src/app.ts';
 import { assertGroupOpenForDeployment } from '../src/deployments.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
+import { scriptedBesu } from './scripted-besu.ts';
 import type { NotoBaseline } from '../src/config.ts';
-import { deployScriptedRegistry, scriptedBesu, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
+import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
 
 const rdTerms = {

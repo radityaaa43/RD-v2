@@ -7,6 +7,8 @@ import { loggerOptions } from './app.ts';
 import { biOrganizationId } from './config.ts';
 import { audit, refuse } from './audit.ts';
 import { calendarPeerRoutes, receiveCalendarAcknowledgement, receiveCalendarVersion } from './calendar.ts';
+import { receiveConversionRequest, receiveConversionResult } from './conversions.ts';
+import { receiveInstanceCompromised } from './integrity.ts';
 import { fingerprint, isEnvelope, payloadProblem, signEnvelope, verifyEnvelope, type Envelope } from './business-message.ts';
 import type { Peer, PeerDirectory } from './peers.ts';
 import { errorResponses, Problem, registerProblemHandlers } from './problem.ts';
@@ -96,6 +98,9 @@ const handlers: Record<string, (db: pg.PoolClient, e: Envelope) => Promise<void>
   // Arrow functions: calendar.ts imports this module, so its exports are read at call time.
   'calendar.version': (db, e) => receiveCalendarVersion(db, e),
   'calendar.acknowledgement': (db, e) => receiveCalendarAcknowledgement(db, e),
+  'conversion.request': (db, e) => receiveConversionRequest(db, e),
+  'conversion.result': (db, e) => receiveConversionResult(db, e),
+  'instance.compromised': (db, e) => receiveInstanceCompromised(db, e),
 };
 
 /** The listener other Organizations' backends deliver Business Messages to: mTLS with per-peer pinned certificates. */

@@ -3,6 +3,8 @@ import {
   send,
   usePoll,
   type AssetInstance,
+  type Conversion,
+  type Instruction,
   type Organization,
   type Page,
   type Problem,
@@ -11,13 +13,14 @@ import {
   type RtgsAccount,
   type RtgsEntry,
   type RdTerms,
+  type Series,
   type Session,
   type TermsManifest,
 } from './api.ts';
 import { instanceActions, type InstanceAction } from './asset-instance-actions.ts';
-import { formatRupiah } from './format.ts';
+import { formatRupiah, rupiahToRaw } from './format.ts';
 
-type View = 'dashboard' | 'supply' | 'products';
+type View = 'dashboard' | 'conversions' | 'supply' | 'products';
 
 const businessDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' });
 const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Jakarta' });
@@ -52,12 +55,9 @@ export function App() {
       <div className="shell">
         <nav className="sidebar" aria-label="Main">
           <NavRow label="Dashboard" active={view === 'dashboard'} onClick={() => setView('dashboard')} />
-          {supplyEnabled && (
-            <>
-              <p className="eyebrow">Rupiah Digital</p>
-              <NavRow label="Supply" active={view === 'supply'} onClick={() => setView('supply')} />
-            </>
-          )}
+          <p className="eyebrow">Rupiah Digital</p>
+          <NavRow label="Conversions" active={view === 'conversions'} onClick={() => setView('conversions')} />
+          {supplyEnabled && <NavRow label="Supply" active={view === 'supply'} onClick={() => setView('supply')} />}
           {productsEnabled && (
             <>
               <p className="eyebrow">DFABI</p>
@@ -66,7 +66,9 @@ export function App() {
           )}
         </nav>
         <main className="content">
-          {view === 'products' && productsEnabled ? (
+          {view === 'conversions' ? (
+            <ConversionsPage organization={organization} session={session.data} />
+          ) : view === 'products' && productsEnabled ? (
             <ProductsPage />
           ) : view === 'supply' && supplyEnabled ? (
             <SupplyPage session={session.data} />
@@ -268,7 +270,8 @@ function ProductsPage() {
               <thead>
                 <tr>
                   <th scope="col">Product</th>
-                  <th scope="col">Reference</th>
+                  <th scope="col">Contract Module</th>
+                  <th scope="col">Issuer</th>
                   <th scope="col" className="num">Created</th>
                 </tr>
               </thead>
@@ -276,9 +279,8 @@ function ProductsPage() {
                 {page.items.map((p) => (
                   <tr key={p.id}>
                     <td>{p.name}</td>
-                    <td className="mono" title={p.id}>
-                      {middleTruncate(p.id)}
-                    </td>
+                    <td>{p.contractModuleName}</td>
+                    <td>{p.configuration.issuer === 'BI' ? 'Bank Indonesia' : 'Government (simulated)'}</td>
                     <td className="num">{businessDate.format(new Date(p.createdAt))}</td>
                   </tr>
                 ))}
@@ -303,7 +305,263 @@ function ProductsPage() {
           </>
         )}
       </section>
+      <SeriesTable />
     </>
+  );
+}
+
+/** Series with their terms version in force and its pinned Terms Manifest (spec §2.5). */
+function SeriesTable() {
+  const { data: page, problem } = usePoll<Page<Series>>('/v1/series?limit=50');
+  return (
+    <section className="card" aria-live="polite">
+      <h2>Series</h2>
+      {problem ? (
+        <ProblemNotice problem={problem} />
+      ) : !page ? (
+        <div className="skeleton" />
+      ) : page.items.length === 0 ? (
+        <div className="empty">
+          <p>No Series yet</p>
+          <p className="helper">A BI Operator prepares a Series under a Product; a BI Approver approves its terms.</p>
+        </div>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Series</th>
+              <th scope="col">Product</th>
+              <th scope="col" className="num">Terms version</th>
+              <th scope="col">Status</th>
+              <th scope="col">Terms Manifest</th>
+            </tr>
+          </thead>
+          <tbody>
+            {page.items.map((s) => (
+              <tr key={s.id}>
+                <td>
+                  {s.terms.name}
+                  <div className="helper mono">{s.seriesCode}</div>
+                </td>
+                <td>{s.productName}</td>
+                <td className="num">{s.termsVersion}</td>
+                <td>
+                  <StatusPill status={s.status} />
+                </td>
+                <td className="mono" title={s.inForce?.termsManifestCid}>
+                  {s.inForce ? middleTruncate(s.inForce.termsManifestCid) : 'Not yet approved'}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </section>
+  );
+}
+
+const bankNames: Record<string, string> = { bri: 'Bank BRI', mandiri: 'Bank Mandiri', bca: 'Bank BCA' };
+
+/**
+ * RD Issuance (spec §5.2). A bank: its RD balance, read from the ledger by its backend; a request form for the Bank
+ * Operator; requests awaiting a Bank Approver; its conversions with BI's outcome. BI: the conversions banks asked for.
+ */
+function ConversionsPage({ organization, session }: { organization: Organization; session: Session }) {
+  const isBank = organization.role === 'bank';
+  const roles = session.user.roles;
+  const [cursors, setCursors] = useState<string[]>([]);
+  const cursor = cursors.at(-1);
+  const conversions = usePoll<Page<Conversion>>(`/v1/conversions?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+
+  return (
+    <>
+      <PageHeader crumb="Rupiah Digital" title="Conversions" />
+      {isBank && <RdBalanceCard />}
+      {isBank && roles.includes('bank.operator') && <IssuanceRequestCard session={session} />}
+      {isBank && (roles.includes('bank.approver') || roles.includes('bank.operator')) && <PendingIssuancesCard session={session} />}
+      <section className="card" aria-live="polite">
+        <h2>RD Issuance</h2>
+        {conversions.problem ? (
+          <ProblemNotice problem={conversions.problem} />
+        ) : !conversions.data ? (
+          <div className="skeleton" />
+        ) : conversions.data.items.length === 0 && cursors.length === 0 ? (
+          <div className="empty">
+            <p>No conversions yet</p>
+            <p className="helper">{isBank ? 'An approved RD Issuance request appears here.' : 'RD Issuance requests from banks appear here.'}</p>
+          </div>
+        ) : (
+          <>
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col" className="num">Date</th>
+                  {!isBank && <th scope="col">Bank</th>}
+                  <th scope="col">Conversion Reference</th>
+                  <th scope="col">Wallet</th>
+                  <th scope="col" className="num">Amount</th>
+                  <th scope="col">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {conversions.data.items.map((c) => (
+                  <tr key={c.id} title={c.failure ?? undefined}>
+                    <td className="num">{businessDate.format(new Date(c.createdAt))}</td>
+                    {!isBank && (
+                      <td>
+                        <span className={`mark mark-bank mark-${c.organizationId}`}>{bankMarkLetters[c.organizationId] ?? '?'}</span>{' '}
+                        {bankNames[c.organizationId] ?? c.organizationId}
+                      </td>
+                    )}
+                    <td className="mono" title={c.conversionReference ?? undefined}>
+                      {c.conversionReference ? middleTruncate(c.conversionReference) : '—'}
+                    </td>
+                    <td className="mono">{c.wallet}</td>
+                    <td className="num">{formatRupiah(c.amount)}</td>
+                    <td>
+                      <StatusPill status={c.status} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="table-footer">
+              <span>Showing {conversions.data.items.length}</span>
+              <span>
+                <button type="button" className="quiet" disabled={cursors.length === 0} onClick={() => setCursors(cursors.slice(0, -1))}>
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  className="quiet"
+                  disabled={!conversions.data.nextCursor}
+                  onClick={() => conversions.data?.nextCursor && setCursors([...cursors, conversions.data.nextCursor])}
+                >
+                  Next
+                </button>
+              </span>
+            </div>
+          </>
+        )}
+      </section>
+    </>
+  );
+}
+
+function RdBalanceCard() {
+  const { data, problem } = usePoll<{ wallet: string; balance: string }>('/v1/rd/balance');
+  return (
+    <section className="kpi" aria-live="polite">
+      <p className="kpi-label">RD balance</p>
+      {problem ? <ProblemNotice problem={problem} /> : !data ? <div className="skeleton" /> : <p className="kpi-value">{formatRupiah(data.balance)}</p>}
+      <p className="helper">RD Settlement Wallet, read from the ledger</p>
+    </section>
+  );
+}
+
+function IssuanceRequestCard({ session }: { session: Session }) {
+  const [problem, setProblem] = useState<Problem>();
+  const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false);
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const amount = rupiahToRaw(String(new FormData(form).get('amount')));
+    setSent(false);
+    if (!amount) {
+      setProblem({ title: 'Enter a positive amount in rupiah, at most two decimals', status: 400 });
+      return;
+    }
+    setBusy(true);
+    const result = await send('POST', '/v1/instructions', { operation: 'rd.issuance', payload: { amount } }, session.csrfToken);
+    setBusy(false);
+    setProblem(result.problem);
+    if (!result.problem) {
+      form.reset();
+      setSent(true);
+    }
+  };
+
+  return (
+    <form className="card request-form" onSubmit={submit}>
+      <h2>Request RD issuance</h2>
+      <label>
+        Amount (Rp)
+        <input name="amount" inputMode="decimal" placeholder="100.000" autoComplete="off" required />
+      </label>
+      {problem && <ProblemNotice problem={problem} />}
+      {sent && <p className="helper">Sent for approval by a Bank Approver.</p>}
+      <button type="submit" className="primary" disabled={busy}>
+        Request RD issuance
+      </button>
+    </form>
+  );
+}
+
+/** RD Issuance requests awaiting a Bank Approver; nobody is offered Approve on their own request. */
+function PendingIssuancesCard({ session }: { session: Session }) {
+  const instructions = usePoll<Page<Instruction>>('/v1/instructions?limit=100');
+  const [problem, setProblem] = useState<Problem>();
+  const pending = instructions.data?.items.filter((i) => i.operation === 'rd.issuance' && i.status === 'pending') ?? [];
+  const canDecide = session.user.roles.includes('bank.approver');
+
+  const decide = async (id: string, decision: 'approve' | 'reject') => {
+    const result = await send('POST', `/v1/instructions/${id}/${decision}`, undefined, session.csrfToken);
+    setProblem(result.problem);
+    instructions.reload();
+  };
+
+  if (!instructions.data && !instructions.problem) return null;
+  return (
+    <section className="card" aria-live="polite">
+      <h2>Awaiting approval</h2>
+      {instructions.problem ? (
+        <ProblemNotice problem={instructions.problem} />
+      ) : pending.length === 0 ? (
+        <div className="empty">
+          <p>Nothing awaiting approval</p>
+          <p className="helper">RD Issuance requests wait here for a Bank Approver.</p>
+        </div>
+      ) : (
+        <table>
+          <thead>
+            <tr>
+              <th scope="col" className="num">Requested</th>
+              <th scope="col" className="num">Amount</th>
+              <th scope="col">
+                <span className="visually-hidden">Decision</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {pending.map((i) => (
+              <tr key={i.id}>
+                <td className="num">
+                  {businessDate.format(new Date(i.createdAt))} {time.format(new Date(i.createdAt))}
+                </td>
+                <td className="num">{i.payload.amount ? formatRupiah(i.payload.amount) : '—'}</td>
+                <td className="num">
+                  {canDecide && i.makerId !== session.user.id ? (
+                    <>
+                      <button type="button" className="quiet" onClick={() => decide(i.id, 'reject')}>
+                        Reject
+                      </button>
+                      <button type="button" className="quiet" onClick={() => decide(i.id, 'approve')}>
+                        Approve
+                      </button>
+                    </>
+                  ) : (
+                    <span className="helper">Awaiting a Bank Approver</span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {problem && <ProblemNotice problem={problem} />}
+    </section>
   );
 }
 
@@ -534,7 +792,10 @@ function InstanceTable({
 
 const statusTone: Record<string, string> = {
   ACTIVE: 'success',
+  ISSUED: 'success',
+  REJECTED: 'danger',
   DRAFT: 'neutral',
+  APPROVED: 'success',
   ABANDONED: 'neutral',
   RETIRED: 'neutral',
   COMPROMISED: 'danger',

@@ -3,12 +3,14 @@ import swagger from '@fastify/swagger';
 import Fastify, { type FastifyError, type FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { assetInstanceRoutes } from './asset-instances.ts';
-import { auditRoutes } from './audit.ts';
 import type { BesuAdapter } from './besu.ts';
+import { auditRoutes } from './audit.ts';
 import { registerAuth } from './auth.ts';
 import { calendarChangeRoutes, calendarVersionRoutes } from './calendar.ts';
 import { modulesFor, type Config } from './config.ts';
+import { conversionRoutes, issuances } from './conversions.ts';
 import { deployments as createDeployments } from './deployments.ts';
+import { integrityMonitor } from './integrity.ts';
 import type { IpfsAdapter } from './ipfs.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import type { PeerDirectory } from './peers.ts';
@@ -18,6 +20,7 @@ import { outboxRoutes } from './messaging.ts';
 import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { productRoutes } from './products.ts';
 import { registryListener, registryRoutes } from './registry.ts';
+import { seriesRoutes } from './series.ts';
 import { userRoutes } from './users.ts';
 
 export interface AppOptions {
@@ -25,7 +28,7 @@ export interface AppOptions {
   pool: pg.Pool;
   /** This Organization's own Paladin node; absent, nothing reaches the ledger. */
   paladin?: PaladinAdapter;
-  /** This Organization's own Besu node, for what Paladin does not serve. */
+  /** This Organization's own Besu node; absent, no implementation integrity check runs. */
   besu?: BesuAdapter;
   /** This Organization's own node of the private IPFS swarm. */
   ipfs?: IpfsAdapter;
@@ -94,6 +97,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, pe
     },
   );
   app.register(productRoutes, { pool });
+  app.register(seriesRoutes, { pool, ipfs, dltPlatformIdentifier: config.dltPlatformIdentifier ?? 'besu-qbft:1337' });
   app.register(userRoutes, { pool, role: config.organization.role });
   app.register(instructionRoutes, { pool, organization: config.organization });
   app.register(auditRoutes, { pool });
@@ -104,12 +108,23 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, pe
     app.addHook('onReady', async () => listener.start());
     app.addHook('onClose', async () => listener.stop());
   }
+  if (besu) {
+    const registry = config.assetRegistryAddress;
+    const bi = config.organization.role === 'bi' && paladin && registry ? { paladin, registry, peers } : undefined;
+    const monitor = integrityMonitor({ pool, besu, pollMs: config.integrityPollMs ?? 15_000, log: app.log, bi });
+    app.addHook('onReady', async () => monitor.start());
+    app.addHook('onClose', async () => monitor.stop());
+  }
   if (config.organization.role === 'bi') {
     const deployments = createDeployments({ pool, paladin, besu, ipfs, registry: config.assetRegistryAddress, notoBaseline: config.notoBaseline, log: app.log });
     app.register(assetInstanceRoutes, { pool, deployments });
     // A restart interrupts deployments; they resume from their last recorded step.
     app.addHook('onReady', () => deployments.resumeAll());
+    const issuing = issuances({ pool, paladin, mockRtgs, pollMs: config.ledgerPollMs ?? 2000, log: app.log });
+    app.addHook('onReady', async () => issuing.start());
+    app.addHook('onClose', async () => issuing.stop());
   }
+  app.register(conversionRoutes, { pool, paladin, organization: config.organization });
   app.register(rtgsRoutes, { mockRtgs });
   app.register(calendarChangeRoutes, { pool, now, peers });
   app.register(calendarVersionRoutes, {

@@ -58,8 +58,19 @@ export interface NotoInspection {
 
 /** Where the node is with the transaction it holds under an idempotency key. */
 export type TransactionState = 'none' | 'pending' | 'succeeded' | 'failed';
+/** `setPaused` is the hook pause; the DFABI core hook has it, the RD core hook gains it with #83 and refuses it until then. */
+export type HookMethod = 'bindNoto' | 'initializePolicy' | 'activate' | 'registerConversionReference' | 'setPaused';
 
-export type HookMethod = 'bindNoto' | 'initializePolicy' | 'activate';
+/** A Noto `Transfer` event (mint, transfer or burn) in a confirmed block this node indexed: canonical ledger state, not a receipt. */
+export interface NotoTransfer {
+  noto: string;
+  transactionHash: string;
+  blockNumber: number;
+  logIndex: number;
+  /** Spent state ids: none for a mint. */
+  inputs: string[];
+  outputs: string[];
+}
 
 export const registryStatuses = ['NONE', 'DEPLOYED', 'ACTIVE', 'TRADING_CLOSED', 'MATURED', 'RETIRED', 'COMPROMISED'] as const;
 export type RegistryStatus = (typeof registryStatuses)[number];
@@ -96,11 +107,19 @@ export interface PaladinAdapter {
   sendToHook(key: string, group: HookGroup, hook: string, from: string, method: HookMethod, args: unknown[]): Promise<LedgerReceipt>;
   hookActive(group: HookGroup, hook: string): Promise<boolean>;
   registerInstance(key: string, registry: string, registrar: string, instanceId: string, registration: Registration): Promise<LedgerReceipt>;
+  /** One of the registrar's authorized status changes (`TRADING_CLOSED`, `MATURED`, `RETIRED`, `COMPROMISED`). */
+  setRegistryStatus(key: string, registry: string, registrar: string, instanceId: string, to: RegistryStatus): Promise<LedgerReceipt>;
   registryEntry(registry: string, instanceId: string): Promise<RegistryEntry>;
   /** The state of the write submitted under `key`, if any: a pending one may still land. */
   transactionState(key: string): Promise<TransactionState>;
   /** Instance ids from the registry's `InstanceRegistered` events in blocks from `fromBlock` on, oldest first. */
   registeredInstances(registry: string, fromBlock: number): Promise<{ instanceId: string; blockNumber: number }[]>;
+  /** A Noto mint from a Signing Identity to an owner (`name@node`), with 32 bytes of `data` for the hook. The receipt is progress only. */
+  mintNoto(key: string, noto: string, from: string, to: string, amount: string, data: string): Promise<LedgerReceipt>;
+  /** The owner's Noto balance in raw units, from the states this node holds. */
+  notoBalance(noto: string, owner: string): Promise<string>;
+  /** The Noto's `Transfer` events in confirmed blocks from `fromBlock` on, oldest first. */
+  notoTransfers(noto: string, fromBlock: number): Promise<NotoTransfer[]>;
 }
 
 /** ABI and creation bytecode exported from contracts/ (contracts/export-artifacts.sh). */
@@ -116,7 +135,24 @@ const fragment = (abi: JsonFragment[], name: string) => {
 
 // Upstream v1.0.0 public ABI the adapter reads: Noto's configuration.
 const notoBuildConfig = { type: 'function', name: 'buildConfig', stateMutability: 'view', inputs: [{ name: 'data', type: 'bytes' }], outputs: [{ name: '', type: 'bytes' }] };
+const setPaused = { type: 'function', name: 'setPaused', stateMutability: 'nonpayable', inputs: [{ name: 'paused_', type: 'bool' }], outputs: [] };
 const instanceRegisteredTopic = eventTopic('InstanceRegistered(bytes32,string,address,address,address)');
+const notoPrivateAbi = createRequire(import.meta.url)('@lfdecentralizedtrust/paladin-sdk/build/domains/abis/INotoPrivate.json').abi as JsonFragment[];
+// IConfidentialToken's Transfer, which Noto emits for every mint, transfer and burn.
+const notoTransferEvent = {
+  type: 'event',
+  name: 'Transfer',
+  anonymous: false,
+  inputs: [
+    { name: 'txId', type: 'bytes32', indexed: false },
+    { name: 'operator', type: 'address', indexed: true },
+    { name: 'inputs', type: 'bytes32[]', indexed: false },
+    { name: 'outputs', type: 'bytes32[]', indexed: false },
+    { name: 'proof', type: 'bytes', indexed: false },
+    { name: 'data', type: 'bytes', indexed: false },
+  ],
+};
+const notoTransferTopic = eventTopic('Transfer(bytes32,address,bytes32[],bytes32[],bytes,bytes)');
 
 /** The SDK's ABI type, from its CommonJS copy of ethers. */
 type SdkAbi = NonNullable<ITransactionInput['abi']>;
@@ -258,7 +294,15 @@ export function paladinAdapter(url: string): PaladinAdapter {
 
     async sendToHook(key, group, hook, from, method, args) {
       const { id, receipt } = await submit(key, () =>
-        client.pgroup.sendTransaction({ idempotencyKey: key, domain: 'pente', group: group.id, from, to: hook, function: fragment(coreHook.abi, method), input: args }),
+        client.pgroup.sendTransaction({
+          idempotencyKey: key,
+          domain: 'pente',
+          group: group.id,
+          from,
+          to: hook,
+          function: method === 'setPaused' ? setPaused : fragment(coreHook.abi, method),
+          input: args,
+        }),
       );
       return ledgerReceipt(id, receipt);
     },
@@ -278,6 +322,21 @@ export function paladinAdapter(url: string): PaladinAdapter {
           from: registrar,
           to: registry,
           data: { instanceId, registration },
+        }),
+      );
+      return ledgerReceipt(id, receipt);
+    },
+
+    async setRegistryStatus(key, registry, registrar, instanceId, to) {
+      const { id, receipt } = await submit(key, () =>
+        client.ptx.sendTransaction({
+          idempotencyKey: key,
+          type: TransactionType.PUBLIC,
+          abi: [fragment(assetRegistry.abi, 'setStatus')] as SdkAbi,
+          function: 'setStatus',
+          from: registrar,
+          to: registry,
+          data: { instanceId, to: registryStatuses.indexOf(to) },
         }),
       );
       return ledgerReceipt(id, receipt);
@@ -327,6 +386,66 @@ export function paladinAdapter(url: string): PaladinAdapter {
           if (e.address.toLowerCase() === registry.toLowerCase() && e.soliditySignature?.startsWith('event InstanceRegistered') && e.data?.instanceId) {
             found.push({ instanceId: hex(e.data.instanceId), blockNumber: Number(e.blockNumber) });
           }
+        }
+      }
+      return found;
+    },
+
+    async mintNoto(key, noto, from, to, amount, data) {
+      const { id, receipt } = await submit(key, () =>
+        client.ptx.sendTransaction({
+          idempotencyKey: key,
+          type: TransactionType.PRIVATE,
+          abi: notoPrivateAbi as SdkAbi,
+          function: 'mint',
+          to: noto,
+          from,
+          data: { to, amount, data },
+        }),
+      );
+      return ledgerReceipt(id, receipt);
+    },
+
+    async notoBalance(noto, owner) {
+      const result = (await client.ptx.call({
+        type: TransactionType.PRIVATE,
+        domain: 'noto',
+        abi: notoPrivateAbi as SdkAbi,
+        function: 'balanceOf',
+        to: noto,
+        from: owner,
+        data: { account: owner },
+      })) as { totalBalance: string | number };
+      return BigInt(result.totalBalance).toString();
+    },
+
+    async notoTransfers(noto, fromBlock) {
+      // ponytail: up to 1000 Transfer events of every Noto per poll; the caller's checkpoint re-reads from the last block.
+      const events = (await client.bidx.queryIndexedEvents({
+        eq: [{ field: 'signature', value: notoTransferTopic }],
+        gte: [{ field: 'blockNumber', value: fromBlock }],
+        sort: ['blockNumber', 'logIndex'],
+        limit: 1000,
+      })) as { transactionHash: string }[];
+      const found: NotoTransfer[] = [];
+      for (const hash of new Set(events.map((e) => e.transactionHash))) {
+        const decoded = (await client.bidx.decodeTransactionEvents(hash, [notoTransferEvent] as SdkAbi, '')) as {
+          address: string;
+          blockNumber: number;
+          logIndex: number;
+          transactionHash: string;
+          data?: { inputs?: string[]; outputs?: string[] };
+        }[];
+        for (const e of decoded) {
+          if (e.address.toLowerCase() !== noto.toLowerCase() || !e.data) continue;
+          found.push({
+            noto,
+            transactionHash: hex(e.transactionHash ?? hash),
+            blockNumber: Number(e.blockNumber),
+            logIndex: Number(e.logIndex),
+            inputs: (e.data.inputs ?? []).map(hex),
+            outputs: (e.data.outputs ?? []).map(hex),
+          });
         }
       }
       return found;

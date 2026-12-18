@@ -9,3 +9,14 @@ export function formatRupiah(raw: string): string {
   const fraction = units % 10000n ? `,${(units % 10000n).toString().padStart(4, '0').replace(/0+$/, '').padEnd(2, '0')}` : '';
   return `${value < 0n ? '−' : ''}Rp ${rupiah}${fraction}`;
 }
+
+/**
+ * A rupiah amount typed with Indonesian grouping ("100.000" or "1.250,50") as raw ledger units, or null when it is not a
+ * positive amount in whole sen (spec §2.7). String arithmetic only, so large amounts stay exact.
+ */
+export function rupiahToRaw(text: string): string | null {
+  const match = /^(\d{1,3}(?:\.\d{3})*|\d+)(?:,(\d{1,2}))?$/.exec(text.trim());
+  if (!match) return null;
+  const raw = BigInt(`${match[1]!.replaceAll('.', '')}${(match[2] ?? '').padEnd(2, '0')}00`);
+  return raw > 0n ? raw.toString() : null;
+}

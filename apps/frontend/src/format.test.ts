@@ -1,7 +1,7 @@
 // Run by `pnpm test` with Node's own test runner: no test framework in the frontend.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { formatRupiah } from './format.ts';
+import { formatRupiah, rupiahToRaw } from './format.ts';
 
 test('formats raw ledger units (scale 4) as rupiah with Indonesian grouping, exactly', () => {
   // Worked examples from spec §2.7: Rp1 = 10,000 raw; Rp97,123,450.00 = 971,234,500,000 raw.
@@ -13,4 +13,13 @@ test('formats raw ledger units (scale 4) as rupiah with Indonesian grouping, exa
   assert.equal(formatRupiah('-2500000000'), '−Rp 250.000');
   // Beyond Number's safe range (Rp 10 T = 1e17 raw) stays exact.
   assert.equal(formatRupiah('100000000000000001'), 'Rp 10.000.000.000.000,0001');
+});
+
+test('reads a typed rupiah amount as raw ledger units, whole sen only', () => {
+  assert.equal(rupiahToRaw('100.000'), '1000000000');
+  assert.equal(rupiahToRaw('100000'), '1000000000');
+  assert.equal(rupiahToRaw('97.123.450,5'), '971234505000');
+  assert.equal(rupiahToRaw('0,01'), '100');
+  assert.equal(rupiahToRaw('10.000.000.000.000'), '100000000000000000');
+  for (const refused of ['0', '0,00', '1,005', '-5', '1.00', 'abc', '']) assert.equal(rupiahToRaw(refused), null, refused);
 });

@@ -203,8 +203,8 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
         if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error('Noto configuration differs from the deployment');
         // The implementation from the proxy's ERC-1967 slot and its bytecode hash, against the approved baseline from
         // configuration, never against what the Noto factory itself calls its default (spec §3.6, §4.8).
-        const implementation = (await besu.implementationOf(contract('deploy-noto'))).toLowerCase();
-        const codeHash = (await besu.codeHash(implementation)).toLowerCase();
+        const proxy = await besu.inspectProxy(contract('deploy-noto'), done.get('deploy-noto')!.receipt!.blockNumber);
+        const [implementation, codeHash] = [proxy.implementation, proxy.codeHash.toLowerCase()];
         if (implementation !== notoBaseline.implementation.toLowerCase() || codeHash !== notoBaseline.codeHash.toLowerCase()) {
           throw new Error('Noto implementation is not the approved baseline');
         }

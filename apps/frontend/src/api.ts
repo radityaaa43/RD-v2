@@ -18,7 +18,20 @@ export interface Page<T> {
 export interface Product {
   id: string;
   name: string;
+  contractModuleName: string;
+  configuration: { issuer: 'BI' | 'GOVERNMENT' };
   createdAt: string;
+}
+
+/** A Series with its latest terms version and the approved version in force (spec §2.5). */
+export interface Series {
+  id: string;
+  productName: string;
+  seriesCode: string;
+  status: string;
+  termsVersion: number;
+  terms: { name: string };
+  inForce: { termsVersion: number; bdtCid: string; termsManifestCid: string } | null;
 }
 
 /** A Mock RTGS account, read through BI's backend; amounts are raw ledger units as decimal strings. */
@@ -81,6 +94,30 @@ export interface TermsManifest {
   termsVersion: string;
   rdAttributes: { tokenName: string; symbol: string; currency: string; ledgerScale: number; mockRtgsConversionAccount: string };
   businessCalendar: string;
+}
+
+/** An RD conversion: BI's saga state, or a bank's own request with BI's outcome (spec §5.2). */
+export interface Conversion {
+  id: string;
+  organizationId: string;
+  requestId: string;
+  wallet: string;
+  /** Raw ledger units, decimal string. */
+  amount: string;
+  conversionReference: string | null;
+  status: string;
+  failure: string | null;
+  createdAt: string;
+}
+
+/** A business instruction under maker-checker. */
+export interface Instruction {
+  id: string;
+  operation: string;
+  payload: { amount?: string };
+  status: 'pending' | 'approved' | 'rejected';
+  makerId: string;
+  createdAt: string;
 }
 
 export interface Session {

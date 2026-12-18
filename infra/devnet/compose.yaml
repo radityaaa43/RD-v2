@@ -1,4 +1,4 @@
-# Points the local BI, Bank BRI, Bank Mandiri and Bank BCA backends at their own devnet Paladin node and IPFS node, each at its own and no other (spec §3.3).
+# Points the local BI, Bank BRI, Bank Mandiri and Bank BCA backends at their own devnet Paladin node, Besu node and IPFS node, each at its own and no other (spec §3.3).
 # ASSET_REGISTRY_ADDRESS (spec §4.4) is set per deployment once BI has deployed the AssetRegistry; without it no listener or deployment runs.
 # BI's deployment saga also needs the approved Noto baseline (spec §3.6): NOTO_IMPLEMENTATION and NOTO_IMPLEMENTATION_CODEHASH
 # from the environment, the implementation T35 verified (`kubectl --context kind-rd-v2-devnet -n rd-v2-devnet get
@@ -16,13 +16,13 @@ services:
       NOTO_IMPLEMENTATION_CODEHASH: ${NOTO_IMPLEMENTATION_CODEHASH:-}
   bri-backend:
     networks: [bri, kind]
-    environment: { PALADIN_URL: "http://rd-v2-devnet-control-plane:31648", IPFS_URL: "http://rd-v2-devnet-control-plane:31651" }
+    environment: { PALADIN_URL: "http://rd-v2-devnet-control-plane:31648", IPFS_URL: "http://rd-v2-devnet-control-plane:31651", BESU_URL: "http://rd-v2-devnet-control-plane:31645" }
   mandiri-backend:
     networks: [mandiri, kind]
-    environment: { PALADIN_URL: "http://rd-v2-devnet-control-plane:31748", IPFS_URL: "http://rd-v2-devnet-control-plane:31751" }
+    environment: { PALADIN_URL: "http://rd-v2-devnet-control-plane:31748", IPFS_URL: "http://rd-v2-devnet-control-plane:31751", BESU_URL: "http://rd-v2-devnet-control-plane:31745" }
   bca-backend:
     networks: [bca, kind]
-    environment: { PALADIN_URL: "http://rd-v2-devnet-control-plane:31848", IPFS_URL: "http://rd-v2-devnet-control-plane:31851" }
+    environment: { PALADIN_URL: "http://rd-v2-devnet-control-plane:31848", IPFS_URL: "http://rd-v2-devnet-control-plane:31851", BESU_URL: "http://rd-v2-devnet-control-plane:31845" }
 
 networks:
   kind: { external: true }

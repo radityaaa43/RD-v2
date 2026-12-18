@@ -1,31 +1,58 @@
-// Reads from this Organization's own Besu node that Paladin does not serve: an ERC-1967 proxy's implementation slot and
-// a contract's runtime bytecode, which the deployment saga checks against the approved baseline (spec §3.6, §5.1 step 8).
-import { keccak256 } from 'ethers';
+// This Organization's own Besu node, read for what its Paladin node does not serve: the ERC-1967 implementation slot,
+// runtime bytecode and a proxy's `Upgraded` events (spec §8.7). Read-only: nothing is ever sent to Besu from here.
+import { dataSlice, id as eventTopic, keccak256, toQuantity } from 'ethers';
 
-/** The ERC-1967 implementation slot: keccak256('eip1967.proxy.implementation') - 1. */
+/** ERC-1967 implementation slot: `bytes32(uint256(keccak256("eip1967.proxy.implementation")) - 1)`. */
 const implementationSlot = '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc';
+const upgradedTopic = eventTopic('Upgraded(address)');
+/** Besu's default `--rpc-max-logs-range`: logs are read in windows of this many blocks. */
+const logWindow = 5000;
+
+/** One proxy, read at one block. Addresses are lowercase. */
+export interface ProxyInspection {
+  block: number;
+  /** The proxy's ERC-1967 `Upgraded` events from `fromBlock` up to `block`, oldest first. */
+  upgrades: { implementation: string; blockNumber: number }[];
+  /** The address in the proxy's ERC-1967 implementation slot. */
+  implementation: string;
+  /** keccak256 of that implementation's runtime bytecode. */
+  codeHash: string;
+}
 
 export interface BesuAdapter {
-  /** The implementation behind an ERC-1967 proxy, read from its storage slot, not from an event. */
-  implementationOf(proxy: string): Promise<string>;
-  /** keccak256 of the runtime bytecode at an address. */
+  inspectProxy(proxy: string, fromBlock: number): Promise<ProxyInspection>;
+  /** keccak256 of the runtime bytecode at an address, at the latest block. */
   codeHash(address: string): Promise<string>;
 }
 
 export function besuAdapter(url: string): BesuAdapter {
-  async function rpc(method: string, params: unknown[]): Promise<string> {
+  async function rpc<T>(method: string, params: unknown[]): Promise<T> {
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-      signal: AbortSignal.timeout(10_000),
     });
-    const body = (await res.json()) as { result?: string; error?: { message: string } };
-    if (body.error || typeof body.result !== 'string') throw new Error(`Besu ${method}: ${body.error?.message ?? `http-${res.status}`}`);
+    const body = (await res.json()) as { result?: T; error?: { message: string } };
+    if (body.error || body.result === undefined) throw new Error(`Besu ${method}: ${body.error?.message ?? `HTTP ${res.status}`}`);
     return body.result;
   }
+  const address = (word: string) => dataSlice(word, 12).toLowerCase();
+  const codeHash = async (at: string, block: string) => keccak256(await rpc<string>('eth_getCode', [at, block]));
+
   return {
-    implementationOf: async (proxy) => `0x${(await rpc('eth_getStorageAt', [proxy, implementationSlot, 'latest'])).slice(-40)}`,
-    codeHash: async (address) => keccak256(await rpc('eth_getCode', [address, 'latest'])),
+    async inspectProxy(proxy, fromBlock) {
+      const block = Number(await rpc<string>('eth_blockNumber', []));
+      const upgrades: ProxyInspection['upgrades'] = [];
+      // ponytail: a proxy's first inspection scans from block 0 in log windows, once; its checkpoint then moves on.
+      for (let from = fromBlock; from <= block; from += logWindow) {
+        const logs = await rpc<{ topics: string[]; blockNumber: string }[]>('eth_getLogs', [
+          { address: proxy, topics: [upgradedTopic], fromBlock: toQuantity(from), toBlock: toQuantity(Math.min(from + logWindow - 1, block)) },
+        ]);
+        upgrades.push(...logs.map((l) => ({ implementation: address(l.topics[1]!), blockNumber: Number(l.blockNumber) })));
+      }
+      const implementation = address(await rpc<string>('eth_getStorageAt', [proxy, implementationSlot, toQuantity(block)]));
+      return { block, upgrades, implementation, codeHash: await codeHash(implementation, toQuantity(block)) };
+    },
+    codeHash: (at) => codeHash(at, 'latest'),
   };
 }

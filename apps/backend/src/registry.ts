@@ -3,6 +3,7 @@
 // instance address is ever entered by hand. The ledger stays the truth; registry_instance is a read model.
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
+import { validateBdt } from './bdt.ts';
 import { fetchVerified, type IpfsAdapter } from './ipfs.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import type { PaladinAdapter } from './paladin.ts';
@@ -58,6 +59,12 @@ interface RegistryRow {
   group_address: string;
   hook_address: string;
   status: string;
+  baseline_implementation: string | null;
+  baseline_code_hash: string | null;
+  integrity_status: string;
+  last_clean_check: object | null;
+  compromise: object | null;
+  compromised_at: Date | null;
   discovered_at: Date;
   discovered_at_key: string;
   reconciled_at: Date;
@@ -65,7 +72,25 @@ interface RegistryRow {
 
 const registryInstanceSchema = {
   type: 'object',
-  required: ['instanceId', 'seriesCode', 'termsVersion', 'termsManifestCid', 'moduleVersion', 'noto', 'group', 'hook', 'status', 'discoveredAt', 'reconciledAt'],
+  required: [
+    'instanceId',
+    'seriesCode',
+    'termsVersion',
+    'termsManifestCid',
+    'moduleVersion',
+    'noto',
+    'group',
+    'hook',
+    'status',
+    'integrityStatus',
+    'baselineImplementation',
+    'baselineCodeHash',
+    'lastCleanCheck',
+    'compromise',
+    'compromisedAt',
+    'discoveredAt',
+    'reconciledAt',
+  ],
   properties: {
     instanceId: { type: 'string' },
     seriesCode: { type: 'string' },
@@ -76,6 +101,20 @@ const registryInstanceSchema = {
     group: { type: 'string' },
     hook: { type: 'string' },
     status: { type: 'string', description: 'Registry status, as last reconciled' },
+    integrityStatus: {
+      type: 'string',
+      enum: ['UNVERIFIED', 'CLEAN', 'COMPROMISED'],
+      description: "This backend's implementation integrity check of the Noto proxy (spec §8.7); COMPROMISED stays",
+    },
+    baselineImplementation: { type: ['string', 'null'], description: 'Noto implementation set by the proxy initialization at deployment' },
+    baselineCodeHash: { type: ['string', 'null'] },
+    lastCleanCheck: {
+      type: ['object', 'null'],
+      description: 'The last check that found the baseline; kept as investigation evidence once COMPROMISED',
+      properties: { implementation: { type: 'string' }, codeHash: { type: 'string' }, blockNumber: { type: 'integer' }, checkedAt: { type: 'string', format: 'date-time' } },
+    },
+    compromise: { type: ['object', 'null'], additionalProperties: true, description: 'What was found, by whom, and the hook pause outcome' },
+    compromisedAt: { type: ['string', 'null'], format: 'date-time' },
     discoveredAt: { type: 'string', format: 'date-time' },
     reconciledAt: { type: 'string', format: 'date-time' },
   },
@@ -109,11 +148,78 @@ export async function registryRoutes(app: FastifyInstance, { pool, ipfs }: { poo
           group: r.group_address,
           hook: r.hook_address,
           status: r.status,
+          integrityStatus: r.integrity_status,
+          baselineImplementation: r.baseline_implementation,
+          baselineCodeHash: r.baseline_code_hash,
+          lastCleanCheck: r.last_clean_check,
+          compromise: r.compromise,
+          compromisedAt: r.compromised_at?.toISOString() ?? null,
           discoveredAt: r.discovered_at.toISOString(),
           reconciledAt: r.reconciled_at.toISOString(),
         }),
         (r) => [r.discovered_at_key, r.instance_id],
       );
+    },
+  );
+
+  app.get<{ Params: { instanceId: string } }>(
+    '/v1/asset-registry/:instanceId/terms',
+    {
+      config: { access: 'signed-in' },
+      schema: {
+        summary: "An Asset Instance's terms in force: the Terms Manifest by its registry CID and the BDT document it references, both from this Organization's IPFS node, checked against their CIDs, the BDT XSDs and the registry",
+        params: { type: 'object', required: ['instanceId'], properties: { instanceId: { type: 'string', pattern: '^0x[0-9a-fA-F]{64}$' } } },
+        response: {
+          200: {
+            type: 'object',
+            required: ['instanceId', 'seriesCode', 'termsVersion', 'termsManifestCid', 'manifest', 'bdtCid', 'bdt', 'verified', 'problems'],
+            properties: {
+              instanceId: { type: 'string' },
+              seriesCode: { type: 'string' },
+              termsVersion: { type: 'string' },
+              termsManifestCid: { type: 'string' },
+              manifest: { type: 'object', additionalProperties: true },
+              bdtCid: { type: ['string', 'null'], description: 'Absent for RD, which has no BDT document' },
+              bdt: { type: ['string', 'null'], description: 'The BDT v2.1 XML document' },
+              verified: { type: 'boolean', description: 'The documents pass the XSDs and match the registry entry' },
+              problems: { type: 'array', items: { type: 'string' } },
+            },
+          },
+          ...errorResponses,
+          502: problemResponse,
+        },
+      },
+    },
+    async (request) => {
+      const { rows } = await pool.query<RegistryRow>('SELECT * FROM registry_instance WHERE instance_id = $1', [request.params.instanceId]);
+      const entry = rows[0];
+      if (!entry) throw new Problem(404, 'asset-instance-not-found', 'This backend has not discovered that Asset Instance');
+      if (!ipfs) throw new Problem(502, 'ipfs-unconfigured', 'This Organization has no IPFS node configured');
+      const read = async (cid: string) => {
+        try {
+          return new TextDecoder().decode(await fetchVerified(ipfs, cid));
+        } catch {
+          throw new Problem(502, 'terms-unverified', 'A terms document could not be fetched and verified against its CID');
+        }
+      };
+      const manifest = JSON.parse(await read(entry.terms_manifest_cid)) as { seriesCode?: unknown; termsVersion?: unknown; bdtCid?: unknown };
+      const problems: string[] = [];
+      if (manifest.seriesCode !== entry.series_code) problems.push('the manifest names another Series code than the registry');
+      if (manifest.termsVersion !== entry.terms_version) problems.push('the manifest holds another terms version than the registry');
+      const bdtCid = typeof manifest.bdtCid === 'string' ? manifest.bdtCid : null;
+      const bdt = bdtCid ? await read(bdtCid) : null;
+      if (bdt) problems.push(...(await validateBdt(bdt)));
+      return {
+        instanceId: entry.instance_id,
+        seriesCode: entry.series_code,
+        termsVersion: entry.terms_version,
+        termsManifestCid: entry.terms_manifest_cid,
+        manifest,
+        bdtCid,
+        bdt,
+        verified: problems.length === 0,
+        problems,
+      };
     },
   );
 

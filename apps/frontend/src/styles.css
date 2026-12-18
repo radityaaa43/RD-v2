@@ -489,3 +489,44 @@ tr[aria-selected='true'] {
 .form h2 {
   margin-bottom: 0;
 }
+
+/* KPI card (DESIGN.md §4): lavender, no border or shadow, a short label and a large light value. */
+.kpi {
+  max-width: 360px;
+  margin-bottom: 24px;
+  padding: 24px;
+  border-radius: 16px;
+  background: var(--lavender);
+}
+
+.kpi-label {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.kpi-value {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 300;
+  font-variant-numeric: tabular-nums;
+}
+
+.request-form {
+  display: grid;
+  gap: 16px;
+  max-width: 420px;
+}
+
+.request-form .primary {
+  justify-self: start;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

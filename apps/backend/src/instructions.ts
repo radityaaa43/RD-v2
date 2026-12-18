@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { audit, refuse } from './audit.ts';
 import type { OrganizationConfig } from './config.ts';
+import { assertOperable } from './integrity.ts';
 import { operations, resolveSigner, type Operation, type OperationName } from './operations.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
@@ -94,6 +95,7 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
       if (!holdsOne(request, operations[operation].makers)) {
         await refuse(pool, request, 'submit-instruction', operation, new Problem(403, 'forbidden', 'Not allowed for your Business Roles'));
       }
+      await assertOperable(pool, operations[operation].seriesCode).catch((problem: Problem) => refuse(pool, request, 'submit-instruction', operation, problem));
       const { rows } = await pool.query<InstructionRow>(
         `INSERT INTO instruction (operation, payload, maker_id) VALUES ($1, $2, $3) RETURNING ${columns}`,
         [operation, payload, request.user!.id],
@@ -157,17 +159,31 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
         if (decision === 'approve' && (await makerRevoked(instruction.maker_id))) {
           await refuse(pool, request, action, target, new Problem(409, 'maker-revoked', 'The maker of this instruction has been revoked'));
         }
+        if (decision === 'approve') {
+          await assertOperable(pool, operation.seriesCode).catch((problem: Problem) => refuse(pool, request, action, target, problem));
+        }
         const signer = decision === 'approve' ? resolveSigner(organization, operation) : null;
-        const { rows } = await pool.query<InstructionRow>(
-          `UPDATE instruction
-              SET status = $2, checker_id = $3, signing_identity = $4, method = $5, decided_at = now()
-            WHERE id = $1 AND status = 'pending'
-          RETURNING ${columns}`,
-          [instruction.id, decision === 'approve' ? 'approved' : 'rejected', request.user!.id, signer?.from ?? null, signer?.method ?? null],
-        );
-        if (!rows[0]) throw new Problem(409, 'instruction-decided', 'Instruction already decided');
-        await audit(pool, request, action, 'allowed', target);
-        return toInstruction(rows[0]);
+        const client = await pool.connect();
+        try {
+          await client.query('BEGIN');
+          const { rows } = await client.query<InstructionRow>(
+            `UPDATE instruction
+                SET status = $2, checker_id = $3, signing_identity = $4, method = $5, decided_at = now()
+              WHERE id = $1 AND status = 'pending'
+            RETURNING ${columns}`,
+            [instruction.id, decision === 'approve' ? 'approved' : 'rejected', request.user!.id, signer?.from ?? null, signer?.method ?? null],
+          );
+          if (!rows[0]) throw new Problem(409, 'instruction-decided', 'Instruction already decided');
+          if (decision === 'approve') await operation.approved?.(client, rows[0], organization);
+          await audit(client, request, action, 'allowed', target);
+          await client.query('COMMIT');
+          return toInstruction(rows[0]);
+        } catch (err) {
+          await client.query('ROLLBACK');
+          throw err;
+        } finally {
+          client.release();
+        }
       },
     );
   }
