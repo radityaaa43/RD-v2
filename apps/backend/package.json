@@ -19,8 +19,11 @@
     "pg": "^8.23.1"
   },
   "devDependencies": {
+    "@openzeppelin/contracts": "5.4.0",
+    "@openzeppelin/contracts-upgradeable": "5.4.0",
     "@types/node": "^22.20.8",
     "@types/pg": "^8.23.1",
+    "solc": "0.8.30",
     "vitest": "^5.1.2"
   }
 }
