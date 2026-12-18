@@ -3,6 +3,7 @@ import swagger from '@fastify/swagger';
 import Fastify, { type FastifyError, type FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { assetInstanceRoutes } from './asset-instances.ts';
+import { auctionRoutes } from './auctions.ts';
 import type { BesuAdapter } from './besu.ts';
 import { auditRoutes } from './audit.ts';
 import { registerAuth } from './auth.ts';
@@ -15,6 +16,7 @@ import type { IpfsAdapter } from './ipfs.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import { registerProblemHandlers } from './problem.ts';
 import { instructionRoutes } from './instructions.ts';
+import type { MockDetpAdapter } from './mock-detp.ts';
 import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { productRoutes } from './products.ts';
 import { reconciliation, reconciliationRoutes } from './reconciliation.ts';
@@ -34,6 +36,8 @@ export interface AppOptions {
   ipfs?: IpfsAdapter;
   /** BI's only way to Mock RTGS; absent on a bank backend. */
   mockRtgs?: MockRtgsAdapter;
+  /** BI's only way to Mock D-ETP; absent on a bank backend. */
+  mockDetp?: MockDetpAdapter;
   /** Where log lines go; stdout when absent. */
   logStream?: { write(line: string): void };
   /** The clock business dates are taken from; the system clock when absent. */
@@ -51,7 +55,7 @@ export const loggerOptions = (level: string, stream?: AppOptions['logStream']) =
   },
 });
 
-export async function buildApp({ config, pool, paladin, ipfs, besu, mockRtgs, logStream, now = () => new Date() }: AppOptions) {
+export async function buildApp({ config, pool, paladin, ipfs, besu, mockRtgs, mockDetp, logStream, now = () => new Date() }: AppOptions) {
   const app = Fastify({
     logger: loggerOptions(config.logLevel, logStream),
     genReqId: () => randomUUID(),
@@ -149,6 +153,7 @@ export async function buildApp({ config, pool, paladin, ipfs, besu, mockRtgs, lo
   }
   app.register(conversionRoutes, { pool, paladin, organization: config.organization });
   app.register(rtgsRoutes, { mockRtgs });
+  app.register(auctionRoutes, { pool, organization: config.organization, mockDetp });
   app.register(calendarChangeRoutes, { pool, now });
   app.register(calendarVersionRoutes, {
     pool,

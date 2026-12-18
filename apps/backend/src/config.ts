@@ -49,6 +49,8 @@ export interface Config {
   conversionSettlementLimitMs?: number;
   /** Mock RTGS, reached only by BI's backend through its adapter (spec §3.5). */
   mockRtgs?: { url: string; token: string };
+  /** Mock D-ETP, reached only by BI's backend through its adapter (spec §3.5). */
+  mockDetp?: { url: string; token: string };
   /** The listener and keys for Business Messages with other Organizations (spec §7.2); absent when PEER_PORT is unset. */
   messaging?: MessagingConfig;
 }
@@ -64,7 +66,7 @@ export interface MessagingConfig {
 }
 
 /** Modules only BI's backend serves (spec §3.1). The role switches them on; backend authorization refuses them elsewhere. */
-export const biOnlyModules = ['product-series', 'mock-rtgs', 'business-calendar'] as const;
+export const biOnlyModules = ['product-series', 'mock-rtgs', 'business-calendar', 'mock-detp'] as const;
 
 export function modulesFor(role: Role): readonly string[] {
   return role === 'bi' ? biOnlyModules : [];
@@ -128,6 +130,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     reconciliationIntervalMs: env.RECONCILIATION_INTERVAL_MS ? Number(env.RECONCILIATION_INTERVAL_MS) : undefined,
     conversionSettlementLimitMs: env.CONVERSION_SETTLEMENT_LIMIT_MS ? Number(env.CONVERSION_SETTLEMENT_LIMIT_MS) : undefined,
     mockRtgs: env.MOCK_RTGS_URL ? { url: env.MOCK_RTGS_URL, token: required('MOCK_RTGS_TOKEN') } : undefined,
+    mockDetp: env.MOCK_DETP_URL ? { url: env.MOCK_DETP_URL, token: required('MOCK_DETP_TOKEN') } : undefined,
     messaging: env.PEER_PORT ? loadMessagingConfig(env, organization, required) : undefined,
   };
 }

@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { bidPayload, checkBid, submitBid } from './auctions.ts';
 import type { OrganizationConfig } from './config.ts';
 import { requestIssuance, startCompensation } from './conversions.ts';
 import { rdSigningIdentities } from './deployments.ts';
@@ -74,6 +75,18 @@ export const operations = {
     },
     // An arrow function: conversions.ts reaches this module through messaging.ts, so its export is read at call time.
     approved: (db, instruction, organization) => requestIssuance(db, instruction as { id: string; payload: { amount: string } }, organization),
+  },
+  // A competitive bid (spec §5.5 step 2): on approval the bank sends a signed auction.bid to BI. Off the ledger: Mock D-ETP
+  // records it, so it signs nothing.
+  'auction.bid': {
+    makers: ['bank.operator'],
+    checkers: ['bank.approver'],
+    signingIdentity: null,
+    method: 'auction.bid',
+    payload: bidPayload,
+    // Arrow functions: auctions.ts reaches this module through messaging.ts, so its exports are read at call time.
+    check: (db, payload) => checkBid(db, payload),
+    approved: (db, instruction) => submitBid(db, instruction),
   },
   // Lifting the RD conversion pause (spec §5.4, §9.8): a BI Policy Administrator makes it, a BI Approver checks it;
   // `bi.policy.admin` then clears the pause on the RD core hook.
