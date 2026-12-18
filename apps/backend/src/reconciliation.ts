@@ -102,6 +102,14 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
         WHERE c.conversion_type = 'ISSUANCE' AND c.status IN ('FUNDING_PENDING', 'FUNDED', 'MINT_PENDING', 'VOID_PENDING', 'VOIDED', 'REVERSAL_PENDING')
         ORDER BY c.created_at`,
     );
+    // Redemption Event funding (spec §5.10): the Issuer's debit whose one mint to the Treasury Wallet is not final.
+    const { rows: funding } = await pool.query<(typeof rows)[number]>(
+      `SELECT conversion_reference AS reference, $1::text AS organization_id, total::text AS amount, created_at, false AS mint_final,
+              CASE WHEN funding ? 'rtgs' THEN 'MINT_PENDING' ELSE 'FUNDING_PENDING' END AS status
+         FROM redemption_event WHERE status = 'APPROVED' AND conversion_reference IS NOT NULL AND NOT coalesce(funding ? 'mint', false)`,
+      [organizationId],
+    );
+    rows.push(...funding);
     const pending = [];
     for (const c of rows) {
       if (c.mint_final) continue;

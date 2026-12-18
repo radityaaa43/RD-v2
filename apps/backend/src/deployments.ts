@@ -186,6 +186,8 @@ export interface DeploymentsOptions {
   leaseGuard?: string;
   /** BI's custodian Wallet's Signing Identity: the only Wallet a DFABI mint reaches. */
   custodian: string;
+  /** BI's Treasury Wallet's Signing Identity: the RD core hook lets its locks pay out only under a payment authorization. */
+  treasury: string;
   /** The Business Calendar versions BI holds (calendar.ts `heldVersions`), passed in so this module stays off the messaging import graph. */
   calendars: () => Promise<CalendarVersion[]>;
   /** The approved Noto implementation every new Noto is verified against (spec §3.6, §5.1 step 8); nothing deploys without it. */
@@ -195,7 +197,7 @@ export interface DeploymentsOptions {
 
 export type Deployments = ReturnType<typeof deployments>;
 
-export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline, guard, leaseGuard, custodian, calendars, log }: DeploymentsOptions) {
+export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline, guard, leaseGuard, custodian, treasury, calendars, log }: DeploymentsOptions) {
   /** Runs the saga on one instance until it is ACTIVE; resumes from the first step without a record. */
   async function run(id: string): Promise<void> {
     if (!paladin || !besu || !ipfs || !registry || !notoBaseline || !leaseGuard) {
@@ -236,7 +238,7 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
     const notary = instanceNotary(instance.series_code, instance.id);
     const { deployment, policyAdmin, registrar } = rdSigningIdentities;
     const token = bond ? { name: bond.terms.name, symbol: bond.terms.tokenSymbol } : { name: instance.terms.tokenName, symbol: instance.terms.symbol };
-    const signingIdentities = bond ? { notary, ...dfabiSigningIdentities, custodian } : { notary, ...rdSigningIdentities };
+    const signingIdentities = bond ? { notary, ...dfabiSigningIdentities, custodian } : { notary, ...rdSigningIdentities, treasury };
     type Step = [string, () => Promise<StepResult>];
 
     const resolveSigningIdentities: Step = [
@@ -358,6 +360,7 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
             conversionRegistrar: rdSigningIdentities.conversionRegistrar,
             policyAdmin,
             redemptionDelegate: rdSigningIdentities.redemption,
+            treasury,
             registry,
             leaseGuard: leaseGuard!,
             instanceId: instance.instance_id,

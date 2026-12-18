@@ -487,5 +487,68 @@
         }
       }
     }
+  },
+  "redemption.notification": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "redemption.notification v1: a funded Redemption Event (spec §5.10), BI to each holder bank with only that bank's Redemption Entitlement: its Payment Authorization is registered and its principal reserved in BI's Treasury Wallet",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entitlementId", "eventId", "reference", "instanceId", "rdInstance", "seriesCode", "beneficiary", "nominal", "amount", "maturityDate", "checkpoint"],
+      "properties": {
+        "entitlementId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The Redemption Entitlement id, also its Payment Authorization id in the RD hook" },
+        "eventId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "reference": { "type": "string", "pattern": "^RED-[0-9a-f]{8}-[a-z0-9-]{1,50}$", "description": "The business reference of the Redemption's Settlement Attempts" },
+        "instanceId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The Series' Asset Instance id on AssetRegistry" },
+        "rdInstance": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "seriesCode": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "beneficiary": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The bank's RD Settlement Wallet address" },
+        "nominal": { "type": "string", "pattern": "^[1-9][0-9]{0,77}$", "description": "DFABI the bank held at the Checkpoint, raw units: what its burn-lock must hold" },
+        "amount": { "type": "string", "pattern": "^[1-9][0-9]{0,77}$", "description": "RD principal, raw units" },
+        "maturityDate": { "type": "integer", "minimum": 1, "description": "Besu seconds: the atom executes from it" },
+        "checkpoint": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["blockNumber", "blockHash", "timestamp"],
+          "properties": {
+            "blockNumber": { "type": "integer", "minimum": 0 },
+            "blockHash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+            "timestamp": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    }
+  },
+  "redemption.prepared": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "redemption.prepared v1: the holder bank's burn-lock of its own DFABI for one Settlement Attempt (spec §5.10), bank to BI, with its per-atom Signing Identity and the attempt's deadline",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entitlementId", "attemptNumber", "deadline", "lockId", "spendCall", "cancelCall", "executor"],
+      "properties": {
+        "entitlementId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "attemptNumber": { "type": "integer", "minimum": 1 },
+        "deadline": { "type": "integer", "minimum": 1, "description": "D_redemption, Unix seconds: the atom's deadline" },
+        "lockId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "spendCall": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "Noto spendLock calldata: the burn" },
+        "cancelCall": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "Noto cancelLock calldata: the return of the holding to the bank" },
+        "executor": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The bank's per-atom Signing Identity address: an executor and canceller of the atom" }
+      }
+    }
+  },
+  "redemption.atom": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "redemption.atom v1: the Redemption atom BI created for the bank's attempt (spec §5.10), BI to the bank, which verifies it on its own node before it delegates",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entitlementId", "attemptNumber", "atom"],
+      "properties": {
+        "entitlementId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "attemptNumber": { "type": "integer", "minimum": 1 },
+        "atom": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$" }
+      }
+    }
   }
 }

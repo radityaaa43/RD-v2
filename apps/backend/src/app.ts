@@ -21,6 +21,7 @@ import { outboxRoutes } from './messaging.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
 import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { primaryAwardRoutes, primaryAwards } from './primary-awards.ts';
+import { maturityRedemptionRoutes, maturityRedemptions } from './maturity-redemptions.ts';
 import { couponEventRoutes } from './coupon-events.ts';
 import { productRoutes } from './products.ts';
 import { rdPolicyRoutes } from './rd-policy.ts';
@@ -177,6 +178,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   app.addHook('onClose', async () => engine.stop());
   if (config.organization.role === 'bi') {
     const custodian = config.organization.wallets.find((w) => w.function === 'custodian')!.signingIdentity;
+    const treasury = config.organization.wallets.find((w) => w.function === 'rd.treasury')!.signingIdentity;
     const deployments = createDeployments({
       pool,
       paladin,
@@ -187,6 +189,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       guard: config.settlementGuardAddress,
       leaseGuard: config.leaseGuardAddress,
       custodian,
+      treasury,
       calendars: () => heldVersions(pool),
       log: app.log,
     });
@@ -262,6 +265,31 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     registry: config.assetRegistryAddress,
     custodian: config.organization.wallets.find((w) => w.function === 'custodian')?.signingIdentity,
     checkpointOf: recordDateCheckpoint,
+  });
+  // Maturity and Redemption (spec §5.10): BI funds each Redemption Event once and pays each holder by atom from Maturity.
+  const redeemingAtMaturity = maturityRedemptions({
+    pool,
+    engine,
+    organization: config.organization,
+    chainId: config.chainId,
+    paladin,
+    mockRtgs,
+    factory: config.atomFactoryAddress,
+    guard: config.settlementGuardAddress,
+    atomDeadlineMs: config.atomDeadlineMs,
+    now,
+    barrier,
+    log: app.log,
+  });
+  app.addHook('onReady', async () => redeemingAtMaturity.start());
+  app.register(maturityRedemptionRoutes, {
+    pool,
+    organization: config.organization,
+    paladin,
+    besu,
+    peers,
+    registry: config.assetRegistryAddress,
+    custodian: config.organization.wallets.find((w) => w.function === 'custodian')?.signingIdentity,
   });
   app.register(supervisionRoutes, { pool, paladin, organization: config.organization, peers });
   app.register(calendarChangeRoutes, { pool, now, peers });
