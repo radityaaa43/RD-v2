@@ -1,6 +1,6 @@
 import { AbiCoder, concat, keccak256, toUtf8Bytes } from 'ethers';
 import { describe, expect, it } from 'vitest';
-import { conversionReferenceCommitment } from '../src/commitments.ts';
+import { conversionReferenceCommitment, entitlementBatchCommitment } from '../src/commitments.ts';
 
 const k = (text: string) => keccak256(toUtf8Bytes(text));
 const abi = AbiCoder.defaultAbiCoder();
@@ -47,6 +47,53 @@ describe('ConversionReference commitment (spec §2.8)', () => {
     const base = conversionReferenceCommitment({ ...preimage, conversionType: 'ISSUANCE' });
     for (const change of [{ wallet: 'mandiri.rd.settlement' }, { amount: '1000000100' }, { salt: `0x${'cd'.repeat(32)}` }]) {
       expect(conversionReferenceCommitment({ ...preimage, ...change, conversionType: 'ISSUANCE' })).not.toBe(base);
+    }
+  });
+});
+
+describe('EntitlementBatch commitment (spec §2.8, §5.9 step 5)', () => {
+  const eventId = k('SBN-SIM-001/C1');
+  const salt = `0x${'5a'.repeat(32)}`;
+  const bri = { entitlementId: k('SBN-SIM-001/C1/bri'), beneficiary: '0x00000000000000000000000000000000000000b1', amount: '3750000000' };
+  const bca = { entitlementId: k('SBN-SIM-001/C1/bca'), beneficiary: '0x00000000000000000000000000000000000000b3', amount: '1250000000' };
+
+  // Written out by hand from EIP-712: an array member is the keccak256 of its elements' concatenated struct hashes.
+  function batchByHand(entitlements: (typeof bri)[]) {
+    const domainSeparator = keccak256(
+      abi.encode(
+        ['bytes32', 'bytes32', 'bytes32', 'uint256', 'address'],
+        [k('EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)'), k('RD-v2'), k('1'), 1337, `0x${k('RD-v2.EntitlementBatch').slice(-40)}`],
+      ),
+    );
+    const entitlementType = 'Entitlement(bytes32 entitlementId,address beneficiary,uint256 amount)';
+    const items = entitlements.map((e) =>
+      keccak256(abi.encode(['bytes32', 'bytes32', 'address', 'uint256'], [k(entitlementType), e.entitlementId, e.beneficiary, BigInt(e.amount)])),
+    );
+    const structHash = keccak256(
+      abi.encode(
+        ['bytes32', 'uint16', 'bytes32', 'bytes32', 'bytes32'],
+        [k(`EntitlementBatch(uint16 schemaVersion,bytes32 eventId,Entitlement[] entitlements,bytes32 salt)${entitlementType}`), 1, eventId, keccak256(concat(items)), salt],
+      ),
+    );
+    return keccak256(concat(['0x1901', domainSeparator, structHash]));
+  }
+
+  it('is the EIP-712 hash of the Entitlement list sorted by Entitlement id, with the eventId', () => {
+    const sorted = [bri, bca].sort((a, b) => (a.entitlementId < b.entitlementId ? -1 : 1));
+
+    expect(entitlementBatchCommitment({ eventId, entitlements: [bri, bca], salt })).toBe(batchByHand(sorted));
+    expect(entitlementBatchCommitment({ eventId, entitlements: [bca, bri], salt })).toBe(batchByHand(sorted));
+  });
+
+  it('changes with a beneficiary, an amount, the eventId or the salt', () => {
+    const base = entitlementBatchCommitment({ eventId, entitlements: [bri, bca], salt });
+    for (const changed of [
+      { eventId, entitlements: [{ ...bri, amount: '3750010000' }, bca], salt },
+      { eventId, entitlements: [{ ...bri, beneficiary: bca.beneficiary }, bca], salt },
+      { eventId: k('SBN-SIM-001/C2'), entitlements: [bri, bca], salt },
+      { eventId, entitlements: [bri, bca], salt: `0x${'5b'.repeat(32)}` },
+    ]) {
+      expect(entitlementBatchCommitment(changed)).not.toBe(base);
     }
   });
 });

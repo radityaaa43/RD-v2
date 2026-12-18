@@ -8,6 +8,7 @@ import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {DfabiCoreHook} from "../src/DfabiCoreHook.sol";
 import {DiscountModule} from "../src/DiscountModule.sol";
 import {SettlementDeadlineGuard} from "../src/SettlementDeadlineGuard.sol";
+import {TrancheModule} from "../src/TrancheModule.sol";
 
 /// An SRBI Series at S2: registry, public settlement guard, Discount Module and DFABI core hook.
 /// `_transition` stands in for Pente: it runs one private call and replays every `PenteExternalCall`
@@ -39,20 +40,25 @@ abstract contract DfabiCoreHookBase is Test {
 
     AssetRegistry registry;
     SettlementDeadlineGuard guard;
-    DiscountModule module;
+    TrancheModule module;
     DfabiCoreHook hook;
 
     function setUp() public virtual {
         registry = new AssetRegistry(registrar);
         guard = new SettlementDeadlineGuard(registry);
         vm.startPrank(deployer);
-        module = new DiscountModule();
+        module = _newModule();
         hook = new DfabiCoreHook(_configuration());
         module.bindHook(address(hook));
         vm.stopPrank();
     }
 
-    function _configuration() internal view returns (DfabiCoreHook.Configuration memory) {
+    /// The Series' Contract Module: the Discount Module of an SRBI Series unless a suite deploys another.
+    function _newModule() internal virtual returns (TrancheModule) {
+        return new DiscountModule();
+    }
+
+    function _configuration() internal view virtual returns (DfabiCoreHook.Configuration memory) {
         return DfabiCoreHook.Configuration({
             notary: notary,
             minter: minter,

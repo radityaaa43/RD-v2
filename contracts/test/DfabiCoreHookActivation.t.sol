@@ -4,6 +4,7 @@ pragma solidity ^0.8.28;
 import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {DfabiCoreHook} from "../src/DfabiCoreHook.sol";
 import {DiscountModule} from "../src/DiscountModule.sol";
+import {TrancheModule} from "../src/TrancheModule.sol";
 import {DfabiCoreHookBase} from "./DfabiCoreHookBase.sol";
 
 /// Deployment, module binding and activation of a discount Series (spec §4.2, §4.8, §5.1).
@@ -75,7 +76,7 @@ contract DfabiCoreHookActivationTest is DfabiCoreHookBase {
     }
 
     function test_theModuleIsBoundToOneHookOnceAndNeverSwapped() public {
-        vm.expectRevert(DiscountModule.AlreadyBound.selector);
+        vm.expectRevert(TrancheModule.AlreadyBound.selector);
         vm.prank(deployer);
         module.bindHook(makeAddr("another hook"));
         assertEq(module.hook(), address(hook));
@@ -84,7 +85,7 @@ contract DfabiCoreHookActivationTest is DfabiCoreHookBase {
     function test_onlyTheDeploymentIdentityBindsTheModule() public {
         vm.prank(deployer);
         DiscountModule fresh = new DiscountModule();
-        vm.expectRevert(DiscountModule.Unauthorized.selector);
+        vm.expectRevert(TrancheModule.Unauthorized.selector);
         vm.prank(policyAdmin);
         fresh.bindHook(address(hook));
     }
@@ -110,11 +111,11 @@ contract DfabiCoreHookActivationTest is DfabiCoreHookBase {
         address[5] memory callers = [deployer, notary, minter, policyAdmin, group];
         for (uint256 i; i < callers.length; i++) {
             vm.startPrank(callers[i]);
-            vm.expectRevert(DiscountModule.Unauthorized.selector);
+            vm.expectRevert(TrancheModule.Unauthorized.selector);
             module.approveTranche(keccak256("t"), DENOMINATION, DENOMINATION);
-            vm.expectRevert(DiscountModule.Unauthorized.selector);
+            vm.expectRevert(TrancheModule.Unauthorized.selector);
             module.authorizeMint(keccak256("t"), DENOMINATION);
-            vm.expectRevert(DiscountModule.Unauthorized.selector);
+            vm.expectRevert(TrancheModule.Unauthorized.selector);
             module.issue(keccak256("t"), DENOMINATION);
             vm.stopPrank();
         }
