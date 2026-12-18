@@ -3,6 +3,7 @@ import type {
   HookGroup,
   LedgerReceipt,
   NodeHealth,
+  NotoTransfer,
   PaladinAdapter,
   Registration,
   RegistryEntry,
@@ -25,11 +26,15 @@ interface Hook {
   deployer: string;
   notary: string;
   policyAdmin: string;
+  minter: string;
+  conversionRegistrar: string;
   registry: string;
   instanceId: string;
   noto?: string;
   policyVersion?: number;
   active: boolean;
+  /** Conversion References by the commitment a mint carries as its data. */
+  references: Map<string, { wallet: string; amount: string; rtgsConfirmation: string; status: 'REGISTERED' | 'USED' }>;
 }
 
 interface Registry {
@@ -51,6 +56,15 @@ export class ScriptedLedger {
   readonly registries = new Map<string, Registry>();
   readonly receipts = new Map<string, unknown>();
   readonly implementation = address('noto-implementation');
+  /** Noto balances by Noto, then owner address. */
+  readonly balances = new Map<string, Map<string, bigint>>();
+  /** Who minted through each hook, in order. */
+  readonly minters = new Map<string, string[]>();
+  /** Noto Transfer events on the base ledger. While `indexing` is false, none is in a confirmed block a node indexed. */
+  readonly transfers: NotoTransfer[] = [];
+  indexing = true;
+  /** The ledger address of a Signing Identity held on a node. */
+  addressOf = (node: string, name: string) => address(`${node}/${name}`);
 }
 
 const address = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex').slice(0, 40)}`;
@@ -61,7 +75,11 @@ const hash = (seed: string) => `0x${createHash('sha256').update(seed).digest('he
  * Like a node whose key manager derives keys on demand, it resolves any Signing Identity to a stable address of its own.
  */
 export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedger()): PaladinAdapter {
-  const resolve = (name: string) => address(`${script.node}/${name}`);
+  /** `name@node` is a Signing Identity on another node, reached over the transport. */
+  const resolve = (name: string) => {
+    const [local, node = script.node] = name.split('@');
+    return ledger.addressOf(node, local!);
+  };
   const up = () => {
     if (script.down) throw new Error('node down (scripted)');
   };
@@ -120,9 +138,12 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           deployer: resolve(args.deployer),
           notary: resolve(args.notary),
           policyAdmin: resolve(args.policyAdmin),
+          minter: resolve(args.minter),
+          conversionRegistrar: resolve(args.conversionRegistrar),
           registry: args.registry,
           instanceId: args.instanceId,
           active: false,
+          references: new Map(),
         });
         return { ...receipt, contractAddress: hook };
       }),
@@ -154,6 +175,13 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
           if (hook.policyVersion) refuse('AlreadyInitialized');
           hook.policyVersion = args[0] as number;
+        } else if (method === 'registerConversionReference') {
+          if (!hook.active) refuse('NotActive');
+          if (resolve(from) !== hook.conversionRegistrar) refuse('Unauthorized');
+          const [key, conversionType, wallet, amount, rtgsConfirmation] = args as [string, number, string, string, string];
+          if (conversionType !== 0 || BigInt(amount) <= 0n || /^0x0*$/.test(rtgsConfirmation)) refuse('InvalidReference');
+          if (hook.references.has(key)) refuse('AlreadyRegistered');
+          hook.references.set(key, { wallet, amount, rtgsConfirmation, status: 'REGISTERED' });
         } else {
           if (resolve(from) !== hook.deployer) refuse('Unauthorized');
           if (!hook.noto) refuse('NotoNotBound');
@@ -206,6 +234,34 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     async registeredInstances(registry, fromBlock) {
       up();
       return (ledger.registries.get(registry)?.registered ?? []).filter((e) => e.blockNumber >= fromBlock);
+    },
+
+    // The RD core hook's onMint (#76): only the minter, only against a registered reference bound to `to` and `amount`.
+    mintNoto: (key, noto, from, to, amount, data) =>
+      write('mintNoto', key, (receipt) => {
+        const [hookAddress, hook] = [...ledger.hooks].find(([, h]) => h.noto === noto) ?? refuse('no hook for this Noto');
+        if (!hook.active) refuse('NotActive');
+        if (resolve(from) !== hook.minter) refuse('Unauthorized');
+        const reference = hook.references.get(data);
+        if (reference?.status !== 'REGISTERED') refuse('InvalidReference');
+        if (reference!.wallet !== resolve(to) || reference!.amount !== amount) refuse('ReferenceMismatch');
+        reference!.status = 'USED';
+        const balances = ledger.balances.get(noto) ?? new Map<string, bigint>();
+        ledger.balances.set(noto, balances);
+        balances.set(resolve(to), (balances.get(resolve(to)) ?? 0n) + BigInt(amount));
+        ledger.minters.set(hookAddress, [...(ledger.minters.get(hookAddress) ?? []), resolve(from)]);
+        ledger.transfers.push({ noto, transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber, logIndex: 0, inputs: [], outputs: [hash(`state/${key}`)] });
+        return receipt;
+      }),
+
+    async notoBalance(noto, owner) {
+      up();
+      return String(ledger.balances.get(noto)?.get(resolve(owner)) ?? 0n);
+    },
+
+    async notoTransfers(noto, fromBlock) {
+      up();
+      return ledger.indexing ? ledger.transfers.filter((t) => t.noto === noto && t.blockNumber >= fromBlock) : [];
     },
   };
 }

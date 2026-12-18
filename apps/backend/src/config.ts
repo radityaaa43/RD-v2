@@ -35,6 +35,8 @@ export interface Config {
   registryPollMs?: number;
   /** The DLT platform identifier written into BDT documents (spec §2.5); the devnet's QBFT chain when absent. */
   dltPlatformIdentifier?: string;
+  /** How often BI's RD Issuance saga and its ledger listener run. */
+  ledgerPollMs?: number;
   /** Mock RTGS, reached only by BI's backend through its adapter (spec §3.5). */
   mockRtgs?: { url: string; token: string };
   /** The listener and keys for Business Messages with other Organizations (spec §7.2); absent when PEER_PORT is unset. */

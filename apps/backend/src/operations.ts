@@ -1,4 +1,6 @@
+import type pg from 'pg';
 import type { OrganizationConfig } from './config.ts';
+import { requestIssuance } from './conversions.ts';
 import type { BusinessRole } from './roles.ts';
 
 /**
@@ -13,6 +15,8 @@ export interface Operation {
   method: string;
   /** JSON Schema of the instruction payload; it never carries a Signing Identity. */
   payload: object;
+  /** Runs in the approval's transaction: an approval with no business effect, or an effect without approval, never commits. */
+  approved?: (db: pg.PoolClient, instruction: { id: string; payload: object }, organization: OrganizationConfig) => Promise<void>;
 }
 
 export const operations = {
@@ -31,6 +35,24 @@ export const operations = {
         amount: { type: 'string', pattern: '^[1-9][0-9]*$', description: 'Raw ledger units, decimal string' },
       },
     },
+  },
+  // RD Issuance (spec §5.2): on approval the bank sends conversion.request to BI. BI's bi.rd.minter signs the mint; the
+  // Wallet named here is the one that receives it.
+  'rd.issuance': {
+    makers: ['bank.operator'],
+    checkers: ['bank.approver'],
+    walletFunction: 'rd.settlement',
+    method: 'conversion.request',
+    payload: {
+      type: 'object',
+      required: ['amount'],
+      additionalProperties: false,
+      properties: {
+        amount: { type: 'string', pattern: '^[1-9][0-9]*00$', maxLength: 78, description: 'Raw ledger units (scale 4), decimal string, whole sen' },
+      },
+    },
+    // An arrow function: conversions.ts reaches this module through messaging.ts, so its export is read at call time.
+    approved: (db, instruction, organization) => requestIssuance(db, instruction as { id: string; payload: { amount: string } }, organization),
   },
 } as const satisfies Record<string, Operation>;
 
