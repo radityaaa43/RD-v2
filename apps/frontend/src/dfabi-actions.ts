@@ -126,7 +126,7 @@ export function bidWindow(auction: { windowStart: string; windowEnd: string }, n
 }
 
 /** The checker roles of each Instruction operation (apps/backend/src/operations.ts). */
-export const instructionCheckers: Record<string, string> = {
+export const instructionCheckers: Record<string, string | string[]> = {
   'rd.transfer': 'bank.approver',
   'rd.issuance': 'bank.approver',
   'rd.redemption': 'bank.approver',
@@ -143,6 +143,9 @@ export const instructionCheckers: Record<string, string> = {
   'coupon-event.retry': 'bi.approver',
   'mirror.correction': 'bi.approver',
   'dfabi.pause.lift': 'bi.approver',
+  // Recovery Console actions: each Organization's own Approver.
+  'settlement-attempt.recover': ['bi.approver', 'bank.approver'],
+  'incident.update': ['bi.approver', 'bank.approver'],
 };
 
 /** Each Instruction operation as people name it (GLOSSARY.md). */
@@ -163,6 +166,8 @@ export const operationNames: Record<string, string> = {
   'coupon-event.retry': 'Release of a held Coupon Event',
   'mirror.correction': 'Mirror correction',
   'dfabi.pause.lift': 'Lift of a Series pause',
+  'settlement-attempt.recover': 'Recovery of a Settlement Attempt',
+  'incident.update': 'Incident step',
 };
 
 export type TradeAction = 'accept' | 'reject' | 'revise' | 'cancel';
@@ -185,7 +190,7 @@ export function tradeActions(trade: { side: 'SELL' | 'BUY'; status: string; dead
 
 export function decidesInstruction(instruction: { operation: string; status: string; makerId: string }, user: User): boolean {
   const checker = instructionCheckers[instruction.operation];
-  return instruction.status === 'pending' && checker !== undefined && user.roles.includes(checker) && instruction.makerId !== user.id;
+  return instruction.status === 'pending' && checker !== undefined && [checker].flat().some((r) => user.roles.includes(r)) && instruction.makerId !== user.id;
 }
 
 export interface AwardInput {
