@@ -12,6 +12,7 @@ import type { IpfsAdapter } from './ipfs.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import { registerProblemHandlers } from './problem.ts';
 import { instructionRoutes } from './instructions.ts';
+import { outboxRoutes } from './messaging.ts';
 import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { productRoutes } from './products.ts';
 import { registryListener, registryRoutes } from './registry.ts';
@@ -90,6 +91,7 @@ export async function buildApp({ config, pool, paladin, ipfs, mockRtgs, logStrea
   app.register(userRoutes, { pool, role: config.organization.role });
   app.register(instructionRoutes, { pool, organization: config.organization });
   app.register(auditRoutes, { pool });
+  app.register(outboxRoutes, { pool });
   app.register(registryRoutes, { pool, ipfs });
   if (paladin && config.assetRegistryAddress) {
     const listener = registryListener({ pool, paladin, registry: config.assetRegistryAddress, pollMs: config.registryPollMs ?? 5000, log: app.log });

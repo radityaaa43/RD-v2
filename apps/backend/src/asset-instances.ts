@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { id as keccakText } from 'ethers';
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
-import { audit } from './audit.ts';
+import { audit, refuse } from './audit.ts';
 import type { Deployments } from './deployments.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
@@ -129,10 +129,6 @@ export async function assetInstanceRoutes(app: FastifyInstance, { pool, deployme
     if (!rows[0]) throw new Problem(404, 'asset-instance-not-found', 'Asset Instance not found');
     return rows[0];
   };
-  const refuse = async (request: FastifyRequest, action: string, target: string, problem: Problem): Promise<never> => {
-    await audit(pool, request, action, 'refused', target);
-    throw problem;
-  };
   /** Moves an instance from one status to the next; 409 when it is no longer in the status the action needs. */
   const transition = async (id: string, from: string, to: string, extra = '', params: unknown[] = []) => {
     const { rows } = await pool
@@ -211,7 +207,7 @@ export async function assetInstanceRoutes(app: FastifyInstance, { pool, deployme
       const instance = await find(request.params.id);
       const target = `asset-instance ${instance.id}`;
       if (instance.maker_id !== request.user!.id) {
-        await refuse(request, 'submit-asset-instance', target, new Problem(403, 'not-maker', 'Only the maker submits a draft'));
+        await refuse(pool, request, 'submit-asset-instance', target, new Problem(403, 'not-maker', 'Only the maker submits a draft'));
       }
       const submitted = await transition(instance.id, 'DRAFT', 'PENDING_APPROVAL');
       await audit(pool, request, 'submit-asset-instance', 'allowed', target);
@@ -229,7 +225,7 @@ export async function assetInstanceRoutes(app: FastifyInstance, { pool, deployme
       const instance = await find(request.params.id);
       const target = `asset-instance ${instance.id}`;
       if (instance.maker_id === request.user!.id) {
-        await refuse(request, 'approve-asset-instance', target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+        await refuse(pool, request, 'approve-asset-instance', target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
       }
       const approved = await transition(instance.id, 'PENDING_APPROVAL', 'APPROVED', ', checker_id = $4', [request.user!.id]);
       await audit(pool, request, 'approve-asset-instance', 'allowed', target);
@@ -248,10 +244,10 @@ export async function assetInstanceRoutes(app: FastifyInstance, { pool, deployme
       const instance = await find(request.params.id);
       const target = `asset-instance ${instance.id}`;
       if (instance.status === 'ACTIVE') {
-        await refuse(request, 'deploy-asset-instance', target, new Problem(409, 'group-activated', 'Nothing is deployed into an activated hook group'));
+        await refuse(pool, request, 'deploy-asset-instance', target, new Problem(409, 'group-activated', 'Nothing is deployed into an activated hook group'));
       }
       if (!['APPROVED', 'DEPLOYING', 'DEPLOYED'].includes(instance.status)) {
-        await refuse(request, 'deploy-asset-instance', target, new Problem(409, 'not-deployable', 'Only an approved Asset Instance deploys'));
+        await refuse(pool, request, 'deploy-asset-instance', target, new Problem(409, 'not-deployable', 'Only an approved Asset Instance deploys'));
       }
       await audit(pool, request, 'deploy-asset-instance', 'allowed', target);
       deployments.start(instance.id);
@@ -267,7 +263,7 @@ export async function assetInstanceRoutes(app: FastifyInstance, { pool, deployme
       try {
         await deployments.abandon(request.params.id);
       } catch (err) {
-        if (err instanceof Problem && err.status === 409) await refuse(request, 'abandon-asset-instance', target, err);
+        if (err instanceof Problem && err.status === 409) await refuse(pool, request, 'abandon-asset-instance', target, err);
         throw err;
       }
       await audit(pool, request, 'abandon-asset-instance', 'allowed', target);

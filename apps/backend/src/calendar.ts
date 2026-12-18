@@ -1,7 +1,7 @@
 import messageTypes from '@rd-v2/business-messages/message-types.json' with { type: 'json' };
-import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
-import { audit } from './audit.ts';
+import { audit, refuse } from './audit.ts';
 import type { Access } from './auth.ts';
 import { canonicalize, payloadProblem, type Envelope } from './business-message.ts';
 import { addBusinessDays, versionInEffect, wibDate, type CalendarVersion } from './business-calendar.ts';
@@ -149,10 +149,6 @@ const checkers = ['bi.approver'] as const;
 
 /** Business Calendar changes under maker-checker in BI's backend, a BI-only module (spec §7.9). */
 export async function calendarChangeRoutes(app: FastifyInstance, { pool, now }: { pool: pg.Pool; now: () => Date }) {
-  const refuse = async (request: FastifyRequest, action: string, target: string, problem: Problem): Promise<never> => {
-    await audit(pool, request, action, 'refused', target);
-    throw problem;
-  };
 
   app.post<{ Body: ChangeRow['proposal'] }>(
     '/v1/calendar-changes',
@@ -209,10 +205,10 @@ export async function calendarChangeRoutes(app: FastifyInstance, { pool, now }: 
         const change = found[0];
         if (!change) throw new Problem(404, 'calendar-change-not-found', 'Business Calendar change not found');
         if (change.maker_id === request.user!.id) {
-          await refuse(request, action, change.id, new Problem(403, 'own-calendar-change', 'Nobody decides their own proposal'));
+          await refuse(pool, request, action, change.id, new Problem(403, 'own-calendar-change', 'Nobody decides their own proposal'));
         }
         if (decision === 'approve' && (await pool.query('SELECT 1 FROM app_user WHERE id = $1 AND revoked_at IS NOT NULL', [change.maker_id])).rowCount) {
-          await refuse(request, action, change.id, new Problem(409, 'maker-revoked', 'The maker of this change has been revoked'));
+          await refuse(pool, request, action, change.id, new Problem(409, 'maker-revoked', 'The maker of this change has been revoked'));
         }
 
         const client = await pool.connect();

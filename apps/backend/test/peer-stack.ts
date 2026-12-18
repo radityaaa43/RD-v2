@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, randomUUID, type KeyObject } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { Agent, request } from 'node:https';
+import { Agent, createServer, request } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { signEnvelope, type Envelope, type UnsignedEnvelope } from '../src/business-message.ts';
@@ -133,3 +133,27 @@ export function call(url: string, as: Credentials | null, method: 'GET' | 'POST'
 }
 
 export const keepAlive = (as: Credentials) => new Agent({ keepAlive: true, maxSockets: 1, key: as.tls.key, cert: as.tls.cert, rejectUnauthorized: false });
+
+/**
+ * A peer listener that answers as the test sets it: `postStatus` to a delivery, `getStatus` to a status query. While
+ * `hold` is set, every request waits for it before answering.
+ */
+export async function startScriptedPeer(creds: Credentials) {
+  const peer = { requests: 0, posts: 0, gets: 0, postStatus: 202, getStatus: 404, hold: null as Promise<unknown> | null, url: '', close: async () => {} };
+  const server = createServer({ key: creds.tls.key, cert: creds.tls.cert }, (req, res) => {
+    peer.requests++;
+    req.resume();
+    req.on('end', async () => {
+      await peer.hold;
+      const status = req.method === 'GET' ? (peer.gets++, peer.getStatus) : (peer.posts++, peer.postStatus);
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(status < 300 ? { status: 'MESSAGE_ACCEPTED' } : { type: `urn:rd-v2:problem:scripted-${status}` }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('no scripted peer address');
+  peer.url = `https://127.0.0.1:${address.port}`;
+  peer.close = () => new Promise((resolve) => server.close(() => resolve()));
+  return peer;
+}

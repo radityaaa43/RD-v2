@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
-import { audit } from './audit.ts';
+import { audit, refuse } from './audit.ts';
 import type { OrganizationConfig } from './config.ts';
 import { operations, resolveSigner, type Operation, type OperationName } from './operations.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
@@ -61,10 +61,6 @@ const idParams = { type: 'object', required: ['id'], properties: { id: { type: '
 
 /** Generic maker-checker for every business instruction (spec §6.5). */
 export async function instructionRoutes(app: FastifyInstance, { pool, organization }: { pool: pg.Pool; organization: OrganizationConfig }) {
-  const refuse = async (request: FastifyRequest, action: string, target: string, problem: Problem): Promise<never> => {
-    await audit(pool, request, action, 'refused', target);
-    throw problem;
-  };
   const holdsOne = (request: FastifyRequest, roles: readonly BusinessRole[]) => roles.some((r) => request.user!.roles.includes(r));
 
   const find = async (id: string) => {
@@ -96,7 +92,7 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
     async (request, reply) => {
       const { operation, payload } = request.body;
       if (!holdsOne(request, operations[operation].makers)) {
-        await refuse(request, 'submit-instruction', operation, new Problem(403, 'forbidden', 'Not allowed for your Business Roles'));
+        await refuse(pool, request, 'submit-instruction', operation, new Problem(403, 'forbidden', 'Not allowed for your Business Roles'));
       }
       const { rows } = await pool.query<InstructionRow>(
         `INSERT INTO instruction (operation, payload, maker_id) VALUES ($1, $2, $3) RETURNING ${columns}`,
@@ -155,13 +151,13 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
         const operation: Operation = operations[instruction.operation];
         const target = `${instruction.operation} ${instruction.id}`;
         if (!holdsOne(request, operation.checkers)) {
-          await refuse(request, action, target, new Problem(403, 'forbidden', 'Not allowed for your Business Roles'));
+          await refuse(pool, request, action, target, new Problem(403, 'forbidden', 'Not allowed for your Business Roles'));
         }
         if (instruction.maker_id === request.user!.id) {
-          await refuse(request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+          await refuse(pool, request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
         }
         if (decision === 'approve' && (await makerRevoked(instruction.maker_id))) {
-          await refuse(request, action, target, new Problem(409, 'maker-revoked', 'The maker of this instruction has been revoked'));
+          await refuse(pool, request, action, target, new Problem(409, 'maker-revoked', 'The maker of this instruction has been revoked'));
         }
         const signer = decision === 'approve' ? resolveSigner(organization, operation) : null;
         const { rows } = await pool.query<InstructionRow>(
