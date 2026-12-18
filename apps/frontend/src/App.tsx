@@ -871,7 +871,7 @@ function ConversionPauseCard({ session }: { session: Session }) {
     const reason = String(new FormData(form).get('reason')).trim();
     setBusy(true);
     const result = pause.data?.paused
-      ? await send('POST', '/v1/instructions', { operation: 'rd.conversion-pause.lift', payload: { reason } }, session.csrfToken)
+      ? await send('POST', '/v1/instructions', { operation: 'rd.conversion-pause.lift', payload: { reason, incidentId: pause.data.incidentId } }, session.csrfToken)
       : await send('POST', '/v1/rd/conversion-pause', { reason }, session.csrfToken);
     setBusy(false);
     setProblem(result.problem);

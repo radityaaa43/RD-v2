@@ -53,9 +53,24 @@ export async function currentPause(db: pg.Pool | pg.PoolClient): Promise<PauseRo
   return rows[0];
 }
 
+export interface PauseLift {
+  reason: string;
+  /** The incident whose pause this lifts; null for a pause a BI Policy Administrator set. */
+  incidentId: string | null;
+}
+
+/** Refuses a lift unless the pause in force is the one it names: a newer incident's pause is never lifted by it. */
+export async function checkPauseLift(db: pg.Pool | pg.PoolClient, lift: PauseLift) {
+  const pause = await currentPause(db);
+  if (!pause?.paused) throw new Problem(409, 'not-paused', 'The conversion pause is not in force');
+  if (pause.incident_id !== lift.incidentId) {
+    throw new Problem(409, 'pause-incident-changed', 'The conversion pause in force is not the one this lift names', `In force: ${pause.incident_id ? `incident ${pause.incident_id}` : 'set by a BI Policy Administrator'}`);
+  }
+}
+
 /** Lifts the pause on approval of an `rd.conversion-pause.lift` Instruction, in its transaction. */
-export async function liftConversionPause(db: pg.PoolClient, instruction: { id: string; payload: { reason: string } }) {
-  if (!(await currentPause(db))?.paused) throw new Problem(409, 'not-paused', 'The conversion pause is not in force');
+export async function liftConversionPause(db: pg.PoolClient, instruction: { id: string; payload: PauseLift }) {
+  await checkPauseLift(db, instruction.payload);
   await db.query('INSERT INTO conversion_pause (paused, reason, instruction_id) VALUES (false, $1, $2)', [instruction.payload.reason, instruction.id]);
 }
 
@@ -245,7 +260,12 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       const mismatches = findings.filter((f) => f.class === 'MISMATCH' && f.scope !== 'DFABI_DISTRIBUTION');
       let incidentId: string | null = null;
       if (mismatches.length > 0) {
-        const key = mismatches.map((f) => `${f.scope}:${f.scope === 'RD_SUPPLY' ? f.detail.difference : BigInt(f.detail.canonical as string) - BigInt(f.detail.mirror as string)}`).join('|');
+        // One incident per difference until a lift: after it, the same difference is a new incident that pauses again.
+        const lift = (await db.query<{ id: string }>('SELECT id FROM conversion_pause WHERE paused = false ORDER BY created_at DESC LIMIT 1')).rows[0];
+        const key = [
+          `since:${lift?.id ?? 'start'}`,
+          ...mismatches.map((f) => `${f.scope}:${f.scope === 'RD_SUPPLY' ? f.detail.difference : BigInt(f.detail.canonical as string) - BigInt(f.detail.mirror as string)}`),
+        ].join('|');
         const raised = await db.query<{ id: string }>(
           `INSERT INTO incident (kind, key, detail) VALUES ('rd-supply-mismatch', $1, $2) ON CONFLICT (kind, key) DO NOTHING RETURNING id`,
           [key, { findings: mismatches }],

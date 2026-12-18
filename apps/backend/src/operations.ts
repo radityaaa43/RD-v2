@@ -3,7 +3,7 @@ import { bidPayload, checkBid, submitBid } from './auctions.ts';
 import type { OrganizationConfig } from './config.ts';
 import { requestIssuance, startCompensation } from './conversions.ts';
 import { rdSigningIdentities } from './deployments.ts';
-import { liftConversionPause } from './reconciliation.ts';
+import { checkPauseLift, liftConversionPause, type PauseLift } from './reconciliation.ts';
 import { requestRedemption } from './redemptions.ts';
 import { approveProposal, approveResponse, checkProposal, checkResponse, proposalPayload, responsePayload, type ProposalPayload } from './secondary-trades.ts';
 import { approveTransfer, checkTransfer, type TransferPayload } from './transfers.ts';
@@ -154,11 +154,15 @@ export const operations = {
     seriesCode: 'RD',
     payload: {
       type: 'object',
-      required: ['reason'],
+      required: ['reason', 'incidentId'],
       additionalProperties: false,
-      properties: { reason: { type: 'string', minLength: 1, maxLength: 500 } },
+      properties: {
+        reason: { type: 'string', minLength: 1, maxLength: 500 },
+        incidentId: { type: ['string', 'null'], format: 'uuid', description: 'The incident whose pause this lifts; null for a pause set by a BI Policy Administrator' },
+      },
     },
-    approved: (db, instruction) => liftConversionPause(db, instruction as { id: string; payload: { reason: string } }),
+    check: (db, payload) => checkPauseLift(db, payload as PauseLift),
+    approved: (db, instruction) => liftConversionPause(db, instruction as { id: string; payload: PauseLift }),
   },
   // Void-before-compensate (spec §5.2, AC-03.3): BI owns Mock RTGS compensation; each step needs its own approval. The
   // void runs as bi.rd.conversion.registrar in the RD hook; the reversal signs nothing on the ledger.

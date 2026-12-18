@@ -264,7 +264,7 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     expect(refused.failure).toMatch(/paused/);
     expect(await mockRtgs.find('debit', refused.conversionReference)).toBeNull();
 
-    const lift = await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Checked' } } });
+    const lift = await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Checked', incidentId: null } } });
     expect(lift.statusCode).toBe(201);
     expect((await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${lift.json().id}/approve`, ...policyAdmin })).statusCode).toBe(403);
     expect((await pause()).paused).toBe(true);
@@ -275,8 +275,8 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     expect(ledger.hooks.get(hook)!.conversionPaused).toBe(false);
 
     // Lifting a pause that is not in force has no effect and is refused.
-    const again = await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Twice' } } });
-    expect((await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${again.json().id}/approve`, ...biApprover })).statusCode).toBe(409);
+    const again = await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Twice', incidentId: null } } });
+    expect(again.statusCode).toBe(409);
   });
 
   it('detects a mint on Noto that bypassed the hook: one incident, and the conversion pause set automatically (T7 c)', async () => {
@@ -314,6 +314,28 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
 
     const requestId = await requestIssuance('500000000');
     expect((await until(() => atBi(requestId), (c) => c?.status === 'REJECTED'))!.failure).toMatch(/paused/);
+  });
+
+  it('raises a new incident and pause for a mismatch that remains after a lift; a lift lifts only the incident it names (C5)', async () => {
+    const first = await until(pause, (p) => p.paused && !!p.incidentId);
+    const lift = (incidentId: string | null) =>
+      bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Investigated', incidentId } } });
+    expect((await lift(null)).statusCode).toBe(409); // names no incident while an incident's pause is in force
+    const made = await lift(first.incidentId);
+    expect(made.statusCode).toBe(201);
+    expect((await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...biApprover })).statusCode).toBe(200);
+
+    // The same difference is still there after the lift: a new incident, and the pause again.
+    const again = await until(pause, (p) => p.paused && !!p.incidentId && p.incidentId !== first.incidentId);
+    const stale = await lift(again.incidentId);
+    expect(stale.statusCode).toBe(201);
+
+    // A newer mismatch while the lift waits: approving the older lift does not end the newer incident's pause.
+    ledger.bypassMint(noto, ledger.addressOf('bri', 'bri.rd.settlement'), 700n * 10_000n);
+    const newer = await until(pause, (p) => p.paused && !!p.incidentId && p.incidentId !== again.incidentId);
+    const refused = await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${stale.json().id}/approve`, ...biApprover });
+    expect(refused.statusCode).toBe(409);
+    expect(await pause()).toMatchObject({ paused: true, incidentId: newer.incidentId });
   });
 
   it('is BI-only: a bank serves no reconciliation and no conversion pause', async () => {
