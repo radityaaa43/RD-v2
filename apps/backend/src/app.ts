@@ -6,7 +6,7 @@ import { assetInstanceRoutes } from './asset-instances.ts';
 import type { BesuAdapter } from './besu.ts';
 import { auditRoutes } from './audit.ts';
 import { registerAuth } from './auth.ts';
-import { calendarChangeRoutes, calendarVersionRoutes } from './calendar.ts';
+import { calendarChangeRoutes, calendarVersionRoutes, heldVersions } from './calendar.ts';
 import { modulesFor, type Config } from './config.ts';
 import { conversionRoutes, issuances } from './conversions.ts';
 import { deployments as createDeployments } from './deployments.ts';
@@ -121,6 +121,7 @@ export async function buildApp({ config, pool, paladin, ipfs, besu, mockRtgs, lo
       registry: config.assetRegistryAddress,
       guard: config.settlementGuardAddress,
       custodian,
+      calendars: () => heldVersions(pool),
       log: app.log,
     });
     app.register(assetInstanceRoutes, { pool, deployments });

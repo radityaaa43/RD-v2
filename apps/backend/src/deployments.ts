@@ -7,7 +7,6 @@ import type pg from 'pg';
 import { readFileSync } from 'node:fs';
 import { validateBdt } from './bdt.ts';
 import { addBusinessDays, versionInEffect, type CalendarVersion } from './business-calendar.ts';
-import { heldVersions } from './calendar.ts';
 import { fetchVerified, pinVerified, type IpfsAdapter } from './ipfs.ts';
 import type { HookGroup, HookKind, LedgerReceipt, PaladinAdapter, RegistryMetadata } from './paladin.ts';
 import { Problem } from './problem.ts';
@@ -139,12 +138,14 @@ export interface DeploymentsOptions {
   guard?: string;
   /** BI's custodian Wallet's Signing Identity: the only Wallet a DFABI mint reaches. */
   custodian: string;
+  /** The Business Calendar versions BI holds (calendar.ts `heldVersions`), passed in so this module stays off the messaging import graph. */
+  calendars: () => Promise<CalendarVersion[]>;
   log: FastifyBaseLogger;
 }
 
 export type Deployments = ReturnType<typeof deployments>;
 
-export function deployments({ pool, paladin, ipfs, registry, guard, custodian, log }: DeploymentsOptions) {
+export function deployments({ pool, paladin, ipfs, registry, guard, custodian, calendars, log }: DeploymentsOptions) {
   /** Runs the saga on one instance until it is ACTIVE; resumes from the first step without a record. */
   async function run(id: string): Promise<void> {
     if (!paladin || !ipfs || !registry) throw new Problem(409, 'deployment-unconfigured', 'Deployment needs Paladin, IPFS and an AssetRegistry');
@@ -332,7 +333,7 @@ export function deployments({ pool, paladin, ipfs, registry, guard, custodian, l
             }
             const problems = await validateBdt(new TextDecoder().decode(await fetchVerified(ipfs, b.bdt_cid)));
             if (problems.length) throw new Error(`the BDT document fails validation: ${problems.join('; ')}`);
-            const { metadata, calendarVersion } = bondRegistryMetadata(b.configuration, b.terms.maturityDate, await heldVersions(db));
+            const { metadata, calendarVersion } = bondRegistryMetadata(b.configuration, b.terms.maturityDate, await calendars());
             return {
               reference: b.terms_manifest_cid,
               verification: { termsManifestCid: b.terms_manifest_cid, bdtCid: b.bdt_cid, verifiedAgainstDocuments: true, metadata, calendarVersion },
