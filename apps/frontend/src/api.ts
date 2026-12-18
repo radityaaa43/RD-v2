@@ -100,10 +100,40 @@ export interface Conversion {
 export interface Instruction {
   id: string;
   operation: string;
-  payload: { amount?: string };
+  payload: { amount?: string; reason?: string };
   status: 'pending' | 'approved' | 'rejected';
   makerId: string;
   createdAt: string;
+}
+
+/** One RD supply reconciliation run at a Besu checkpoint, with its findings (spec §9.5). Amounts are raw ledger units. */
+export interface ReconciliationRun {
+  id: string;
+  trigger: 'RESTART' | 'INTERVAL';
+  checkpointBlock: number | null;
+  t: string | null;
+  s: string | null;
+  iP: string | null;
+  rP: string | null;
+  failure: string | null;
+  startedAt: string;
+  findings: {
+    organizationId: string;
+    scope: 'RD_SUPPLY' | 'RD_MIRROR';
+    subject: string | null;
+    class: 'EXPECTED' | 'OVERDUE' | 'UNKNOWN' | 'MISMATCH';
+    incidentId: string | null;
+  }[];
+}
+
+/** The RD conversion pause in force. */
+export interface ConversionPause {
+  paused: boolean;
+  reason: string | null;
+  incidentId: string | null;
+  changedAt: string | null;
+  appliedOnLedger: boolean;
+  failure: string | null;
 }
 
 export interface Session {

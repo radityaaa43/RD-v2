@@ -36,6 +36,7 @@ contract RdCoreHook is INotoHooks {
     error PolicyNotInitialized();
     error AlreadyInitialized();
     error InvalidRecipient();
+    error ConversionPaused();
 
     enum ConversionType {
         ISSUANCE,
@@ -60,6 +61,7 @@ contract RdCoreHook is INotoHooks {
 
     event Activated();
     event PolicyInitialized(uint256 policyVersion);
+    event ConversionPauseSet(bool paused);
 
     /// @notice The instance's notary Signing Identity (`rd.notary`): the only caller of the Noto entry points.
     address public immutable notary;
@@ -79,6 +81,8 @@ contract RdCoreHook is INotoHooks {
     bool public active;
     /// @notice Zero until `bi.policy.admin` initializes private policy; activation needs it.
     uint256 public policyVersion;
+    /// @notice The dedicated conversion pause (spec §4.3): blocks new RD Issuance and RD Redemption only, never transfers.
+    bool public conversionPaused;
 
     /// @dev Keyed by the commitment the mint carries as its Noto `data`; the plaintext reference never goes on-ledger.
     mapping(bytes32 key => ConversionReference) internal _references;
@@ -173,6 +177,14 @@ contract RdCoreHook is INotoHooks {
         return _locks.locks[lockId];
     }
 
+    /// @notice Sets or lifts the conversion pause. BI's backend sets it on an unexplained supply difference and lifts it
+    ///         only after maker-checker (spec §5.4, §9.5); setting the value it already has changes nothing.
+    function setConversionPaused(bool paused) external {
+        if (msg.sender != policyAdmin) revert Unauthorized();
+        conversionPaused = paused;
+        emit ConversionPauseSet(paused);
+    }
+
     function conversionReference(bytes32 key) external view returns (ConversionReference memory) {
         return _references[key];
     }
@@ -208,6 +220,7 @@ contract RdCoreHook is INotoHooks {
         PreparedTransaction calldata prepared
     ) external fromNoto(prepared) {
         if (sender != minter) revert Unauthorized();
+        if (conversionPaused) revert ConversionPaused();
         if (data.length != 32) revert InvalidReference();
         // casting to bytes32 is safe because data is exactly 32 bytes
         // forge-lint: disable-next-line(unsafe-typecast)

@@ -29,6 +29,10 @@ export interface Config {
   paladinUrl?: string;
   /** HTTP RPC URL of this Organization's own node of the private IPFS swarm (spec §2.10). */
   ipfsUrl?: string;
+  /** JSON-RPC URL of this Organization's own Besu node, read for the ERC-1967 slot and bytecode (spec §8.7); never sent to. */
+  besuUrl?: string;
+  /** How often every Noto proxy's implementation is checked; it is also checked on start. */
+  integrityPollMs?: number;
   /** The `AssetRegistry` on Besu, a public contract every backend listens to (spec §4.4); Asset Instances are discovered from it. */
   assetRegistryAddress?: string;
   /** How often the registry listener polls for events; every tenth poll also reconciles from the first block. */
@@ -37,6 +41,10 @@ export interface Config {
   dltPlatformIdentifier?: string;
   /** How often BI's RD Issuance saga and its ledger listener run. */
   ledgerPollMs?: number;
+  /** How often BI's RD supply reconciliation runs (spec §6.2: 5 minutes). */
+  reconciliationIntervalMs?: number;
+  /** The conversion settlement time limit (spec §6.2: 15 minutes), past which a pending conversion is OVERDUE. */
+  conversionSettlementLimitMs?: number;
   /** Mock RTGS, reached only by BI's backend through its adapter (spec §3.5). */
   mockRtgs?: { url: string; token: string };
   /** The listener and keys for Business Messages with other Organizations (spec §7.2); absent when PEER_PORT is unset. */
@@ -111,8 +119,11 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     seedPassword: env.SEED_USER_PASSWORD || undefined,
     paladinUrl: env.PALADIN_URL || undefined,
     ipfsUrl: env.IPFS_URL || undefined,
+    besuUrl: env.BESU_URL || undefined,
     assetRegistryAddress: env.ASSET_REGISTRY_ADDRESS || undefined,
     dltPlatformIdentifier: env.DLT_PLATFORM_IDENTIFIER || undefined,
+    reconciliationIntervalMs: env.RECONCILIATION_INTERVAL_MS ? Number(env.RECONCILIATION_INTERVAL_MS) : undefined,
+    conversionSettlementLimitMs: env.CONVERSION_SETTLEMENT_LIMIT_MS ? Number(env.CONVERSION_SETTLEMENT_LIMIT_MS) : undefined,
     mockRtgs: env.MOCK_RTGS_URL ? { url: env.MOCK_RTGS_URL, token: required('MOCK_RTGS_TOKEN') } : undefined,
     messaging: env.PEER_PORT ? loadMessagingConfig(env, organization, required) : undefined,
   };

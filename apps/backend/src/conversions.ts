@@ -16,6 +16,7 @@ import type { Confirmation, MockRtgsAdapter } from './mock-rtgs.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import type { HookGroup, NotoTransfer, PaladinAdapter } from './paladin.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
+import { conversionsLock, currentPause } from './reconciliation.ts';
 
 const statuses = ['ISSUANCE_REQUESTED', 'FUNDING_PENDING', 'FUNDED', 'MINT_PENDING', 'ISSUED', 'REJECTED'] as const;
 type Status = (typeof statuses)[number];
@@ -134,7 +135,7 @@ export async function receiveConversionResult(db: pg.PoolClient, e: Envelope) {
 }
 
 /** BI's active RD Asset Instance, as its deployment saga recorded it. */
-async function rdInstance(db: pg.Pool | pg.PoolClient) {
+export async function rdInstance(db: pg.Pool | pg.PoolClient) {
   const { rows } = await db.query<{ group_id: string; group_address: string; hook_address: string; noto_address: string; noto_block: string }>(
     `SELECT g.verification->>'groupId' AS group_id, a.group_address, a.hook_address, a.noto_address, n.receipt->>'blockNumber' AS noto_block
        FROM asset_instance a
@@ -179,6 +180,7 @@ export function issuances({ pool, paladin, mockRtgs, pollMs, log }: IssuancesOpt
   async function precheck(c: ConversionRow): Promise<string | null> {
     if (c.wallet !== settlementWallet(c.organization_id)) return 'The wallet is not the RD Settlement Wallet of the requesting bank';
     if (!(await rdInstance(pool))) return 'RD has no active Asset Instance';
+    if ((await currentPause(pool))?.paused) return 'RD conversions are paused';
     return null;
   }
 
@@ -250,8 +252,15 @@ export function issuances({ pool, paladin, mockRtgs, pollMs, log }: IssuancesOpt
   async function run(id: string, paladin: PaladinAdapter, mockRtgs: MockRtgsAdapter) {
     const client = await pool.connect();
     try {
-      const { rows: lock } = await client.query<{ ok: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AS ok', [`conversion:${id}`]);
-      if (!lock[0]!.ok) return;
+      const { rows: lock } = await client.query<{ ok: boolean }>(
+        'SELECT pg_try_advisory_lock(hashtext($1)) AND pg_try_advisory_lock_shared(hashtext($2)) AS ok',
+        [`conversion:${id}`, conversionsLock],
+      );
+      if (!lock[0]!.ok) {
+        // A reconciliation run is reading: wait for the next poll. Releases whichever lock was taken.
+        await client.query('SELECT pg_advisory_unlock_all()');
+        return;
+      }
       try {
         for (;;) {
           const { rows } = await pool.query<ConversionRow>(`SELECT ${columns} FROM conversion WHERE id = $1`, [id]);
@@ -267,7 +276,7 @@ export function issuances({ pool, paladin, mockRtgs, pollMs, log }: IssuancesOpt
           }
         }
       } finally {
-        await client.query('SELECT pg_advisory_unlock(hashtext($1))', [`conversion:${id}`]);
+        await client.query('SELECT pg_advisory_unlock(hashtext($1)), pg_advisory_unlock_shared(hashtext($2))', [`conversion:${id}`, conversionsLock]);
       }
     } finally {
       client.release();

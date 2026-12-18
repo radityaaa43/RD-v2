@@ -59,7 +59,14 @@ export interface NotoInspection {
   baselineImplementation: string;
 }
 
-export type HookMethod = 'bindNoto' | 'initializePolicy' | 'activate' | 'registerConversionReference';
+/** `setPaused` is the hook pause; the DFABI core hook has it, the RD core hook gains it with #83 and refuses it until then. */
+export type HookMethod = 'bindNoto' | 'initializePolicy' | 'activate' | 'registerConversionReference' | 'setPaused' | 'setConversionPaused';
+
+/** Raw-unit amounts as decimal strings; owners are ledger addresses, lowercase. */
+export interface Supply {
+  total: string;
+  balances: Record<string, string>;
+}
 
 /** A Noto `Transfer` event (mint, transfer or burn) in a confirmed block this node indexed: canonical ledger state, not a receipt. */
 export interface NotoTransfer {
@@ -172,6 +179,8 @@ export interface PaladinAdapter {
   hookActive(group: HookGroup, hook: string): Promise<boolean>;
   deployAssetRegistry(key: string, registrar: string): Promise<LedgerReceipt>;
   registerInstance(key: string, registry: string, registrar: string, instanceId: string, registration: Registration): Promise<LedgerReceipt>;
+  /** One of the registrar's authorized status changes (`TRADING_CLOSED`, `MATURED`, `RETIRED`, `COMPROMISED`). */
+  setRegistryStatus(key: string, registry: string, registrar: string, instanceId: string, to: RegistryStatus): Promise<LedgerReceipt>;
   registryEntry(registry: string, instanceId: string): Promise<RegistryEntry>;
   /** Instance ids from the registry's `InstanceRegistered` events in blocks from `fromBlock` on, oldest first. */
   registeredInstances(registry: string, fromBlock: number): Promise<{ instanceId: string; blockNumber: number }[]>;
@@ -210,6 +219,13 @@ export interface PaladinAdapter {
   atom(address: string): Promise<Atom>;
   executeAtom(key: string, atom: string, executor: string): Promise<LedgerReceipt>;
   cancelAtom(key: string, atom: string, canceller: string): Promise<LedgerReceipt>;
+  /**
+   * Canonical Noto supply, including locked, from the confirmed unspent states this node holds (status `confirmed` excludes spent ones). On BI's node, which holds
+   * the notary, that is every state of the token.
+   */
+  notoSupply(noto: string): Promise<Supply>;
+  /** The RD core hook's mirror (#76): its `totalSupply` and each given owner's holding, unlocked plus locked. Derived, never canonical. */
+  hookMirror(group: HookGroup, hook: string, owners: string[]): Promise<{ totalSupply: string; balances: Record<string, string> }>;
 }
 
 /** ABI and creation bytecode exported from contracts/ (contracts/export-artifacts.sh). */
@@ -229,6 +245,7 @@ const fragment = (abi: JsonFragment[], name: string) => {
 const notoBuildConfig = { type: 'function', name: 'buildConfig', stateMutability: 'view', inputs: [{ name: 'data', type: 'bytes' }], outputs: [{ name: '', type: 'bytes' }] };
 const upgradedEvent = { type: 'event', name: 'Upgraded', anonymous: false, inputs: [{ name: 'implementation', type: 'address', indexed: true }] };
 const factoryGetImplementation = { type: 'function', name: 'getImplementation', stateMutability: 'view', inputs: [{ name: 'name', type: 'string' }], outputs: [{ name: 'implementation', type: 'address' }] };
+const setPaused = { type: 'function', name: 'setPaused', stateMutability: 'nonpayable', inputs: [{ name: 'paused_', type: 'bool' }], outputs: [] };
 const instanceRegisteredTopic = eventTopic('InstanceRegistered(bytes32,string,address,address,address)');
 const notoPrivateAbi = createRequire(import.meta.url)('@lfdecentralizedtrust/paladin-sdk/build/domains/abis/INotoPrivate.json').abi as JsonFragment[];
 const notoPublic = new Interface(createRequire(import.meta.url)('@lfdecentralizedtrust/paladin-sdk/build/domains/abis/INoto.json').abi as JsonFragment[]);
@@ -263,6 +280,10 @@ type SdkAbi = NonNullable<ITransactionInput['abi']>;
 /** Calls never sign; they still name a sender, which the node resolves like any other. */
 const caller = 'rd-v2.query';
 const receiptWaitMs = 120_000;
+/** Noto coin and locked coin schemas: their states hold an owner and an amount. */
+const coinSchema = /^type=Noto(Locked)?Coin\(/;
+// ponytail: one query per schema; a token with more unspent states than this fails the read rather than undercount.
+const stateLimit = 10_000;
 
 type Receipt = {
   success: boolean;
@@ -322,7 +343,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
     submit(key, () => client.ptx.sendTransaction({ idempotencyKey: key, type: TransactionType.PUBLIC, abi: [abi] as SdkAbi, function: abi.name, from, to, data }));
   const sendNoto = (key: string, noto: string, from: string, fn: string, data: Record<string, unknown>) =>
     submit(key, () => client.ptx.sendTransaction({ idempotencyKey: key, type: TransactionType.PRIVATE, abi: notoPrivateAbi as SdkAbi, function: fn, to: noto, from, data }));
-  let coinSchema: Promise<string> | undefined;
+  let coinSchemaId: Promise<string> | undefined;
   const notoCoinSchema = async () => {
     const schemas = (await client.pstate.listSchemas('noto')) as { id: string; signature: string }[];
     const coin = schemas.find((s) => s.signature.startsWith('type=NotoCoin('));
@@ -422,9 +443,26 @@ export function paladinAdapter(url: string): PaladinAdapter {
 
     async sendToHook(key, group, hook, from, method, args) {
       const { id, receipt } = await submit(key, () =>
-        client.pgroup.sendTransaction({ idempotencyKey: key, domain: 'pente', group: group.id, from, to: hook, function: fragment(coreHook.abi, method), input: args }),
+        client.pgroup.sendTransaction({
+          idempotencyKey: key,
+          domain: 'pente',
+          group: group.id,
+          from,
+          to: hook,
+          function: method === 'setPaused' ? setPaused : fragment(coreHook.abi, method),
+          input: args,
+        }),
       );
       return ledgerReceipt(id, receipt);
+    },
+
+    async hookMirror(group, hook, owners) {
+      const read = async (name: string, input: unknown[]) =>
+        BigInt(String(firstOutput(await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, name), input })))).toString();
+      const balances: Record<string, string> = {};
+      // Canonical supply counts locked states too, so an owner's mirrored holding is its unlocked plus its locked RD.
+      for (const owner of owners) balances[owner] = (BigInt(await read('balanceOf', [owner])) + BigInt(await read('lockedBalanceOf', [owner]))).toString();
+      return { totalSupply: await read('totalSupply', []), balances };
     },
 
     async hookActive(group, hook) {
@@ -458,6 +496,21 @@ export function paladinAdapter(url: string): PaladinAdapter {
           from: registrar,
           to: registry,
           data: { instanceId, registration },
+        }),
+      );
+      return ledgerReceipt(id, receipt);
+    },
+
+    async setRegistryStatus(key, registry, registrar, instanceId, to) {
+      const { id, receipt } = await submit(key, () =>
+        client.ptx.sendTransaction({
+          idempotencyKey: key,
+          type: TransactionType.PUBLIC,
+          abi: [fragment(assetRegistry.abi, 'setStatus')] as SdkAbi,
+          function: 'setStatus',
+          from: registrar,
+          to: registry,
+          data: { instanceId, to: registryStatuses.indexOf(to) },
         }),
       );
       return ledgerReceipt(id, receipt);
@@ -526,6 +579,23 @@ export function paladinAdapter(url: string): PaladinAdapter {
         data: { account: owner },
       })) as { totalBalance: string | number };
       return BigInt(result.totalBalance).toString();
+    },
+
+    async notoSupply(noto) {
+      const schemas = (await client.pstate.listSchemas('noto')) as { id: string; signature: string }[];
+      const balances = new Map<string, bigint>();
+      for (const schema of schemas.filter((s) => coinSchema.test(s.signature))) {
+        const states = (await client.pstate.queryContractStates('noto', noto, schema.id, { limit: stateLimit }, 'confirmed')) as {
+          data: { owner: string; amount: string };
+        }[];
+        if (states.length >= stateLimit) throw new Error(`more than ${stateLimit} unspent Noto states: supply not read`);
+        for (const { data } of states) {
+          const owner = data.owner.toLowerCase();
+          balances.set(owner, (balances.get(owner) ?? 0n) + BigInt(data.amount));
+        }
+      }
+      const total = [...balances.values()].reduce((sum, b) => sum + b, 0n);
+      return { total: total.toString(), balances: Object.fromEntries([...balances].map(([o, b]) => [o, b.toString()])) };
     },
 
     async notoTransfers(noto, fromBlock) {
@@ -607,7 +677,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
 
     async notoStates(noto, ids) {
       if (!ids.length) return [];
-      const schema = await (coinSchema ??= notoCoinSchema());
+      const schema = await (coinSchemaId ??= notoCoinSchema());
       const query = (status: 'all' | 'confirmed' | 'spent') =>
         client.pstate.queryContractStates('noto', noto, schema, { limit: ids.length, in: [{ field: '.id', values: ids }] }, status) as Promise<
           { id: string; data: { owner: string; amount: string | number } }[]

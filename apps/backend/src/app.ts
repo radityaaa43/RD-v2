@@ -3,18 +3,21 @@ import swagger from '@fastify/swagger';
 import Fastify, { type FastifyError, type FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { assetInstanceRoutes } from './asset-instances.ts';
+import type { BesuAdapter } from './besu.ts';
 import { auditRoutes } from './audit.ts';
 import { registerAuth } from './auth.ts';
 import { calendarChangeRoutes, calendarVersionRoutes } from './calendar.ts';
 import { modulesFor, type Config } from './config.ts';
 import { conversionRoutes, issuances } from './conversions.ts';
 import { deployments as createDeployments } from './deployments.ts';
+import { integrityMonitor } from './integrity.ts';
 import type { IpfsAdapter } from './ipfs.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import { registerProblemHandlers } from './problem.ts';
 import { instructionRoutes } from './instructions.ts';
 import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { productRoutes } from './products.ts';
+import { reconciliation, reconciliationRoutes } from './reconciliation.ts';
 import { registryListener, registryRoutes } from './registry.ts';
 import { seriesRoutes } from './series.ts';
 import { userRoutes } from './users.ts';
@@ -24,6 +27,8 @@ export interface AppOptions {
   pool: pg.Pool;
   /** This Organization's own Paladin node; absent, nothing reaches the ledger. */
   paladin?: PaladinAdapter;
+  /** This Organization's own Besu node; absent, no implementation integrity check runs. */
+  besu?: BesuAdapter;
   /** This Organization's own node of the private IPFS swarm. */
   ipfs?: IpfsAdapter;
   /** BI's only way to Mock RTGS; absent on a bank backend. */
@@ -45,7 +50,7 @@ export const loggerOptions = (level: string, stream?: AppOptions['logStream']) =
   },
 });
 
-export async function buildApp({ config, pool, paladin, ipfs, mockRtgs, logStream, now = () => new Date() }: AppOptions) {
+export async function buildApp({ config, pool, paladin, ipfs, besu, mockRtgs, logStream, now = () => new Date() }: AppOptions) {
   const app = Fastify({
     logger: loggerOptions(config.logLevel, logStream),
     genReqId: () => randomUUID(),
@@ -99,6 +104,13 @@ export async function buildApp({ config, pool, paladin, ipfs, mockRtgs, logStrea
     app.addHook('onReady', async () => listener.start());
     app.addHook('onClose', async () => listener.stop());
   }
+  if (besu) {
+    const registry = config.assetRegistryAddress;
+    const bi = config.organization.role === 'bi' && paladin && registry ? { paladin, registry } : undefined;
+    const monitor = integrityMonitor({ pool, besu, pollMs: config.integrityPollMs ?? 15_000, log: app.log, bi });
+    app.addHook('onReady', async () => monitor.start());
+    app.addHook('onClose', async () => monitor.stop());
+  }
   if (config.organization.role === 'bi') {
     const deployments = createDeployments({ pool, paladin, ipfs, registry: config.assetRegistryAddress, log: app.log });
     app.register(assetInstanceRoutes, { pool, deployments });
@@ -107,6 +119,21 @@ export async function buildApp({ config, pool, paladin, ipfs, mockRtgs, logStrea
     const issuing = issuances({ pool, paladin, mockRtgs, pollMs: config.ledgerPollMs ?? 2000, log: app.log });
     app.addHook('onReady', async () => issuing.start());
     app.addHook('onClose', async () => issuing.stop());
+    app.register(reconciliationRoutes, { pool });
+    const reconciling = reconciliation({
+      pool,
+      paladin,
+      mockRtgs,
+      organizationId: config.organization.id,
+      intervalMs: config.reconciliationIntervalMs ?? 5 * 60_000,
+      settlementLimitMs: config.conversionSettlementLimitMs ?? 15 * 60_000,
+      pollMs: config.ledgerPollMs ?? 2000,
+      now,
+      log: app.log,
+    });
+    // Also on every start: a restart is reconciled before the first interval (spec §9.5).
+    app.addHook('onReady', async () => reconciling.start());
+    app.addHook('onClose', async () => reconciling.stop());
   }
   app.register(conversionRoutes, { pool, paladin, organization: config.organization });
   app.register(rtgsRoutes, { mockRtgs });

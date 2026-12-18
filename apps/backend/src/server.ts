@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
 import { buildApp } from './app.ts';
+import { besuAdapter } from './besu.ts';
 import { loadConfig } from './config.ts';
 import { migrate } from './db.ts';
 import { ipfsAdapter } from './ipfs.ts';
@@ -19,7 +20,8 @@ if (config.seedPassword) await seedUsers(pool, config.organization.role, config.
 const mockRtgs = config.organization.role === 'bi' && config.mockRtgs ? mockRtgsAdapter(config.mockRtgs.url, config.mockRtgs.token) : undefined;
 const paladin = config.paladinUrl ? paladinAdapter(config.paladinUrl) : undefined;
 const ipfs = config.ipfsUrl ? ipfsAdapter(config.ipfsUrl) : undefined;
-const app = await buildApp({ config, pool, paladin, ipfs, mockRtgs });
+const besu = config.besuUrl ? besuAdapter(config.besuUrl) : undefined;
+const app = await buildApp({ config, pool, paladin, ipfs, besu, mockRtgs });
 await app.listen({ host: '0.0.0.0', port: config.port });
 // Not awaited: an unresponsive node must not hold up start or the signal handlers below.
 if (paladin) void paladin.health().then((health) => app.log.info({ paladin: health }, 'Paladin node'));
