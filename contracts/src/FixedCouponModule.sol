@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.28;
 
+import {EntitlementBatch} from "./EntitlementBatch.sol";
 import {ICouponModule} from "./ICouponModule.sol";
 import {TrancheModule} from "./TrancheModule.sol";
 
@@ -24,23 +25,8 @@ contract FixedCouponModule is TrancheModule, ICouponModule {
     constructor(uint256 chainId_) {
         if (chainId_ == 0) revert InvalidChainId();
         deployer = msg.sender;
-        domainSeparator = keccak256(
-            abi.encode(
-                keccak256("EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"),
-                keccak256("RD-v2"),
-                keccak256("1"),
-                chainId_,
-                address(uint160(uint256(keccak256("RD-v2.EntitlementBatch"))))
-            )
-        );
+        domainSeparator = EntitlementBatch.domainSeparator(chainId_);
     }
-
-    bytes32 internal constant ENTITLEMENT_TYPEHASH =
-        keccak256("Entitlement(bytes32 entitlementId,address beneficiary,uint256 amount)");
-    bytes32 internal constant BATCH_TYPEHASH = keccak256(
-        "EntitlementBatch(uint16 schemaVersion,bytes32 eventId,Entitlement[] entitlements,bytes32 salt)Entitlement(bytes32 entitlementId,address beneficiary,uint256 amount)"
-    );
-    uint16 internal constant BATCH_SCHEMA_VERSION = 1;
 
     error InvalidChainId();
     error InvalidEntitlements();
@@ -65,15 +51,7 @@ contract FixedCouponModule is TrancheModule, ICouponModule {
         view
         returns (bytes32)
     {
-        bytes32[] memory hashes = new bytes32[](entitlements.length);
-        for (uint256 i; i < entitlements.length; i++) {
-            Entitlement calldata e = entitlements[i];
-            hashes[i] = keccak256(abi.encode(ENTITLEMENT_TYPEHASH, e.entitlementId, e.beneficiary, e.amount));
-        }
-        bytes32 structHash = keccak256(
-            abi.encode(BATCH_TYPEHASH, BATCH_SCHEMA_VERSION, eventId, keccak256(abi.encodePacked(hashes)), salt)
-        );
-        return keccak256(abi.encodePacked("\x19\x01", domainSeparator, structHash));
+        return EntitlementBatch.commitment(domainSeparator, eventId, entitlements, salt);
     }
 
     /// @notice Registers batch version 1 of a Coupon Event with its binding, or a correction as the next version of the

@@ -1,7 +1,7 @@
 import { AbiCoder, concat, keccak256, toUtf8Bytes } from 'ethers';
 import { describe, expect, it } from 'vitest';
 import { checkChainId } from '../src/besu.ts';
-import { conversionReferenceCommitment, entitlementBatchCommitment, tradeCommitment } from '../src/commitments.ts';
+import { conversionReferenceCommitment, couponPaymentKey, entitlementBatchCommitment, tradeCommitment } from '../src/commitments.ts';
 import { scriptedBesu } from './scripted-besu.ts';
 import { ScriptedLedger } from './scripted-paladin.ts';
 
@@ -115,6 +115,12 @@ describe('EntitlementBatch commitment (spec §2.8, §5.9 step 5)', () => {
     ]) {
       expect(entitlementBatchCommitment(1337, changed)).not.toBe(base);
     }
+  });
+});
+
+describe('Coupon Payment key (spec §5.9 step 9): the opaque data of a COUPON transfer', () => {
+  it('is the value RdCoreHook.couponPaymentKey gives for the shared vector (RdCoreHookCoupon.t.sol)', () => {
+    expect(couponPaymentKey(k('SBN-SIM-001/C1/bri'), `0x${'5a'.repeat(32)}`)).toBe('0xa399401f00437dc80f7799bed3e26042f7c42fd3d2fb6b2bbf47cbbdceca1d6a');
   });
 });
 

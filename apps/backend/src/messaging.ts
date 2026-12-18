@@ -14,6 +14,8 @@ import { receiveInstanceCompromised } from './integrity.ts';
 import { receiveAwardAtom, receiveAwardNotification, receiveAwardPrepared, receiveAwardRefused } from './primary-awards.ts';
 import { receiveTradeAcceptance, receiveTradeProposal, receiveTradeRejection, receiveTradeTransfer } from './secondary-trades.ts';
 import { receiveEntitlementNotification } from './coupon-events.ts';
+import { receiveEntitlementPayment } from './coupon-payments.ts';
+import { receiveRedemptionAtom, receiveRedemptionNotification, receiveRedemptionPrepared } from './maturity-redemptions.ts';
 import { fingerprint, isEnvelope, payloadProblem, signEnvelope, verifyEnvelope, type Envelope } from './business-message.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
 import { peerTrustChanges, type Peer, type PeerDirectory } from './peers.ts';
@@ -124,8 +126,12 @@ const handlers: Record<string, (db: pg.PoolClient, e: Envelope, m: Messaging) =>
   'trade.acceptance': (db, e, m) => receiveTradeAcceptance(db, e, m),
   'trade.rejection': (db, e, m) => receiveTradeRejection(db, e, m),
   'trade.transfer': (db, e, m) => receiveTradeTransfer(db, e, m),
-  'award.refused': (db, e) => receiveAwardRefused(db, e),
   'entitlement.notification': (db, e, m) => receiveEntitlementNotification(db, e, m),
+  'entitlement.payment': (db, e, m) => receiveEntitlementPayment(db, e, m),
+  'award.refused': (db, e) => receiveAwardRefused(db, e),
+  'redemption.notification': (db, e, m) => receiveRedemptionNotification(db, e, m),
+  'redemption.prepared': (db, e) => receiveRedemptionPrepared(db, e),
+  'redemption.atom': (db, e) => receiveRedemptionAtom(db, e),
 };
 
 /** The listener other Organizations' backends deliver Business Messages to: mTLS with per-peer pinned certificates. */

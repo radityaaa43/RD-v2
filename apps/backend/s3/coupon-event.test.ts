@@ -1,32 +1,45 @@
-// S3 (spec §11.2): a Coupon Event's Record Date snapshot and Entitlements on the devnet (#99, spec §5.9, T18-A, T18-B S3
-// path, AC-10.2 and AC-10.4 notification part). BI's, Bank BRI's and Bank Mandiri's backends talk to their own real
-// Paladin nodes and to each other over mTLS; Bank BCA is no party. An SBN Series whose Product has a Record Date freeze
-// window is deployed through BI's saga; bi.dfabi.minter mints to bi.custodian, which moves DFABI to Bank BRI and Bank
-// Mandiri by FoP, and Bank BRI locks part of its holding on its own node for a trade still unsettled at the Checkpoint.
-// After the Checkpoint Bank Mandiri sells its holding to Bank BRI. The snapshot replays canonical Noto history on BI's
-// notary node, reconciles it with the hook mirror in the Series' Pente group, and the approval registers the
-// EntitlementBatch commitment in the real Fixed Coupon Module, which recomputes it.
+// S3 (spec §11.2): a Coupon Event run end to end on the devnet with no human step (#99, #100, spec §5.9, T18-A, T18-B and
+// T19 S3 paths, AC-10.1, AC-10.2, AC-10.4). BI's, Bank BRI's and Bank Mandiri's backends talk to their own real Paladin
+// nodes and to each other over mTLS; BI reaches a real Mock RTGS service. Bank BCA is no party. An RD Asset Instance and
+// an SBN Series whose Product has a Record Date freeze window are deployed through BI's sagas; bi.dfabi.minter mints to
+// bi.custodian, which moves DFABI to Bank BRI and Bank Mandiri by FoP, and Bank BRI locks part of its holding on its own
+// node for a trade still unsettled at the Checkpoint. After the Checkpoint Bank Mandiri sells its holding to Bank BRI.
 //
-// The devnet's Besu clock is today's, so the Checkpoint is moved from 00:00 WIB after the Record Date to an instant
-// between the trades (BI's Besu clock shifted); everything else is the production path.
+// BI's scheduler then takes the snapshot (a replay of canonical Noto history on BI's notary node, reconciled with the hook
+// mirror), registers the EntitlementBatch commitment in the real Fixed Coupon Module as bi.coupon.servicer, funds the
+// event from the Government account, registers the Payment Authorizations in the real RD hook and pays each bank's RD
+// Settlement Wallet on its own node.
+//
+// The devnet's Besu clock is today's: the Series' first coupon date is already past, so its payment date has come, and its
+// Checkpoint is moved from 00:00 WIB after the Record Date to an instant between the trades
+// (AppOptions.recordDateCheckpoint); everything else is the production path.
+import type { AddressInfo } from 'node:net';
 import { TransactionType } from '@lfdecentralizedtrust/paladin-sdk';
 import { ZeroHash, id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { besuAdapter } from '../src/besu.ts';
+import { couponPaymentKey } from '../src/commitments.ts';
 import { dfabiSigningIdentities, rdSigningIdentities } from '../src/deployments.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
+import { mockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { paladinAdapter, type HookGroup } from '../src/paladin.ts';
-import { checkpointInstant, recordSnapshot } from '../src/record-snapshot.ts';
+import { recordSnapshot } from '../src/record-snapshot.ts';
+import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
 import type { Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, leaseForTheRun, fixture, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, fixture, leaseForTheRun, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedRdPolicyChange } from '../test/rd-policy-change.ts';
 
 const minutes = (n: number) => n * 60_000;
 const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
-// The first coupon, Thursday 15 July 2027, has its Record Date two business days before: Tuesday 13 July.
-const sbnTerms = { name: `SBN coupon ${run}`, tokenSymbol: 'SBNCP3', issueDate: '2027-01-15', maturityDate: '2029-01-15', couponRate: '6.5', firstCouponDate: '2027-07-15' };
+// The first coupon, Tuesday 15 December 2026, already past; its Record Date two business days before: Friday 11 December.
+const sbnTerms = { name: `SBN coupon ${run}`, tokenSymbol: 'SBNCP3', issueDate: '2026-06-15', maturityDate: '2028-06-15', couponRate: '6.5', firstCouponDate: '2026-12-15' };
+const recordDate = '2026-12-11';
+const rdTerms = { tokenName: 'Rupiah Digital', symbol: 'RD', currency: 'IDR', ledgerScale: 4, mockRtgsConversionAccount: 'bi.rd.technical', businessCalendar: 'IDJA-2026-v1' };
 /** Rupiah as raw ledger units (ADR-0003). */
 const raw = (rupiah: number) => String(BigInt(rupiah) * 10_000n);
+/** A Checkpoint no test reaches: the scheduler leaves every other coupon alone. */
+const never = Date.parse('2100-01-01T00:00:00Z') / 1000;
 
 async function until<T>(read: () => Promise<T>, done: (value: T) => boolean, timeoutMs = minutes(10)): Promise<T> {
   const deadline = Date.now() + timeoutMs;
@@ -42,37 +55,45 @@ interface CouponEvent {
   id: string;
   eventId: string;
   status: string;
+  paymentStatus: string | null;
+  paymentFailure: string | null;
+  makerId: string | null;
+  checkerId: string | null;
   checkpoint: { blockNumber: number; timestamp: number } | null;
   commitment: string | null;
   total: string | null;
-  holdings: { organizationId: string; unlocked: string; locked: string }[] | null;
+  calculation: { couponRate: string; periodStart: string; periodEnd: string } | null;
   registration: { transactionHash: string } | null;
-  entitlements: { organizationId: string; nominal: string; amount: string; status: string }[];
+  funding: { conversionReference: string; mint: { transactionHash: string } | null } | null;
+  authorization: { transactionHash: string; commitment: string } | null;
+  entitlements: { entitlementId: string; organizationId: string; nominal: string; amount: string; status: string; failure?: string | null; payment?: { transactionHash: string } | null }[];
 }
 
-describe('a Coupon Event of an SBN Series held by two banks on the devnet', () => {
+describe('a Coupon Event of an SBN Series held by two banks, run from its approved terms on the devnet', () => {
   const [bi, bri, mandiri, bca] = ['bi', 'bri', 'mandiri', 'bca'].map(nodeOf) as [ReturnType<typeof nodeOf>, ReturnType<typeof nodeOf>, ReturnType<typeof nodeOf>, ReturnType<typeof nodeOf>];
   const creds = { bi: credentials('bi'), bri: credentials('bri'), mandiri: credentials('mandiri') };
   const biPaladin = paladinAdapter(bi.paladinUrl);
   const briPaladin = paladinAdapter(bri.paladinUrl);
   const mandiriPaladin = paladinAdapter(mandiri.paladinUrl);
+  const bcaPaladin = paladinAdapter(bca.paladinUrl);
   const biBesu = besuAdapter(bi.besuUrl);
+  let rtgs: Awaited<ReturnType<typeof startMockRtgs>>;
   let biStack: Awaited<ReturnType<typeof startPeerStack>>;
   let briStack: Awaited<ReturnType<typeof startPeerStack>>;
   let mandiriStack: Awaited<ReturnType<typeof startPeerStack>>;
   let operator: Session;
   let approver: Session;
   let registry: string;
-  let series: { id: string; instanceId: string; noto: string; hook: string; group: HookGroup };
+  let series: { id: string; instanceId: string; noto: string; hook: string; module: string; group: HookGroup };
+  let rd: { noto: string; hook: string; group: HookGroup };
   /** The Checkpoint instant the backend uses, Besu seconds; set between the trades. */
-  let checkpointAt = 0;
-  /** Seconds added to Besu time as BI's backend reads it: the coupon of 2027-07-15 has its Record Date on 2027-07-13. */
-  let besuShift = 0;
+  let checkpointAt = never;
   let afterCheckpoint: { mandiri: string };
-  const evidence: Record<string, unknown> = {};
+  const evidence: Record<string, unknown> = { tickets: [99, 100], runId: run };
 
   const post = (url: string, session: Session, payload?: object) => biStack.stack.app.inject({ method: 'POST', url, ...session, payload });
   const biGet = async (url: string) => (await biStack.stack.app.inject({ method: 'GET', url, cookies: operator.cookies })).json();
+  const biEvent = async () => ((await biGet('/v1/coupon-events')) as CouponEvent[]).find((e) => e.status !== 'SNAPSHOT_FAILED');
   const bankEvents = async (stack: typeof briStack) => {
     const viewer = await stack.stack.signIn('bank.viewer');
     return (await stack.stack.app.inject({ method: 'GET', url: '/v1/coupon-events', cookies: viewer.cookies })).json() as CouponEvent[];
@@ -86,6 +107,19 @@ describe('a Coupon Event of an SBN Series held by two banks on the devnet', () =
     const head = await until(() => biBesu.block('latest'), (b) => b.timestamp >= instant, minutes(2));
     await until(() => biPaladin.health(), (h) => h.ok && h.blockHeight >= head.number, minutes(2));
   };
+  const groupOf = (instance: { group: string; steps: { step: string; verification: { groupId?: string } }[] }) => ({
+    id: instance.steps.find((s) => s.step === 'create-hook-group')!.verification.groupId!,
+    address: instance.group,
+  });
+  /** Proposes, submits and approves an Asset Instance, and waits until BI's saga has made it ACTIVE. */
+  const deploy = async (payload: object) => {
+    const { id } = (await post('/v1/asset-instances', operator, payload)).json();
+    await post(`/v1/asset-instances/${id}/submit`, operator);
+    await post(`/v1/asset-instances/${id}/approve`, approver);
+    const active = await until(() => biGet(`/v1/asset-instances/${id}`), (i) => i.status === 'ACTIVE' || i.failure !== null, minutes(15));
+    expect(active).toMatchObject({ status: 'ACTIVE', failure: null });
+    return active;
+  };
 
   beforeAll(async () => {
     registry = await deployAssetRegistry('bi', `${run}/coupon/asset-registry`, rdSigningIdentities.registrar);
@@ -93,14 +127,16 @@ describe('a Coupon Event of an SBN Series held by two banks on the devnet', () =
     const client = paladinOf('bi');
     const guardTx = await client.ptx.sendTransaction({ type: TransactionType.PUBLIC, abi, bytecode, function: '', from: `${run}.guard-deployer`, data: { registry_: registry } } as never);
     const guard = ((await client.pollForReceipt(guardTx, minutes(2))) as { contractAddress: string }).contractAddress;
+    rtgs = await startMockRtgs();
+    await rtgs.app.listen({ host: '127.0.0.1', port: 0 });
+    const mockRtgs = mockRtgsAdapter(`http://127.0.0.1:${(rtgs.app.server.address() as AddressInfo).port}`, apiToken);
     const polling = { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 2000, ledgerPollMs: 1000 };
     [biStack, briStack, mandiriStack] = await Promise.all([
       startPeerStack(
         'bi',
         creds.bi,
-        // BI's backend reads Besu time shifted so that the Record Date's real Checkpoint falls between the trades.
-        { paladin: biPaladin, besu: { ...biBesu, block: async (n) => { const b = await biBesu.block(n); return { ...b, timestamp: b.timestamp + besuShift }; } }, ipfs: ipfsAdapter(bi.ipfsUrl) },
-        { ...polling, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/coupon/lease-guard`, leaseForTheRun) },
+        { paladin: biPaladin, besu: biBesu, ipfs: ipfsAdapter(bi.ipfsUrl), mockRtgs, recordDateCheckpoint: (date) => (date === recordDate ? checkpointAt : never) },
+        { ...polling, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/coupon/lease-guard`, leaseForTheRun), reconciliationIntervalMs: 5000 },
       ),
       startPeerStack('bank', creds.bri, { paladin: briPaladin }, polling),
       startPeerStack('bank', creds.mandiri, { paladin: mandiriPaladin }, {
@@ -121,7 +157,14 @@ describe('a Coupon Event of an SBN Series held by two banks on the devnet', () =
     await Promise.all([briStack, mandiriStack].map((s) => s.reloadPeers([peerEntry(creds.bi, biStack.url)])));
     await biStack.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
     [operator, approver] = await Promise.all([biStack.stack.signIn('bi.operator'), biStack.stack.signIn('bi.approver')]);
-    const issuer = await biStack.stack.signIn('bi.issuer-rep');
+    const [issuer, policyAdmin] = await Promise.all([biStack.stack.signIn('bi.issuer-rep'), biStack.stack.signIn('bi.policy-admin')]);
+
+    // RD, through its saga; the Treasury Wallet and both banks' RD Settlement Wallets are eligible, Bank BCA's is not.
+    const rdInstance = await deploy({ terms: rdTerms });
+    rd = { noto: rdInstance.noto, hook: rdInstance.hook, group: groupOf(rdInstance) };
+    for (const [organizationId, wallet] of [['bi', 'bi.rd.treasury'], ['bri', 'bri.rd.settlement'], ['mandiri', 'mandiri.rd.settlement']]) {
+      expect(await approvedRdPolicyChange(biStack.stack.app, policyAdmin, approver, { change: 'eligibility', organizationId, wallet, eligible: true }, minutes(2))).not.toBeNull();
+    }
 
     // The SBN Series through its saga, from a Product with a Record Date freeze window, and its Tranche of Rp50m.
     const { id: productId } = (await post('/v1/products', operator, { name: `SBN coupon ${run}`, preset: 'SBN', contractModule: 'fixed-coupon-module/1.0.0', recordDateFreezeWindow: true })).json();
@@ -129,13 +172,8 @@ describe('a Coupon Event of an SBN Series held by two banks on the devnet', () =
     await post(`/v1/series/${seriesId}/submit`, operator);
     await post(`/v1/series/${seriesId}/approve`, approver);
     await post(`/v1/series/${seriesId}/issuer-approve`, issuer);
-    const { id } = (await post('/v1/asset-instances', operator, { seriesId })).json();
-    await post(`/v1/asset-instances/${id}/submit`, operator);
-    await post(`/v1/asset-instances/${id}/approve`, approver);
-    const active = await until(() => biGet(`/v1/asset-instances/${id}`), (i) => i.status === 'ACTIVE' || i.failure !== null, minutes(15));
-    expect(active).toMatchObject({ status: 'ACTIVE', failure: null });
-    const groupId = active.steps.find((s: { step: string }) => s.step === 'create-hook-group').verification.groupId as string;
-    series = { id, instanceId: active.instanceId, noto: active.noto, hook: active.hook, group: { id: groupId, address: active.group } };
+    const active = await deploy({ seriesId });
+    series = { id: active.id, instanceId: active.instanceId, noto: active.noto, hook: active.hook, module: active.module, group: groupOf(active) };
     const proposed = (await post(`/v1/series/${seriesId}/tranches`, operator, { cap: '50000000' })).json();
     const tranche = (await post(`/v1/tranches/${proposed.id}/approve`, approver)).json();
     expect(tranche).toMatchObject({ status: 'APPROVED' });
@@ -154,20 +192,22 @@ describe('a Coupon Event of an SBN Series held by two banks on the devnet', () =
     await biPaladin.transferNoto(`${run}/coupon/to-bri`, series.noto, 'bi.custodian', 'bri.dfabi.holding@bri', raw(3_000_000), ZeroHash);
     await biPaladin.transferNoto(`${run}/coupon/to-mandiri`, series.noto, 'bi.custodian', 'mandiri.dfabi.holding@mandiri', raw(1_000_000), ZeroHash);
     await briPaladin.lockNoto(`${run}/coupon/bri-lock`, series.noto, 'bri.dfabi.holding', raw(1_000_000));
-    checkpointAt = (await biBesu.block('latest')).timestamp + 1;
-    besuShift = checkpointInstant('2027-07-13') - checkpointAt;
-    await pastInstant(checkpointAt);
+    const at = (await biBesu.block('latest')).timestamp + 1;
+    await pastInstant(at);
 
-    // After it: Bank Mandiri sells its Rp1m to Bank BRI, which the snapshot must not see.
+    // After it: Bank Mandiri sells its Rp1m to Bank BRI, which the snapshot must not see. Only then is the Checkpoint
+    // handed to the scheduler, which takes the snapshot by itself.
     await mandiriPaladin.transferNoto(`${run}/coupon/mandiri-to-bri`, series.noto, 'mandiri.dfabi.holding', 'bri.dfabi.holding@bri', raw(1_000_000), ZeroHash);
     const head = await biBesu.block('latest');
     await until(() => biPaladin.health(), (h) => h.ok && h.blockHeight >= head.number, minutes(2));
     afterCheckpoint = { mandiri: await mandiriPaladin.notoBalance(series.noto, 'mandiri.dfabi.holding') };
-  }, minutes(30));
+    checkpointAt = at;
+  }, minutes(40));
 
   afterAll(async () => {
     saveEvidence('coupon-event', evidence);
     await Promise.all([biStack?.stop(), briStack?.stop(), mandiriStack?.stop()]);
+    await rtgs?.stop();
   });
 
   test('reconstructs ownership at a past block by replaying canonical Noto history, reconciled with the hook mirror (T18-A)', async () => {
@@ -189,34 +229,25 @@ describe('a Coupon Event of an SBN Series held by two banks on the devnet', () =
   }, minutes(5));
 
   let event: CouponEvent;
-  test('calculates the Entitlements from the Checkpoint through BI\'s backend; the custodian\'s unsold Rp1m earns nothing (T18-B S3 path, AC-10.2)', async () => {
-    const res = await post('/v1/coupon-events', operator, { assetInstanceId: series.id, couponDate: '2027-07-15' });
+  test("takes the snapshot, calculates the Entitlements and registers the EntitlementBatch commitment as bi.coupon.servicer with no human step; the custodian's unsold Rp1m earns nothing (T18-B S3 path, AC-10.2)", async () => {
+    event = (await until(biEvent, (e) => e?.status === 'REGISTERED', minutes(10)))!;
 
-    expect(res.statusCode).toBe(201);
-    event = res.json();
     // Bank BRI: Rp3m (Rp1m of it locked) × 6.5% / 2 = Rp97,500; Bank Mandiri: Rp1m → Rp32,500.
-    expect(event).toMatchObject({ status: 'PENDING_APPROVAL', total: raw(130_000) });
+    expect(event).toMatchObject({ status: 'REGISTERED', makerId: null, checkerId: null, total: raw(130_000), registration: { transactionHash: expect.stringMatching(/^0x[0-9a-f]{64}$/) } });
     expect(event.entitlements.map(({ organizationId, nominal, amount }) => ({ organizationId, nominal, amount })).sort((a, b) => a.organizationId.localeCompare(b.organizationId))).toEqual([
       { organizationId: 'bri', nominal: raw(3_000_000), amount: raw(97_500) },
       { organizationId: 'mandiri', nominal: raw(1_000_000), amount: raw(32_500) },
     ]);
-    evidence.calculated = event;
-  }, minutes(5));
+    // The real Fixed Coupon Module recomputed the commitment on the private EVM and holds it.
+    const { abi } = fixture('FixedCouponModule.sol', 'FixedCouponModule');
+    const recorded = Object.values(
+      (await paladinOf('bi').pgroup.call({ domain: 'pente', group: series.group.id, from: 'rd-v2.query', to: series.module, function: abi.find((e: { name?: string }) => e.name === 'couponEvent'), input: [event.eventId] } as never)) as Record<string, unknown>,
+    )[0] as Record<string, string>;
+    expect(recorded).toMatchObject({ batchVersion: '1', commitment: event.commitment });
+    evidence.registered = event;
+  }, minutes(12));
 
-  test('registers the EntitlementBatch commitment in the Fixed Coupon Module, which recomputes it on the private EVM, and moves the freeze window', async () => {
-    const res = await post(`/v1/coupon-events/${event.id}/approve`, approver);
-
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ status: 'APPROVED', registration: { transactionHash: expect.stringMatching(/^0x[0-9a-f]{64}$/) } });
-    // Next coupon: Saturday 15 January 2028; its Record Date two business days before is Thursday 13 January.
-    expect((await biPaladin.registryEntry(registry, series.instanceId)).metadata).toMatchObject({
-      freezeWindowStart: Date.parse('2028-01-13T17:00:00Z') / 1000,
-      freezeWindowEnd: Date.parse('2028-01-14T17:00:00Z') / 1000,
-    });
-    evidence.approved = res.json();
-  }, minutes(5));
-
-  test('tells each bank only its own Entitlements with the Checkpoint and the commitment; Bank BCA sees nothing (AC-10.4 notification part)', async () => {
+  test("tells each bank only its own Entitlement's calculation details; Bank BCA sees nothing (AC-10.4 notification part)", async () => {
     const [atBri, atMandiri] = await until(
       async () => {
         await exchange();
@@ -229,11 +260,77 @@ describe('a Coupon Event of an SBN Series held by two banks on the devnet', () =
       [atBri, 'bri', raw(97_500)],
       [atMandiri, 'mandiri', raw(32_500)],
     ] as const) {
-      expect(received).toMatchObject([{ eventId: event.eventId, status: 'APPROVED', commitment: event.commitment, checkpoint: event.checkpoint }]);
-      expect(received[0]!.entitlements).toEqual([expect.objectContaining({ organizationId: own, amount, status: 'APPROVED' })]);
+      expect(received).toMatchObject([{ eventId: event.eventId, checkpoint: event.checkpoint, calculation: { couponRate: '6.5', periodStart: '2026-06-15', periodEnd: '2026-12-15' } }]);
+      expect(received[0]!.entitlements).toEqual([expect.objectContaining({ organizationId: own, amount })]);
     }
-    // Bank BCA is no holder: its node holds no state of the Series.
-    expect(await paladinAdapter(bca.paladinUrl).notoSupply(series.noto)).toEqual({ total: '0', balances: {} });
     evidence.notified = { bri: atBri, mandiri: atMandiri };
   }, minutes(5));
+
+  test('funds the event once from the Government account, authorizes the payments in the real RD hook and pays each bank on its own node, since the payment date has come (AC-10.1)', async () => {
+    // A held step stops the wait; a step still waiting on the ledger does not.
+    const closed = (await until(biEvent, (e) => e?.paymentStatus === 'CLOSED' || /refused|reverted/.test(e?.paymentFailure ?? '') || !!e?.entitlements.some((n) => n.failure), minutes(15)))!;
+
+    expect(closed).toMatchObject({ paymentStatus: 'CLOSED', paymentFailure: null, authorization: { commitment: event.commitment }, funding: { mint: { transactionHash: expect.any(String) } } });
+    expect(closed.entitlements.map((n) => n.status)).toEqual(['PAID', 'PAID']);
+    // Each bank's own node holds its Coupon Payment; the Treasury Wallet holds nothing of the event any more.
+    expect(await briPaladin.notoBalance(rd.noto, 'bri.rd.settlement')).toBe(raw(97_500));
+    expect(await mandiriPaladin.notoBalance(rd.noto, 'mandiri.rd.settlement')).toBe(raw(32_500));
+    expect(await biPaladin.notoBalance(rd.noto, 'bi.rd.treasury')).toBe('0');
+    // After the coupon is paid in full, the freeze window moves to the next coupon, Tuesday 15 June 2027: from 00:00 WIB
+    // after its Record Date, Friday 11 June, to 00:00 WIB on the coupon date.
+    expect((await biPaladin.registryEntry(registry, series.instanceId)).metadata).toMatchObject({
+      freezeWindowStart: Date.parse('2027-06-11T17:00:00Z') / 1000,
+      freezeWindowEnd: Date.parse('2027-06-14T17:00:00Z') / 1000,
+    });
+    evidence.paid = closed;
+  }, minutes(16));
+
+  test('confirms each payment only to its own bank, once final and reconciled', async () => {
+    const [atBri, atMandiri] = await until(
+      async () => {
+        await exchange();
+        return Promise.all([bankEvents(briStack), bankEvents(mandiriStack)]);
+      },
+      ([b, m]) => b[0]?.entitlements[0]?.status === 'PAID' && m[0]?.entitlements[0]?.status === 'PAID',
+      minutes(5),
+    );
+    expect(atBri[0]!.entitlements).toEqual([expect.objectContaining({ organizationId: 'bri', status: 'PAID' })]);
+    expect(atMandiri[0]!.entitlements).toEqual([expect.objectContaining({ organizationId: 'mandiri', status: 'PAID' })]);
+    evidence.confirmed = { bri: atBri, mandiri: atMandiri };
+  }, minutes(6));
+
+  test('refuses a second Coupon Payment of a paid Entitlement, its authorization used for another beneficiary and a Treasury payment with none, and gives bi.policy.admin no coupon authority in the real hooks', async () => {
+    const { rows } = await biStack.stack.pool.query<{ salt: string }>('SELECT salt FROM coupon_event WHERE id = $1', [event.id]);
+    const briEntitlement = event.entitlements.find((n) => n.organizationId === 'bri')!;
+    // The Treasury Wallet holds other RD, so only the hook stands between it and a second payment.
+    const key = keccakText(`${run}/coupon/other-treasury-funds`);
+    await biPaladin.sendToHook(`${run}/coupon/other-reference`, rd.group, rd.hook, rdSigningIdentities.conversionRegistrar, 'registerConversionReference', [
+      key,
+      0,
+      await biPaladin.resolveSigningIdentity('bi.rd.treasury'),
+      raw(200_000),
+      keccakText(`${run}/coupon/other-rtgs`),
+    ]);
+    await biPaladin.mintNoto(`${run}/coupon/other-mint`, rd.noto, rdSigningIdentities.minter, 'bi.rd.treasury', raw(200_000), key);
+    const paymentKey = couponPaymentKey(briEntitlement.entitlementId, rows[0]!.salt);
+    await expect(biPaladin.transferNoto(`${run}/coupon/pay-again`, rd.noto, 'bi.rd.treasury', 'bri.rd.settlement@bri', briEntitlement.amount, paymentKey)).rejects.toThrow();
+    await expect(biPaladin.transferNoto(`${run}/coupon/pay-mandiri`, rd.noto, 'bi.rd.treasury', 'mandiri.rd.settlement@mandiri', briEntitlement.amount, paymentKey)).rejects.toThrow();
+    await expect(biPaladin.transferNoto(`${run}/coupon/pay-unauthorized`, rd.noto, 'bi.rd.treasury', 'bri.rd.settlement@bri', raw(1_000), ZeroHash)).rejects.toThrow();
+    expect(await biPaladin.notoBalance(rd.noto, 'bi.rd.treasury')).toBe(raw(200_000));
+    expect(await mandiriPaladin.notoBalance(rd.noto, 'mandiri.rd.settlement')).toBe(raw(32_500));
+    await expect(
+      biPaladin.sendToHook(`${run}/coupon/policy-admin-authorizes`, rd.group, rd.hook, rdSigningIdentities.policyAdmin, 'authorizeCouponPayments', [keccakText(`${run}/other`), keccakText(`${run}/salt`), ZeroHash, []]),
+    ).rejects.toThrow(/Unauthorized|0x82b42900/);
+    await expect(
+      biPaladin.sendToHook(`${run}/coupon/policy-admin-records`, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'recordEntitlementPayment', [event.eventId, event.entitlements[1]!.entitlementId]),
+    ).rejects.toThrow(/Unauthorized|0x82b42900/);
+    expect(await briPaladin.notoBalance(rd.noto, 'bri.rd.settlement')).toBe(raw(97_500));
+  }, minutes(6));
+
+  test('Bank BCA, no holder, holds no state of either Asset Instance and receives no message of the event', async () => {
+    expect(await bcaPaladin.notoSupply(series.noto)).toEqual({ total: '0', balances: {} });
+    expect(await bcaPaladin.notoSupply(rd.noto)).toEqual({ total: '0', balances: {} });
+    const { rows } = await biStack.stack.pool.query<{ n: string }>(`SELECT count(*) AS n FROM outbox_message WHERE recipient_organization_id = 'bca' AND correlation_id = $1`, [event.eventId]);
+    expect(rows[0]!.n).toBe('0');
+  }, minutes(2));
 });

@@ -235,6 +235,24 @@ function conversionRefusal(
   return null;
 }
 
+/**
+ * BI's pre-check of a Coupon Payment (spec §5.9): on freeze, loss of eligibility, pause or a closed market the payment is
+ * held (PAYMENT_BLOCKED), never dropped. The hook still checks the transfer itself.
+ */
+export function couponPaymentRefusal(current: Awaited<ReturnType<typeof currentRdPolicy>>, beneficiary: FrozenWallet, amount: string) {
+  if (!current) return 'RD has no recorded policy';
+  const { limits, paused, marketOpen, frozenWallets, eligibleWallets } = current.policy;
+  const treasury = { organizationId: 'bi', wallet: 'bi.rd.treasury' };
+  if (paused) return 'RD is paused';
+  if (!marketOpen) return 'The RD market is closed';
+  for (const [w, whose] of [[treasury, "BI's Treasury Wallet"], [beneficiary, "The bank's RD Settlement Wallet"]] as const) {
+    if (frozenWallets.some(sameWallet(w))) return `${whose} is frozen`;
+    if (!eligibleWallets.some(sameWallet(w))) return `${whose} is not eligible`;
+  }
+  if (limits.perTransfer !== '0' && BigInt(amount) > BigInt(limits.perTransfer)) return 'The amount is above the per-transfer limit';
+  return null;
+}
+
 const ledgerFailure = () => new Problem(502, 'ledger-write-failed', 'The RD hook did not confirm the policy change');
 
 /** An RD instance's hook, as the deployment saga recorded it. */

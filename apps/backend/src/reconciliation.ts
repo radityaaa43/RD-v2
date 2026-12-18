@@ -121,7 +121,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     const supply = rd ? await paladin.notoSupply(rd.noto) : { total: '0', balances: {} };
     const s = BigInt(supply.total);
 
-    // Final Giro debits whose mint is not final, until a compensation reverses the debit.
+    // Final Giro and Government debits whose mint is not final, until a compensation reverses the debit.
     const { rows } = await pool.query<{ reference: string; organization_id: string; amount: string; status: string; created_at: Date; mint_final: boolean; mint_failed: boolean }>(
       `SELECT c.reference, c.organization_id, c.amount::text AS amount, c.status, c.created_at,
               EXISTS (SELECT 1 FROM settlement_attempt a JOIN ledger_event e ON e.transaction_hash = a.transactions->'mint'->>'transactionHash'
@@ -129,8 +129,24 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
               EXISTS (SELECT 1 FROM settlement_attempt a WHERE a.operation_type = 'rd.issuance' AND a.business_reference = c.reference AND a.status = 'FAILED') AS mint_failed
          FROM conversion c
         WHERE c.conversion_type = 'ISSUANCE' AND c.status IN ('FUNDING_PENDING', 'FUNDED', 'MINT_PENDING', 'VOID_PENDING', 'VOIDED', 'REVERSAL_PENDING')
-        ORDER BY c.created_at`,
+       UNION ALL
+       -- A Coupon Event's funding (spec §5.9 step 6): the Government account's debit is in T until its mint is final.
+       SELECT e.funding->>'conversionReference', 'bi', e.total::text, e.payment_status, e.created_at,
+              EXISTS (SELECT 1 FROM settlement_attempt a JOIN ledger_event l ON l.transaction_hash = a.transactions->'mint'->>'transactionHash'
+                       WHERE a.operation_type = 'rd.coupon-funding' AND a.business_reference = e.funding->>'conversionReference'),
+              EXISTS (SELECT 1 FROM settlement_attempt a WHERE a.operation_type = 'rd.coupon-funding' AND a.business_reference = e.funding->>'conversionReference' AND a.status = 'FAILED')
+         FROM coupon_event e
+        WHERE e.payment_status IN ('FUNDING_PENDING', 'FUNDED', 'MINT_PENDING')
+        ORDER BY created_at`,
     );
+    // Redemption Event funding (spec §5.10): the Issuer's debit whose one mint to the Treasury Wallet is not final.
+    const { rows: funding } = await pool.query<(typeof rows)[number]>(
+      `SELECT conversion_reference AS reference, $1::text AS organization_id, total::text AS amount, created_at, false AS mint_final, false AS mint_failed,
+              CASE WHEN funding ? 'rtgs' THEN 'MINT_PENDING' ELSE 'FUNDING_PENDING' END AS status
+         FROM redemption_event WHERE status = 'APPROVED' AND conversion_reference IS NOT NULL AND NOT coalesce(funding ? 'mint', false)`,
+      [organizationId],
+    );
+    rows.push(...funding);
     const pending = [];
     for (const c of rows) {
       if (c.mint_final) continue;
