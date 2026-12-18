@@ -6,6 +6,7 @@
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { Atom, LedgerReceipt, PaladinAdapter } from './paladin.ts';
+import { pollLoop } from './poll.ts';
 
 export const attemptStatuses = ['PENDING', 'UNKNOWN', 'SETTLED', 'FAILED', 'CANCELLED'] as const;
 export type AttemptStatus = (typeof attemptStatuses)[number];
@@ -518,8 +519,7 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
     }
   }
 
-  let timer: NodeJS.Timeout | undefined;
-  let running: Promise<void> | undefined;
+  let stopPolling: (() => Promise<void>) | undefined;
   return {
     open,
     next,
@@ -536,15 +536,10 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
       handlers.push(handler);
     },
     start() {
-      timer = setInterval(() => {
-        running ??= tick().finally(() => (running = undefined));
-      }, pollMs);
+      stopPolling = pollLoop(tick, pollMs, (err) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'Settlement run failed'));
     },
     /** Stops polling and waits for the run in progress. */
-    async stop() {
-      clearInterval(timer);
-      await running;
-    },
+    stop: async () => stopPolling?.(),
   };
 }
 

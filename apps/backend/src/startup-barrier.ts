@@ -10,6 +10,7 @@ import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import type { HookGroup, PaladinAdapter } from './paladin.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
+import { pollLoop } from './poll.ts';
 
 export const barrierStates = ['RECONCILIATION_PENDING', 'EVENT_CATCH_UP', 'STATE_RECONCILIATION', 'READY'] as const;
 export type BarrierState = (typeof barrierStates)[number];
@@ -127,25 +128,15 @@ export function startupBarrier({ pool, paladin, leaseGuard, pollMs, renewMs = de
     await renew();
   }
 
-  let timer: NodeJS.Timeout | undefined;
-  let running: Promise<void> | undefined;
+  let stop: (() => Promise<void>) | undefined;
   return {
     state: () => state ?? 'RECONCILIATION_PENDING',
     /** Whether new operations may be submitted. */
     open: () => state === 'READY',
     start() {
-      const run = () => {
-        running ??= tick()
-          .catch((err) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'Startup barrier step failed; it is retried'))
-          .finally(() => (running = undefined));
-      };
-      run();
-      timer = setInterval(run, pollMs);
+      stop = pollLoop(tick, pollMs, (err) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'Startup barrier step failed; it is retried'));
     },
-    async stop() {
-      clearInterval(timer);
-      await running;
-    },
+    stop: async () => stop?.(),
   };
 }
 

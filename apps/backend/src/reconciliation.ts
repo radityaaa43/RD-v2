@@ -13,6 +13,7 @@ import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage
 import type { PaladinAdapter } from './paladin.ts';
 import { lockEventsOf } from './redemptions.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
+import { pollLoop } from './poll.ts';
 
 type FindingClass = 'EXPECTED' | 'OVERDUE' | 'UNKNOWN' | 'MISMATCH';
 type Scope = 'RD_SUPPLY' | 'RD_MIRROR' | 'DFABI_DISTRIBUTION';
@@ -341,8 +342,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
   }
 
   let running: Promise<unknown> | undefined;
-  let applying: Promise<void> | undefined;
-  const timers: NodeJS.Timeout[] = [];
+  const stops: (() => Promise<void>)[] = [];
   const guarded = (trigger: 'RESTART' | 'INTERVAL') => {
     if (running || !paladin || !mockRtgs) return;
     running = run(trigger, paladin, mockRtgs)
@@ -352,14 +352,17 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
   return {
     start() {
       guarded('RESTART');
-      timers.push(setInterval(() => guarded('INTERVAL'), intervalMs));
-      timers.push(
-        setInterval(() => {
-          if (applying || !paladin) return;
-          applying = applyPause(paladin)
-            .catch((err) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'Conversion pause run failed'))
-            .finally(() => (applying = undefined));
-        }, pollMs),
+      const warn = (what: string) => (err: unknown) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, what);
+      stops.push(
+        pollLoop(
+          async () => {
+            guarded('INTERVAL'); // a no-op while a run (the RESTART one first) is in progress
+            await running;
+          },
+          intervalMs,
+          warn('Reconciliation run failed'),
+        ),
+        pollLoop(async () => paladin && applyPause(paladin), pollMs, warn('Conversion pause run failed')),
       );
     },
     /**
@@ -374,8 +377,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       return thisRun;
     },
     async stop() {
-      timers.forEach(clearInterval);
-      await Promise.all([running, applying]);
+      await Promise.all([...stops.map((stop) => stop()), running]);
     },
   };
 }

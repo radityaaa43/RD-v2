@@ -3,6 +3,7 @@
 // once, so reading a block again has no second effect; a failed poll is simply tried again, which is the reconnect.
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
+import { pollLoop } from './poll.ts';
 
 export interface LedgerEvent {
   transactionHash: string;
@@ -49,33 +50,22 @@ export function ledgerListener<E extends LedgerEvent>({ pool, source, pollMs, lo
     );
   }
 
-  let running: Promise<void> | undefined;
   let failures = 0;
   const poll = async () => {
-    try {
-      await sync();
-      failures = 0;
-    } catch (err) {
-      // ponytail: a fixed alert threshold; tie it to the incident flow when #105 brings one.
-      if (++failures === 100) log.error({ alert: 'ledger-listener-stuck', errorCategory: err instanceof Error ? err.name : 'unknown' }, 'ledger listener keeps failing');
-      else log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'ledger listener poll failed');
-    } finally {
-      running = undefined;
-    }
+    await sync();
+    failures = 0;
   };
-  const tick = () => {
-    running ??= poll();
+  const failed = (err: unknown) => {
+    // ponytail: a fixed alert threshold; tie it to the incident flow when #105 brings one.
+    if (++failures === 100) log.error({ alert: 'ledger-listener-stuck', errorCategory: err instanceof Error ? err.name : 'unknown' }, 'ledger listener keeps failing');
+    else log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'ledger listener poll failed');
   };
-  let timer: NodeJS.Timeout | undefined;
+  let stop: (() => Promise<void>) | undefined;
   return {
     start() {
-      tick();
-      timer = setInterval(tick, pollMs);
+      stop = pollLoop(poll, pollMs, failed);
     },
     /** Stops polling and waits for the poll in progress. */
-    async stop() {
-      clearInterval(timer);
-      await running;
-    },
+    stop: async () => stop?.(),
   };
 }

@@ -13,6 +13,7 @@ import type { NotoBaseline } from './config.ts';
 import type { PeerDirectory } from './peers.ts';
 import { Problem } from './problem.ts';
 import { changeRdPolicy } from './rd-policy.ts';
+import { pollLoop } from './poll.ts';
 
 export type CompromiseReason = 'upgraded' | 'implementation-changed' | 'bytecode-changed';
 
@@ -137,25 +138,12 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi, baseline }: Inte
     await mirrorOnRegistry();
   }
 
-  let running = false;
-  const poll = async () => {
-    if (running) return;
-    running = true;
-    try {
-      await sync();
-    } catch (err) {
-      log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'integrity sync failed');
-    } finally {
-      running = false;
-    }
-  };
-  let timer: NodeJS.Timeout | undefined;
+  let stop: (() => Promise<void>) | undefined;
   return {
     start() {
-      void poll();
-      timer = setInterval(poll, pollMs);
+      stop = pollLoop(sync, pollMs, (err) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'integrity sync failed'));
     },
-    stop: () => clearInterval(timer),
+    stop: async () => stop?.(),
   };
 }
 
