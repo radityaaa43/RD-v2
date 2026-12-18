@@ -576,20 +576,20 @@ Each backend is the **sole RPC client** of its own Paladin node. Kubernetes Netw
 
 ### 3.6 Platform baseline
 
-Pinned through v2 development and validation (ADR-0015, [Platform baseline and compatibility risks](https://github.com/radityaaa43/RD-v2/issues/50)). No Paladin rebase during v2.
+Pinned through v2 development and validation (ADR-0015, [Platform baseline and compatibility risks](https://github.com/radityaaa43/RD-v2/issues/50)): the official Paladin release v1.0.1-rc.2, unmodified. It is a pre-release, chosen by the driving developer on 2026-12-18. No fork, no patch, no custom build; no other Paladin version during v2 without a new ADR-0015 decision.
 
 | Component | Baseline |
 |---|---|
-| Paladin fork | `radityaaa43/paladin@89e34e2c8`, image `ghcr.io/radityaaa43/paladin@sha256:3c8681149cfa37eb6d4e9312e61a704dbd2c179901f01d2b3ae17713c2711c77` |
-| Paladin operator | `v1.0.0` |
-| Paladin TypeScript SDK | `@lfdecentralizedtrust/paladin-sdk@1.0.0` |
-| upstream API reference | `v1.0.0` |
+| Paladin | official release `v1.0.1-rc.2`, image built from `LFDT-Paladin/paladin@67b3c0cf3` (the tag, `979a6692c`, adds only `examples/`), image `docker.io/lfdecentralizedtrust/paladin:v1.0.1-rc.2@sha256:bf3c7bf9e3557d2f3974cf635b0cdce1a1793bca405bb22ed8d5c5dc4d01c5fb` |
+| Paladin operator | chart and CRDs `paladin-operator` `1.0.1-rc.2`, image `docker.io/lfdecentralizedtrust/paladin-operator:v1.0.1-rc.2@sha256:d23f40c2be0910039b8c796da21d1c435cfed8553aa35b78606cf72e667fbdd1` |
+| Paladin TypeScript SDK | `@lfdecentralizedtrust/paladin-sdk@1.0.1-rc.2` |
+| upstream API reference | `v1.0.1-rc.2` |
 | Noto | variant 2, `notaryMode: hooks`; implementation `0xca6AbE532ABA748117F9E3E7E487C048A323a953` [PROVISIONAL: T35] |
 | privacy domain | Pente |
 | base ledger | existing Besu QBFT, chain id 1337 |
 | atomic settlement | RD-v2's own `RestrictedAtom`, never unadapted upstream `Atom` |
 
-**Local baseline** (ADR-0022). Until migration to the shared cluster, the base ledger is the local devnet's own Besu QBFT, and the Noto implementation is the one the devnet's chart deploys, pinned by address and bytecode hash in configuration; T35 proves it matches upstream v1.0.0. The check of the shared network's implementation above is deferred to cluster migration.
+**Local baseline** (ADR-0022). Until migration to the shared cluster, the base ledger is the local devnet's own Besu QBFT, and the Noto implementation is the one the devnet's chart deploys, pinned by address and bytecode hash in configuration; T35 proves it matches upstream v1.0.1-rc.2. The check of the shared network's implementation above is deferred to cluster migration.
 
 **Prepare-only rule.** v2 flows never send prepare-only transactions.
 
@@ -602,9 +602,9 @@ Pinned through v2 development and validation (ADR-0015, [Platform baseline and c
 | Noto `delegateLock` | allowed |
 | executing a prepared `spendLock` through `RestrictedAtom` | allowed |
 
-The fork's prepare-only patch stays in the image for other tracks; v2 never depends on it [PROVISIONAL: T32-A; proven for the build by T32-B].
+v2 never depends on how the runtime handles prepare-only transactions [PROVISIONAL: T32-A; proven for the build by T32-B].
 
-**Fork change.** The fork changes only under one of three conditions: (A) a mandatory security gate fails and cannot be adequately mitigated at contract or application level; (B) a reproducible Paladin defect blocks a use case or breaks a v2 invariant; (C) a mandatory capability is missing and cannot be built with smart contracts or application orchestration. Process: reproduce, review, patch, build, regression test, approve; the result is a new approved baseline with a pinned digest and updated provenance. Changes are minimal and upstream-first, and rerun every mandatory validation test plus regression tests of affected other tracks. Upstream fixes #1423 (Noto unlock input handling) and #1394 (Pente event contract attribution) are reproduced first [PROVISIONAL: T33, T34-A] and cherry-picked only if v2 is affected.
+**Runtime change.** v2 never patches or forks Paladin (ADR-0015). A runtime change is considered only under one of three conditions: (A) a mandatory security gate fails and cannot be adequately mitigated at contract or application level; (B) a reproducible Paladin defect blocks a use case or breaks a v2 invariant; (C) a mandatory capability is missing and cannot be built with smart contracts or application orchestration. Process: reproduce on the baseline, report upstream (privately for a security defect), adopt the fix from an official release, rerun every mandatory validation test; the result is a new approved baseline with a pinned digest and updated provenance. Upstream fixes #1423 (Noto unlock input handling) and #1394 (Pente event contract attribution) are part of v1.0.1-rc.2; T33 and T34-A check them on the baseline.
 
 **Shared cluster change control.** No Paladin image replacement on the shared cluster without explicit approval. A candidate image is tested in an isolated environment first. Every proposed image change carries:
 
@@ -1468,7 +1468,7 @@ Written risk acceptance cannot replace every gate.
 | **Non-waivable** (critical integrity and confidentiality) | unauthorized mint; unauthorized state transition; double spending; broken atomicity; unauthorized disclosure of private data; lost settlement finality | a proven breach requires a patch or redesign, reopens the affected ADR, and cannot be accepted in writing |
 | **Conditional** (residual operational risk) | metadata correlation; availability limits; manual rotation; the trusted administrator boundary | recorded in the risk register and accepted for the sandbox |
 
-T8 must prove a non-member cannot produce an unauthorized transition the ledger accepts. If the transport tests show a breach of integrity, confidentiality, authorization or finality, the Paladin fork is patched under §3.6 and the test is rerun before Implementation Validated. A caller with access to BI's Paladin node is inside BI's trust boundary (RR-05): a mint it makes around the hook is detected by reconciliation, not prevented by the ledger. A mint by any actor outside that boundary is an unauthorized mint and non-waivable. The no-OPA, no-shared-CA, no-custom-RPC-authorizer design stays conditional on security validation and never justifies keeping a gap proven to break ledger integrity or confidentiality.
+T8 must prove a non-member cannot produce an unauthorized transition the ledger accepts. If the transport tests show a breach of integrity, confidentiality, authorization or finality, the remedy comes from an official upstream release under §3.6 (no patch) and the test is rerun before Implementation Validated. A caller with access to BI's Paladin node is inside BI's trust boundary (RR-05): a mint it makes around the hook is detected by reconciliation, not prevented by the ledger. A mint by any actor outside that boundary is an unauthorized mint and non-waivable. The no-OPA, no-shared-CA, no-custom-RPC-authorizer design stays conditional on security validation and never justifies keeping a gap proven to break ledger integrity or confidentiality.
 
 ### 8.10 Residual privacy risks
 
@@ -1506,7 +1506,7 @@ Risk owner for every entry: the driving developer, within the sandbox project. I
 | RR-14 | a failed `handleDelegateUnlock` callback is final and leaves the mirror behind for good; a handler error stalls every Noto stream on BI's node | high / possible | reconciliation; restricted mirror correction; incident alert | T1, T13-A, T13-B, T29 | medium | accepted | |
 | RR-15 | a queued transaction runs on a stale mirror after BI's node restarts | critical / possible | lease guard plus startup barrier | T26-A, T17-A, T26-B | pending | **not acceptable if unproven**: must be `PASSED` before Implementation Validated; a failure reopens ADR-0013 for correction and retest | test result under Gate B (§11.7) |
 | RR-16 | manual key and certificate rotation; no shared CA | medium / low | per-peer trust configuration; versioned key ids; revocation | AC-N04.1 | low | accepted (conditional class) | |
-| RR-17 | the pinned fork carries known upstream defects (#1423, #1394) and unverified Noto bytecode | high / unknown | reproduce-first; cherry-pick process; provenance | T33, T34-A, T34-B, T35 | pending | resolved by T33, T34-A and T35 under Gate B | test result under Gate B (§11.7) |
+| RR-17 | the pinned baseline carries upstream defects (#1423, #1394; fixed in v1.0.1-rc.2) or unverified Noto bytecode | high / unknown | reproduce-first; official upstream releases only; provenance | T33, T34-A, T34-B, T35 | pending | resolved by T33, T34-A and T35 under Gate B | test result under Gate B (§11.7) |
 | RR-18 | Besu validator set misbehaves or loses quorum | critical / low | existing QBFT network; stated trust assumption | none in v2 | medium | accepted | |
 | RR-19 | shared cluster capacity or another track's change disturbs v2 | medium / possible | dedicated nodes as target; capacity assessment; change control | capacity assessment | medium | accepted | before deploying the dedicated nodes |
 | RR-20 | a compromised bank backend sends fraudulent Business Messages or disrupts settlement | medium / possible | message signatures; verification against ledger evidence before delegation; cancellation rights | T15, T16-B, AC-07.2, AC-09.1 | low | accepted | |
@@ -1933,7 +1933,7 @@ Requirement → decision → specification section → acceptance test → evide
 ## 13. Design constraints
 
 1. **Sandbox only.** Non-production; synthetic business data only; four Organizations; no high availability, disaster recovery or production hardening.
-2. **Pinned platform.** The baseline of §3.6; no Paladin rebase during v2; the fork changes only under the three conditions of §3.6.
+2. **Pinned platform.** The baseline of §3.6, official Paladin v1.0.1-rc.2 unmodified; no fork or patch; a runtime change only under the three conditions of §3.6.
 3. **BI is the notary** of every Asset Instance, in a BI-only hook group. Nothing new settles while BI's Paladin node is down. R2 is `NOT MET`.
 4. **Noto constraints.** Ledger scale fixed at 4; `execute()` of an atom runs no hook; a failed `handleDelegateUnlock` callback is final; there is no historical state query, no private cancel for a prepared lock, no pause flag and no admission gate; Noto is UUPS-upgradeable by its hook group.
 5. **Pente time is not a business clock.** Deadlines every party must respect are checked on Besu `block.timestamp`.
@@ -1965,7 +1965,7 @@ Requirement → decision → specification section → acceptance test → evide
 | independent funding attestation; cryptographic cross-group Entitlement verification | later version |
 | observer or auditor node; anonymity | pseudonymity only |
 | shared SSO; cumulative time-based limits on the ledger | |
-| rebase onto Paladin `v1.0.1`; removing the fork's prepare-only patch | separate decision after v2 is validated |
+| moving from Paladin `v1.0.1-rc.2` to the `v1.0.1` final release | separate ADR-0015 decision |
 | `createMintLock` for Primary Awards; storing a hash instead of cancellation calldata | rejected for v2 |
 | numerical performance SLA | Gate C measures only |
 | changes to other tracks on the shared cluster (Zeto, Stealth, Fabric-X, Lensa) | |
@@ -1980,7 +1980,7 @@ A capability listed here is designed but not proven on the pinned platform. A `F
 
 | Capability | Tests (§11.3, run under Gate B) | Reopens on failure |
 |---|---|---|
-| security premise of BI-only hook groups (no unauthorized invoke, deploy, endorsement, coordinator takeover or receipt injection) | T7, T8, T9, T10-A, T11-A | ADR-0002, ADR-0004, ADR-0014; fork patch under ADR-0015 |
+| security premise of BI-only hook groups (no unauthorized invoke, deploy, endorsement, coordinator takeover or receipt injection) | T7, T8, T9, T10-A, T11-A | ADR-0002, ADR-0004, ADR-0014; upstream remediation under ADR-0015 |
 | execution of a fully delegated atom while BI's node is down (`BI-OUTAGE-EXEC`) | T1 | ADR-0002, ADR-0017 |
 | clean behavior with an offline recipient or an offline uninvolved bank | T2, T3 | ADR-0013 |
 | bound on Pente time lag | T4 | ADR-0004 |
