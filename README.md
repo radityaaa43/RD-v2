@@ -20,7 +20,8 @@ One TypeScript monorepo (pnpm workspaces), one backend image and one frontend im
 | `apps/frontend` | React + Vite console; calls only its own backend's relative `/v1` URLs, by polling |
 | `infra/local` | Docker Compose file for the local BI, Bank BRI, Bank Mandiri and Bank BCA stacks |
 | `infra/devnet` | isolated kind devnet with Besu and a Paladin node per Organization, for S3 tests ([README](infra/devnet/README.md)) |
-| `packages/`, `services/`, `tests/`, `contracts/` | shared packages, Mock RTGS and Mock D-ETP, cross-seam tests and contracts; created when a ticket needs them |
+| `contracts` | Solidity, built and tested with Foundry outside the pnpm workspace: the RD core hook and `AssetRegistry`; S2 tests (spec §11.2) |
+| `packages/`, `services/`, `tests/` | shared packages, Mock RTGS and Mock D-ETP and cross-seam tests; created when a ticket needs them |
 
 Each backend reads its Organization configuration from the JSON file named by `ORGANIZATION_CONFIG`
 (examples: `infra/local/organizations/`): identity, role (`bi` or `bank`) and Wallets with their Signing Identities.
@@ -52,6 +53,12 @@ pnpm lint && pnpm typecheck && pnpm test
 
 Backend tests create a throwaway database per stack on `TEST_DATABASE_URL`
 (default `postgres://postgres:postgres@localhost:55432/postgres`).
+
+Contracts (needs [Foundry](https://getfoundry.sh) and `git submodule update --init`):
+
+```sh
+cd contracts && forge fmt --check && forge build --deny warnings && forge test
+```
 
 The backend reaches its own Paladin node only through the Paladin adapter (`apps/backend/src/paladin.ts`), at
 `PALADIN_URL`; `pnpm lint` refuses the Paladin SDK in any other application code. S1 tests use

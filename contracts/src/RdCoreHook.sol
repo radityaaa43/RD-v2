@@ -1,0 +1,282 @@
+// SPDX-License-Identifier: Apache-2.0
+pragma solidity ^0.8.28;
+
+import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
+import {AssetRegistry} from "./AssetRegistry.sol";
+
+/// @title RdCoreHook
+/// @notice The only policy entry point for RD (spec §4.2, §4.3). Runs privately in RD's BI-only Pente group as the
+///         hook of RD's Noto token. Noto stays canonical for ownership; the mirror here is derived from hook callbacks.
+/// @dev Security standard §4.7: every Noto entry point checks `msg.sender == notary`, activation and the bound Noto;
+///      the only external calls are the prepared Noto call (Noto address and expected selector) and the registry's
+///      activation; no upstream `NotoLocks` is used. Lock, burn and unlock paths are refused until they are delivered.
+contract RdCoreHook is INotoHooks {
+    bytes4 internal constant NOTO_MINT = bytes4(keccak256("mint(bytes32,bytes32[],bytes,bytes)"));
+    bytes4 internal constant NOTO_TRANSFER = bytes4(keccak256("transfer(bytes32,bytes32[],bytes32[],bytes,bytes)"));
+
+    error InvalidConfiguration();
+    error Unauthorized();
+    error AlreadyBound();
+    error NotoNotBound();
+    error NotActive();
+    error AlreadyActive();
+    error WrongNoto();
+    error WrongNotoCall();
+    error Unsupported();
+    error InvalidReference();
+    error AlreadyRegistered();
+    error ReferenceMismatch();
+
+    enum ReferenceStatus {
+        NONE,
+        REGISTERED,
+        USED,
+        VOIDED
+    }
+
+    /// @notice A funded Conversion Reference: the destination Wallet and amount Mock RTGS confirmed.
+    struct ConversionReference {
+        address wallet;
+        uint256 amount;
+        bytes32 rtgsConfirmation;
+        ReferenceStatus status;
+    }
+
+    event Activated();
+
+    /// @notice The instance's notary Signing Identity (`rd.notary`): the only caller of the Noto entry points.
+    address public immutable notary;
+    /// @notice `bi.rd.minter`: the only Signing Identity whose mint is accepted.
+    address public immutable minter;
+    /// @notice The deployment identity: binds Noto and activates.
+    address public immutable deployer;
+    address public immutable registry;
+    bytes32 public immutable instanceId;
+
+    address public noto;
+    bool public active;
+
+    /// @dev Keyed by the commitment the mint carries as its Noto `data`; the plaintext reference never goes on-ledger.
+    mapping(bytes32 key => ConversionReference) internal _references;
+
+    /// @notice The mirror: derived from hook callbacks and reconciled against Noto, never a source of ownership.
+    mapping(address wallet => uint256) public balanceOf;
+    uint256 public totalSupply;
+
+    constructor(address notary_, address minter_, address registry_, bytes32 instanceId_) {
+        if (
+            notary_ == address(0) || minter_ == address(0) || registry_ == address(0) || notary_ == msg.sender
+                || minter_ == notary_
+        ) revert InvalidConfiguration();
+        notary = notary_;
+        minter = minter_;
+        deployer = msg.sender;
+        registry = registry_;
+        instanceId = instanceId_;
+    }
+
+    modifier onlyDeployer() {
+        if (msg.sender != deployer) revert Unauthorized();
+        _;
+    }
+
+    modifier onlyMinter() {
+        if (msg.sender != minter) revert Unauthorized();
+        _;
+    }
+
+    modifier onlyActive() {
+        if (!active) revert NotActive();
+        _;
+    }
+
+    /// @dev Every Noto entry point: from the notary, once active, for the bound Noto only.
+    modifier fromNoto(PreparedTransaction calldata prepared) {
+        if (msg.sender != notary) revert Unauthorized();
+        if (!active) revert NotActive();
+        if (prepared.contractAddress != noto) revert WrongNoto();
+        _;
+    }
+
+    function bindNoto(address noto_) external onlyDeployer {
+        if (noto != address(0)) revert AlreadyBound();
+        if (noto_ == address(0)) revert InvalidConfiguration();
+        noto = noto_;
+    }
+
+    /// @notice Activates the hook and, in the same Pente transition, moves the registry entry `DEPLOYED → ACTIVE`
+    ///         (AC-02.5). If the registry refuses, the whole transition reverts.
+    function activate() external onlyDeployer {
+        if (noto == address(0)) revert NotoNotBound();
+        if (active) revert AlreadyActive();
+        active = true;
+        emit Activated();
+        emit PenteExternalCall(registry, abi.encodeCall(AssetRegistry.activate, (instanceId)));
+    }
+
+    function conversionReference(bytes32 key) external view returns (ConversionReference memory) {
+        return _references[key];
+    }
+
+    /// @notice Records a Conversion Reference once Mock RTGS confirmed the funding; a key is registered only once.
+    function registerConversionReference(bytes32 key, address wallet, uint256 amount, bytes32 rtgsConfirmation)
+        external
+        onlyActive
+        onlyMinter
+    {
+        if (wallet == address(0) || amount == 0 || rtgsConfirmation == bytes32(0)) revert InvalidReference();
+        if (_references[key].status != ReferenceStatus.NONE) revert AlreadyRegistered();
+        _references[key] = ConversionReference(wallet, amount, rtgsConfirmation, ReferenceStatus.REGISTERED);
+    }
+
+    /// @notice Voids an unused reference, so its pending mint fails (void-before-compensate, spec §5.2).
+    function voidConversionReference(bytes32 key) external onlyActive onlyMinter {
+        if (_references[key].status != ReferenceStatus.REGISTERED) revert InvalidReference();
+        _references[key].status = ReferenceStatus.VOIDED;
+    }
+
+    /// @notice Mints only for `bi.rd.minter`, consuming one registered reference bound to `to` and `amount`.
+    function onMint(
+        address sender,
+        address to,
+        uint256 amount,
+        bytes calldata data,
+        PreparedTransaction calldata prepared
+    ) external fromNoto(prepared) {
+        if (sender != minter) revert Unauthorized();
+        if (data.length != 32) revert InvalidReference();
+        // casting to bytes32 is safe because data is exactly 32 bytes
+        // forge-lint: disable-next-line(unsafe-typecast)
+        ConversionReference storage ref = _references[bytes32(data)];
+        if (ref.status != ReferenceStatus.REGISTERED) revert InvalidReference();
+        if (ref.wallet != to || ref.amount != amount) revert ReferenceMismatch();
+        ref.status = ReferenceStatus.USED;
+
+        totalSupply += amount;
+        balanceOf[to] += amount;
+        _submit(prepared, NOTO_MINT);
+    }
+
+    /// @notice A Wallet moves only its own RD. Eligibility, freeze, pause and limits arrive with the RD transfer ticket.
+    function onTransfer(
+        address sender,
+        address from,
+        address to,
+        uint256 amount,
+        bytes calldata,
+        PreparedTransaction calldata prepared
+    ) external fromNoto(prepared) {
+        if (sender != from) revert Unauthorized();
+        balanceOf[from] -= amount;
+        balanceOf[to] += amount;
+        _submit(prepared, NOTO_TRANSFER);
+    }
+
+    /// @dev Passes the prepared Noto call on, only if it is the call this hook path expects.
+    function _submit(PreparedTransaction calldata prepared, bytes4 selector) internal {
+        if (prepared.encodedCall.length < 4 || bytes4(prepared.encodedCall[:4]) != selector) revert WrongNotoCall();
+        emit PenteExternalCall(prepared.contractAddress, prepared.encodedCall);
+    }
+
+    function onBurn(address, address, uint256, bytes calldata, PreparedTransaction calldata prepared)
+        external
+        view
+        fromNoto(prepared)
+    {
+        revert Unsupported();
+    }
+
+    function onLock(address, bytes32, address, uint256, bytes calldata, PreparedTransaction calldata prepared)
+        external
+        view
+        fromNoto(prepared)
+    {
+        revert Unsupported();
+    }
+
+    function onPrepareMintUnlock(
+        address,
+        bytes32,
+        UnlockRecipient[] calldata,
+        bytes calldata,
+        PreparedTransaction calldata prepared
+    ) external view fromNoto(prepared) {
+        revert Unsupported();
+    }
+
+    function onPrepareBurnUnlock(
+        address,
+        bytes32,
+        address,
+        uint256,
+        bytes calldata,
+        PreparedTransaction calldata prepared
+    ) external view fromNoto(prepared) {
+        revert Unsupported();
+    }
+
+    function onUnlock(
+        address,
+        bytes32,
+        UnlockRecipient[] calldata,
+        bytes calldata,
+        PreparedTransaction calldata prepared
+    ) external view fromNoto(prepared) {
+        revert Unsupported();
+    }
+
+    function onCreateTransferLock(
+        address,
+        bytes32,
+        address,
+        uint256,
+        UnlockRecipient[] calldata,
+        bytes calldata,
+        PreparedTransaction calldata prepared
+    ) external view fromNoto(prepared) {
+        revert Unsupported();
+    }
+
+    function onCreateMintLock(
+        address,
+        bytes32,
+        UnlockRecipient[] calldata,
+        bytes calldata,
+        PreparedTransaction calldata prepared
+    ) external view fromNoto(prepared) {
+        revert Unsupported();
+    }
+
+    function onCreateBurnLock(address, bytes32, address, uint256, bytes calldata, PreparedTransaction calldata prepared)
+        external
+        view
+        fromNoto(prepared)
+    {
+        revert Unsupported();
+    }
+
+    function onPrepareUnlock(
+        address,
+        bytes32,
+        UnlockRecipient[] calldata,
+        bytes calldata,
+        PreparedTransaction calldata prepared
+    ) external view fromNoto(prepared) {
+        revert Unsupported();
+    }
+
+    function onDelegateLock(address, bytes32, address, PreparedTransaction calldata prepared)
+        external
+        view
+        fromNoto(prepared)
+    {
+        revert Unsupported();
+    }
+
+    /// @dev No lock path is delivered yet, so no delegated unlock can exist to report.
+    function handleDelegateUnlock(address, bytes32, UnlockRecipient[] calldata, bytes calldata) external view {
+        if (msg.sender != notary) revert Unauthorized();
+        if (!active) revert NotActive();
+        revert Unsupported();
+    }
+}

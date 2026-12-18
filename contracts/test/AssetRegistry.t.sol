@@ -1,0 +1,145 @@
+// SPDX-License-Identifier: Apache-2.0
+pragma solidity ^0.8.28;
+
+import {Test} from "forge-std/Test.sol";
+import {AssetRegistry} from "../src/AssetRegistry.sol";
+
+contract AssetRegistryTest is Test {
+    address registrar = makeAddr("bi.asset.registrar");
+    address group = makeAddr("rd group");
+    bytes32 constant RD = keccak256("rd");
+
+    AssetRegistry registry;
+
+    function setUp() public {
+        registry = new AssetRegistry(registrar);
+    }
+
+    function _registration() internal returns (AssetRegistry.Registration memory) {
+        return AssetRegistry.Registration({
+            seriesCode: "RD",
+            termsVersion: "1",
+            termsManifestCid: "bafyrdterms",
+            moduleVersion: "rd-core-hook/1.0.0",
+            noto: makeAddr("noto"),
+            group: group,
+            hook: makeAddr("hook")
+        });
+    }
+
+    function _register() internal {
+        vm.prank(registrar);
+        registry.register(RD, _registration());
+    }
+
+    function test_registrarRegistersAnInstanceAsDeployed() public {
+        _register();
+
+        AssetRegistry.AssetInstance memory instance = registry.instance(RD);
+        assertEq(instance.seriesCode, "RD");
+        assertEq(instance.termsVersion, "1");
+        assertEq(instance.termsManifestCid, "bafyrdterms");
+        assertEq(instance.moduleVersion, "rd-core-hook/1.0.0");
+        assertEq(instance.noto, makeAddr("noto"));
+        assertEq(instance.group, group);
+        assertEq(instance.hook, makeAddr("hook"));
+        assertEq(uint8(instance.status), uint8(AssetRegistry.Status.DEPLOYED));
+    }
+
+    function test_onlyTheRegistrarRegisters() public {
+        vm.expectRevert(AssetRegistry.Unauthorized.selector);
+        vm.prank(makeAddr("bi.policy.admin"));
+        registry.register(RD, _registration());
+    }
+
+    function test_anInstanceIdIsRegisteredOnce() public {
+        _register();
+        vm.expectRevert(AssetRegistry.AlreadyRegistered.selector);
+        vm.prank(registrar);
+        registry.register(RD, _registration());
+    }
+
+    function test_aSeriesHasOneLiveInstance() public {
+        _register();
+        vm.expectRevert(AssetRegistry.SeriesHasLiveInstance.selector);
+        vm.prank(registrar);
+        registry.register(keccak256("rd-2"), _registration());
+    }
+
+    function test_aSeriesMayGetANewInstanceOnceTheLastIsRetired() public {
+        _register();
+        vm.prank(registrar);
+        registry.setStatus(RD, AssetRegistry.Status.RETIRED);
+
+        vm.prank(registrar);
+        registry.register(keccak256("rd-2"), _registration());
+    }
+
+    function test_theBoundGroupActivatesItsDeployedInstance() public {
+        _register();
+
+        vm.prank(group);
+        registry.activate(RD);
+
+        assertEq(uint8(registry.instance(RD).status), uint8(AssetRegistry.Status.ACTIVE));
+    }
+
+    function test_nobodyButTheBoundGroupActivates() public {
+        _register();
+        address[2] memory others = [registrar, makeAddr("other group")];
+        for (uint256 i; i < others.length; i++) {
+            vm.expectRevert(AssetRegistry.Unauthorized.selector);
+            vm.prank(others[i]);
+            registry.activate(RD);
+        }
+    }
+
+    function test_activationOnlyMovesDeployedToActive() public {
+        _register();
+        vm.prank(group);
+        registry.activate(RD);
+
+        vm.expectRevert(AssetRegistry.InvalidStatus.selector);
+        vm.prank(group);
+        registry.activate(RD);
+    }
+
+    function test_theRegistrarMakesAuthorizedStatusChanges() public {
+        _register();
+        AssetRegistry.Status[4] memory allowed = [
+            AssetRegistry.Status.TRADING_CLOSED,
+            AssetRegistry.Status.MATURED,
+            AssetRegistry.Status.COMPROMISED,
+            AssetRegistry.Status.RETIRED
+        ];
+        for (uint256 i; i < allowed.length; i++) {
+            vm.prank(registrar);
+            registry.setStatus(RD, allowed[i]);
+            assertEq(uint8(registry.instance(RD).status), uint8(allowed[i]));
+        }
+    }
+
+    function test_theRegistrarCannotActivateOrRedeploy() public {
+        _register();
+        AssetRegistry.Status[3] memory refused =
+            [AssetRegistry.Status.ACTIVE, AssetRegistry.Status.DEPLOYED, AssetRegistry.Status.NONE];
+        for (uint256 i; i < refused.length; i++) {
+            vm.expectRevert(AssetRegistry.InvalidStatus.selector);
+            vm.prank(registrar);
+            registry.setStatus(RD, refused[i]);
+        }
+    }
+
+    function test_onlyTheRegistrarChangesStatus() public {
+        _register();
+        vm.expectRevert(AssetRegistry.Unauthorized.selector);
+        vm.prank(group);
+        registry.setStatus(RD, AssetRegistry.Status.COMPROMISED);
+    }
+
+    function test_statusOfAnUnregisteredInstanceCannotChange() public {
+        vm.expectRevert(AssetRegistry.NotRegistered.selector);
+        vm.prank(registrar);
+        registry.setStatus(RD, AssetRegistry.Status.COMPROMISED);
+    }
+}
