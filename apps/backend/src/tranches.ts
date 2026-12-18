@@ -1,12 +1,14 @@
 // The Tranche of a deployed Series (spec §2.1, §4.3, §6.2): a BI Operator proposes its cap, a different BI Approver
 // approves it, and the approval fixes the cap on the Series' hook under its Tranche Reference (`bi.policy.admin`). Core
-// holds the first Tranche only; a reopening is [Extended].
+// holds the first Tranche only; a reopening is [Extended]. Once every Auction of the Tranche has approved Awards, its mint
+// is authorized for their total the same way, once (decisions of 2026-12-18).
 import { id as keccakText } from 'ethers';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { audit } from './audit.ts';
 import { dfabiSigningIdentities } from './deployments.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import type { MockDetpAdapter } from './mock-detp.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 
@@ -53,11 +55,48 @@ const toTranche = (r: TrancheRow) => ({
   decidedAt: r.decided_at?.toISOString() ?? null,
 });
 
+const mintAuthorizationSchema = {
+  type: 'object',
+  required: ['id', 'trancheId', 'amount', 'status', 'makerId', 'checkerId', 'createdAt', 'decidedAt'],
+  properties: {
+    id: { type: 'string', format: 'uuid' },
+    trancheId: { type: 'string', format: 'uuid' },
+    amount: { type: 'string', description: "Nominal in rupiah: the total of the Tranche's approved Awards" },
+    status: { type: 'string', enum: ['PENDING_APPROVAL', 'APPROVED', 'REJECTED'] },
+    makerId: { type: 'string', format: 'uuid' },
+    checkerId: { type: ['string', 'null'] },
+    createdAt: { type: 'string', format: 'date-time' },
+    decidedAt: { type: ['string', 'null'], format: 'date-time' },
+  },
+} as const;
+
+interface MintAuthorizationRow {
+  id: string;
+  tranche_id: string;
+  amount: string;
+  status: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
+  maker_id: string;
+  checker_id: string | null;
+  created_at: Date;
+  decided_at: Date | null;
+}
+
+const toMintAuthorization = (r: MintAuthorizationRow) => ({
+  id: r.id,
+  trancheId: r.tranche_id,
+  amount: r.amount,
+  status: r.status,
+  makerId: r.maker_id,
+  checkerId: r.checker_id,
+  createdAt: r.created_at.toISOString(),
+  decidedAt: r.decided_at?.toISOString() ?? null,
+});
+
 const columns = '*, created_at::text AS created_at_key';
 const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } };
 const module = 'product-series';
 
-export async function trancheRoutes(app: FastifyInstance, { pool, paladin }: { pool: pg.Pool; paladin?: PaladinAdapter }) {
+export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockDetp }: { pool: pg.Pool; paladin?: PaladinAdapter; mockDetp?: MockDetpAdapter }) {
   const refuse = async (request: FastifyRequest, action: string, target: string, problem: Problem): Promise<never> => {
     await audit(pool, request, action, 'refused', target);
     throw problem;
@@ -151,6 +190,17 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin }: { p
     },
   );
 
+  /** The Series' hook and its group, where `bi.policy.admin` acts for a Tranche. */
+  const hookOf = async (assetInstanceId: string) => {
+    const { rows } = await pool.query<{ hook_address: string; group_address: string; group_id: string }>(
+      `SELECT a.hook_address, a.group_address, s.verification->>'groupId' AS group_id
+         FROM asset_instance a JOIN deployment_step s ON s.asset_instance_id = a.id AND s.step = 'create-hook-group' WHERE a.id = $1`,
+      [assetInstanceId],
+    );
+    const instance = rows[0]!;
+    return { group: { id: instance.group_id, address: instance.group_address }, hook: instance.hook_address };
+  };
+
   app.post<{ Params: { id: string } }>(
     '/v1/tranches/:id/approve',
     {
@@ -164,20 +214,15 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin }: { p
     async (request) => {
       const { tranche, target } = await decide(request, 'approve-tranche');
       if (!paladin) throw new Problem(502, 'paladin-unconfigured', 'This Organization has no Paladin node configured');
-      const { rows } = await pool.query<{ hook_address: string; group_address: string; group_id: string }>(
-        `SELECT a.hook_address, a.group_address, s.verification->>'groupId' AS group_id
-           FROM asset_instance a JOIN deployment_step s ON s.asset_instance_id = a.id AND s.step = 'create-hook-group' WHERE a.id = $1`,
-        [tranche.asset_instance_id],
-      );
-      const instance = rows[0]!;
+      const { group, hook } = await hookOf(tranche.asset_instance_id);
       const cap = (BigInt(tranche.cap) * ledgerUnitsPerRupiah).toString();
       let receipt;
       try {
         // The first Tranche's cap is also the cumulative Series cap. The key makes a repeated approval the same transaction.
         receipt = await paladin.sendToHook(
           `tranche/${tranche.id}/approve-tranche`,
-          { id: instance.group_id, address: instance.group_address },
-          instance.hook_address,
+          group,
+          hook,
           dfabiSigningIdentities.policyAdmin,
           'approveTranche',
           [keccakText(tranche.tranche_reference), cap, cap],
@@ -205,4 +250,108 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin }: { p
       return toTranche(rejected);
     },
   );
+
+  const findMint = async (id: string) => {
+    const { rows } = await pool.query<MintAuthorizationRow>('SELECT * FROM mint_authorization WHERE id = $1', [id]);
+    if (!rows[0]) throw new Problem(404, 'mint-authorization-not-found', 'Mint authorization not found');
+    return rows[0];
+  };
+
+  /** The total of the Tranche's approved Awards, only once every Auction of it has them: before that, its Awards are not final. */
+  const awardedTotal = async (trancheReference: string) => {
+    if (!mockDetp) throw new Problem(503, 'mock-detp-not-configured', 'Mock D-ETP is not configured');
+    try {
+      const auctions = (await mockDetp.auctions()).filter((a) => a.trancheReference === trancheReference);
+      if (!auctions.length || auctions.some((a) => a.status !== 'AWARDED')) return null;
+      const awards = await Promise.all(auctions.map((a) => mockDetp.awards(a.id)));
+      return awards.flatMap((a) => a.awards).reduce((sum, w) => sum + BigInt(w.nominal), 0n);
+    } catch {
+      throw new Problem(502, 'mock-detp-unavailable', 'Mock D-ETP did not answer');
+    }
+  };
+
+  app.post<{ Params: { id: string } }>(
+    '/v1/tranches/:id/mint-authorizations',
+    {
+      config: { access: ['bi.operator'], module },
+      schema: {
+        summary: "Propose the mint authorization of a Tranche for the total of its approved Awards (BI Operator), once all its Auctions are awarded",
+        params: idParams,
+        response: { 201: mintAuthorizationSchema, ...errors, 502: problemResponse },
+      },
+    },
+    async (request, reply) => {
+      const tranche = await find(request.params.id);
+      const target = `tranche ${tranche.id}`;
+      if (tranche.status !== 'APPROVED') await refuse(request, 'propose-mint-authorization', target, new Problem(409, 'tranche-not-approved', 'Only an approved Tranche is minted'));
+      const total = await awardedTotal(tranche.tranche_reference);
+      if (total === null) {
+        await refuse(request, 'propose-mint-authorization', target, new Problem(409, 'awards-not-final', 'Every Auction of the Tranche needs approved Awards first'));
+      }
+      if (total === 0n) await refuse(request, 'propose-mint-authorization', target, new Problem(409, 'nothing-awarded', 'The Tranche has no approved Award to mint for'));
+      const { rows } = await pool
+        .query<MintAuthorizationRow>('INSERT INTO mint_authorization (tranche_id, amount, maker_id) VALUES ($1, $2, $3) RETURNING *', [
+          tranche.id,
+          total!.toString(),
+          request.user!.id,
+        ])
+        .catch(async (err: { code?: string }) => {
+          if (err.code !== '23505') throw err;
+          return refuse(request, 'propose-mint-authorization', target, new Problem(409, 'mint-authorization-exists', "The Tranche's mint is already authorized or awaiting approval"));
+        });
+      await audit(pool, request, 'propose-mint-authorization', 'allowed', `mint-authorization ${rows[0]!.id}`);
+      return reply.code(201).send(toMintAuthorization(rows[0]!));
+    },
+  );
+
+  for (const decision of ['approve', 'reject'] as const) {
+    app.post<{ Params: { id: string } }>(
+      `/v1/mint-authorizations/:id/${decision}`,
+      {
+        config: { access: ['bi.approver'], module },
+        schema: {
+          summary:
+            decision === 'approve'
+              ? "Approve a mint authorization (BI Approver, never its maker): bi.policy.admin fixes the amount on the Series' hook, once"
+              : 'Reject a mint authorization (BI Approver, never its maker)',
+          params: idParams,
+          response: { 200: mintAuthorizationSchema, ...errors, 502: problemResponse },
+        },
+      },
+      async (request) => {
+        const action = `${decision}-mint-authorization`;
+        const mint = await findMint(request.params.id);
+        const target = `mint-authorization ${mint.id}`;
+        if (mint.maker_id === request.user!.id) await refuse(request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+        if (mint.status !== 'PENDING_APPROVAL') await refuse(request, action, target, new Problem(409, 'wrong-status', 'The mint authorization is not PENDING_APPROVAL'));
+        let approval: object | null = null;
+        if (decision === 'approve') {
+          if (!paladin) throw new Problem(502, 'paladin-unconfigured', 'This Organization has no Paladin node configured');
+          const tranche = await find(mint.tranche_id);
+          const { group, hook } = await hookOf(tranche.asset_instance_id);
+          try {
+            // The key makes a repeated approval the same transaction; the hook refuses a second authorization.
+            const { transactionId, transactionHash, blockNumber } = await paladin.sendToHook(
+              `mint-authorization/${mint.id}/authorize-mint`,
+              group,
+              hook,
+              dfabiSigningIdentities.policyAdmin,
+              'authorizeMint',
+              [keccakText(tranche.tranche_reference), (BigInt(mint.amount) * ledgerUnitsPerRupiah).toString()],
+            );
+            approval = { transactionId, transactionHash, blockNumber };
+          } catch {
+            throw new Problem(502, 'mint-not-authorized', "The Series' hook did not authorize the mint; nothing changed");
+          }
+        }
+        const { rows } = await pool.query<MintAuthorizationRow>(
+          `UPDATE mint_authorization SET status = $2, checker_id = $3, approval = $4, decided_at = now() WHERE id = $1 AND status = 'PENDING_APPROVAL' RETURNING *`,
+          [mint.id, decision === 'approve' ? 'APPROVED' : 'REJECTED', request.user!.id, approval],
+        );
+        if (!rows[0]) throw new Problem(409, 'wrong-status', 'The mint authorization is no longer PENDING_APPROVAL');
+        await audit(pool, request, action, 'allowed', target);
+        return toMintAuthorization(rows[0]);
+      },
+    );
+  }
 }

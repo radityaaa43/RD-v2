@@ -8,6 +8,8 @@ import { rdSigningIdentities } from '../src/deployments.ts';
 import { besuAdapter } from '../src/besu.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter } from '../src/paladin.ts';
+import { createPeerDirectory } from '../src/peers.ts';
+import { credentials, peerEntry } from '../test/peer-stack.ts';
 import { startStack, type Session } from '../test/stack.ts';
 import { approvedNotoBaseline, deployAssetRegistry, nodeOf, runId as run, saveEvidence } from './devnet.ts';
 
@@ -73,7 +75,8 @@ describe('RD transfer on the devnet: Bank BRI pays Bank Mandiri, Bank BCA is not
     const polling = { assetRegistryAddress: registry, registryPollMs: 2000, ledgerPollMs: 2000 };
     bi = await startStack(
       'bi',
-      { paladin: nodes.bi, besu: besuAdapter(nodeOf('bi').besuUrl), ipfs: ipfsAdapter(nodeOf('bi').ipfsUrl) },
+      // BI's peer directory: the banks of the approved Organization configuration.
+      { paladin: nodes.bi, besu: besuAdapter(nodeOf('bi').besuUrl), ipfs: ipfsAdapter(nodeOf('bi').ipfsUrl), peers: createPeerDirectory(['bri', 'mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1'))) },
       { ...polling, notoBaseline: await approvedNotoBaseline() },
     );
     [bri, mandiri, bca] = await Promise.all([

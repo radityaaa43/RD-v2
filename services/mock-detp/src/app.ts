@@ -2,6 +2,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import swagger from '@fastify/swagger';
 import Fastify, { type FastifyError, type FastifyRequest } from 'fastify';
 import type pg from 'pg';
+import { conventionProblem, priceFromYield, settlementAmount, type Convention } from './convention.ts';
 
 export interface AppOptions {
   pool: pg.Pool;
@@ -48,7 +49,7 @@ interface AuctionRow {
   id: string;
   series_code: string;
   tranche_reference: string;
-  date: string;
+  settlement_date: string;
   target_nominal: string;
   supply_cap: string;
   denomination: string;
@@ -56,6 +57,7 @@ interface AuctionRow {
   window_end: Date;
   method: Method;
   quote: Quote;
+  convention: Convention;
   participants: string[];
   created_by: string;
   created_at: Date;
@@ -63,19 +65,33 @@ interface AuctionRow {
   awards_maker: string | null;
   awards_checker: string | null;
 }
-const auctionColumns = '*, date::text AS date';
+const auctionColumns = '*, settlement_date::text AS settlement_date';
+const date = { type: 'string', format: 'date' } as const;
+const conventionSchema = {
+  type: 'object',
+  required: ['type', 'issueDate', 'maturityDate'],
+  additionalProperties: false,
+  description: "The Series' approved calculation convention (Terms Manifest), against which prices, yields and settlement amounts are checked",
+  properties: {
+    type: { type: 'string', enum: ['true-discount-act-360', 'fixed-coupon-act-act-icma'] },
+    issueDate: date,
+    maturityDate: date,
+    couponRate: { type: 'string', pattern: '^[0-9]{1,3}(\\.[0-9]{1,6})?$', description: 'Fixed coupon only: annual rate in percent' },
+    firstCouponDate: { ...date, description: 'Fixed coupon only' },
+  },
+} as const;
 
 const auctionSchema = {
   type: 'object',
   required: [
-    'id', 'seriesCode', 'trancheReference', 'date', 'targetNominal', 'supplyCap', 'denomination', 'windowStart', 'windowEnd',
-    'method', 'quote', 'participants', 'status', 'createdBy', 'createdAt',
+    'id', 'seriesCode', 'trancheReference', 'settlementDate', 'targetNominal', 'supplyCap', 'denomination', 'windowStart', 'windowEnd',
+    'method', 'quote', 'convention', 'participants', 'status', 'createdBy', 'createdAt',
   ],
   properties: {
     id: uuid,
     seriesCode: { type: 'string' },
     trancheReference: { type: 'string' },
-    date: { type: 'string', format: 'date', description: 'The settlement date of its Awards' },
+    settlementDate: { ...date, description: 'The settlement date of its Awards, distinct from the bid window' },
     targetNominal: { type: 'string' },
     supplyCap: { type: 'string', description: "The Tranche's approved cap, in rupiah" },
     denomination: { type: 'string' },
@@ -83,6 +99,7 @@ const auctionSchema = {
     windowEnd: { type: 'string', format: 'date-time' },
     method: { type: 'string', enum: ['MULTIPLE_PRICE', 'UNIFORM_PRICE'] },
     quote: { type: 'string', enum: ['PRICE', 'YIELD'], description: 'Whether bids name a price or a yield' },
+    convention: conventionSchema,
     participants: { type: 'array', items: { type: 'string' } },
     status: { type: 'string', enum: ['SCHEDULED', 'OPEN', 'CLOSED', 'AWARDS_PROPOSED', 'AWARDED'] },
     createdBy: uuid,
@@ -99,6 +116,7 @@ interface BidRow {
   price: string | null;
   yield: string | null;
   received_at: Date;
+  seq: string;
 }
 
 const bidSchema = {
@@ -127,7 +145,7 @@ interface AwardRow {
   price: string;
   yield: string | null;
   settlement_amount: string;
-  date: string;
+  settlement_date: string;
 }
 
 const awardsSchema = {
@@ -151,7 +169,10 @@ const awardsSchema = {
           nominal: { type: 'string', description: 'Awarded Nominal, rupiah' },
           price: { type: 'string', description: 'Percent of face' },
           yield: { type: ['string', 'null'] },
-          settlementAmount: { type: 'string', description: 'RD to pay, raw ledger units (scale 4): Nominal × price / 100' },
+          settlementAmount: {
+            type: 'string',
+            description: 'RD to pay, raw ledger units (scale 4), whole sen: Nominal × price / 100, plus accrued interest for a fixed coupon Series',
+          },
           settlementDate: { type: 'string', format: 'date' },
         },
       },
@@ -218,7 +239,7 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
     id: a.id,
     seriesCode: a.series_code,
     trancheReference: a.tranche_reference,
-    date: a.date,
+    settlementDate: a.settlement_date,
     targetNominal: a.target_nominal,
     supplyCap: a.supply_cap,
     denomination: a.denomination,
@@ -226,6 +247,7 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
     windowEnd: a.window_end.toISOString(),
     method: a.method,
     quote: a.quote,
+    convention: a.convention,
     participants: a.participants,
     status: statusOf(a),
     createdBy: a.created_by,
@@ -252,7 +274,7 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
   const awardsOf = async (db: pg.Pool | pg.PoolClient, auctionId: string) => {
     const a = await findAuction(db, auctionId);
     const { rows } = await db.query<AwardRow>(
-      `SELECT w.reference, w.bid_id, b.bidder, a.series_code, a.tranche_reference, w.nominal, w.price, w.yield, w.settlement_amount, a.date::text AS date
+      `SELECT w.reference, w.bid_id, b.bidder, a.series_code, a.tranche_reference, w.nominal, w.price, w.yield, w.settlement_amount, a.settlement_date::text AS settlement_date
          FROM award w JOIN bid b ON b.id = w.bid_id JOIN auction a ON a.id = w.auction_id
         WHERE w.auction_id = $1 ORDER BY w.reference`,
       [auctionId],
@@ -271,7 +293,7 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
         price: w.price,
         yield: w.yield,
         settlementAmount: w.settlement_amount,
-        settlementDate: w.date,
+        settlementDate: w.settlement_date,
       })),
     };
   };
@@ -312,7 +334,7 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
     Body: {
       seriesCode: string;
       trancheReference: string;
-      date: string;
+      settlementDate: string;
       targetNominal: string;
       supplyCap: string;
       denomination: string;
@@ -320,6 +342,7 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
       windowEnd: string;
       method: Method;
       quote: Quote;
+      convention: Convention;
       participants: string[];
       actor: string;
     };
@@ -327,15 +350,18 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
     '/v1/auctions',
     {
       schema: {
-        summary: 'Create an Auction for a Series and Tranche with its bid window, pricing method and eligible banks',
+        summary: 'Create an Auction for a Series and Tranche with its settlement date, bid window, pricing method, convention and eligible banks',
         body: {
           type: 'object',
-          required: ['seriesCode', 'trancheReference', 'date', 'targetNominal', 'supplyCap', 'denomination', 'windowStart', 'windowEnd', 'method', 'quote', 'participants', 'actor'],
+          required: [
+            'seriesCode', 'trancheReference', 'settlementDate', 'targetNominal', 'supplyCap', 'denomination', 'windowStart', 'windowEnd',
+            'method', 'quote', 'convention', 'participants', 'actor',
+          ],
           additionalProperties: false,
           properties: {
             seriesCode: { type: 'string', minLength: 1, maxLength: 64 },
             trancheReference: { type: 'string', minLength: 1, maxLength: 128 },
-            date: { type: 'string', format: 'date' },
+            settlementDate: date,
             targetNominal: rupiah,
             supplyCap: rupiah,
             denomination: rupiah,
@@ -343,6 +369,7 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
             windowEnd: { type: 'string', format: 'date-time' },
             method: { type: 'string', enum: ['MULTIPLE_PRICE', 'UNIFORM_PRICE'] },
             quote: { type: 'string', enum: ['PRICE', 'YIELD'] },
+            convention: conventionSchema,
             participants: { type: 'array', minItems: 1, maxItems: 16, uniqueItems: true, items: { type: 'string', pattern: '^[a-z]{1,32}$' } },
             actor: uuid,
           },
@@ -358,10 +385,17 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
       if (BigInt(b.targetNominal) % BigInt(b.denomination) !== 0n) {
         throw new Problem(422, 'not-denomination-multiple', 'The target Nominal must be a multiple of the Denomination');
       }
+      const invalid = conventionProblem(b.convention);
+      if (invalid) throw new Problem(422, 'invalid-convention', invalid);
+      // The WIB date the bid window ends on: Awards settle on it at the earliest.
+      const windowEndDate = new Date(Date.parse(b.windowEnd) + 7 * 3_600_000).toISOString().slice(0, 10);
+      if (b.settlementDate < windowEndDate || b.settlementDate < b.convention.issueDate || b.settlementDate >= b.convention.maturityDate) {
+        throw new Problem(422, 'invalid-settlement-date', 'The settlement date falls on or after the end of the bid window, from the Issue Date and before Maturity');
+      }
       const { rows } = await pool.query<AuctionRow>(
-        `INSERT INTO auction (series_code, tranche_reference, date, target_nominal, supply_cap, denomination, window_start, window_end, method, quote, participants, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING ${auctionColumns}`,
-        [b.seriesCode, b.trancheReference, b.date, b.targetNominal, b.supplyCap, b.denomination, b.windowStart, b.windowEnd, b.method, b.quote, b.participants, b.actor],
+        `INSERT INTO auction (series_code, tranche_reference, settlement_date, target_nominal, supply_cap, denomination, window_start, window_end, method, quote, convention, participants, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING ${auctionColumns}`,
+        [b.seriesCode, b.trancheReference, b.settlementDate, b.targetNominal, b.supplyCap, b.denomination, b.windowStart, b.windowEnd, b.method, b.quote, b.convention, b.participants, b.actor],
       );
       return reply.code(201).send(toAuction(rows[0]!));
     },
@@ -430,6 +464,9 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
         throw new Problem(422, 'wrong-quote', `Bids in this Auction name a ${a.quote === 'PRICE' ? 'price' : 'yield'} only`);
       }
       if (scaled(rate) === 0n) throw new Problem(422, 'invalid-rate', 'A price or yield must be above zero');
+      if (price !== null && settlementAmount(a.convention, a.settlement_date, nominal, price) === null) {
+        throw new Problem(422, 'settlement-not-whole-sen', 'The settlement amount must be whole sen');
+      }
       const { rows } = await pool.query<BidRow>(
         `INSERT INTO bid (auction_id, bidder, bid_reference, nominal, price, yield, received_at) VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (bidder, bid_reference) DO NOTHING RETURNING *`,
@@ -452,8 +489,7 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
     },
     async (request) => {
       const a = await findAuction(pool, request.params.id);
-      const order = a.quote === 'PRICE' ? 'price::numeric DESC' : 'yield::numeric ASC';
-      const { rows } = await pool.query<BidRow>(`SELECT * FROM bid WHERE auction_id = $1 ORDER BY ${order}, received_at, id`, [a.id]);
+      const rows = ranking(a.quote, (await pool.query<BidRow>('SELECT * FROM bid WHERE auction_id = $1', [a.id])).rows);
       const { bidder } = request.query;
       // A bidder never learns its rank: that would tell it how many better bids others made.
       return bidder ? rows.filter((b) => b.bidder === bidder).map((b) => toBid(b)) : rows.map((b, i) => toBid(b, i + 1));
@@ -474,7 +510,6 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
             actor: uuid,
             awards: {
               type: 'array',
-              minItems: 1,
               maxItems: 1000,
               items: {
                 type: 'object',
@@ -508,7 +543,13 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
             throw new Problem(422, 'wrong-quote', a.quote === 'YIELD' ? 'An Award of a yield Auction names its yield' : 'An Award of a price Auction names no yield');
           }
           if (scaled(award.price) === 0n) throw new Problem(422, 'invalid-rate', 'A price must be above zero');
+          if (award.yield !== undefined && priceFromYield(a.convention, a.settlement_date, award.yield) !== scaled(award.price)) {
+            throw new Problem(422, 'price-not-convention', "The Award price does not follow from its yield under the Series' calculation convention");
+          }
           awarded.push({ award, bid });
+        }
+        if (!inRankOrder(a.quote, [...bids.values()], awarded)) {
+          throw new Problem(422, 'award-out-of-rank', 'The Awards must take the ranked bids in order: no better bid passed over, only the last Award partial');
         }
         const total = awarded.reduce((sum, w) => sum + BigInt(w.award.nominal), 0n);
         if (total > BigInt(a.target_nominal)) throw new Problem(422, 'award-above-target', 'The Awards exceed the Auction target');
@@ -518,12 +559,11 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
 
         await db.query('DELETE FROM award WHERE auction_id = $1', [a.id]);
         for (const { award } of awarded) {
-          const product = BigInt(award.nominal) * scaled(award.price);
-          // Rupiah × ten-thousandths of a percent: whole sen of RD (100 raw units) needs a multiple of 10,000.
-          if (product % 10_000n !== 0n) throw new Problem(422, 'settlement-not-whole-sen', 'The settlement amount must be whole sen');
+          const amount = settlementAmount(a.convention, a.settlement_date, award.nominal, award.price);
+          if (amount === null) throw new Problem(422, 'settlement-not-whole-sen', 'The settlement amount must be whole sen');
           await db.query(
             'INSERT INTO award (reference, auction_id, bid_id, nominal, price, yield, settlement_amount) VALUES ($1, $2, $3, $4, $5, $6, $7)',
-            [`AW-${randomUUID()}`, a.id, award.bidId, award.nominal, award.price, award.yield ?? null, (product / 100n).toString()],
+            [`AW-${randomUUID()}`, a.id, award.bidId, award.nominal, award.price, award.yield ?? null, amount.toString()],
           );
         }
         await db.query(`UPDATE auction SET awards_status = 'PROPOSED', awards_maker = $2, awards_checker = NULL WHERE id = $1`, [a.id, actor]);
@@ -553,7 +593,7 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
         }
         if (a.awards_status !== 'PROPOSED') throw new Problem(409, 'no-awards-proposed', 'No Awards are proposed');
         if (a.awards_maker === actor) throw new Problem(403, 'own-awards', 'Nobody approves their own Awards');
-        const { rows } = await db.query<{ total: string }>('SELECT sum(nominal)::text AS total FROM award WHERE auction_id = $1', [a.id]);
+        const { rows } = await db.query<{ total: string }>('SELECT coalesce(sum(nominal), 0)::text AS total FROM award WHERE auction_id = $1', [a.id]);
         await lockTranche(db, a.tranche_reference);
         await checkSupplyCap(db, a, BigInt(rows[0]!.total));
         await db.query(`UPDATE auction SET awards_status = 'APPROVED', awards_checker = $2 WHERE id = $1`, [a.id, actor]);
@@ -596,6 +636,29 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
 }
 
 /**
+ * The bids best first (ADR-0023): in a price Auction the highest price, in a yield Auction the lowest yield; then the
+ * earlier receipt.
+ */
+function ranking(quote: Quote, bids: BidRow[]) {
+  const rate = (b: BidRow) => scaled((quote === 'PRICE' ? b.price : b.yield)!);
+  return [...bids].sort((x, y) => {
+    const [rx, ry] = [rate(x), rate(y)];
+    if (rx !== ry) return (quote === 'PRICE' ? ry > rx : rx > ry) ? 1 : -1;
+    return x.received_at.getTime() - y.received_at.getTime() || Number(BigInt(x.seq) - BigInt(y.seq));
+  });
+}
+
+/** Whether the awarded bids are a prefix of the ranking, every one filled in full but the last (ADR-0023). */
+function inRankOrder(quote: Quote, bids: BidRow[], awarded: { award: AwardInput; bid: BidRow }[]) {
+  const byBid = new Map(awarded.map((w) => [w.bid.id, w.award]));
+  const prefix = ranking(quote, bids).slice(0, awarded.length);
+  return prefix.every((b, i) => {
+    const award = byBid.get(b.id);
+    return award !== undefined && (i === prefix.length - 1 || BigInt(award.nominal) === BigInt(b.nominal));
+  });
+}
+
+/**
  * Whether the Award prices follow the pricing method. MULTIPLE_PRICE: each winner at its own bid (its price, or its yield in a
  * yield Auction). UNIFORM_PRICE: every winner at the stop-out, the worst accepted bid (lowest price, highest yield), and in a
  * yield Auction at one price too.
@@ -605,6 +668,7 @@ function followsMethod(a: Pick<AuctionRow, 'method' | 'quote'>, awarded: { award
   const awardRate = (w: AwardInput) => scaled(byPrice ? w.price : w.yield!);
   const bidRate = (b: BidRow) => scaled((byPrice ? b.price : b.yield)!);
   if (a.method === 'MULTIPLE_PRICE') return awarded.every(({ award, bid }) => awardRate(award) === bidRate(bid));
+  if (!awarded.length) return true;
   const rates = awarded.map(({ bid }) => bidRate(bid));
   const stopOut = rates.reduce((worst, r) => (byPrice ? (r < worst ? r : worst) : r > worst ? r : worst));
   const price = scaled(awarded[0]!.award.price);

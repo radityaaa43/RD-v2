@@ -35,6 +35,8 @@ for (const self of organizations) {
     .filter((o) => o.id !== self.id)
     .map((o) => ({
       organizationId: o.id,
+      // The name people see, from the Organization's approved configuration.
+      name: JSON.parse(readFileSync(new URL(`./organizations/${o.id}.json`, import.meta.url), 'utf8')).name,
       url: o.url,
       tlsCertificates: [{ pem: readFileSync(file(o.id, 'tls.crt'), 'utf8') }],
       signingKeys: [

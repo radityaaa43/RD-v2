@@ -2,11 +2,12 @@
 // CSPRNG salt. A hash binds data and grants no authority; hooks verify against approved private data.
 import { getAddress, keccak256, toUtf8Bytes, TypedDataEncoder } from 'ethers';
 
-/** The sandbox ledger (infra/devnet: Besu QBFT chain id 1337). */
-const chainId = 1337;
-
-/** `verifyingContract` is fixed per commitment kind, never the contract that stores the commitment. */
-const domain = (kind: string) => ({
+/**
+ * `verifyingContract` is fixed per commitment kind, never the contract that stores the commitment. The chain id is the
+ * configured `CHAIN_ID`, checked against the Organization's own Besu node at start; nothing else in the domain differs
+ * between Organizations, and it never changes for a commitment already made.
+ */
+const domain = (chainId: number, kind: string) => ({
   name: 'RD-v2',
   version: '1',
   chainId,
@@ -37,8 +38,8 @@ export interface ConversionReferencePreimage {
 }
 
 /** The `ConversionReference` commitment: the key the RD core hook registers and the only data a mint carries on the ledger. */
-export function conversionReferenceCommitment(p: ConversionReferencePreimage): string {
-  return TypedDataEncoder.hash(domain('ConversionReference'), conversionReferenceTypes, {
+export function conversionReferenceCommitment(chainId: number, p: ConversionReferencePreimage): string {
+  return TypedDataEncoder.hash(domain(chainId, 'ConversionReference'), conversionReferenceTypes, {
     schemaVersion: 1,
     reference: p.reference,
     conversionType: conversionTypes[p.conversionType],
@@ -63,8 +64,8 @@ const notoDataTypes = {
  * The `NotoData` commitment (spec §2.8): the only `data` a Noto transfer carries on the ledger. It binds the operation type,
  * the business reference, the receiving Wallet and the amount (raw units) under a salt; none of them appears in plaintext.
  */
-export function notoDataCommitment(p: { operationType: string; reference: string; wallet: string; amount: string; salt: string }): string {
-  return TypedDataEncoder.hash(domain('NotoData'), notoDataTypes, { schemaVersion: 1, ...p });
+export function notoDataCommitment(chainId: number, p: { operationType: string; reference: string; wallet: string; amount: string; salt: string }): string {
+  return TypedDataEncoder.hash(domain(chainId, 'NotoData'), notoDataTypes, { schemaVersion: 1, ...p });
 }
 
 const entitlementBatchTypes = {
@@ -93,7 +94,7 @@ export interface Entitlement {
  * The `EntitlementBatch` commitment of one Coupon Event (spec §5.9 step 5): the Entitlement list sorted by Entitlement id,
  * with the `eventId`. The Fixed Coupon Module recomputes it from the same list before it registers the batch.
  */
-export function entitlementBatchCommitment(p: { eventId: string; entitlements: Entitlement[]; salt: string }): string {
+export function entitlementBatchCommitment(chainId: number, p: { eventId: string; entitlements: Entitlement[]; salt: string }): string {
   const entitlements = [...p.entitlements].sort((a, b) => (BigInt(a.entitlementId) < BigInt(b.entitlementId) ? -1 : 1));
-  return TypedDataEncoder.hash(domain('EntitlementBatch'), entitlementBatchTypes, { schemaVersion: 1, eventId: p.eventId, entitlements, salt: p.salt });
+  return TypedDataEncoder.hash(domain(chainId, 'EntitlementBatch'), entitlementBatchTypes, { schemaVersion: 1, eventId: p.eventId, entitlements, salt: p.salt });
 }

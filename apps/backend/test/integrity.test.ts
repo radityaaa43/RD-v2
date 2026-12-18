@@ -43,8 +43,8 @@ async function world() {
     startPeerStack('bank', briCreds, { paladin: scriptedPaladin({ node: 'bri', blockHeight: 1 }, ledger), besu: scriptedBesu(ledger, briBesu) }, configured),
   ]);
   // Bank Mandiri and Bank BCA are in BI's peer directory but not running: their messages stay retrying.
-  bi.reloadPeers([peerEntry(briCreds, bri.url), peerEntry(credentials('mandiri'), 'https://127.0.0.1:1'), peerEntry(credentials('bca'), 'https://127.0.0.1:1')]);
-  bri.reloadPeers([peerEntry(biCreds, bi.url)]);
+  await bi.reloadPeers([peerEntry(briCreds, bri.url), peerEntry(credentials('mandiri'), 'https://127.0.0.1:1'), peerEntry(credentials('bca'), 'https://127.0.0.1:1')]);
+  await bri.reloadPeers([peerEntry(biCreds, bi.url)]);
   const [operator, approver, briOperator, briApprover] = await Promise.all([
     bi.stack.signIn('bi.operator'),
     bi.stack.signIn('bi.approver'),
@@ -169,7 +169,7 @@ describe('implementation integrity monitoring (§8.7)', () => {
 
   it('refuses an instance.compromised that does not come from BI', async () => {
     const mandiri = credentials('mandiri');
-    w.bri.reloadPeers([peerEntry(credentials('bi'), w.bi.url), peerEntry(mandiri, 'https://127.0.0.1:1')]);
+    await w.bri.reloadPeers([peerEntry(credentials('bi'), w.bi.url), peerEntry(mandiri, 'https://127.0.0.1:1')]);
     const payload = { instanceId: w.active.instanceId, seriesCode: 'RD', reasons: ['upgraded'], implementation: rogue, codeHash: '0x' + 'ab'.repeat(32), blockNumber: 1 };
 
     await call(w.bri.url, mandiri, 'POST', '/v1/messages', signed(mandiri, 'bri', { messageType: 'instance.compromised', payload }));

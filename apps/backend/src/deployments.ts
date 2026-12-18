@@ -15,9 +15,11 @@ import { Problem } from './problem.ts';
 import { contractModules, type ProductConfiguration } from './products.ts';
 import { defaultRdPolicy, recordInitialPolicy } from './rd-policy.ts';
 
-/** BI's Signing Identities for RD deployment (spec §2.3). Names in BI's key manager; the keys never leave the node. */
+/**
+ * BI's Signing Identities for RD deployment (spec §2.3). Names in BI's key manager; the keys never leave the node. The
+ * notary is the Asset Instance's own (`instanceNotary`).
+ */
 export const rdSigningIdentities = {
-  notary: 'rd.notary',
   deployment: 'bi.deployment',
   minter: 'bi.rd.minter',
   conversionRegistrar: 'bi.rd.conversion.registrar',
@@ -26,7 +28,7 @@ export const rdSigningIdentities = {
   registrar: 'bi.asset.registrar',
 } as const;
 
-/** BI's Signing Identities for a DFABI Series (spec §2.3); the notary is the Series' own, the custodian a configured Wallet. */
+/** BI's Signing Identities for a DFABI Series (spec §2.3); the notary is the Asset Instance's own, the custodian a configured Wallet. */
 export const dfabiSigningIdentities = {
   deployment: 'bi.deployment',
   minter: 'bi.dfabi.minter',
@@ -34,8 +36,11 @@ export const dfabiSigningIdentities = {
   registrar: 'bi.asset.registrar',
 } as const;
 
-/** The dedicated notary Signing Identity of a Series' Asset Instance, such as `srbi-001.notary` (spec §2.3). */
-export const seriesNotary = (seriesCode: string) => `${seriesCode.toLowerCase()}.notary`;
+/**
+ * The dedicated notary Signing Identity of one Asset Instance, RD's or a Series', such as `srbi-001.<instance id>.notary`
+ * (spec §2.3): unique per instance, so a replacement never reuses the key of a COMPROMISED instance.
+ */
+export const instanceNotary = (seriesCode: string, assetInstanceId: string) => `${seriesCode.toLowerCase()}.${assetInstanceId}.notary`;
 
 const contractArtifact = (name: string) =>
   JSON.parse(readFileSync(new URL(`../contracts/${name}.json`, import.meta.url), 'utf8')) as { bytecode: string; deployedBytecode: string };
@@ -214,10 +219,10 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
 
     const bond = instance.series_id ? await bondTerms(db, instance.series_id, instance.terms_version!) : undefined;
     const kind: HookKind = bond ? 'dfabi' : 'rd';
-    const notary = bond ? seriesNotary(instance.series_code) : rdSigningIdentities.notary;
+    const notary = instanceNotary(instance.series_code, instance.id);
     const { deployment, policyAdmin, registrar } = rdSigningIdentities;
     const token = bond ? { name: bond.terms.name, symbol: bond.terms.tokenSymbol } : { name: instance.terms.tokenName, symbol: instance.terms.symbol };
-    const signingIdentities = bond ? { notary, ...dfabiSigningIdentities, custodian } : rdSigningIdentities;
+    const signingIdentities = bond ? { notary, ...dfabiSigningIdentities, custodian } : { notary, ...rdSigningIdentities };
     type Step = [string, () => Promise<StepResult>];
 
     const resolveSigningIdentities: Step = [

@@ -1,3 +1,4 @@
+import { X509Certificate } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Envelope } from '../src/business-message.ts';
 import { enqueueMessage, markSettlementFinalized } from '../src/messaging.ts';
@@ -11,10 +12,7 @@ describe('Business Messages between BI and Bank BRI', () => {
   let bri: Awaited<ReturnType<typeof startPeerStack>>;
 
   /** Each Organization trusts the other with its default credentials. */
-  const trustEachOther = () => {
-    bi.reloadPeers([peerEntry(briCreds, bri.url)]);
-    bri.reloadPeers([peerEntry(biCreds, bi.url)]);
-  };
+  const trustEachOther = () => Promise.all([bi.reloadPeers([peerEntry(briCreds, bri.url)]), bri.reloadPeers([peerEntry(biCreds, bi.url)])]);
 
   beforeAll(async () => {
     [bi, bri] = await Promise.all([startPeerStack('bi', biCreds), startPeerStack('bank', briCreds)]);
@@ -92,10 +90,10 @@ describe('Business Messages between BI and Bank BRI', () => {
     const nextKey = { keyId: rotated.signingKeyId, publicKey: rotated.publicKey };
     const withRotatedKey = (overrides: object = {}) => signed(biCreds, 'bri', { keyId: rotated.signingKeyId, ...overrides }, rotated.signingKey);
 
-    withKeys({}, { ...nextKey, activeFrom: minutes(10) });
+    await withKeys({}, { ...nextKey, activeFrom: minutes(10) });
     expect((await sendToBri(withRotatedKey())).status).toBe(401); // not yet active
 
-    withKeys({ revokedAt: minutes(-1) }, { ...nextKey, activeFrom: minutes(-1) });
+    await withKeys({ revokedAt: minutes(-1) }, { ...nextKey, activeFrom: minutes(-1) });
     expect((await sendToBri(withRotatedKey())).status).toBe(202);
     expect(await sendToBri(signed(biCreds, 'bri'))).toMatchObject({ status: 401, body: { type: 'urn:rd-v2:problem:invalid-signature' } });
   });
@@ -168,7 +166,7 @@ describe('Business Messages between BI and Bank BRI', () => {
 
   it('refuses a message whose sender is not the Organization its certificate authenticates, or meant for another', async () => {
     const mandiri = credentials('mandiri');
-    bri.reloadPeers([peerEntry(biCreds, bi.url), peerEntry(mandiri, 'https://127.0.0.1:1')]);
+    await bri.reloadPeers([peerEntry(biCreds, bi.url), peerEntry(mandiri, 'https://127.0.0.1:1')]);
 
     const claimsBi = await sendToBri(signed(biCreds, 'bri'), mandiri);
     const forBca = await sendToBri(signed(biCreds, 'bca'));
@@ -179,7 +177,7 @@ describe('Business Messages between BI and Bank BRI', () => {
 
   it("returns a message's status only to its sender", async () => {
     const mandiri = credentials('mandiri');
-    bri.reloadPeers([peerEntry(biCreds, bi.url), peerEntry(mandiri, 'https://127.0.0.1:1')]);
+    await bri.reloadPeers([peerEntry(biCreds, bi.url), peerEntry(mandiri, 'https://127.0.0.1:1')]);
     const envelope = signed(biCreds, 'bri');
     await sendToBri(envelope);
 
@@ -195,13 +193,13 @@ describe('Business Messages between BI and Bank BRI', () => {
   it('rotates an mTLS certificate and refuses a revoked one, also on an established connection (AC-N04.1)', async () => {
     const renewed = credentials('bi');
     const entry = peerEntry(biCreds, bi.url);
-    bri.reloadPeers([{ ...entry, tlsCertificates: [...entry.tlsCertificates, { pem: renewed.tls.cert }] }]);
+    await bri.reloadPeers([{ ...entry, tlsCertificates: [...entry.tlsCertificates, { pem: renewed.tls.cert }] }]);
     const agent = keepAlive(biCreds);
     try {
       expect((await sendToBri(signed(biCreds, 'bri'), { ...biCreds, tls: renewed.tls })).status).toBe(202);
       expect((await call(bri.url, biCreds, 'POST', '/v1/messages', signed(biCreds, 'bri'), agent)).status).toBe(202);
 
-      bri.reloadPeers([{ ...entry, tlsCertificates: [{ pem: biCreds.tls.cert, revokedAt: minutes(-1) }, { pem: renewed.tls.cert }] }]);
+      await bri.reloadPeers([{ ...entry, tlsCertificates: [{ pem: biCreds.tls.cert, revokedAt: minutes(-1) }, { pem: renewed.tls.cert }] }]);
 
       const onOpenConnection = await call(bri.url, biCreds, 'POST', '/v1/messages', signed(biCreds, 'bri'), agent);
       expect(onOpenConnection).toMatchObject({ status: 401, reusedSocket: true, body: { type: 'urn:rd-v2:problem:peer-unauthenticated' } });
@@ -210,6 +208,55 @@ describe('Business Messages between BI and Bank BRI', () => {
     } finally {
       agent.destroy();
     }
+  });
+
+  it('audits every peer trust change a reload applies: rotation, revocation, a new peer; a refused reload changes nothing', async () => {
+    const renewed = credentials('bi', 'bi.message.2');
+    const mandiri = credentials('mandiri');
+    const entry = peerEntry(biCreds, bi.url);
+    const events = async () => {
+      const { rows } = await bri.stack.pool.query<{ action: string; outcome: string; target: string }>(
+        `SELECT action, outcome, target FROM audit_event WHERE action LIKE '%peer%' ORDER BY at, id`,
+      );
+      return rows.map((r) => [r.action, r.outcome, r.target]);
+    };
+    await bri.stack.pool.query(`DELETE FROM audit_event WHERE action LIKE '%peer%'`);
+
+    await bri.reloadPeers([
+      {
+        ...entry,
+        tlsCertificates: [{ pem: biCreds.tls.cert, revokedAt: minutes(-1) }, { pem: renewed.tls.cert }],
+        signingKeys: [{ ...entry.signingKeys[0], revokedAt: minutes(-1) }, { keyId: renewed.signingKeyId, publicKey: renewed.publicKey, activeFrom: minutes(-1) }],
+      },
+      peerEntry(mandiri, 'https://127.0.0.1:1'),
+    ]);
+    await expect(bri.reloadPeers([{ organizationId: 'bi' }])).rejects.toThrow();
+
+    const fingerprint = (pem: string) => new X509Certificate(pem).fingerprint256;
+    expect(await events()).toEqual([
+      ['reload-peers', 'allowed', 'peer directory'],
+      ['revoke-peer-certificate', 'allowed', `peer bi certificate ${fingerprint(biCreds.tls.cert)}`],
+      ['pin-peer-certificate', 'allowed', `peer bi certificate ${fingerprint(renewed.tls.cert)}`],
+      ['revoke-peer-signing-key', 'allowed', 'peer bi key bi.message.1'],
+      ['add-peer-signing-key', 'allowed', 'peer bi key bi.message.2'],
+      ['add-peer', 'allowed', 'peer mandiri'],
+      ['reload-peers', 'refused', 'peer directory'],
+    ]);
+    // The refused reload left the directory as it was: Bank Mandiri is still a peer.
+    expect((await call(bri.url, mandiri, 'GET', `/v1/messages/${crypto.randomUUID()}`)).status).toBe(404);
+  });
+
+  it('lists the Organizations of the approved configuration with their names, for the screens (no hardcoded bank list)', async () => {
+    await bi.reloadPeers([{ ...peerEntry(briCreds, bri.url), name: 'Bank BRI' }, peerEntry(credentials('mandiri'), 'https://127.0.0.1:1')]);
+    const operator = await bi.stack.signIn('bi.operator');
+
+    const res = await bi.stack.app.inject({ method: 'GET', url: '/v1/organizations', cookies: operator.cookies });
+
+    expect(res.json()).toEqual([
+      { id: 'bi', name: bi.stack.config.organization.name },
+      { id: 'bri', name: 'Bank BRI' },
+      { id: 'mandiri', name: 'mandiri' },
+    ]);
   });
 
   it('sends an outbox message only if its business change commits', async () => {
@@ -232,7 +279,7 @@ describe('Business Messages between BI and Bank BRI', () => {
   });
 
   it('retries after the timestamp window with the same messageId and correlationId', async () => {
-    bi.reloadPeers([peerEntry(briCreds, 'https://127.0.0.1:1')]); // Bank BRI unreachable
+    await bi.reloadPeers([peerEntry(briCreds, 'https://127.0.0.1:1')]); // Bank BRI unreachable
     const messageId = await enqueueMessage(bi.stack.pool, {
       messageType: 'test.ping',
       recipientOrganizationId: 'bri',
@@ -242,7 +289,7 @@ describe('Business Messages between BI and Bank BRI', () => {
     });
     expect((await bi.deliver()).retrying).toEqual([messageId]);
 
-    bi.reloadPeers([peerEntry(briCreds, bri.url)]);
+    await bi.reloadPeers([peerEntry(briCreds, bri.url)]);
     clock.offsetMs += 10 * 60_000;
     try {
       expect((await bi.deliver()).delivered).toEqual([messageId]);

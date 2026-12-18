@@ -23,6 +23,14 @@ export interface BesuAdapter {
   inspectProxy(proxy: string, fromBlock: number): Promise<ProxyInspection>;
   /** keccak256 of the runtime bytecode at an address, at the latest block. */
   codeHash(address: string): Promise<string>;
+  /** The node's `eth_chainId`. */
+  chainId(): Promise<number>;
+}
+
+/** Refuses to start a backend whose configured CHAIN_ID is not its own Besu node's chain id: commitments would not verify. */
+export async function checkChainId(besu: BesuAdapter, chainId: number) {
+  const actual = await besu.chainId();
+  if (actual !== chainId) throw new Error(`CHAIN_ID ${chainId} is not the chain id ${actual} of this Organization's Besu node`);
 }
 
 export function besuAdapter(url: string): BesuAdapter {
@@ -54,5 +62,6 @@ export function besuAdapter(url: string): BesuAdapter {
       return { block, upgrades, implementation, codeHash: await codeHash(implementation, toQuantity(block)) };
     },
     codeHash: (at) => codeHash(at, 'latest'),
+    chainId: async () => Number(await rpc<string>('eth_chainId', [])),
   };
 }

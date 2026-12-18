@@ -61,7 +61,7 @@ const instructionSchema = {
 const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } };
 
 /** Generic maker-checker for every business instruction (spec §6.5). */
-export async function instructionRoutes(app: FastifyInstance, { pool, organization }: { pool: pg.Pool; organization: OrganizationConfig }) {
+export async function instructionRoutes(app: FastifyInstance, { pool, organization, chainId }: { pool: pg.Pool; organization: OrganizationConfig; chainId: number }) {
   const holdsOne = (request: FastifyRequest, roles: readonly BusinessRole[]) => roles.some((r) => request.user!.roles.includes(r));
 
   const find = async (id: string) => {
@@ -176,7 +176,7 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
             [instruction.id, decision === 'approve' ? 'approved' : 'rejected', request.user!.id, signer?.from ?? null, signer?.method ?? null],
           );
           if (!rows[0]) throw new Problem(409, 'instruction-decided', 'Instruction already decided');
-          if (decision === 'approve') await operation.approved?.(client, rows[0], organization);
+          if (decision === 'approve') await operation.approved?.(client, rows[0], organization, chainId);
           await audit(client, request, action, 'allowed', target);
           await client.query('COMMIT');
           return toInstruction(rows[0]);

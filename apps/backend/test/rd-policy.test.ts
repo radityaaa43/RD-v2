@@ -3,6 +3,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { scriptedBesu } from './scripted-besu.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
+import { createPeerDirectory } from '../src/peers.ts';
+import { credentials, peerEntry } from './peer-stack.ts';
 import { startStack, type Session } from './stack.ts';
 
 const rdTerms = {
@@ -25,7 +27,13 @@ async function biWithActiveRd() {
   const registry = deployScriptedRegistry(script, ledger, 'bi.asset.registrar');
   const stack = await startStack(
     'bi',
-    { paladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(new Map()) },
+    {
+      paladin,
+      besu: scriptedBesu(ledger),
+      ipfs: scriptedIpfs(new Map()),
+      // The banks of the approved Organization configuration (the peer directory).
+      peers: createPeerDirectory(['bri', 'mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1'))),
+    },
     { assetRegistryAddress: registry, registryPollMs: 20, notoBaseline: ledger.baseline },
   );
   const operator = await stack.signIn('bi.operator');
@@ -120,6 +128,14 @@ describe('RD policy administration (FR-13)', () => {
       const session = await env.stack.signIn(role);
       expect((await change(session, { change: 'pause', paused: true })).statusCode).toBe(403);
     }
+    expect(env.hook.policyVersion).toBe(8);
+  });
+
+  it('refuses a Wallet of an Organization outside the approved configuration (decisions of 2026-12-18)', async () => {
+    const res = await change(admin, { change: 'freeze', organizationId: 'danamon', wallet: 'danamon.rd.settlement', frozen: true });
+
+    expect(res.statusCode).toBe(422);
+    expect(res.json()).toMatchObject({ type: 'urn:rd-v2:problem:unknown-organization' });
     expect(env.hook.policyVersion).toBe(8);
   });
 

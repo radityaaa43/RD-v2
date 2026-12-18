@@ -13,7 +13,7 @@ import { receiveConversionCancel, receiveConversionLock, receiveRedemptionResult
 import { receiveInstanceCompromised } from './integrity.ts';
 import { fingerprint, isEnvelope, payloadProblem, signEnvelope, verifyEnvelope, type Envelope } from './business-message.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
-import type { Peer, PeerDirectory } from './peers.ts';
+import { peerTrustChanges, type Peer, type PeerDirectory } from './peers.ts';
 import { errorResponses, Problem, registerProblemHandlers } from './problem.ts';
 
 /** What this Organization's Business Message service needs (spec §3.3). */
@@ -27,6 +27,8 @@ export interface Messaging {
   /** This Organization's mTLS certificate and key, PEM; one pair serves the listener and the outbox. */
   tls: { key: string; cert: string };
   now: () => Date;
+  /** The configured CHAIN_ID, the chain id of every commitment's EIP-712 domain. */
+  chainId: number;
   /** BI's way to Mock D-ETP, for the bids banks send; absent on a bank. */
   mockDetp?: MockDetpAdapter;
 }
@@ -103,7 +105,7 @@ const handlers: Record<string, (db: pg.PoolClient, e: Envelope, m: Messaging) =>
   // Arrow functions: calendar.ts imports this module, so its exports are read at call time.
   'calendar.version': (db, e) => receiveCalendarVersion(db, e),
   'calendar.acknowledgement': (db, e) => receiveCalendarAcknowledgement(db, e),
-  'conversion.request': (db, e) => receiveConversionRequest(db, e),
+  'conversion.request': (db, e, m) => receiveConversionRequest(db, e, m),
   'conversion.result': (db, e) => (e.payload.conversionType === 'REDEMPTION' ? receiveRedemptionResult(db, e) : receiveConversionResult(db, e)),
   'conversion.status': (db, e) => (e.payload.conversionType === 'REDEMPTION' ? receiveRedemptionStatus(db, e) : receiveConversionStatus(db, e)),
   'conversion.lock': (db, e) => receiveConversionLock(db, e),
@@ -197,10 +199,24 @@ export async function buildPeerApp(m: Messaging, { logLevel = 'info', logStream 
 
   return {
     app,
-    /** Applies a newly approved peer configuration to requests and to new TLS handshakes. */
-    reloadPeers(raw: unknown) {
-      peers.replace(raw);
+    /**
+     * Applies a newly approved peer configuration to requests and to new TLS handshakes, then audits the reload and each
+     * trust change it makes. A configuration that does not parse is refused, audited, and changes nothing.
+     */
+    async reloadPeers(raw: unknown) {
+      const correlation = { id: randomUUID(), user: null };
+      const before = peers.organizationIds().map((id) => peers.get(id)!);
+      try {
+        peers.replace(raw);
+      } catch (err) {
+        await audit(pool, correlation, 'reload-peers', 'refused', 'peer directory');
+        throw err;
+      }
       app.server.setSecureContext({ key: m.tls.key, cert: m.tls.cert, ca: peers.trustedCertificates(m.now()) });
+      const after = peers.organizationIds().map((id) => peers.get(id)!);
+      // One statement each, so the audit log keeps their order.
+      await audit(pool, correlation, 'reload-peers', 'allowed', 'peer directory');
+      for (const { action, target } of peerTrustChanges(before, after)) await audit(pool, correlation, action, 'allowed', target);
     },
   };
 }

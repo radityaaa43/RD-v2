@@ -7,7 +7,7 @@ import { TransactionType } from '@lfdecentralizedtrust/paladin-sdk';
 import { id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { besuAdapter } from '../src/besu.ts';
-import { rdSigningIdentities } from '../src/deployments.ts';
+import { instanceNotary, rdSigningIdentities } from '../src/deployments.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter, type PaladinAdapter } from '../src/paladin.ts';
 import { startStack, type Session } from '../test/stack.ts';
@@ -132,7 +132,7 @@ describe('SRBI Series deployment on the devnet', () => {
     // share an address: the group, its notary and the Noto are what keep the instances apart.
     for (const field of ['instanceId', 'group', 'noto', 'termsManifestCid'] as const) expect(active[field]).not.toBe(deployed[0]![field]);
     expect(groupOf(active).id).not.toBe(groupOf(deployed[0]!).id);
-    const notaries = deployed.concat(active).map((i) => (i.steps.find((s) => s.step === 'resolve-signing-identities')!.verification.addresses as Record<string, string>)[`${i.seriesCode.toLowerCase()}.notary`]);
+    const notaries = deployed.concat(active).map((i) => (i.steps.find((s) => s.step === 'resolve-signing-identities')!.verification.addresses as Record<string, string>)[instanceNotary(i.seriesCode, i.id)]);
     expect(new Set(notaries).size).toBe(2);
     deployed.push(active);
   }, minutes(20));

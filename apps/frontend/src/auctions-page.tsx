@@ -19,7 +19,7 @@ import {
 } from './api.ts';
 import { awardsFrom, bidWindow, canSetAwards, decidesAwards, decidesInstruction } from './dfabi-actions.ts';
 import { formatNominal, formatRupiah, nominalFromText } from './format.ts';
-import { Bank, bankNames, businessTime, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, time } from './ui.tsx';
+import { Bank, businessTime, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, time, useOrganizationNames } from './ui.tsx';
 
 const methodNames: Record<Auction['method'], string> = { MULTIPLE_PRICE: 'Multiple price', UNIFORM_PRICE: 'Uniform price' };
 const quoteNames: Record<Auction['quote'], string> = { PRICE: 'Price', YIELD: 'Yield' };
@@ -62,7 +62,7 @@ function AuctionTable({ auctions, selected, onSelect, state }: { auctions: Aucti
             <td className="num">{formatNominal(a.targetNominal)}</td>
             <td className="num">{businessTime.format(new Date(a.windowStart))}</td>
             <td className="num">{businessTime.format(new Date(a.windowEnd))}</td>
-            <td className="num">{formatDate(a.date)}</td>
+            <td className="num">{formatDate(a.settlementDate)}</td>
             <td>
               <StatusPill status={state(a)} />
             </td>
@@ -74,6 +74,7 @@ function AuctionTable({ auctions, selected, onSelect, state }: { auctions: Aucti
 }
 
 function AuctionFacts({ auction }: { auction: Auction }) {
+  const names = useOrganizationNames();
   return (
     <dl className="facts">
       <dt>Series</dt>
@@ -100,11 +101,11 @@ function AuctionFacts({ auction }: { auction: Auction }) {
         {new Date(auction.windowEnd).toDateString() !== new Date(auction.windowStart).toDateString() && ` (${businessTime.format(new Date(auction.windowEnd))})`}
       </dd>
       <dt>Settlement date</dt>
-      <dd>{formatDate(auction.date)}</dd>
+      <dd>{formatDate(auction.settlementDate)}</dd>
       {auction.participants && (
         <>
           <dt>Eligible banks</dt>
-          <dd>{auction.participants.map((p) => bankNames[p] ?? p).join(', ')}</dd>
+          <dd>{auction.participants.map((p) => names[p] ?? p).join(', ')}</dd>
         </>
       )}
     </dl>
@@ -165,6 +166,8 @@ async function approvedTranches(): Promise<Tranche[]> {
 
 function CreateAuctionForm({ session, onDone }: { session: Session; onDone: (created?: Auction) => void }) {
   const tranches = usePollTask('approved-tranches', approvedTranches);
+  // The participating banks: the approved Organizations of the peer directory, never a list kept here.
+  const banks = Object.entries(useOrganizationNames()).filter(([id]) => id !== 'bi');
   const [problem, setProblem] = useState<Problem>();
   const [busy, setBusy] = useState(false);
 
@@ -182,7 +185,7 @@ function CreateAuctionForm({ session, onDone }: { session: Session; onDone: (cre
       '/v1/auctions',
       {
         trancheId: text('trancheId'),
-        date: text('date'),
+        settlementDate: text('settlementDate'),
         targetNominal,
         windowStart: wibInstant(text('windowStart')),
         windowEnd: wibInstant(text('windowEnd')),
@@ -226,7 +229,7 @@ function CreateAuctionForm({ session, onDone }: { session: Session; onDone: (cre
       </label>
       <label>
         Settlement date
-        <input name="date" type="date" required />
+        <input name="settlementDate" type="date" required />
       </label>
       <label>
         Pricing method
@@ -250,7 +253,7 @@ function CreateAuctionForm({ session, onDone }: { session: Session; onDone: (cre
       </label>
       <fieldset>
         <legend>Eligible banks</legend>
-        {Object.entries(bankNames).map(([id, name]) => (
+        {banks.map(([id, name]) => (
           <label key={id} className="check">
             <input type="checkbox" name="participants" value={id} defaultChecked /> {name}
           </label>
@@ -273,6 +276,7 @@ function BiAuctionDetail({ id, session, onChanged }: { id: string; session: Sess
   const auction = usePoll<Auction>(`/v1/auctions/${id}`);
   const bids = usePoll<RankedBid[]>(`/v1/auctions/${id}/bids`);
   const awards = usePoll<Awards>(`/v1/auctions/${id}/awards`);
+  const names = useOrganizationNames();
   const [problem, setProblem] = useState<Problem>();
   const [busy, setBusy] = useState(false);
   // The Awards form: the top N ranked bids, an optional partial fill on the last, and each awarded bid's price.
@@ -344,7 +348,7 @@ function BiAuctionDetail({ id, session, onChanged }: { id: string; session: Sess
                 <tr key={b.id}>
                   <td className="num">{b.rank}</td>
                   <td>
-                    <Bank id={b.bidder} />
+                    <Bank id={b.bidder} names={names} />
                   </td>
                   <td className="num">{formatNominal(b.nominal)}</td>
                   <td className="num">{(a.quote === 'PRICE' ? b.price : b.yield) ?? '—'}%</td>
@@ -357,7 +361,7 @@ function BiAuctionDetail({ id, session, onChanged }: { id: string; session: Sess
                       {index < awarded && (
                         <input
                           className="cell-input"
-                          aria-label={`Award price for ${bankNames[b.bidder] ?? b.bidder}, rank ${b.rank}`}
+                          aria-label={`Award price for ${names[b.bidder] ?? b.bidder}, rank ${b.rank}`}
                           inputMode="decimal"
                           pattern={percentPattern}
                           required
@@ -419,7 +423,7 @@ function BiAuctionDetail({ id, session, onChanged }: { id: string; session: Sess
                       {middleTruncate(w.awardReference)}
                     </td>
                     <td>
-                      <Bank id={w.bidder} />
+                      <Bank id={w.bidder} names={names} />
                     </td>
                     <td className="num">{formatNominal(w.nominal)}</td>
                     <td className="num">{w.price}%</td>

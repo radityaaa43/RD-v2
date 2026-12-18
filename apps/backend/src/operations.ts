@@ -30,7 +30,7 @@ export interface Operation {
   /** Refuses, with a Problem, an instruction that cannot be carried out now; runs on submission. */
   check?: (db: pg.Pool, payload: object, organization: OrganizationConfig) => Promise<void>;
   /** Runs in the approval's transaction: an approval with no business effect, or an effect without approval, never commits. */
-  approved?: (db: pg.PoolClient, instruction: { id: string; payload: object }, organization: OrganizationConfig) => Promise<void>;
+  approved?: (db: pg.PoolClient, instruction: { id: string; payload: object }, organization: OrganizationConfig, chainId: number) => Promise<void>;
 }
 
 const conversionPayload = {
@@ -61,7 +61,7 @@ export const operations = {
     },
     // Arrow functions: transfers.ts is read at call time, like the other modules this one names.
     check: (db, payload, organization) => checkTransfer(db, payload as TransferPayload, organization),
-    approved: (db, instruction, organization) => approveTransfer(db, instruction, organization),
+    approved: (db, instruction, organization, chainId) => approveTransfer(db, instruction, organization, chainId),
   },
   // RD Issuance (spec §5.2): on approval the bank sends conversion.request to BI. BI's bi.rd.minter signs the mint; the
   // Wallet named here is the one that receives it.

@@ -36,8 +36,8 @@ const biData: Record<string, unknown> = {
     { id: 't1', trancheReference: 'SRBI-002-T1', cap: '5000000000', status: 'PENDING_APPROVAL', makerId: 'operator', createdAt: '2026-12-18T04:00:00Z' },
   ]),
   '/v1/auctions': [
-    { id: 'au1', seriesCode: 'SRBI-002', date: '2026-12-21', status: 'AWARDS_PROPOSED', createdAt: '2026-12-18T06:00:00Z' },
-    { id: 'au2', seriesCode: 'SRBI-002', date: '2026-12-22', status: 'OPEN', createdAt: '2026-12-18T07:00:00Z' },
+    { id: 'au1', seriesCode: 'SRBI-002', settlementDate: '2026-12-21', status: 'AWARDS_PROPOSED', createdAt: '2026-12-18T06:00:00Z' },
+    { id: 'au2', seriesCode: 'SRBI-002', settlementDate: '2026-12-22', status: 'OPEN', createdAt: '2026-12-18T07:00:00Z' },
   ],
   '/v1/auctions/au1/awards': { status: 'PROPOSED', makerId: 'operator', checkerId: null, awards: [] },
 };

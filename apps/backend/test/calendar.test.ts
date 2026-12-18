@@ -155,8 +155,8 @@ describe('Business Calendar distribution between BI and Bank BRI', () => {
 
   beforeAll(async () => {
     [bi, bri] = await Promise.all([startPeerStack('bi', biCreds), startPeerStack('bank', briCreds)]);
-    bi.reloadPeers([peerEntry(briCreds, bri.url)]);
-    bri.reloadPeers([peerEntry(biCreds, bi.url)]);
+    await bi.reloadPeers([peerEntry(briCreds, bri.url)]);
+    await bri.reloadPeers([peerEntry(biCreds, bi.url)]);
     [operator, approver, briViewer] = await Promise.all([bi.stack.signIn('bi.operator'), bi.stack.signIn('bi.approver'), bri.stack.signIn('bank.viewer')]);
   });
   afterAll(() => Promise.all([bi?.stop(), bri?.stop()]));
@@ -177,13 +177,13 @@ describe('Business Calendar distribution between BI and Bank BRI', () => {
     (await bi.stack.app.inject({ method: 'GET', url: `/v1/calendar-versions/${version}`, cookies: operator.cookies })).json();
 
   it('sends each version as a signed calendar.version message to every bank in its peer directory; Bank BRI stores it and acknowledges it', async () => {
-    bi.reloadPeers([peerEntry(briCreds, bri.url), peerEntry(credentials('mandiri'), 'https://127.0.0.1:1')]);
+    await bi.reloadPeers([peerEntry(briCreds, bri.url), peerEntry(credentials('mandiri'), 'https://127.0.0.1:1')]);
     const version = await approveAt('2026-12-18T03:00:00Z', [christmas]);
 
     const sent = await bi.deliver();
     expect(sent.delivered).toHaveLength(1); // to Bank BRI
     expect(sent.retrying).toHaveLength(1); // to Bank Mandiri, not reachable in this test; Bank BCA is no peer here
-    bi.reloadPeers([peerEntry(briCreds, bri.url)]);
+    await bi.reloadPeers([peerEntry(briCreds, bri.url)]);
     expect(await bri.process()).toBe(1);
 
     expect(await versionsAtBri()).toEqual([
@@ -217,11 +217,11 @@ describe('Business Calendar distribution between BI and Bank BRI', () => {
   it('refuses a version BI does not know, and fails without a verdict while BI cannot be reached, even for a version it holds', async () => {
     expect(await checkCalendarVersion(bri.messaging, { calendarVersion: 99, businessDate: '2026-12-30' })).toBe('mismatch');
 
-    bri.reloadPeers([peerEntry(biCreds, 'https://127.0.0.1:1')]);
+    await bri.reloadPeers([peerEntry(biCreds, 'https://127.0.0.1:1')]);
     try {
       await expect(checkCalendarVersion(bri.messaging, { calendarVersion: 1, businessDate: '2026-12-24' })).rejects.toThrow();
     } finally {
-      bri.reloadPeers([peerEntry(biCreds, bi.url)]);
+      await bri.reloadPeers([peerEntry(biCreds, bi.url)]);
     }
   });
 
@@ -246,7 +246,7 @@ describe('Business Calendar distribution between BI and Bank BRI', () => {
 
   it('stores no calendar.version a bank sends', async () => {
     const mandiri = credentials('mandiri');
-    bri.reloadPeers([peerEntry(biCreds, bi.url), peerEntry(mandiri, 'https://127.0.0.1:1')]);
+    await bri.reloadPeers([peerEntry(biCreds, bi.url), peerEntry(mandiri, 'https://127.0.0.1:1')]);
     const forged = { identifier: 'IDJA', version: 50, effectiveDate: '2026-12-30', timezone: 'Asia/Jakarta', businessDays: weekdays, holidays: [] };
     try {
       await call(bri.url, mandiri, 'POST', '/v1/messages', signed(mandiri, 'bri', { messageType: 'calendar.version', payload: forged }));
@@ -254,7 +254,7 @@ describe('Business Calendar distribution between BI and Bank BRI', () => {
 
       expect((await versionsAtBri()).map((v: { version: number }) => v.version)).not.toContain(50);
     } finally {
-      bri.reloadPeers([peerEntry(biCreds, bi.url)]);
+      await bri.reloadPeers([peerEntry(biCreds, bi.url)]);
     }
   });
 });

@@ -7,6 +7,7 @@ import { audit } from './audit.ts';
 import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import type { HookGroup, HookMethod, PaladinAdapter } from './paladin.ts';
+import type { PeerDirectory } from './peers.ts';
 import { errorResponses, Problem, problemResponse } from './problem.ts';
 
 /** BI's six RD limits (spec §6.3), raw ledger units as decimal strings; '0' means the limit is not active. */
@@ -57,7 +58,7 @@ const limitsSchema = {
   properties: { totalCirculation: raw, perIssuance: raw, perRedemption: raw, perTransfer: raw, maximumBalance: raw, minimumBalance: raw },
 } as const;
 const walletFields = {
-  organizationId: { type: 'string', enum: ['bi', 'bri', 'mandiri', 'bca'] },
+  organizationId: { type: 'string', pattern: '^[a-z]{1,32}$', description: 'BI or a bank of the approved Organization configuration' },
   wallet: { type: 'string', pattern: '^[a-z0-9][a-z0-9.-]*$', maxLength: 100, description: 'Wallet id' },
 } as const;
 const frozenWalletSchema = { type: 'object', required: ['organizationId', 'wallet'], additionalProperties: false, properties: walletFields } as const;
@@ -286,7 +287,10 @@ export async function changeRdPolicy(pool: pg.Pool, paladin: PaladinAdapter, cha
 const readers = ['bi.policy-admin', 'bi.supervisor'] as const;
 
 /** BI-only: the BI Policy Administrator views and changes RD policy; BI Supervisor views it. */
-export async function rdPolicyRoutes(app: FastifyInstance, { pool, paladin }: { pool: pg.Pool; paladin?: PaladinAdapter }) {
+export async function rdPolicyRoutes(
+  app: FastifyInstance,
+  { pool, paladin, organizationId, peers }: { pool: pg.Pool; paladin?: PaladinAdapter; organizationId: string; peers?: PeerDirectory },
+) {
   const config = { access: readers, module: 'rd-policy' };
 
   app.get(
@@ -352,6 +356,10 @@ export async function rdPolicyRoutes(app: FastifyInstance, { pool, paladin }: { 
     },
     async (request, reply) => {
       if (!paladin) throw new Problem(409, 'rd-not-active', 'RD has no active Asset Instance');
+      const c = request.body as { organizationId?: string };
+      if (c.organizationId && c.organizationId !== organizationId && !peers?.organizationIds().includes(c.organizationId)) {
+        throw new Problem(422, 'unknown-organization', 'Not an Organization of the approved configuration');
+      }
       const version = await changeRdPolicy(pool, paladin, request.body, request.user!.id);
       await audit(pool, request, 'change-rd-policy', 'allowed', String(version.version));
       return reply.code(201).send(version);

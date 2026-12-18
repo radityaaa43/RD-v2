@@ -4,10 +4,12 @@
 import { readFileSync } from 'node:fs';
 import { id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { rdSigningIdentities } from '../src/deployments.ts';
+import { instanceNotary, rdSigningIdentities } from '../src/deployments.ts';
 import { besuAdapter } from '../src/besu.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter, type HookGroup } from '../src/paladin.ts';
+import { createPeerDirectory } from '../src/peers.ts';
+import { credentials, peerEntry } from '../test/peer-stack.ts';
 import { startStack, type Session } from '../test/stack.ts';
 import { approvedNotoBaseline, deployAssetRegistry, fn, nodeOf, paladinOf, runId as run, saveEvidence, type Abi } from './devnet.ts';
 
@@ -43,6 +45,7 @@ describe('RD policy administration on the devnet', () => {
   let group: HookGroup;
   let hook: string;
   let noto: string;
+  let notary: string;
 
   /** A view of the hook's private state, read on BI's node. */
   const view = async (name: string) =>
@@ -53,7 +56,8 @@ describe('RD policy administration on the devnet', () => {
     const registry = await deployAssetRegistry('bi', `${run}/rd-policy/asset-registry`, rdSigningIdentities.registrar);
     stack = await startStack(
       'bi',
-      { paladin, besu: besuAdapter(bi.besuUrl), ipfs: ipfsAdapter(bi.ipfsUrl) },
+      // BI's peer directory: the banks of the approved Organization configuration.
+      { paladin, besu: besuAdapter(bi.besuUrl), ipfs: ipfsAdapter(bi.ipfsUrl), peers: createPeerDirectory(['bri', 'mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1'))) },
       { assetRegistryAddress: registry, registryPollMs: 2000, notoBaseline: await approvedNotoBaseline() },
     );
     const [operator, approver] = await Promise.all([stack.signIn('bi.operator'), stack.signIn('bi.approver')]);
@@ -68,6 +72,7 @@ describe('RD policy administration on the devnet', () => {
     expect(instance).toMatchObject({ status: 'ACTIVE' });
     hook = instance.hook;
     noto = instance.noto;
+    notary = instanceNotary('RD', instance.id);
     const groupStep = instance.steps.find((s: { step: string }) => s.step === 'create-hook-group');
     group = { id: groupStep.verification.groupId, address: instance.group };
   }, minutes(15));
@@ -159,7 +164,7 @@ describe('RD policy administration on the devnet', () => {
   }, minutes(10));
 
   test('every other BI Signing Identity is refused a policy change on the hook (T31 subset)', async () => {
-    const others = [rdSigningIdentities.notary, rdSigningIdentities.minter, rdSigningIdentities.conversionRegistrar, rdSigningIdentities.deployment, rdSigningIdentities.registrar];
+    const others = [notary, rdSigningIdentities.minter, rdSigningIdentities.conversionRegistrar, rdSigningIdentities.deployment, rdSigningIdentities.registrar];
     for (const from of others) {
       await expect(paladin.sendToHook(`${run}/rd-policy/unauthorized/${from}`, group, hook, from, 'setPaused', [7, true])).rejects.toThrow(reverted('Unauthorized'));
     }

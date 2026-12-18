@@ -4,11 +4,21 @@
 export type PricingMethod = 'MULTIPLE_PRICE' | 'UNIFORM_PRICE';
 export type Quote = 'PRICE' | 'YIELD';
 
+/** The Series' approved calculation convention (Terms Manifest), against which Mock D-ETP checks prices and amounts. */
+export interface Convention {
+  type: 'true-discount-act-360' | 'fixed-coupon-act-act-icma';
+  issueDate: string;
+  maturityDate: string;
+  /** Fixed coupon only: annual rate in percent. */
+  couponRate?: string;
+  firstCouponDate?: string;
+}
+
 export interface NewAuction {
   seriesCode: string;
   trancheReference: string;
-  /** The settlement date of its Awards, YYYY-MM-DD. */
-  date: string;
+  /** The settlement date of its Awards, YYYY-MM-DD, distinct from the bid window. */
+  settlementDate: string;
   /** Rupiah. */
   targetNominal: string;
   /** The Tranche's approved cap, rupiah. */
@@ -18,6 +28,7 @@ export interface NewAuction {
   windowEnd: string;
   method: PricingMethod;
   quote: Quote;
+  convention: Convention;
   /** The eligible banks. */
   participants: string[];
   /** The BI User creating it. */
@@ -71,7 +82,7 @@ export interface Award {
   nominal: string;
   price: string;
   yield: string | null;
-  /** Raw ledger units (scale 4). */
+  /** Raw ledger units (scale 4), whole sen: Nominal × price / 100, plus accrued interest for a fixed coupon Series. */
   settlementAmount: string;
   settlementDate: string;
 }

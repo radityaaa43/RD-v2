@@ -6,9 +6,6 @@ export type Role = 'bi' | 'bank';
 /** Bank Indonesia's Organization id: the one BI of the sandbox, the source of the Business Calendar. */
 export const biOrganizationId = 'bi';
 
-/** The sandbox's banks (GLOSSARY.md), for validating input that names one; Business Messages go to the peer directory's Organizations. */
-export const bankOrganizationIds = ['bri', 'mandiri', 'bca'];
-
 /** A ledger account for one business function, bound to the Signing Identity that signs for it (spec §2.3). */
 export interface Wallet {
   id: string;
@@ -33,6 +30,8 @@ export interface OrganizationConfig {
 export interface Config {
   organization: OrganizationConfig;
   databaseUrl: string;
+  /** The EIP-712 chain id of every commitment (spec §2.8): the Besu network's, checked against this Organization's node at start. */
+  chainId: number;
   port: number;
   logLevel: string;
   /** When set, a User per Business Role is seeded with this password (local development only). */
@@ -147,9 +146,12 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     return value;
   };
   const organization = parseOrganizationConfig(JSON.parse(readFileSync(required('ORGANIZATION_CONFIG'), 'utf8')));
+  const chainId = required('CHAIN_ID');
+  if (!/^[1-9][0-9]{0,15}$/.test(chainId)) throw new Error('CHAIN_ID must be a positive integer');
   return {
     organization,
     databaseUrl: required('DATABASE_URL'),
+    chainId: Number(chainId),
     port: Number(env.PORT ?? 3000),
     logLevel: env.LOG_LEVEL ?? 'info',
     seedPassword: env.SEED_USER_PASSWORD || undefined,

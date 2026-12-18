@@ -85,6 +85,7 @@ describe('Business Message configuration', () => {
     TLS_CERT_FILE: file('tls.crt', 'cert'),
     MESSAGE_SIGNING_KEY_FILE: file('signing.pem', generateKeyPairSync('ed25519').privateKey.export({ format: 'pem', type: 'pkcs8' }).toString()),
     MESSAGE_SIGNING_KEY_ID: 'bri.message.1',
+    CHAIN_ID: '1337',
     ...overrides,
   });
 
@@ -93,6 +94,12 @@ describe('Business Message configuration', () => {
 
     expect(messaging).toMatchObject({ port: 3443, signingKeyId: 'bri.message.1', tls: { key: 'key', cert: 'cert' } });
     expect(messaging?.signingKey.asymmetricKeyType).toBe('ed25519');
+  });
+
+  it('takes the EIP-712 chain id from CHAIN_ID, which it requires', () => {
+    expect(loadConfig(env()).chainId).toBe(1337);
+    expect(() => loadConfig(env({ CHAIN_ID: '' }))).toThrow('Missing required configuration CHAIN_ID');
+    expect(() => loadConfig(env({ CHAIN_ID: '0x539' }))).toThrow('CHAIN_ID must be a positive integer');
   });
 
   it('runs without a peer listener when PEER_PORT is unset', () => {

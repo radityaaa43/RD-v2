@@ -96,7 +96,7 @@ describe('SBN Series with the Fixed Coupon Module on the devnet', () => {
       { entitlementId: keccakText(`${run}/C1/bri`), beneficiary: '0x00000000000000000000000000000000000000b1', amount: '3750000000' },
       { entitlementId: keccakText(`${run}/C1/bca`), beneficiary: '0x00000000000000000000000000000000000000b3', amount: '1250000000' },
     ].sort((a, b) => (BigInt(a.entitlementId) < BigInt(b.entitlementId) ? -1 : 1));
-    const commitment = entitlementBatchCommitment({ eventId, entitlements, salt });
+    const commitment = entitlementBatchCommitment(1337, { eventId, entitlements, salt });
     const couponEvent = { eventId, checkpoint: '4242', termsReference: keccakText(active.termsManifestCid), batchVersion: 1, commitment, salt };
     const send = (key: string, method: 'registerCouponEvent' | 'recordEntitlementPayment', args: unknown[]) =>
       biPaladin.sendToHook(`${run}/${key}`, group(), active.hook, dfabiSigningIdentities.policyAdmin, method, args);
