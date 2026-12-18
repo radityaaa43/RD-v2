@@ -22,7 +22,8 @@ One TypeScript monorepo (pnpm workspaces), one backend image and one frontend im
 | `infra/devnet` | isolated kind devnet with Besu and a Paladin node per Organization, for S3 tests ([README](infra/devnet/README.md)) |
 | `contracts` | Solidity, built and tested with Foundry outside the pnpm workspace: the RD core hook and `AssetRegistry`; S2 tests (spec §11.2) |
 | `services/mock-rtgs` | Mock RTGS: its own Fastify service, PostgreSQL and API contract (OpenAPI at `/v1/openapi.json`); Giro Accounts, BI's RD technical account, the Government and BI Monetary Operations accounts, seeded; debit, credit and reversal keyed by Conversion Reference |
-| `packages/`, `services/`, `tests/` | shared packages, Mock D-ETP and cross-seam tests; created when a ticket needs them |
+| `services/mock-detp` | Mock D-ETP: its own Fastify service, PostgreSQL and API contract (OpenAPI at `/v1/openapi.json`); Auctions, bids and Awards (spec §5.5): bid window, eligible banks, Denomination multiples, Award limits and pricing method, maker-checker on Awards |
+| `packages/`, `tests/` | shared packages and cross-seam tests; created when a ticket needs them |
 
 Each backend reads its Organization configuration from the JSON file named by `ORGANIZATION_CONFIG`
 (examples: `infra/local/organizations/`): identity, role (`bi` or `bank`) and Wallets with their Signing Identities.
@@ -31,7 +32,8 @@ further Wallets are free. The `bi` role switches on the BI-only modules; a bank 
 Other settings: `DATABASE_URL`, `PORT`, `LOG_LEVEL`, `PALADIN_URL` (JSON-RPC of this Organization's own Paladin node), `BESU_URL` (JSON-RPC of its own Besu node, read only, for the Noto implementation integrity check of spec §8.7; without it no check runs), and `SEED_USER_PASSWORD`, which seeds one User per Business
 Role, named after the role (local development only). BI's backend reaches Mock RTGS at `MOCK_RTGS_URL` with the bearer token
 `MOCK_RTGS_TOKEN`, only through its adapter (`apps/backend/src/mock-rtgs.ts`); a bank backend never builds it. Mock RTGS reads
-`DATABASE_URL`, `MOCK_RTGS_TOKEN`, `PORT` and `LOG_LEVEL`.
+`DATABASE_URL`, `MOCK_RTGS_TOKEN`, `PORT` and `LOG_LEVEL`. Mock D-ETP is reached the same way at `MOCK_DETP_URL` with
+`MOCK_DETP_TOKEN` (`apps/backend/src/mock-detp.ts`); it reads `DATABASE_URL`, `MOCK_DETP_TOKEN`, `PORT` and `LOG_LEVEL`.
 
 Every `/v1` route declares who may call it; the backend refuses everything else. Users sign in at `POST /v1/session`
 and send the session's CSRF token as `x-csrf-token` on every write.
