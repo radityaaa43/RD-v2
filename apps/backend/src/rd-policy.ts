@@ -8,7 +8,7 @@ import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import type { HookGroup, HookMethod, PaladinAdapter } from './paladin.ts';
 import type { PeerDirectory } from './peers.ts';
-import { errorResponses, Problem, problemResponse } from './problem.ts';
+import { errorResponses, Problem } from './problem.ts';
 
 /** BI's six RD limits (spec §6.3), raw ledger units as decimal strings; '0' means the limit is not active. */
 export interface RdLimits {
