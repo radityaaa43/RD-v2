@@ -1,0 +1,55 @@
+{
+  "description": "Cross-Organization test vectors of the ed25519-jcs-v1 signature profile (ADR-0019). Every backend must reproduce the canonical forms byte for byte and the signature exactly. JCS cases are the examples of RFC 8785; the signing key is test 1 of RFC 8032; signatures were produced with OpenSSL.",
+  "jcs": [
+    {
+      "name": "RFC 8785 §3.2.2: numbers, string escapes and literals",
+      "input": "{\n  \"numbers\": [333333333.33333329, 1E30, 4.50, 2e-3, 0.000000000000000000000000001],\n  \"string\": \"\\u20ac$\\u000F\\u000aA'\\u0042\\u0022\\u005c\\\\\\\"\\/\",\n  \"literals\": [null, true, false]\n}",
+      "canonical": "{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,1e+30,4.5,0.002,1e-27],\"string\":\"€$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}"
+    },
+    {
+      "name": "RFC 8785 §3.2.3: property sorting by UTF-16 code units",
+      "input": "{\n  \"\\u20ac\": \"Euro Sign\",\n  \"\\r\": \"Carriage Return\",\n  \"\\ufb33\": \"Hebrew Letter Dalet With Dagesh\",\n  \"1\": \"One\",\n  \"\\ud83d\\ude00\": \"Emoji: Grinning Face\",\n  \"\\u0080\": \"Control\",\n  \"\\u00f6\": \"Latin Small Letter O With Diaeresis\"\n}",
+      "canonical": "{\"\\r\":\"Carriage Return\",\"1\":\"One\",\"\":\"Control\",\"ö\":\"Latin Small Letter O With Diaeresis\",\"€\":\"Euro Sign\",\"😀\":\"Emoji: Grinning Face\",\"דּ\":\"Hebrew Letter Dalet With Dagesh\"}"
+    },
+    {
+      "name": "RFC 8785 Appendix B: number serialization",
+      "input": "[-0, 5e-324, 1.7976931348623157e+308, 9007199254740992, 1e21, 0.000001, 1e-7]",
+      "canonical": "[0,5e-324,1.7976931348623157e+308,9007199254740992,1e+21,0.000001,1e-7]"
+    }
+  ],
+  "signature": {
+    "privateKeySeedHex": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    "publicKey": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo",
+    "envelope": {
+      "messageId": "0b9d3f0e-7a51-4c1e-9b0a-3f6a2d5e8c71",
+      "messageType": "test.ping",
+      "senderOrganizationId": "bi",
+      "recipientOrganizationId": "bri",
+      "correlationId": "corr-0001",
+      "timestamp": "2026-12-18T03:00:00.000Z",
+      "schemaVersion": 1,
+      "payload": {
+        "note": "Rupiah Digital €"
+      },
+      "keyId": "bi-message-2026-12",
+      "signatureProfile": "ed25519-jcs-v1",
+      "signature": "J4nnQwOgx3X3BFAhZ7gzl6eHlxFC19hvyNUI2rjHojMrBm6ncVmV3gbuy1_85tivbA4wm6vcYBxu7DSFgCS5BQ"
+    },
+    "canonical": "{\"correlationId\":\"corr-0001\",\"keyId\":\"bi-message-2026-12\",\"messageId\":\"0b9d3f0e-7a51-4c1e-9b0a-3f6a2d5e8c71\",\"messageType\":\"test.ping\",\"payload\":{\"note\":\"Rupiah Digital €\"},\"recipientOrganizationId\":\"bri\",\"schemaVersion\":1,\"senderOrganizationId\":\"bi\",\"signatureProfile\":\"ed25519-jcs-v1\",\"timestamp\":\"2026-12-18T03:00:00.000Z\"}",
+    "tampered": {
+      "messageId": "0b9d3f0e-7a51-4c1e-9b0a-3f6a2d5e8c71",
+      "messageType": "test.ping",
+      "senderOrganizationId": "bi",
+      "recipientOrganizationId": "bri",
+      "correlationId": "corr-0001",
+      "timestamp": "2026-12-18T03:00:00.000Z",
+      "schemaVersion": 1,
+      "payload": {
+        "note": "Rupiah Digital $"
+      },
+      "keyId": "bi-message-2026-12",
+      "signatureProfile": "ed25519-jcs-v1",
+      "signature": "J4nnQwOgx3X3BFAhZ7gzl6eHlxFC19hvyNUI2rjHojMrBm6ncVmV3gbuy1_85tivbA4wm6vcYBxu7DSFgCS5BQ"
+    }
+  }
+}

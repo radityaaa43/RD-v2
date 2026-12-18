@@ -1,6 +1,7 @@
 # BI, Bank BRI, Bank Mandiri and Bank BCA stacks from the same two images (spec §3.1). Each stack has its own network and
 # PostgreSQL; nothing is shared between them but code. Start: `pnpm stack:up`.
 # BI http://localhost:8080, Bank BRI :8081, Bank Mandiri :8082, Bank BCA :8083.
+# Mock RTGS runs in BI's environment with its own PostgreSQL, on a network only BI's backend joins (spec §3.5).
 name: rd-v2-local
 
 x-backend: &backend
@@ -27,12 +28,14 @@ services:
     volumes: [bi-db:/var/lib/postgresql/data]
   bi-backend:
     <<: *backend
-    networks: [bi]
-    depends_on: { bi-db: { condition: service_healthy } }
+    networks: [bi, rtgs]
+    depends_on: { bi-db: { condition: service_healthy }, mock-rtgs: { condition: service_started } }
     environment:
       ORGANIZATION_CONFIG: /etc/rd-v2/organization.json
       DATABASE_URL: postgres://postgres:local-only@bi-db:5432/postgres
       SEED_USER_PASSWORD: local-only-password # seeds one User per Business Role; local development only
+      MOCK_RTGS_URL: http://mock-rtgs:3000
+      MOCK_RTGS_TOKEN: local-only-rtgs-token # shared with mock-rtgs; local development only
     volumes: ["./organizations/bi.json:/etc/rd-v2/organization.json:ro"]
   bi-frontend:
     <<: *frontend
@@ -40,6 +43,19 @@ services:
     depends_on: [bi-backend]
     environment: { BACKEND_URL: "http://bi-backend:3000" }
     ports: ["8080:8080"]
+
+  mock-rtgs-db:
+    <<: *db
+    networks: [rtgs]
+    volumes: [mock-rtgs-db:/var/lib/postgresql/data]
+  mock-rtgs:
+    build: { context: ../.., dockerfile: services/mock-rtgs/Dockerfile }
+    image: rd-v2-mock-rtgs:local
+    networks: [rtgs]
+    depends_on: { mock-rtgs-db: { condition: service_healthy } }
+    environment:
+      DATABASE_URL: postgres://postgres:local-only@mock-rtgs-db:5432/postgres
+      MOCK_RTGS_TOKEN: local-only-rtgs-token # local development only
 
   bri-db:
     <<: *db
@@ -103,12 +119,14 @@ services:
 
 networks:
   bi:
+  rtgs:
   bri:
   mandiri:
   bca:
 
 volumes:
   bi-db:
+  mock-rtgs-db:
   bri-db:
   mandiri-db:
   bca-db:
