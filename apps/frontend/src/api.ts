@@ -109,6 +109,72 @@ export interface Awards {
   awards: { awardReference: string; bidId: string; bidder: string; nominal: string; price: string; yield: string | null; settlementAmount: string; settlementDate: string }[];
 }
 
+/** A transaction's ledger evidence on Besu. */
+export interface LedgerEvidence {
+  transactionHash: string;
+  blockNumber: number;
+}
+
+/** A Tranche's mint authorization (spec §5.6); amount is Nominal in rupiah, the total of the Tranche's approved Awards. */
+export interface MintAuthorization {
+  id: string;
+  trancheId: string;
+  trancheReference: string;
+  amount: string;
+  status: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
+  makerId: string;
+  checkerId: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+  /** The mint to the Custodian Wallet, once final. */
+  minted: LedgerEvidence | null;
+}
+
+/** A Primary Award as this Organization settles it (spec §5.6): BI delivers the DFABI leg, the winning bank pays the RD leg. */
+export interface PrimaryAward {
+  awardReference: string;
+  /** The winning bank. */
+  organizationId: string;
+  auctionId: string;
+  seriesCode: string;
+  trancheReference: string;
+  /** Whole rupiah. */
+  nominal: string;
+  /** Percent of face. */
+  price: string;
+  /** Raw ledger units. */
+  settlementAmount: string;
+  settlementDate: string;
+  /** The instant the atom must execute by (D_trade). */
+  deadline: string;
+  status: string;
+  history: { status: string; at: string }[];
+  dfabiLockId: string | null;
+  rdLockId: string | null;
+  /** The RestrictedAtom's address. */
+  atom: string | null;
+  failure: string | null;
+  finality: (LedgerEvidence & { atom: string }) | null;
+  attempt: {
+    attemptNumber: number;
+    status: string;
+    deadline: string;
+    escalatedAt: string | null;
+    locks: { noto: string; lockId: string; amount: string }[];
+    transactions: Record<string, LedgerEvidence>;
+  } | null;
+}
+
+/** DFABI of one Series from canonical Noto state, raw ledger units: a bank's holding, or BI's issuer inventory and circulating supply. */
+export interface DfabiBalance {
+  seriesCode: string;
+  noto: string;
+  wallet?: string;
+  balance?: string;
+  issuerInventory?: string;
+  circulatingSupply?: string;
+}
+
 /** A bank's own bid, with BI's answer from Mock D-ETP. */
 export interface OwnBid {
   id: string;

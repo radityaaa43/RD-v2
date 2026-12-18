@@ -1,6 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { awardsFrom, bidWindow, canDeploySeries, canProposeTranche, canSetAwards, decidesAwards, decidesInstruction, decidesTranche, seriesActions } from './dfabi-actions.ts';
+import {
+  awardsFrom,
+  bidWindow,
+  canDeploySeries,
+  canProposeMint,
+  canProposeTranche,
+  canSetAwards,
+  decidesAwards,
+  decidesInstruction,
+  decidesMint,
+  decidesTranche,
+  seriesActions,
+} from './dfabi-actions.ts';
 
 const operator = { id: 'operator', roles: ['bi.operator'] };
 const otherOperator = { id: 'operator-2', roles: ['bi.operator'] };
@@ -66,6 +78,24 @@ test('a BI Operator sets Awards once the bid window has ended, until they are ap
   assert.equal(canSetAwards('AWARDS_PROPOSED', operator), true);
   for (const status of ['SCHEDULED', 'OPEN', 'AWARDED']) assert.equal(canSetAwards(status, operator), false);
   assert.equal(canSetAwards('CLOSED', approver), false);
+});
+
+test("a BI Operator proposes a Tranche's mint authorization once all its Auctions are awarded and none is open", () => {
+  assert.equal(canProposeMint(['AWARDED', 'AWARDED'], [], operator), true);
+  assert.equal(canProposeMint(['AWARDED'], [{ status: 'REJECTED' }], operator), true);
+  assert.equal(canProposeMint(['AWARDED', 'AWARDS_PROPOSED'], [], operator), false);
+  assert.equal(canProposeMint([], [], operator), false);
+  assert.equal(canProposeMint(['AWARDED'], [{ status: 'REJECTED' }, { status: 'PENDING_APPROVAL' }], operator), false);
+  assert.equal(canProposeMint(['AWARDED'], [{ status: 'APPROVED' }], operator), false);
+  assert.equal(canProposeMint(['AWARDED'], [], approver), false);
+});
+
+test('a BI Approver decides a pending mint authorization, never its maker', () => {
+  assert.equal(decidesMint({ status: 'PENDING_APPROVAL', makerId: operator.id }, approver), true);
+  assert.equal(decidesMint({ status: 'PENDING_APPROVAL', makerId: approver.id }, approver), false);
+  assert.equal(decidesMint({ status: 'APPROVED', makerId: operator.id }, approver), false);
+  assert.equal(decidesMint({ status: 'PENDING_APPROVAL', makerId: otherOperator.id }, operator), false);
+  assert.equal(decidesMint({ status: 'PENDING_APPROVAL', makerId: operator.id }, supervisor), false);
 });
 
 test('the bid window: scheduled before it opens, open until it ends, then closed', () => {

@@ -48,6 +48,24 @@ export function decidesAwards(awards: { status: string | null; makerId: string |
   return user.roles.includes('bi.approver') && awards.status === 'PROPOSED' && awards.makerId !== user.id;
 }
 
+/**
+ * A BI Operator proposes a Tranche's mint authorization once every Auction of it has approved Awards, while none of its
+ * authorizations is pending or approved (spec §5.6); after a rejection, again. The backend still decides.
+ */
+export function canProposeMint(auctionStatuses: string[], authorizations: { status: string }[], user: User): boolean {
+  return (
+    user.roles.includes('bi.operator') &&
+    auctionStatuses.length > 0 &&
+    auctionStatuses.every((s) => s === 'AWARDED') &&
+    authorizations.every((m) => m.status === 'REJECTED')
+  );
+}
+
+/** A BI Approver decides a pending mint authorization, never its maker. */
+export function decidesMint(authorization: { status: string; makerId: string }, user: User): boolean {
+  return user.roles.includes('bi.approver') && authorization.status === 'PENDING_APPROVAL' && authorization.makerId !== user.id;
+}
+
 /** Awards are set once the bid window has ended, and changed until a BI Approver approves them. */
 export function canSetAwards(auctionStatus: string, user: User): boolean {
   return user.roles.includes('bi.operator') && (auctionStatus === 'CLOSED' || auctionStatus === 'AWARDS_PROPOSED');
