@@ -5,6 +5,7 @@ import { requestIssuance, startCompensation } from './conversions.ts';
 import { rdSigningIdentities } from './deployments.ts';
 import { liftConversionPause } from './reconciliation.ts';
 import { requestRedemption } from './redemptions.ts';
+import { approveTransfer, checkTransfer, type TransferPayload } from './transfers.ts';
 import type { BusinessRole } from './roles.ts';
 
 /**
@@ -27,7 +28,7 @@ export interface Operation {
   /** JSON Schema of the instruction payload; it never carries a Signing Identity. */
   payload: object;
   /** Refuses, with a Problem, an instruction that cannot be carried out now; runs on submission. */
-  check?: (db: pg.Pool, payload: object) => Promise<void>;
+  check?: (db: pg.Pool, payload: object, organization: OrganizationConfig) => Promise<void>;
   /** Runs in the approval's transaction: an approval with no business effect, or an effect without approval, never commits. */
   approved?: (db: pg.PoolClient, instruction: { id: string; payload: object }, organization: OrganizationConfig) => Promise<void>;
 }
@@ -41,7 +42,8 @@ const conversionPayload = {
 const conversionOf = (payload: object) => (payload as { conversionId: string }).conversionId;
 
 export const operations = {
-  // Sandbox seed operation; RD transfer between banks is built out in #82.
+  // RD transfer between banks (spec §5.3): the RD Settlement Wallet pays the payee bank's RD Settlement Wallet. The bank's
+  // own limits are checked on submission and again on approval; then its backend submits the Noto transfer (src/transfers.ts).
   'rd.transfer': {
     makers: ['bank.operator'],
     checkers: ['bank.approver'],
@@ -50,13 +52,16 @@ export const operations = {
     seriesCode: 'RD',
     payload: {
       type: 'object',
-      required: ['to', 'amount'],
+      required: ['recipient', 'amount'],
       additionalProperties: false,
       properties: {
-        to: { type: 'string', minLength: 1, description: 'Receiving Wallet id' },
-        amount: { type: 'string', pattern: '^[1-9][0-9]*$', description: 'Raw ledger units, decimal string' },
+        recipient: { type: 'string', pattern: '^[a-z0-9-]+$', maxLength: 50, description: 'The payee bank (Organization id); its RD Settlement Wallet receives' },
+        amount: { type: 'string', pattern: '^[1-9][0-9]*00$', maxLength: 78, description: 'Raw ledger units (scale 4), decimal string, whole sen' },
       },
     },
+    // Arrow functions: transfers.ts is read at call time, like the other modules this one names.
+    check: (db, payload, organization) => checkTransfer(db, payload as TransferPayload, organization),
+    approved: (db, instruction, organization) => approveTransfer(db, instruction, organization),
   },
   // RD Issuance (spec §5.2): on approval the bank sends conversion.request to BI. BI's bi.rd.minter signs the mint; the
   // Wallet named here is the one that receives it.

@@ -148,28 +148,33 @@ contract RdCoreHookRedemptionTest is RdCoreHookBase {
         _delegate(bri, redemptionDelegate);
         vm.prank(policyAdmin);
         hook.setConversionPaused(true);
+        uint256 v = hook.policyVersion() + 1;
         vm.prank(policyAdmin);
-        hook.setPaused(2, true);
+        hook.setPaused(v, true);
         _unlocked(redemptionDelegate, _none());
         assertEq(hook.totalSupply(), 0);
     }
 
     function test_theTokenPauseMarketCloseAndAFreezeBlockTheBurnLock() public {
+        uint256 v = hook.policyVersion() + 1;
         vm.prank(policyAdmin);
-        hook.setFrozen(2, bri, true);
+        hook.setFrozen(v, bri, true);
         vm.expectRevert(RdCoreHook.WalletFrozen.selector);
         _burnLock(bri, bri, AMOUNT);
+        v = hook.policyVersion() + 1;
         vm.prank(policyAdmin);
-        hook.setFrozen(3, bri, false);
+        hook.setFrozen(v, bri, false);
+        v = hook.policyVersion() + 1;
         vm.prank(policyAdmin);
-        hook.setPaused(4, true);
+        hook.setPaused(v, true);
         vm.expectRevert(RdCoreHook.TokenPaused.selector);
         _burnLock(bri, bri, AMOUNT);
     }
 
     function test_theRedemptionLimitRefusesALargerBurnLock() public {
+        uint256 v = hook.policyVersion() + 1;
         vm.prank(policyAdmin);
-        hook.setLimits(2, RdCoreHook.Limits(RP_10_TRILIUN, 0, AMOUNT - 100, 0, 0, 0));
+        hook.setLimits(v, RdCoreHook.Limits(RP_10_TRILIUN, 0, AMOUNT - 100, 0, 0, 0));
         vm.expectRevert(RdCoreHook.RedemptionLimitExceeded.selector);
         _burnLock(bri, bri, AMOUNT);
         vm.prank(notary);
@@ -177,8 +182,9 @@ contract RdCoreHookRedemptionTest is RdCoreHookBase {
     }
 
     function test_theMinimumBalanceRefusesABurnLockBelowIt() public {
+        uint256 v = hook.policyVersion() + 1;
         vm.prank(policyAdmin);
-        hook.setLimits(2, RdCoreHook.Limits(RP_10_TRILIUN, 0, 0, 0, 0, 100));
+        hook.setLimits(v, RdCoreHook.Limits(RP_10_TRILIUN, 0, 0, 0, 0, 100));
         vm.expectRevert(RdCoreHook.BelowMinimumBalance.selector);
         _burnLock(bri, bri, AMOUNT);
         vm.prank(notary);

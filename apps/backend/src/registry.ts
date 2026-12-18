@@ -29,13 +29,15 @@ export function registryListener({ pool, paladin, registry, pollMs, log }: { poo
       const at = (seconds: number) => (seconds ? new Date(seconds * 1000) : null);
       await pool.query(
         `INSERT INTO registry_instance (instance_id, series_code, terms_version, terms_manifest_cid, module_version, noto_address, group_address, hook_address, status,
-                                        trading_cutoff, maturity_date, freeze_window_start, freeze_window_end)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+                                        trading_cutoff, maturity_date, freeze_window_start, freeze_window_end, registered_block)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
          ON CONFLICT (instance_id) DO UPDATE SET status = excluded.status, trading_cutoff = excluded.trading_cutoff, maturity_date = excluded.maturity_date,
-           freeze_window_start = excluded.freeze_window_start, freeze_window_end = excluded.freeze_window_end, reconciled_at = now()`,
+           freeze_window_start = excluded.freeze_window_start, freeze_window_end = excluded.freeze_window_end,
+           registered_block = coalesce(registry_instance.registered_block, excluded.registered_block), reconciled_at = now()`,
         [
           instanceId, r.seriesCode, r.termsVersion, r.termsManifestCid, r.moduleVersion, r.noto, r.group, r.hook, status,
           at(m.tradingCutoff), at(m.maturityDate), at(m.freezeWindowStart), at(m.freezeWindowEnd),
+          events.find((e) => e.instanceId === instanceId)?.blockNumber ?? null,
         ],
       );
     }

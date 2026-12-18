@@ -34,7 +34,7 @@ describe('RD Redemption between Bank BRI and BI', { timeout: 60_000 }, () => {
   });
 
   beforeAll(async () => {
-    env = await startIssuanceStacks(failingCredits, { reconciliationIntervalMs: 50 });
+    env = await startIssuanceStacks(failingCredits, {}, { reconciliationIntervalMs: 50 });
     [supervisor, policyAdmin] = await Promise.all([env.bi.stack.signIn('bi.supervisor'), env.bi.stack.signIn('bi.policy-admin')]);
     const requestId = await env.requestIssuance('10000000000'); // Rp1,000,000 of RD to redeem from
     await exchange();

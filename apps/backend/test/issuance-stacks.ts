@@ -2,6 +2,7 @@
 // on one shared ledger that enforces the RD core hook. RD is deployed and active before any issuance (spec §5.1).
 import type { AddressInfo } from 'node:net';
 import { expect } from 'vitest';
+import type { Config } from '../src/config.ts';
 import { mockRtgsAdapter, type MockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { call, credentials, peerEntry, signed, startPeerStack } from './peer-stack.ts';
@@ -57,7 +58,11 @@ export async function until<T>(read: () => Promise<T>, done: (value: T) => boole
   return value;
 }
 
-export async function startIssuanceStacks(wrapRtgs: (adapter: MockRtgsAdapter) => MockRtgsAdapter = (a) => a, biConfig: Record<string, unknown> = {}) {
+export async function startIssuanceStacks(
+  wrapRtgs: (adapter: MockRtgsAdapter) => MockRtgsAdapter = (a) => a,
+  briConfig: Partial<Config> = {},
+  biConfig: Partial<Config> = {},
+) {
   const biCreds = credentials('bi');
   const briCreds = credentials('bri');
   const ledger = new ScriptedLedger();
@@ -71,7 +76,7 @@ export async function startIssuanceStacks(wrapRtgs: (adapter: MockRtgsAdapter) =
   const briScript: PaladinScript = { node: 'bri', blockHeight: 1, submitted: [] };
   const [bi, bri] = await Promise.all([
     startPeerStack('bi', biCreds, { paladin: biPaladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs: wrapRtgs(mockRtgs) }, { ...polling, notoBaseline: ledger.baseline, ...biConfig }),
-    startPeerStack('bank', briCreds, { paladin: scriptedPaladin(briScript, ledger) }, polling),
+    startPeerStack('bank', briCreds, { paladin: scriptedPaladin(briScript, ledger) }, { ...polling, ...briConfig }),
   ]);
   bi.reloadPeers([peerEntry(briCreds, bri.url)]);
   bri.reloadPeers([peerEntry(biCreds, bi.url)]);
@@ -104,6 +109,7 @@ export async function startIssuanceStacks(wrapRtgs: (adapter: MockRtgsAdapter) =
     ledger,
     biScript,
     briScript,
+    polling,
     hook: instance.hook as string,
     noto: instance.noto as string,
     rtgs,

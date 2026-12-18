@@ -48,6 +48,25 @@ export function conversionReferenceCommitment(p: ConversionReferencePreimage): s
   });
 }
 
+const notoDataTypes = {
+  NotoData: [
+    { name: 'schemaVersion', type: 'uint16' },
+    { name: 'operationType', type: 'string' },
+    { name: 'reference', type: 'string' },
+    { name: 'wallet', type: 'string' },
+    { name: 'amount', type: 'uint256' },
+    { name: 'salt', type: 'bytes32' },
+  ],
+};
+
+/**
+ * The `NotoData` commitment (spec §2.8): the only `data` a Noto transfer carries on the ledger. It binds the operation type,
+ * the business reference, the receiving Wallet and the amount (raw units) under a salt; none of them appears in plaintext.
+ */
+export function notoDataCommitment(p: { operationType: string; reference: string; wallet: string; amount: string; salt: string }): string {
+  return TypedDataEncoder.hash(domain('NotoData'), notoDataTypes, { schemaVersion: 1, ...p });
+}
+
 const entitlementBatchTypes = {
   EntitlementBatch: [
     { name: 'schemaVersion', type: 'uint16' },

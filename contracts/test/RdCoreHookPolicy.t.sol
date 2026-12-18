@@ -193,26 +193,26 @@ contract RdCoreHookPolicyTest is RdCoreHookBase {
         RdCoreHook.Limits memory l = _limits(0, 0, 0, RP_1M, RP_1M + 1);
         vm.prank(policyAdmin);
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
-        hook.setLimits(2, l);
+        hook.setLimits(4, l);
     }
 
     function test_eachChangeIsVersionedAndAuditedAndAppliesProspectively() public {
         _issue(bri, 5 * RP_1M);
         RdCoreHook.Limits memory l = _limits(0, 0, RP_1M, 0, 0);
-        bytes memory call = abi.encodeCall(RdCoreHook.setLimits, (2, l));
+        bytes memory call = abi.encodeCall(RdCoreHook.setLimits, (4, l));
 
         vm.expectEmit(address(hook));
-        emit RdCoreHook.PolicyChanged(2, call);
+        emit RdCoreHook.PolicyChanged(4, call);
         _set(call);
-        assertEq(hook.policyVersion(), 2);
+        assertEq(hook.policyVersion(), 4);
         assertEq(hook.limits().perTransfer, RP_1M);
         // RD already above the new limit stays where it is; only the next operation is checked.
         assertEq(hook.balanceOf(bri), 5 * RP_1M);
 
-        _set(abi.encodeCall(RdCoreHook.setPaused, (3, true)));
-        _set(abi.encodeCall(RdCoreHook.setMarketOpen, (4, false)));
-        _set(abi.encodeCall(RdCoreHook.setFrozen, (5, bri, true)));
-        assertEq(hook.policyVersion(), 5);
+        _set(abi.encodeCall(RdCoreHook.setPaused, (5, true)));
+        _set(abi.encodeCall(RdCoreHook.setMarketOpen, (6, false)));
+        _set(abi.encodeCall(RdCoreHook.setFrozen, (7, bri, true)));
+        assertEq(hook.policyVersion(), 7);
         assertTrue(hook.paused());
         assertFalse(hook.marketOpen());
         assertTrue(hook.frozen(bri));
@@ -221,10 +221,10 @@ contract RdCoreHookPolicyTest is RdCoreHookBase {
     function test_aStaleOrSkippedVersionIsRefused() public {
         vm.startPrank(policyAdmin);
         vm.expectRevert(RdCoreHook.StalePolicyVersion.selector);
-        hook.setPaused(1, true);
-        vm.expectRevert(RdCoreHook.StalePolicyVersion.selector);
         hook.setPaused(3, true);
-        hook.setPaused(2, true);
+        vm.expectRevert(RdCoreHook.StalePolicyVersion.selector);
+        hook.setPaused(5, true);
+        hook.setPaused(4, true);
         vm.stopPrank();
     }
 
@@ -244,20 +244,21 @@ contract RdCoreHookPolicyTest is RdCoreHookBase {
         for (uint256 i; i < others.length; i++) {
             vm.startPrank(others[i]);
             vm.expectRevert(RdCoreHook.Unauthorized.selector);
-            hook.setLimits(2, l);
+            hook.setLimits(4, l);
             vm.expectRevert(RdCoreHook.Unauthorized.selector);
-            hook.setPaused(2, true);
+            hook.setPaused(4, true);
             vm.expectRevert(RdCoreHook.Unauthorized.selector);
-            hook.setMarketOpen(2, false);
+            hook.setMarketOpen(4, false);
             vm.expectRevert(RdCoreHook.Unauthorized.selector);
-            hook.setFrozen(2, bri, true);
+            hook.setFrozen(4, bri, true);
             vm.stopPrank();
         }
-        assertEq(hook.policyVersion(), 1);
+        assertEq(hook.policyVersion(), 3);
     }
 
     function test_pauseMarketCloseAndFreezeBlockNewOperations() public {
         _issue(bri, 5 * RP_1M);
+        _makeEligible(bca);
 
         _set(abi.encodeCall(RdCoreHook.setPaused, (_next(), true)));
         vm.expectRevert(RdCoreHook.TokenPaused.selector);
