@@ -13,6 +13,8 @@ import {
   type RdLimits,
   type RdPolicy,
   type RdPolicyVersion,
+  type RdTransfer,
+  type RdTransferLimits,
   type ReconciliationRun,
   type RegistryInstance,
   type RtgsAccount,
@@ -27,7 +29,7 @@ import { instanceActions, type InstanceAction } from './asset-instance-actions.t
 import { formatRupiah, limitToRaw, rupiahToRaw } from './format.ts';
 import { nextStep } from './conversion-steps.ts';
 
-type View = 'dashboard' | 'conversions' | 'supply' | 'products' | 'reconciliation' | 'policy';
+type View = 'dashboard' | 'conversions' | 'transfers' | 'supply' | 'products' | 'reconciliation' | 'policy';
 
 const businessDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' });
 const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Jakarta' });
@@ -65,6 +67,7 @@ export function App() {
           <NavRow label="Dashboard" active={view === 'dashboard'} onClick={() => setView('dashboard')} />
           <p className="eyebrow">Rupiah Digital</p>
           <NavRow label="Conversions" active={view === 'conversions'} onClick={() => setView('conversions')} />
+          {organization.role === 'bank' && <NavRow label="Transfers" active={view === 'transfers'} onClick={() => setView('transfers')} />}
           {supplyEnabled && <NavRow label="Supply" active={view === 'supply'} onClick={() => setView('supply')} />}
           {productsEnabled && (
             <>
@@ -88,6 +91,8 @@ export function App() {
         <main className="content">
           {view === 'conversions' ? (
             <ConversionsPage organization={organization} session={session.data} />
+          ) : view === 'transfers' && organization.role === 'bank' ? (
+            <TransfersPage session={session.data} />
           ) : view === 'products' && productsEnabled ? (
             <ProductsPage />
           ) : view === 'supply' && supplyEnabled ? (
@@ -411,7 +416,9 @@ function ConversionsPage({ organization, session }: { organization: Organization
       <PageHeader crumb="Rupiah Digital" title="Conversions" />
       {isBank && <RdBalanceCard />}
       {isBank && roles.includes('bank.operator') && <IssuanceRequestCard session={session} />}
-      {isBank && (roles.includes('bank.approver') || roles.includes('bank.operator')) && <PendingIssuancesCard session={session} />}
+      {isBank && (roles.includes('bank.approver') || roles.includes('bank.operator')) && (
+        <PendingInstructionsCard session={session} operation="rd.issuance" helper="RD Issuance requests wait here for a Bank Approver." />
+      )}
       {!isBank && (roles.includes('bi.approver') || roles.includes('bi.operator')) && <PendingCompensationsCard session={session} />}
       <section className="card" aria-live="polite">
         <h2>RD Issuance</h2>
@@ -540,11 +547,12 @@ function IssuanceRequestCard({ session }: { session: Session }) {
   );
 }
 
-/** RD Issuance requests awaiting a Bank Approver; nobody is offered Approve on their own request. */
-function PendingIssuancesCard({ session }: { session: Session }) {
+/** A bank's Instructions of one operation awaiting a Bank Approver; nobody is offered Approve on their own request. */
+function PendingInstructionsCard({ session, operation, helper }: { session: Session; operation: string; helper: string }) {
   const instructions = usePoll<Page<Instruction>>('/v1/instructions?limit=100');
   const [problem, setProblem] = useState<Problem>();
-  const pending = instructions.data?.items.filter((i) => i.operation === 'rd.issuance' && i.status === 'pending') ?? [];
+  const pending = instructions.data?.items.filter((i) => i.operation === operation && i.status === 'pending') ?? [];
+  const showPayee = pending.some((i) => i.payload.recipient);
   const canDecide = session.user.roles.includes('bank.approver');
 
   const decide = async (id: string, decision: 'approve' | 'reject') => {
@@ -562,13 +570,14 @@ function PendingIssuancesCard({ session }: { session: Session }) {
       ) : pending.length === 0 ? (
         <div className="empty">
           <p>Nothing awaiting approval</p>
-          <p className="helper">RD Issuance requests wait here for a Bank Approver.</p>
+          <p className="helper">{helper}</p>
         </div>
       ) : (
         <table>
           <thead>
             <tr>
               <th scope="col" className="num">Requested</th>
+              {showPayee && <th scope="col">Payee</th>}
               <th scope="col" className="num">Amount</th>
               <th scope="col">
                 <span className="visually-hidden">Decision</span>
@@ -581,6 +590,7 @@ function PendingIssuancesCard({ session }: { session: Session }) {
                 <td className="num">
                   {businessDate.format(new Date(i.createdAt))} {time.format(new Date(i.createdAt))}
                 </td>
+                {showPayee && <td>{i.payload.recipient ? <BankName id={i.payload.recipient} /> : '—'}</td>}
                 <td className="num">{i.payload.amount ? formatRupiah(i.payload.amount) : '—'}</td>
                 <td className="num">
                   {canDecide && i.makerId !== session.user.id ? (
@@ -603,6 +613,188 @@ function PendingIssuancesCard({ session }: { session: Session }) {
       )}
       {problem && <ProblemNotice problem={problem} />}
     </section>
+  );
+}
+
+/** A bank as its mark and name (DESIGN.md, Organization marks). */
+function BankName({ id }: { id: string }) {
+  return (
+    <>
+      <span className={`mark mark-bank mark-${id}`}>{bankMarkLetters[id] ?? '?'}</span> {bankNames[id] ?? id}
+    </>
+  );
+}
+
+/**
+ * RD transfer between banks (spec §5.3), a bank's page: its RD balance, its own limits and what they leave today, a
+ * transfer form for the Bank Operator, transfers awaiting a Bank Approver, and every transfer it paid or received.
+ */
+function TransfersPage({ session }: { session: Session }) {
+  const roles = session.user.roles;
+  const limits = usePoll<RdTransferLimits>('/v1/rd/transfer-limits');
+  const [cursors, setCursors] = useState<string[]>([]);
+  const cursor = cursors.at(-1);
+  const transfers = usePoll<Page<RdTransfer>>(`/v1/rd/transfers?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+
+  return (
+    <>
+      <PageHeader crumb="Rupiah Digital" title="Transfers" />
+      <RdBalanceCard />
+      <TransferLimitsCard limits={limits} />
+      {roles.includes('bank.operator') && limits.data && <TransferRequestCard session={session} counterparties={limits.data.counterparties} onSent={limits.reload} />}
+      {(roles.includes('bank.approver') || roles.includes('bank.operator')) && (
+        <PendingInstructionsCard session={session} operation="rd.transfer" helper="RD transfers wait here for a Bank Approver." />
+      )}
+      <section className="card" aria-live="polite">
+        <h2>RD transfers</h2>
+        {transfers.problem ? (
+          <ProblemNotice problem={transfers.problem} />
+        ) : !transfers.data ? (
+          <div className="skeleton" />
+        ) : transfers.data.items.length === 0 && cursors.length === 0 ? (
+          <div className="empty">
+            <p>No transfers yet</p>
+            <p className="helper">An approved transfer, and RD another bank pays to this bank, appear here.</p>
+          </div>
+        ) : (
+          <>
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col" className="num">Date</th>
+                  <th scope="col">Direction</th>
+                  <th scope="col">Counterparty</th>
+                  <th scope="col" className="num">Amount</th>
+                  <th scope="col">Status</th>
+                  <th scope="col">Ledger transaction</th>
+                </tr>
+              </thead>
+              <tbody>
+                {transfers.data.items.map((t) => (
+                  <tr key={t.id} title={t.failure ?? undefined}>
+                    <td className="num">
+                      {businessDate.format(new Date(t.createdAt))} {time.format(new Date(t.createdAt))}
+                    </td>
+                    <td>{t.direction === 'OUTGOING' ? 'Paid' : 'Received'}</td>
+                    <td>{t.counterparty ? <BankName id={t.counterparty} /> : <span className="helper">Not shown on the ledger</span>}</td>
+                    <td className="num">{formatRupiah(t.amount)}</td>
+                    <td>
+                      <StatusPill status={t.status} />
+                    </td>
+                    <td className="mono" title={t.ledger?.transactionHash}>
+                      {t.ledger ? middleTruncate(t.ledger.transactionHash) : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <div className="table-footer">
+              <span>Showing {transfers.data.items.length}</span>
+              <span>
+                <button type="button" className="quiet" disabled={cursors.length === 0} onClick={() => setCursors(cursors.slice(0, -1))}>
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  className="quiet"
+                  disabled={!transfers.data.nextCursor}
+                  onClick={() => transfers.data?.nextCursor && setCursors([...cursors, transfers.data.nextCursor])}
+                >
+                  Next
+                </button>
+              </span>
+            </div>
+          </>
+        )}
+      </section>
+    </>
+  );
+}
+
+/** The bank's own limits (spec §6.1 rule 5): what it may still pay today, in all and to each counterparty. */
+function TransferLimitsCard({ limits }: { limits: { data?: RdTransferLimits; problem?: Problem } }) {
+  return (
+    <section className="card" aria-live="polite">
+      <h2>Own limits today</h2>
+      {limits.problem ? (
+        <ProblemNotice problem={limits.problem} />
+      ) : !limits.data ? (
+        <div className="skeleton" />
+      ) : (
+        <>
+          <dl className="facts">
+            <dt>Daily limit</dt>
+            <dd className="tabular">{limits.data.daily ? `${formatRupiah(limits.data.daily.used)} of ${formatRupiah(limits.data.daily.limit)}` : 'None'}</dd>
+            {limits.data.counterparties.map((c) => (
+              <Fragment key={c.organizationId}>
+                <dt>
+                  <BankName id={c.organizationId} />
+                </dt>
+                <dd className="tabular">{c.limit === '0' ? `${formatRupiah(c.used)}, no limit of its own` : `${formatRupiah(c.used)} of ${formatRupiah(c.limit)}`}</dd>
+              </Fragment>
+            ))}
+          </dl>
+          <p className="helper">
+            {limits.data.counterparties.length === 0
+              ? 'This bank has no RD transfer counterparties configured, so it pays no one.'
+              : "Checked by this bank's backend when a transfer is made and again when it is approved. BI's limits are checked on the ledger."}
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
+
+function TransferRequestCard({ session, counterparties, onSent }: { session: Session; counterparties: RdTransferLimits['counterparties']; onSent: () => void }) {
+  const [problem, setProblem] = useState<Problem>();
+  const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false);
+  if (counterparties.length === 0) return null;
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const amount = rupiahToRaw(String(data.get('amount')));
+    setSent(false);
+    if (!amount) {
+      setProblem({ title: 'Enter a positive amount in rupiah, at most two decimals', status: 400 });
+      return;
+    }
+    setBusy(true);
+    const result = await send('POST', '/v1/instructions', { operation: 'rd.transfer', payload: { recipient: String(data.get('recipient')), amount } }, session.csrfToken);
+    setBusy(false);
+    setProblem(result.problem);
+    if (!result.problem) {
+      form.reset();
+      setSent(true);
+      onSent();
+    }
+  };
+
+  return (
+    <form className="card request-form" onSubmit={submit}>
+      <h2>Transfer RD</h2>
+      <label>
+        Payee
+        <select name="recipient">
+          {counterparties.map((c) => (
+            <option key={c.organizationId} value={c.organizationId}>
+              {bankNames[c.organizationId] ?? c.organizationId} · RD Settlement Wallet
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Amount (Rp)
+        <input name="amount" inputMode="decimal" placeholder="100.000" autoComplete="off" required />
+      </label>
+      {problem && <ProblemNotice problem={problem} />}
+      {sent && <p className="helper">Sent for approval by a Bank Approver.</p>}
+      <button type="submit" className="primary" disabled={busy}>
+        Transfer RD
+      </button>
+    </form>
   );
 }
 
@@ -1166,7 +1358,7 @@ const limitNames: [keyof RdLimits, string][] = [
   ['minimumBalance', 'Minimum balance'],
 ];
 
-/** The Wallets that hold RD, by Organization (GLOSSARY.md): the ones a BI Policy Administrator may freeze. */
+/** The Wallets that hold RD, by Organization (GLOSSARY.md): the ones a BI Policy Administrator may freeze or make eligible. */
 const rdWallets = [
   { organizationId: 'bri', wallet: 'bri.rd.settlement', name: 'Bank BRI · RD Settlement Wallet' },
   { organizationId: 'mandiri', wallet: 'mandiri.rd.settlement', name: 'Bank Mandiri · RD Settlement Wallet' },
@@ -1190,6 +1382,8 @@ function describeChange(change: RdPolicyVersion['change']) {
       return change.open ? 'Market opened' : 'Market closed';
     case 'freeze':
       return `${walletName(change as { organizationId: string; wallet: string })} ${change.frozen ? 'frozen' : 'unfrozen'}`;
+    case 'eligibility':
+      return `${walletName(change as { organizationId: string; wallet: string })} ${change.eligible ? 'made eligible for RD transfers' : 'no longer eligible for RD transfers'}`;
     default:
       return change.change;
   }
@@ -1278,9 +1472,38 @@ function PolicyPage({ session }: { session: Session }) {
                       </p>
                     ))}
               </dd>
+              <dt>Eligible for RD transfers</dt>
+              <dd>
+                {policy.data.eligibleWallets.length === 0
+                  ? 'None'
+                  : policy.data.eligibleWallets.map((w) => (
+                      <p key={`${w.organizationId}/${w.wallet}`} className="line">
+                        {walletName(w)}
+                        {canChange && (
+                          <button type="button" className="quiet" disabled={busy} onClick={() => change({ change: 'eligibility', ...w, eligible: false })}>
+                            Remove
+                          </button>
+                        )}
+                      </p>
+                    ))}
+              </dd>
             </dl>
-            <p className="helper">Pause, market close and freeze block new operations only; cancellation and the return of locked RD stay available.</p>
-            {canChange && <FreezeForm busy={busy} onChange={change} frozen={policy.data.frozenWallets} />}
+            <p className="helper">
+              Pause, market close and freeze block new operations only; cancellation and the return of locked RD stay available. An RD transfer needs an
+              eligible sender and payee.
+            </p>
+            {canChange && (
+              <>
+                <WalletForm busy={busy} exclude={policy.data.frozenWallets} label="Wallet to freeze" action="Freeze Wallet" onChoose={(w) => change({ change: 'freeze', ...w, frozen: true })} />
+                <WalletForm
+                  busy={busy}
+                  exclude={policy.data.eligibleWallets}
+                  label="Wallet to make eligible"
+                  action="Make eligible"
+                  onChoose={(w) => change({ change: 'eligibility', ...w, eligible: true })}
+                />
+              </>
+            )}
             {problem && <ProblemNotice problem={problem} />}
           </section>
           <PolicyHistory key={historyReloads} />
@@ -1330,18 +1553,31 @@ function LimitsForm({
   );
 }
 
-function FreezeForm({ busy, onChange, frozen }: { busy: boolean; onChange: (body: object) => Promise<boolean>; frozen: RdPolicy['frozenWallets'] }) {
-  const open = rdWallets.filter((w) => !frozen.some((f) => f.organizationId === w.organizationId && f.wallet === w.wallet));
+/** Chooses one RD Wallet not in `exclude` for a policy change. */
+function WalletForm({
+  busy,
+  exclude,
+  label,
+  action,
+  onChoose,
+}: {
+  busy: boolean;
+  exclude: RdPolicy['frozenWallets'];
+  label: string;
+  action: string;
+  onChoose: (wallet: { organizationId: string; wallet: string }) => Promise<boolean>;
+}) {
+  const open = rdWallets.filter((w) => !exclude.some((f) => f.organizationId === w.organizationId && f.wallet === w.wallet));
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const chosen = rdWallets[Number(new FormData(event.currentTarget).get('wallet'))];
-    if (chosen) await onChange({ change: 'freeze', organizationId: chosen.organizationId, wallet: chosen.wallet, frozen: true });
+    if (chosen) await onChoose({ organizationId: chosen.organizationId, wallet: chosen.wallet });
   };
   if (open.length === 0) return null;
   return (
     <form className="request-form freeze-form" onSubmit={submit}>
       <label>
-        Wallet to freeze
+        {label}
         <select name="wallet">
           {open.map((w) => (
             <option key={w.wallet} value={rdWallets.indexOf(w)}>
@@ -1351,7 +1587,7 @@ function FreezeForm({ busy, onChange, frozen }: { busy: boolean; onChange: (body
         </select>
       </label>
       <button type="submit" className="quiet" disabled={busy}>
-        Freeze Wallet
+        {action}
       </button>
     </form>
   );
