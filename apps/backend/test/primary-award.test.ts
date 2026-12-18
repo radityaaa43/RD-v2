@@ -609,7 +609,7 @@ describe('Unsold inventory: BI burns it once distribution is terminal (spec §5.
 
 describe('each Award carries the Business Calendar version in effect on its own settlement date (#93)', () => {
   it('two Auctions of one Tranche settling on dates under different calendar versions', async () => {
-    const series = await deployedSeries(11);
+    const series = await deployedSeries(13);
     const today_ = wibDate(windowEnd());
     const later = wibDate(new Date(Date.now() + 3 * 24 * hour));
     const first = await awarded(series.tranche, '1000000000', today_);
