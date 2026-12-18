@@ -1,6 +1,6 @@
 // The Approvals queue (DESIGN.md sidebar): every pending maker-checker decision the signed-in User may take, across
 // modules, read from each module's own list. The rules are the ones the record pages offer; the backend still decides.
-import { decidesAwards, decidesCouponEvent, decidesInstruction, decidesInventoryBurn, decidesMint, decidesTranche, seriesActions, type User } from './dfabi-actions.ts';
+import { operationNames, decidesAwards, decidesCouponEvent, decidesInstruction, decidesInventoryBurn, decidesMint, decidesTranche, seriesActions, type User } from './dfabi-actions.ts';
 import { instanceActions } from './asset-instance-actions.ts';
 import { formatDate, formatNominal, formatRupiah } from './format.ts';
 
@@ -48,21 +48,20 @@ interface PendingInstruction {
   createdAt: string;
 }
 
-const instructionKinds: Record<string, { what: string; view?: View; subject: (p: PendingInstruction['payload']) => string }> = {
-  'rd.transfer': { what: 'RD transfer', view: 'transfers', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
-  'rd.issuance': { what: 'RD Issuance request', view: 'conversions', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
-  'rd.redemption': { what: 'RD Redemption request', view: 'conversions', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
+const instructionKinds: Record<string, { view?: View; subject: (p: PendingInstruction['payload']) => string }> = {
+  'rd.transfer': { view: 'transfers', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
+  'rd.issuance': { view: 'conversions', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
+  'rd.redemption': { view: 'conversions', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
   'auction.bid': {
-    what: 'Auction bid',
     view: 'auctions',
     subject: (p) => `Nominal ${formatNominal(p.nominal ?? '0')} at ${p.price ? `price ${p.price}%` : `yield ${p.yield}%`}`,
   },
-  'trade.proposal': { what: 'Trade Proposal', view: 'secondary', subject: (p) => `${p.seriesCode} · Nominal ${formatNominal(p.nominal ?? '0')}` },
-  'trade.acceptance': { what: 'Trade Acceptance', view: 'secondary', subject: (p) => `Version ${p.version}` },
-  'trade.rejection': { what: 'Trade rejection', view: 'secondary', subject: (p) => `Version ${p.version}` },
-  'rd.conversion-pause.lift': { what: 'Lift of the conversion pause', view: 'reconciliation', subject: (p) => p.reason ?? '' },
-  'rd.issuance.void': { what: 'Void of an RD Issuance', view: 'conversions', subject: () => 'Compensation step' },
-  'rd.issuance.reversal': { what: 'Reversal of an RD Issuance', view: 'conversions', subject: () => 'Compensation step' },
+  'trade.proposal': { view: 'secondary', subject: (p) => `${p.seriesCode} · Nominal ${formatNominal(p.nominal ?? '0')}` },
+  'trade.acceptance': { view: 'secondary', subject: (p) => `Version ${p.version}` },
+  'trade.rejection': { view: 'secondary', subject: (p) => `Version ${p.version}` },
+  'rd.conversion-pause.lift': { view: 'reconciliation', subject: (p) => p.reason ?? '' },
+  'rd.issuance.void': { view: 'conversions', subject: () => 'Compensation step' },
+  'rd.issuance.reversal': { view: 'conversions', subject: () => 'Compensation step' },
 };
 
 /** Every item of a paged list. ponytail: walks every page on each poll; a sandbox holds few records, add a status filter if not. */
@@ -90,7 +89,7 @@ export async function pendingApprovals(get: Get, organization: { role: 'bi' | 'b
           .filter((i) => decidesInstruction(i, user))
           .map((i) => {
             const kind = instructionKinds[i.operation]!;
-            return { key: `instruction/${i.id}`, what: kind.what, subject: kind.subject(i.payload), requestedAt: i.createdAt, view: kind.view ?? 'dashboard' };
+            return { key: `instruction/${i.id}`, what: operationNames[i.operation]!, subject: kind.subject(i.payload), requestedAt: i.createdAt, view: kind.view ?? 'dashboard' };
           }),
       ),
     );

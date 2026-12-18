@@ -1,6 +1,7 @@
 import { Fragment, useState, type FormEvent, type ReactNode } from 'react';
 import {
   getJson,
+  decideInstruction,
   send,
   usePoll,
   usePollTask,
@@ -27,6 +28,8 @@ import {
 } from './api.ts';
 import { ApprovalsPage } from './approvals-page.tsx';
 import { pendingApprovals, type View } from './approvals.ts';
+import { decidesInstruction, operationNames } from './dfabi-actions.ts';
+import { walletFunctions } from './supervision.ts';
 import { InstanceDetail } from './asset-instance.tsx';
 import { AuctionsPage } from './auctions-page.tsx';
 import { formatRupiah, limitToRaw, rupiahToRaw } from './format.ts';
@@ -364,7 +367,7 @@ function ConversionsPage({ organization, session }: { organization: Organization
                         {organizationNames[c.organizationId] ?? c.organizationId}
                       </td>
                     )}
-                    <td>{conversionTypeNames[c.conversionType]}</td>
+                    <td>{operationNames[c.conversionType === 'ISSUANCE' ? 'rd.issuance' : 'rd.redemption']}</td>
                     <td className="mono" title={c.conversionReference ?? undefined}>
                       {c.conversionReference ? middleTruncate(c.conversionReference) : '—'}
                     </td>
@@ -405,8 +408,6 @@ function ConversionsPage({ organization, session }: { organization: Organization
     </>
   );
 }
-
-const walletFunctions: Record<string, string> = { 'rd.settlement': 'RD Settlement Wallet', 'dfabi.holding': 'DFABI Holding Wallet' };
 
 /** A bank's RD wallet: its RD Settlement Wallet balance, read from the ledger, and the Wallets it holds. */
 function RdWalletPage() {
@@ -455,11 +456,9 @@ function RdBalanceCard() {
   );
 }
 
-const conversionTypeNames: Record<Conversion['conversionType'], string> = { ISSUANCE: 'RD Issuance', REDEMPTION: 'RD Redemption' };
-const requestNames = { 'rd.issuance': 'RD Issuance', 'rd.redemption': 'RD Redemption' } as const;
 
 /** A Bank Operator's RD Issuance or RD Redemption request; a Bank Approver approves it below. */
-function ConversionRequestCard({ session, operation }: { session: Session; operation: keyof typeof requestNames }) {
+function ConversionRequestCard({ session, operation }: { session: Session; operation: 'rd.issuance' | 'rd.redemption' }) {
   const [problem, setProblem] = useState<Problem>();
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
@@ -485,7 +484,7 @@ function ConversionRequestCard({ session, operation }: { session: Session; opera
 
   return (
     <form className="card request-form" onSubmit={submit}>
-      <h2>Request {requestNames[operation]}</h2>
+      <h2>Request {operationNames[operation]}</h2>
       {operation === 'rd.redemption' && <p className="helper">Burns RD from your RD Settlement Wallet; BI credits your Giro Account after the burn is final.</p>}
       <label>
         Amount (Rp)
@@ -494,7 +493,7 @@ function ConversionRequestCard({ session, operation }: { session: Session; opera
       {problem && <ProblemNotice problem={problem} />}
       {sent && <p className="helper">Sent for approval by a Bank Approver.</p>}
       <button type="submit" className={operation === 'rd.issuance' ? 'primary' : 'quiet'} disabled={busy}>
-        Request {requestNames[operation]}
+        Request {operationNames[operation]}
       </button>
     </form>
   );
@@ -509,11 +508,9 @@ function PendingInstructionsCard({ session, operation, helper }: { session: Sess
   const pending = instructions.data?.items.filter((i) => operations.includes(i.operation) && i.status === 'pending') ?? [];
   const showPayee = pending.some((i) => i.payload.recipient);
   const showType = operations.length > 1;
-  const canDecide = session.user.roles.includes('bank.approver');
 
   const decide = async (id: string, decision: 'approve' | 'reject') => {
-    const result = await send('POST', `/v1/instructions/${id}/${decision}`, undefined, session.csrfToken);
-    setProblem(result.problem);
+    setProblem(await decideInstruction(id, decision, session.csrfToken));
     instructions.reload();
   };
 
@@ -547,11 +544,11 @@ function PendingInstructionsCard({ session, operation, helper }: { session: Sess
                 <td className="num">
                   {businessDate.format(new Date(i.createdAt))} {time.format(new Date(i.createdAt))}
                 </td>
-                {showType && <td>{i.operation === 'rd.redemption' ? 'RD Redemption' : 'RD Issuance'}</td>}
+                {showType && <td>{operationNames[i.operation]}</td>}
                 {showPayee && <td>{i.payload.recipient ? <Bank id={i.payload.recipient} names={names} /> : '—'}</td>}
                 <td className="num">{i.payload.amount ? formatRupiah(i.payload.amount) : '—'}</td>
                 <td className="num">
-                  {canDecide && i.makerId !== session.user.id ? (
+                  {decidesInstruction(i, session.user) ? (
                     <>
                       <button type="button" className="quiet" onClick={() => decide(i.id, 'reject')}>
                         Reject
@@ -883,8 +880,7 @@ function ConversionPauseCard({ session }: { session: Session }) {
     instructions.reload();
   };
   const decide = async (id: string, decision: 'approve' | 'reject') => {
-    const result = await send('POST', `/v1/instructions/${id}/${decision}`, undefined, session.csrfToken);
-    setProblem(result.problem);
+    setProblem(await decideInstruction(id, decision, session.csrfToken));
     pause.reload();
     instructions.reload();
   };
@@ -955,7 +951,7 @@ function ConversionPauseCard({ session }: { session: Session }) {
                 <td className="num">{businessTime.format(new Date(i.createdAt))}</td>
                 <td>{i.payload.reason}</td>
                 <td className="num">
-                  {roles.includes('bi.approver') && i.makerId !== session.user.id ? (
+                  {decidesInstruction(i, session.user) ? (
                     <>
                       <button type="button" className="quiet" onClick={() => decide(i.id, 'reject')}>
                         Reject
@@ -1020,18 +1016,16 @@ function CancelRedemptionButton({ conversion, session, onDone }: { conversion: C
   );
 }
 
-const compensationNames: Record<string, string> = { 'rd.issuance.void': 'Void', 'rd.issuance.reversal': 'Reversal' };
+const compensationOperations = ['rd.issuance.void', 'rd.issuance.reversal'];
 
 /** Void and reversal requests awaiting a BI Approver; nobody is offered Approve on their own request. */
 function PendingCompensationsCard({ session }: { session: Session }) {
   const instructions = usePoll<Page<Instruction>>('/v1/instructions?limit=100');
   const [problem, setProblem] = useState<Problem>();
-  const pending = instructions.data?.items.filter((i) => i.operation in compensationNames && i.status === 'pending') ?? [];
-  const canDecide = session.user.roles.includes('bi.approver');
+  const pending = instructions.data?.items.filter((i) => compensationOperations.includes(i.operation) && i.status === 'pending') ?? [];
 
   const decide = async (id: string, decision: 'approve' | 'reject') => {
-    const result = await send('POST', `/v1/instructions/${id}/${decision}`, undefined, session.csrfToken);
-    setProblem(result.problem);
+    setProblem(await decideInstruction(id, decision, session.csrfToken));
     instructions.reload();
   };
 
@@ -1064,12 +1058,12 @@ function PendingCompensationsCard({ session }: { session: Session }) {
                 <td className="num">
                   {businessDate.format(new Date(i.createdAt))} {time.format(new Date(i.createdAt))}
                 </td>
-                <td>{compensationNames[i.operation]}</td>
+                <td>{operationNames[i.operation]}</td>
                 <td className="mono" title={i.payload.conversionId}>
                   {i.payload.conversionId ? middleTruncate(i.payload.conversionId) : '—'}
                 </td>
                 <td className="num">
-                  {canDecide && i.makerId !== session.user.id ? (
+                  {decidesInstruction(i, session.user) ? (
                     <>
                       <button type="button" className="quiet" onClick={() => decide(i.id, 'reject')}>
                         Reject

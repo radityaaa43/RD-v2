@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from 'react';
 import {
   getJson,
+  decideInstruction,
   send,
   usePoll,
   usePollTask,
@@ -629,8 +630,7 @@ function BankAuctions({ session, focus }: { session: Session; focus?: string }) 
   const rate = (r: { price?: string | null; yield?: string | null }) => (r.price ? `price ${r.price}%` : `yield ${r.yield}%`);
 
   const decide = async (id: string, decision: 'approve' | 'reject') => {
-    const result = await send('POST', `/v1/instructions/${id}/${decision}`, undefined, session.csrfToken);
-    setProblem(result.problem);
+    setProblem(await decideInstruction(id, decision, session.csrfToken));
     instructions.reload();
     bids.reload();
   };

@@ -44,7 +44,8 @@ export function bankPositions(ledger: SupervisedLedger, banks: string[]) {
   });
 }
 
-const walletFunctions: Record<string, string> = {
+/** Wallet functions as people name them (GLOSSARY.md). */
+export const walletFunctions: Record<string, string> = {
   'rd.settlement': 'RD Settlement Wallet',
   'dfabi.holding': 'DFABI Holding Wallet',
   'rd.treasury': 'Treasury Wallet',

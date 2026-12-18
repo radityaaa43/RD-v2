@@ -116,6 +116,20 @@ export const instructionCheckers: Record<string, string> = {
   'rd.issuance.reversal': 'bi.approver',
 };
 
+/** Each Instruction operation as people name it (GLOSSARY.md). */
+export const operationNames: Record<string, string> = {
+  'rd.transfer': 'RD transfer',
+  'rd.issuance': 'RD Issuance',
+  'rd.redemption': 'RD Redemption',
+  'auction.bid': 'Auction bid',
+  'trade.proposal': 'Trade Proposal',
+  'trade.acceptance': 'Trade Acceptance',
+  'trade.rejection': 'Trade rejection',
+  'rd.conversion-pause.lift': 'Lift of the conversion pause',
+  'rd.issuance.void': 'Void of an RD Issuance',
+  'rd.issuance.reversal': 'Reversal of an RD Issuance',
+};
+
 export type TradeAction = 'accept' | 'reject' | 'revise';
 
 /**
