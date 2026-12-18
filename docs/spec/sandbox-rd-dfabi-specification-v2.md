@@ -306,16 +306,18 @@ More function Wallets per bank MAY be added by configuration. Eligibility is eva
 
 | Signing Identity | Function | Constraint |
 |---|---|---|
-| `<instance>.notary` (for example `rd.notary`, `srbi-001.notary`) | notary of one Asset Instance | never a Minting Wallet; no issuer rights at hook-policy level |
+| `<series>.<instance>.notary` (for example `rd.<instance id>.notary`, `srbi-001.<instance id>.notary`) | notary of one Asset Instance | unique per Asset Instance, RD included; the notary key of a `COMPROMISED` instance is never reused by its replacement (replacement and migration of a notary key are out of scope) (decisions of 2026-12-18); never a Minting Wallet; no issuer rights at hook-policy level |
 | `bi.rd.minter` | authorizes RD mint | never holds a balance; never registers or voids a Conversion Reference |
 | `bi.rd.conversion.registrar` | registers Conversion References in the RD hook against verified Mock RTGS funding; voids an eligible reference under the approved compensation workflow (§5.2) | never mints, never holds a balance; distinct from `bi.rd.minter`, the notary and the deployment identity; no Business Role of its own |
 | `bi.dfabi.minter` | authorizes the mint of every DFABI Series (the Series' Minting Wallet), only to `bi.custodian` | never holds a balance; one identity for all Series in the sandbox, each Series' hook still checks its own authorization and caps |
 | `bi.rd.redemption` | delegate for RD Redemption burn-locks | never owns RD |
-| `bi.policy.admin` | changes private policy parameters | cannot change immutable parameters |
+| `bi.policy.admin` | changes private policy parameters; registers the approved Tranche and authorizes its mint, each behind a business maker-checker (§6.5) (decisions of 2026-12-18) | cannot change immutable parameters; distinct from `bi.dfabi.minter`, so the identity that authorizes a mint never mints |
 | `bi.asset.registrar` | writes `AssetRegistry` registrations, metadata and status | under maker-checker |
 | deployment identity | the only identity that deploys into a hook group; binds Noto to the hook and activates it | only through the deployment saga, which BI's backend orchestrates |
 | recovery identity | restricted mirror correction | §9.7 |
 | `<org>.atom.<atomRef>` | executor or canceller of one atom | unique per atom, never reused [PROVISIONAL: T24] |
+
+A Signing Identity another node must reach is addressed as `<walletId>@<orgId>` (for example `rd.<instance id>.notary@bi`) (decisions of 2026-12-18).
 
 Separation of Signing Identities is logical. All BI identities live on BI's Paladin node; the ledger does not stop a caller on that node from submitting as another BI identity. The separation is a BI operational control enforced by backend allowlists and node access control, and the BI node administrator is a trusted boundary (§8.3).
 
@@ -395,6 +397,16 @@ A Series' approved contractual terms are recorded as an ICMA Bond Data Taxonomy 
 
 The cutoff and Record Date values are sandbox conventions, not a claim about every real instrument.
 
+**Calculation convention** (decisions of 2026-12-18). Price, yield and cash settlement amount are computed from the Terms Manifest convention and the Auction's settlement date; Mock D-ETP refuses a bid or an Award that disagrees with them:
+
+| | SRBI (true discount, ACT/360) | SBN (fixed coupon, ACT/ACT ICMA) |
+|---|---|---|
+| price from yield | `P = 100 / (1 + y · d / 360)`, `d` the days from the settlement date to Maturity; exact, rounded half up to scale 4 | the coupon flows and redemption discounted at `y / 2` per quasi-coupon period, the first period fractional, long first coupon by quasi-coupon dates; clean price rounded to scale 4 |
+| cash settlement amount | `Nominal × P / 100` | `Nominal × P / 100` plus accrued interest since the last (quasi-)coupon date, ACT/ACT ICMA |
+| rounding | `Nominal × P / 100` must be whole sen: a bid or Award whose amount is not is refused, never rounded | the same for the principal; accrued interest rounded half up to whole sen |
+
+The settlement date is on or after the WIB date the bid window closes, on or after the issue date and before Maturity.
+
 **Cash Token (RD) metadata**: token name, symbol, currency (IDR), ledger scale and the Mock RTGS conversion account. No initial supply, no interest, no maturity.
 
 ### 2.6 On-ledger data
@@ -416,7 +428,7 @@ Registry status MUST match the hook's private lifecycle status. If either update
 | Parameter | Decision (ADR-0003) |
 |---|---|
 | ledger scale | 4 for RD and every DFABI Series (Noto `decimals()`); 1 raw unit = Rp0.0001; immutable |
-| business cash precision | whole sen: every RD settlement amount is a multiple of 100 raw units |
+| business cash precision | whole sen everywhere (decisions of 2026-12-18): every RD settlement amount, cash settlement amount of an Award, coupon and Redemption amount and Mock RTGS movement is a multiple of 100 raw units |
 | DFABI quantity | Nominal: the face amount in rupiah, a multiple of the Series Denomination; unit count = Nominal / Denomination (derived) |
 | calculation and rounding | off-ledger, exact integer or decimal arithmetic; contracts never recompute a formula |
 | atom amounts | the exact approved amounts; no repricing, re-rounding or change after preparation |
@@ -431,6 +443,7 @@ Every commitment is an **unsigned EIP-712 struct hash** (ADR-0018).
 | Property | Rule |
 |---|---|
 | domain | `{name: "RD-v2", version, chainId, verifyingContract}`; one canonical domain so hashes match in every group |
+| `chainId` | configuration (`CHAIN_ID`), the same in every Organization; each backend compares it with its own Besu node's `eth_chainId` at start and refuses to start on a mismatch; the domain never changes, so a stored commitment still verifies after a restart with the same configuration (decisions of 2026-12-18) |
 | `verifyingContract` | fixed deterministically per commitment kind, not taken from whichever contract stores it |
 | struct types | `NotoData`, `AwardCommitment`, `RecordSnapshot`, `EntitlementBatch`, `ConversionReference`, each with an explicit schema and schema version |
 | amounts | integers in ledger units, never floating point |
@@ -682,6 +695,7 @@ Common to the RD and DFABI core hooks:
 **DFABI core hook, in addition:**
 
 - Mint only when `sender == bi.dfabi.minter` (the minter address is fixed in the Series configuration) and `msg.sender == notary`, only to `bi.custodian`, only while the Series status allows it, only against an approved Tranche and its Tranche Reference, for the authorized amount, within the Tranche and cumulative caps, and never twice for the same Tranche Reference.
+- One Tranche per Series in core scope (decisions of 2026-12-18): the Contract Module refuses a second Tranche approval, so the cumulative cap is fixed at the first Tranche approval; `bi.policy.admin` authorizes the Tranche's mint once, and a second authorization is refused. A reopening is **[Extended]** (AC-X.1).
 - For a FoP transfer, emits a `PenteExternalCall` to the public settlement guard before the Noto transfer, in the same Besu transaction; a guard revert reverts the whole transition [PROVISIONAL: T17-A, T5].
 - Record Date freeze flag where the Product enables it.
 - Inventory burn only of custodian balance that is unsold, unlocked, undelegated and tied to no active Award. No forced burn of bank holdings; no `burnFrom`.
@@ -731,6 +745,7 @@ The guard is the first operation of every atom and is also called from the DFABI
 | trading cutoff | FoP (from the hook) | `t_exec < D_cutoff`; the hook cannot enforce a trade deadline, which would come from untrusted transfer data |
 | freeze window | secondary DvP atom and FoP | execution refused inside a registry freeze window |
 | instance status | every atom | execution refused for a `COMPROMISED` Asset Instance |
+| instance registration | every atom and FoP | refused for an Asset Instance that is not registered in `AssetRegistry` (decisions of 2026-12-18) |
 
 An expired atom cannot execute but can still be cancelled. The guard applies to execution only, never to cancellation or recovery.
 
@@ -866,19 +881,19 @@ A plain workflow in Mock D-ETP (ADR-0018). No automated auction engine.
 
 | # | Step |
 |---|---|
-| 1 | BI Operator creates an Auction: Series, Tranche, date, target Nominal, bid window, method `MULTIPLE_PRICE` or `UNIFORM_PRICE`. |
+| 1 | BI Operator creates an Auction: Series, Tranche, settlement date (`settlementDate`), target Nominal, bid window, method `MULTIPLE_PRICE` or `UNIFORM_PRICE`, and its participating banks. The calculation convention (§2.5) comes from the Series terms. |
 | 2 | Banks submit competitive bids (Nominal, and yield or price) as signed Business Messages to BI, visible only to BI and the bidder. |
 | 3 | The Auction closes when the window ends. |
-| 4 | BI Operator determines Awards manually from the ranked bids, consistent with the configured pricing method. BI Approver approves. |
+| 4 | BI Operator determines Awards manually from the ranked bids, consistent with the configured pricing method. BI Approver approves. The ranking is deterministic (ADR-0023): a `PRICE` Auction ranks the highest price first, a `YIELD` Auction the lowest yield first, and equal rates go to the earlier receipt. The Award set is a prefix of the ranking; only the last Award may be partial. BI may award all, part or none of the bids. The backend and the UI show each bid's rank. |
 | 5 | An approved Award becomes the settlement instruction of §5.6. |
 
-Validation: bids only inside the window; eligible participants only; bid and Award Nominals are multiples of the Series Denomination; an Award never exceeds its bid, the Auction target or the supply cap; an approved Award cannot be edited directly; settlement always runs through the atomic DvP, never in Mock D-ETP. Non-competitive bids are **[Extended]**.
+Validation: bids only inside the window; eligible participants only, taken from the approved Organization configuration (the peer directory) and the Auction's participating banks, never from a hardcoded list (decisions of 2026-12-18); price, yield and cash settlement amount agree with the calculation convention (§2.5); an Award set out of rank order is refused; bid and Award Nominals are multiples of the Series Denomination; an Award never exceeds its bid, the Auction target or the supply cap; an approved Award cannot be edited directly; settlement always runs through the atomic DvP, never in Mock D-ETP. Non-competitive bids are **[Extended]**.
 
 ### 5.6 Primary Award
 
 One atomic DvP between two Noto tokens (ADR-0008), one `RestrictedAtom` per Award.
 
-**Inventory.** `bi.dfabi.minter` mints the total approved Award Nominal of the Tranche to `bi.custodian`, idempotently per Tranche Reference, never above the approved Tranche cap or the cumulative Series cap. The Tranche target may differ from the Awards. No `createMintLock`. DFABI in `bi.custodian` is issuer inventory, never circulating supply; reconciliation keeps Approved Award, minted supply, issuer inventory, circulating supply and finalized settlement consistent.
+**Inventory.** Mint authorization comes only after every Auction of the Tranche has final Awards (decisions of 2026-12-18): a BI Operator proposes it for the total awarded Nominal, a BI Approver approves, and `bi.policy.admin` authorizes the mint in the hook once. BI's backend refuses it earlier, and the hook refuses a second authorization. `bi.dfabi.minter` then mints the total approved Award Nominal of the Tranche to `bi.custodian`, idempotently per Tranche Reference, never above the approved Tranche cap or the cumulative Series cap. The Tranche target may differ from the Awards. No `createMintLock`. DFABI in `bi.custodian` is issuer inventory, never circulating supply; reconciliation keeps Approved Award, minted supply, issuer inventory, circulating supply and finalized settlement consistent.
 
 **Atom operations.**
 
@@ -1115,7 +1130,7 @@ Synthetic sandbox defaults. Policy changes apply prospectively and are recorded 
 | Product default Denomination | configurable before deployment | SRBI Rp1.000.000.000; SBN Rp1.000.000 |
 | Asset Instance Denomination | fixed at deployment | |
 | supply cap per Tranche | fixed once the Tranche is approved | |
-| cumulative supply cap | grows only through approved reopening | |
+| cumulative supply cap | fixed at the first Tranche approval; one Tranche per Series in core scope (decisions of 2026-12-18); grows only through approved reopening **[Extended]** | |
 | six Garuda limits | runtime configurable | all available; only the circulation cap active: RD Rp10 triliun |
 | atom deadline `D_trade` | configurable, locked per Settlement Attempt | 30 minutes, still bounded by trading cutoff and freeze window |
 | recovery grace period | configurable, locked per Settlement Attempt | 5 minutes; triggers recovery, never extends execution rights |
@@ -1144,8 +1159,8 @@ The six BI limits apply to RD, not automatically to DFABI: total circulation, pe
 
 | Organization | Business Role | Authority |
 |---|---|---|
-| BI | BI Operator | maker: Products, Series, Auctions, Awards, servicing, recovery actions; sees BI's own business activity and the Asset Instances it manages |
-| BI | BI Approver | checker: Series approval and deployment, Awards, Entitlements, RD Issuance compensation, Retirement; sees what an approval decision needs |
+| BI | BI Operator | maker: Products, Series, Tranches, mint authorizations, Auctions, Awards, servicing, recovery actions; sees BI's own business activity and the Asset Instances it manages |
+| BI | BI Approver | checker: Series terms and, separately, Asset Instance deployment; Tranches and mint authorizations; Awards, Entitlements, RD Issuance compensation, Retirement; sees what an approval decision needs |
 | BI | BI Supervisor | sees all ledger activity BI sees as notary; access audited |
 | BI | BI Policy Administrator | policy configuration within its authority |
 | BI | BI Infrastructure Administrator | infrastructure; the trusted technical boundary |
@@ -1219,15 +1234,15 @@ The receiver verifies the signature, applies replay protection and idempotency, 
 
 | Flow | Messages | Parties |
 |---|---|---|
-| RD conversion | `conversion.request` (`requestId`, Wallet, amount); `conversion.result` | bank ↔ BI |
-| Auction | `auction.bid` | bank → BI |
+| RD conversion | `conversion.request` (`requestId`, Wallet, amount); `conversion.result` (`ISSUED`, `REJECTED` or `COMPENSATED`); `conversion.status` (`OVERDUE` or `VOIDED`, for a conversion not settled yet) | bank ↔ BI |
+| Auction | `auction.announcement` (Series, Tranche, `settlementDate`, target, window, method); `auction.bid`; `auction.bid.result` (`ACCEPTED` or `REFUSED`) | announcement BI → each participating bank; bid bank → BI; result BI → bidder |
 | Primary Award | `award.notification`; prepared settlement reference; atom reference for verification | BI ↔ winning bank |
 | Secondary Settlement | `trade.proposal`; `trade.acceptance`; `trade.rejection`; prepared settlement and atom references | seller ↔ buyer only |
 | Coupon and Redemption | `entitlement.notification` (own Entitlements, checkpoint, commitment) | BI → each bank |
 | Incident | `instance.compromised` | BI → every bank |
-| Business Calendar | `calendar.version` | BI → every bank |
+| Business Calendar | `calendar.version`; `calendar.acknowledgement` | BI → every bank; acknowledgement bank → BI |
 
-Names of the settlement and atom reference messages are fixed in their implementation tickets under the same convention.
+Names of the settlement and atom reference messages are fixed in their implementation tickets under the same convention. The schemas of every type above live in `packages/business-messages/message-types.json` (decisions of 2026-12-18).
 
 ### 7.3 Idempotency references
 
@@ -1236,7 +1251,7 @@ The same key always binds the same payload. Status is queried before any retry. 
 | Boundary | Idempotency reference |
 |---|---|
 | Paladin | operation-specific idempotency key |
-| Mock RTGS | Conversion Reference and operation type |
+| Mock RTGS | `(Conversion Reference, operation type)`; amounts in raw ledger units (scale 4), whole sen (decisions of 2026-12-18) |
 | Mock D-ETP | Award reference and update operation |
 | Business Message | `messageId` |
 | Coupon and Redemption | Entitlement id |
@@ -1260,6 +1275,8 @@ Listeners keep persistent checkpoints, deduplicate, reconnect automatically and 
 ### 7.5 Status vocabularies
 
 The state machines of §5 are the standard status values every application exposes: deployment saga (§5.1), RD Issuance (§5.2), RD Redemption (§5.4), Award (§5.6), FoP and DvP trade (§5.7, §5.8), Entitlement (§5.9), payment authorization (§5.10), Series lifecycle (§5.11), reconciliation class (§9.5), startup barrier (§9.6). `LEDGER_SETTLED` and `SETTLED` keep the meaning of §5.0 in every flow.
+
+RD Issuance statuses (decisions of 2026-12-18): `REJECTED` is a conversion refused before anything was debited. It is distinct from `UNKNOWN`, a Settlement Attempt whose outcome is not yet known and is checked before any retry, and from `COMPENSATED`, a debit reversed in Mock RTGS after a void confirmed on the ledger (`VOID_PENDING → VOIDED → REVERSAL_PENDING → COMPENSATED`).
 
 ### 7.6 Encoding
 
@@ -1307,7 +1324,7 @@ BI is the authoritative source of the Business Calendar.
 
 - Calendar changes use maker-checker in BI's backend.
 - Each version carries an identifier, version, effective date, timezone (WIB), business days and holidays. A regular change takes effect on the next business day.
-- BI sends each version as a signed `calendar.version` Business Message to every bank, and serves past and current versions over the REST API.
+- BI sends each version as a signed `calendar.version` Business Message to every bank, and serves past and current versions over the REST API (`latest` and each version by number).
 - Each Organization stores every version it receives and acknowledges it. Historical versions stay available for audit and recalculation.
 - Every date-dependent Business Message (Trade Proposal, Award, Entitlement) carries `calendarVersion`. The receiver validates against the version relevant to the transaction; a version it does not hold is fetched before processing.
 - A calendar change never cancels a historical transaction or changes a final result.
@@ -1428,6 +1445,7 @@ Sandbox level. There is no shared CA; trust material is managed independently th
 | per-atom Signing Identity | never reused; cancel the atom if still pending and cancellable |
 | Business Message signing key | versioned key id, controlled rotation, peer revocation |
 | mTLS certificate | per-peer trust configuration, controlled replacement, revocation |
+| peer trust material (both rows above) | file configuration, reloaded on `SIGHUP`; every reload and every rotation, revocation or removal it applies is audited, one event per change; a configuration that does not parse is refused, audited and changes nothing (decisions of 2026-12-18) |
 | database credentials | manual rotation through namespace-specific Secrets |
 | User session | invalidate every affected session and revoke access |
 
@@ -1780,10 +1798,10 @@ The verification criteria of each requirement, restating decided rules as testab
 | AC-04.1 | the RD hook refuses a transfer that breaks eligibility, freeze, pause, the transfer limit, minimum or maximum balance, or sen precision | S2 |
 | AC-04.2 | a bank's self-limits and counterparty restrictions are enforced by its backend before submission; public `data` carries only a commitment | S1, S4 |
 | AC-05.1 | an RD Redemption lock is delegable only to `bi.rd.redemption`; one final burn yields exactly one Giro credit, based on canonical burn evidence; a failed credit is retried, never re-minted; cancellation works only before the burn is final | S3, S4 |
-| AC-06.1 | Mock D-ETP enforces: bids only inside the window; eligible participants only; Denomination multiples; an Award never above its bid, the Auction target or the supply cap; Awards approved under maker-checker | S1 |
+| AC-06.1 | Mock D-ETP enforces: bids only inside the window; eligible participants only; Denomination multiples; an Award never above its bid, the Auction target or the supply cap; Award sets in rank order (ADR-0023); price, yield and cash settlement amount in whole sen agree with the calculation convention for the settlement date; Awards approved under maker-checker | S1 |
 | AC-06.2 | a bid is visible only to BI and its bidder | S1, S4 |
 | AC-06.3 | an approved Award cannot be edited directly | S1 |
-| AC-07.1 | BI mints the total approved Award Nominal to `bi.custodian`, idempotently per Tranche Reference, never above the Tranche or cumulative cap | S2, S3 |
+| AC-07.1 | BI mints the total approved Award Nominal to `bi.custodian`, idempotently per Tranche Reference, never above the Tranche or cumulative cap; one Tranche per Series; the mint is authorized once, only after every Award is final | S2, S3 |
 | AC-07.2 | a bank delegates only after verifying both atom operations against the approved Award; the atom executes only when both delegations are confirmed; one Award yields at most one settlement | S4 |
 | AC-07.3 | an Award never becomes `FAILED` or `CANCELLED` while a lock is unreleased, nor `FAILED` once its atom is final; after cleanup `M = N_s + N_b`; unsold inventory never counts toward Entitlements | S4 |
 | AC-08.1 | the seller's backend creates a FoP transfer only after verifying the Trade Acceptance, and enforces the FoP trade deadline | S1 |
@@ -1810,7 +1828,7 @@ The verification criteria of each requirement, restating decided rules as testab
 | AC-N01.1 | a new Product whose behavior the existing modules cover is created and its Series deployed with no code change | S4 |
 | AC-N02.1 | the document fetched by the registry CID from any Organization's IPFS node validates against the BDT v2.1 XSDs and matches the approved terms version; no confidential data is on IPFS | S4 |
 | AC-N03.1 | no application database, backend, identity provider, message broker or log aggregator is shared; one Organization's stack runs with another's stopped, within the limits of §1.3 | S4 |
-| AC-N04.1 | Business Message keys and mTLS certificates rotate and revoke per peer without a shared CA; a revoked credential is refused | S1, S4 |
+| AC-N04.1 | Business Message keys and mTLS certificates rotate and revoke per peer without a shared CA; a revoked credential is refused; every reload, rotation and revocation is audited | S1, S4 |
 | AC-N04.2 | operational logs of every use case contain none of the forbidden items of §7.7 | S4 |
 | AC-N05.1 | every mandatory recovery test of §11.4 (T16-B, T26-B, T27-B, T28, T29, T30) passes | S4 |
 | AC-N06.1 | the provenance record of §3.7 is complete for every deployed artifact and matches what runs | S4 |
