@@ -5,6 +5,7 @@ import Fastify from 'fastify';
 import type pg from 'pg';
 import { loggerOptions } from './app.ts';
 import { audit } from './audit.ts';
+import { calendarPeerRoutes, receiveCalendarAcknowledgement, receiveCalendarVersion } from './calendar.ts';
 import { fingerprint, isEnvelope, payloadProblem, signEnvelope, verifyEnvelope, type Envelope } from './business-message.ts';
 import type { Peer, PeerDirectory } from './peers.ts';
 import { Problem, registerProblemHandlers } from './problem.ts';
@@ -91,6 +92,9 @@ const handlers: Record<string, (db: pg.PoolClient, e: Envelope) => Promise<void>
       payload: { note: 'answer', replyTo: e.messageId },
     });
   },
+  // Arrow functions: calendar.ts imports this module, so its exports are read at call time.
+  'calendar.version': (db, e) => receiveCalendarVersion(db, e),
+  'calendar.acknowledgement': (db, e) => receiveCalendarAcknowledgement(db, e),
 };
 
 /** The listener other Organizations' backends deliver Business Messages to: mTLS with per-peer pinned certificates. */
@@ -171,6 +175,9 @@ export async function buildPeerApp(m: Messaging, { logLevel = 'info', logStream 
     },
   );
 
+  // BI serves Business Calendar versions to the banks, which fetch one they do not hold (spec §7.9).
+  if (organizationId === 'bi') await app.register(calendarPeerRoutes, { pool });
+
   return {
     app,
     /** Applies a newly approved peer configuration to requests and to new TLS handshakes. */
@@ -237,43 +244,60 @@ interface OutboxRow {
 
 type Outcome = { result: 'delivered' } | { result: 'failed' | 'retry'; error: string };
 
-/** POSTs one envelope to a peer over mTLS, pinning the peer's certificate in place of a hostname check. */
-function post(peer: Peer, m: Messaging, envelope: Envelope): Promise<Outcome> {
+/** One request to a peer over mTLS, pinning the peer's certificate in place of a hostname check. Rejects on a network error. */
+function peerRequest(peer: Peer, m: Messaging, method: 'GET' | 'POST', path: string, body?: unknown): Promise<{ status: number; text: string }> {
   const now = m.now();
   const trusted = peer.certificates.filter((c) => c.revokedAt === null || c.revokedAt > now);
   const pinned = new Set(trusted.map((c) => c.fingerprint));
-  return new Promise((resolve) => {
-    const req = httpsRequest(`${peer.url}/v1/messages`, {
-      method: 'POST',
+  return new Promise((resolve, reject) => {
+    const req = httpsRequest(`${peer.url}${path}`, {
+      method,
       key: m.tls.key,
       cert: m.tls.cert,
       ca: trusted.map((c) => c.pem),
       checkServerIdentity: (_host, cert) => (pinned.has(cert.fingerprint256) ? undefined : new Error('peer certificate not pinned')),
       agent: false,
       timeout: 10_000,
-      headers: { 'content-type': 'application/json' },
+      headers: body === undefined ? {} : { 'content-type': 'application/json' },
     });
     req.on('response', (res) => {
-      let body = '';
+      let text = '';
       res.setEncoding('utf8');
-      res.on('data', (chunk) => (body += chunk));
-      res.on('end', () => {
-        const status = res.statusCode ?? 0;
-        if (status === 202) return resolve({ result: 'delivered' });
-        let error = `http-${status}`;
-        try {
-          error = JSON.parse(body).type ?? error;
-        } catch {
-          // not Problem Details; keep the status
-        }
-        // A refusal is final; anything else (5xx, 408, 429) may pass on a later attempt.
-        resolve({ result: status >= 400 && status < 500 && status !== 408 && status !== 429 ? 'failed' : 'retry', error });
-      });
+      res.on('data', (chunk) => (text += chunk));
+      res.on('end', () => resolve({ status: res.statusCode ?? 0, text }));
     });
     req.on('timeout', () => req.destroy(new Error('timeout')));
-    req.on('error', (err: NodeJS.ErrnoException) => resolve({ result: 'retry', error: err.code ?? err.message }));
-    req.end(JSON.stringify(envelope));
+    req.on('error', reject);
+    req.end(body === undefined ? undefined : JSON.stringify(body));
   });
+}
+
+/** A GET to another Organization's peer listener; rejects when it cannot be reached. */
+export async function peerGet(m: Messaging, organizationId: string, path: string): Promise<{ status: number; body: unknown }> {
+  const peer = m.peers.get(organizationId);
+  if (!peer) throw new Error(`unknown peer ${organizationId}`);
+  const { status, text } = await peerRequest(peer, m, 'GET', path);
+  return { status, body: text ? JSON.parse(text) : null };
+}
+
+/** POSTs one envelope to a peer. */
+async function post(peer: Peer, m: Messaging, envelope: Envelope): Promise<Outcome> {
+  let status: number;
+  let body: string;
+  try {
+    ({ status, text: body } = await peerRequest(peer, m, 'POST', '/v1/messages', envelope));
+  } catch (err) {
+    return { result: 'retry', error: (err as NodeJS.ErrnoException).code ?? (err as Error).message };
+  }
+  if (status === 202) return { result: 'delivered' };
+  let error = `http-${status}`;
+  try {
+    error = JSON.parse(body).type ?? error;
+  } catch {
+    // not Problem Details; keep the status
+  }
+  // A refusal is final; anything else (5xx, 408, 429) may pass on a later attempt.
+  return { result: status >= 400 && status < 500 && status !== 408 && status !== 429 ? 'failed' : 'retry', error };
 }
 
 /**
