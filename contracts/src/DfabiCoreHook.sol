@@ -101,7 +101,10 @@ contract DfabiCoreHook is INotoHooks {
     uint256 public totalSupply;
 
     constructor(Configuration memory c) {
-        if (c.registry == address(0) || c.guard == address(0) || c.module == address(0) || c.denomination == 0) {
+        if (
+            c.registry == address(0) || c.guard == address(0) || c.module == address(0) || c.denomination == 0
+                || c.instanceId == bytes32(0)
+        ) {
             revert InvalidConfiguration();
         }
         address[5] memory ids = [msg.sender, c.notary, c.minter, c.custodian, c.policyAdmin];
