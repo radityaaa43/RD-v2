@@ -1,0 +1,22 @@
+[
+  {
+    "org": "bi",
+    "NOTO_IMPLEMENTATION": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+    "NOTO_IMPLEMENTATION_CODEHASH": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+  },
+  {
+    "org": "bri",
+    "NOTO_IMPLEMENTATION": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+    "NOTO_IMPLEMENTATION_CODEHASH": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+  },
+  {
+    "org": "mandiri",
+    "NOTO_IMPLEMENTATION": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+    "NOTO_IMPLEMENTATION_CODEHASH": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+  },
+  {
+    "org": "bca",
+    "NOTO_IMPLEMENTATION": "0x8f1f7d408a34331d6bb144bc6a62b369a88eb26e",
+    "NOTO_IMPLEMENTATION_CODEHASH": "0xc644ee2c0eec8a06465048e0ac3db034ea1f5e28f9c365eff9acbe2f36e0231f"
+  }
+]
