@@ -2,7 +2,7 @@
 // modules, read from each module's own list. The rules are the ones the record pages offer; the backend still decides.
 import { decidesAwards, decidesInstruction, decidesTranche, seriesActions, type User } from './dfabi-actions.ts';
 import { instanceActions } from './asset-instance-actions.ts';
-import { formatNominal, formatRupiah } from './format.ts';
+import { formatDate, formatNominal, formatRupiah } from './format.ts';
 
 export type View = 'dashboard' | 'approvals' | 'wallet' | 'conversions' | 'supply' | 'products' | 'auctions' | 'reconciliation';
 
@@ -148,7 +148,7 @@ export async function pendingApprovals(get: Get, organization: { role: 'bi' | 'b
           proposed.map(async (a) => {
             const awards = await get<{ status: string | null; makerId: string | null }>(`/v1/auctions/${a.id}/awards`);
             if (!decidesAwards(awards, user)) return [];
-            return [{ key: `awards/${a.id}`, what: 'Awards', subject: `${a.seriesCode} Auction of ${a.date}`, requestedAt: a.createdAt, view: 'auctions' as const, focus: a.id }];
+            return [{ key: `awards/${a.id}`, what: 'Awards', subject: `${a.seriesCode} Auction of ${formatDate(a.date)}`, requestedAt: a.createdAt, view: 'auctions' as const, focus: a.id }];
           }),
         );
         return queued.flat();

@@ -67,6 +67,7 @@ test('a BI Approver sees every pending decision across modules, oldest first, ea
     ],
   );
   assert.equal(queue.find((a) => a.what === 'Tranche')?.subject, 'SRBI-002-T1 · cap Rp 5.000.000.000');
+  assert.equal(queue.find((a) => a.what === 'Awards')?.subject, 'SRBI-002 Auction of 21 Dec 2026');
 });
 
 test("the Issuer Representative sees only the Issuer's approvals, and reads nothing else", async () => {

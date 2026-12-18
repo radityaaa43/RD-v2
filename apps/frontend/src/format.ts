@@ -31,3 +31,8 @@ export function nominalFromText(text: string): string | null {
 export function formatNominal(rupiah: string): string {
   return formatRupiah(`${rupiah}0000`);
 }
+
+/** A business date as the backend gives it (`2026-12-21`), shown as `21 Dec 2026` (DESIGN.md §7, WIB). */
+export function formatDate(date: string): string {
+  return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' }).format(new Date(`${date}T00:00:00+07:00`));
+}

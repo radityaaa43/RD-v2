@@ -149,7 +149,7 @@ export function ProductsPage({ session, focus }: { session: Session; focus?: str
                   <td>
                     <StatusPill status={s.status} />
                   </td>
-                  <td className="mono" title={s.inForce?.termsManifestCid}>
+                  <td className={s.inForce ? 'mono' : undefined} title={s.inForce?.termsManifestCid}>
                     {s.inForce ? middleTruncate(s.inForce.termsManifestCid) : 'Not yet approved'}
                   </td>
                 </tr>
@@ -482,7 +482,11 @@ function TermsInForce({ inForce }: { inForce: NonNullable<Series['inForce']> }) 
           <dt>Ledger scale</dt>
           <dd>{data.extensionTerms?.ledgerScale ?? '—'}</dd>
           <dt>Record Date offset</dt>
-          <dd>{data.extensionTerms?.recordDateOffsetBusinessDays ?? '—'} business days</dd>
+          <dd>
+            {data.extensionTerms?.recordDateOffsetBusinessDays === undefined
+              ? '—'
+              : `${data.extensionTerms.recordDateOffsetBusinessDays} business day${data.extensionTerms.recordDateOffsetBusinessDays === 1 ? '' : 's'} before`}
+          </dd>
           <dt>Business Calendar</dt>
           <dd>{data.businessCalendar ?? '—'}</dd>
           <dt>BDT document CID</dt>

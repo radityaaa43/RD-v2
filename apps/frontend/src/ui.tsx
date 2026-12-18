@@ -6,8 +6,7 @@ export const businessDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', m
 export const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Jakarta' });
 export const businessTime = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' });
 
-/** A business date as the backend gives it (`2026-12-21`), shown as `21 Dec 2026`. */
-export const formatDate = (date: string) => businessDate.format(new Date(`${date}T00:00:00+07:00`));
+export { formatDate } from './format.ts';
 
 export function OrganizationMark({ organization }: { organization: Organization }) {
   if (organization.role === 'bi') return <span className="mark mark-bi">BI</span>;

@@ -6,7 +6,7 @@ import { businessTime, Empty, PageHeader, ProblemNotice } from './ui.tsx';
 export function ApprovalsPage({ approvals, problem, go }: { approvals?: Approval[]; problem?: Problem; go: (view: View, focus?: string) => void }) {
   return (
     <>
-      <PageHeader crumb="Dashboard" title="Approvals" />
+      <PageHeader crumb="Workspace" title="Approvals" />
       <section className="card" aria-live="polite">
         <h2>Awaiting your decision</h2>
         {problem ? (
