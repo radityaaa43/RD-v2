@@ -550,8 +550,10 @@ export function paladinAdapter(url: string): PaladinAdapter {
     },
 
     async sendToHook(key, group, hook, from, method, args) {
+      // RD and DFABI hooks share method names with different inputs (`initializePolicy`, `setPaused`): match by arity.
+      const fn = groupAbi.find((e) => e.name === method && e.inputs?.length === args.length) ?? fragment(groupAbi, method);
       const { id, receipt } = await submit(key, () =>
-        client.pgroup.sendTransaction({ idempotencyKey: key, domain: 'pente', group: group.id, from, to: hook, function: fragment(groupAbi, method), input: args }),
+        client.pgroup.sendTransaction({ idempotencyKey: key, domain: 'pente', group: group.id, from, to: hook, function: fn, input: args }),
       );
       return ledgerReceipt(id, receipt);
     },
