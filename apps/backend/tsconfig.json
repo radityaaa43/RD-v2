@@ -5,5 +5,5 @@
     "types": ["node"],
     "resolveJsonModule": true
   },
-  "include": ["src", "test", "s3"]
+  "include": ["src", "test", "s3", "s4"]
 }
