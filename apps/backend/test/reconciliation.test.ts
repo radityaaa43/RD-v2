@@ -251,9 +251,12 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
   });
 
   it('holds a mirror difference as UNKNOWN when canonical Noto moved between its two reads, as a DvP leg settling mid-run does', async () => {
-    const after = new Date().toISOString();
     let release = () => {};
     await new Promise<void>((reached) => (holdMirror = { reached, release: new Promise((r) => (release = r)) }));
+    // The held run may have started before the hold was set, so it is known by not being recorded yet: runs never overlap,
+    // so the first run recorded after the release is the held one. Its start time says nothing.
+    const recent = async () => (await bi.stack.app.inject({ method: 'GET', url: '/v1/reconciliation/runs?limit=100', cookies: supervisor.cookies })).json().items as Run[];
+    const before = new Set((await recent()).map((r) => r.id));
     // The held run has read canonical Noto; now RD moves between two Wallets, on Noto and in the mirror together.
     const [from, to, amount] = [ledger.addressOf('bri', 'bri.rd.settlement'), ledger.addressOf('bi', 'bi.rd.treasury'), 100000000n];
     const [balances, mirror] = [ledger.balances.get(noto)!, ledger.hooks.get(hook)!.mirror];
@@ -264,8 +267,8 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     holdMirror = undefined;
     release();
 
-    const recent = async () => (await bi.stack.app.inject({ method: 'GET', url: '/v1/reconciliation/runs?limit=100', cookies: supervisor.cookies })).json().items as Run[];
-    const held = (await until(recent, (rs) => rs.some((r) => r.startedAt > after && r.findings.length > 0))).find((r) => r.startedAt > after && r.findings.length > 0)!;
+    const recorded = (await until(recent, (rs) => rs.some((r) => !before.has(r.id)))).filter((r) => !before.has(r.id));
+    const held = recorded.at(-1)!; // newest first: the earliest new run
     expect(held.findings).toEqual([expect.objectContaining({ scope: 'RD_MIRROR', class: 'UNKNOWN', incidentId: null })]);
     expect((await pause()).paused).toBe(false);
     expect((await nextRun()).findings).toEqual([]);
