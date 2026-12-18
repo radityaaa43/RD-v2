@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.28;
 
+import {SeriesLifecycle} from "./SeriesLifecycle.sol";
+
 /// @title AssetRegistry
 /// @notice The public directory of Asset Instances on Besu (spec §2.6, §4.4). It is never a source of ownership, and a
 ///         status change here alone never activates or stops an instance: the hook's private lifecycle does.
@@ -103,19 +105,14 @@ contract AssetRegistry {
         emit StatusChanged(instanceId, Status.DEPLOYED, Status.ACTIVE);
     }
 
-    /// @notice The registrar's authorized status changes; it can never make an instance `DEPLOYED` or `ACTIVE`, and
-    ///         `RETIRED` is final and a `COMPROMISED` instance only retires, so a replaced instance never comes back.
-    ///         The lifecycle order between the other statuses arrives with the Series lifecycle.
+    /// @notice The registrar's status changes: the hook's lifecycle mirrored (`SeriesLifecycle`), so it can never make an
+    ///         instance `DEPLOYED` or `ACTIVE`, skip a status or take one back; `RETIRED` is final and a `COMPROMISED`
+    ///         instance only retires, so a replaced instance never comes back.
     function setStatus(bytes32 instanceId, Status to) external onlyRegistrar {
         AssetInstance storage assetInstance = _instances[instanceId];
         Status from = assetInstance.status;
         if (from == Status.NONE) revert NotRegistered();
-        if (
-            from == Status.RETIRED || (from == Status.COMPROMISED && to != Status.RETIRED) || to == Status.NONE
-                || to == Status.DEPLOYED || to == Status.ACTIVE
-        ) {
-            revert InvalidStatus();
-        }
+        if (!SeriesLifecycle.allows(from, to)) revert InvalidStatus();
         assetInstance.status = to;
         emit StatusChanged(instanceId, from, to);
     }

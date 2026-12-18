@@ -7,7 +7,7 @@
 //   account, the RD hook registers the Conversion Reference, and `bi.rd.minter` mints the total to `bi.rd.treasury` once.
 //   `bi.policy.admin` registers one REDEMPTION Payment Authorization per Entitlement (the funds reserved for the event),
 //   the DFABI hook moves to TRADING_CLOSED, and each bank is sent its own Entitlement (FUNDED). At Maturity the DFABI hook
-//   moves to MATURED. The event is SETTLED once every holder is paid.
+//   moves to MATURED. The registry mirrors both statuses (#102). The event is SETTLED once every holder is paid.
 // - Redemption (per holder, a `dfabi.redemption` Settlement Attempt on both sides): nothing burns until the holder bank's
 //   Operator redeems. The bank burn-locks its own DFABI holding with its own Signing Identity (only its spendable holding:
 //   holdings locked in an expired trade are recovered first) and sends the burn-lock (PREPARED). BI checks the burn-lock on
@@ -325,6 +325,11 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
     // After the trading cutoff only Redemption remains (spec §5.11): the hook opens the holders' burn-locks.
     const closed = await engine.submit(attempt, 'trading-closed', (key) => paladin.sendToHook(key, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setStatus', [dfabiStatus.TRADING_CLOSED]));
     if (closed.status !== 'success') throw new Error(`the Series is not TRADING_CLOSED in its hook: ${closed.status === 'failed' ? closed.failure : 'submitted, not confirmed'}`);
+    // Mirrored in the registry (spec §5.11), which every Organization's backend reflects.
+    if (registry) {
+      const mirrored = await engine.submit(attempt, 'registry-trading-closed', (key) => paladin.setRegistryStatus(key, registry, dfabiSigningIdentities.registrar, e.instance_id, 'TRADING_CLOSED'));
+      if (mirrored.status !== 'success') throw new Error(`the registry does not show TRADING_CLOSED: ${mirrored.status === 'failed' ? mirrored.failure : 'submitted, not confirmed'}`);
+    }
 
     const reference_ = `RED-${e.instance_id.slice(2, 10)}`;
     await transaction(pool, async (db) => {
@@ -367,6 +372,7 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
       const series = await biSeries(pool, { instanceId: e.instance_id });
       if (series) {
         await paladin.sendToHook(`${fundingOperation}/${e.event_id}/matured`, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setStatus', [dfabiStatus.MATURED]);
+        if (registry) await paladin.setRegistryStatus(`${fundingOperation}/${e.event_id}/registry-matured`, registry, dfabiSigningIdentities.registrar, e.instance_id, 'MATURED');
         await pool.query(`UPDATE redemption_event SET funding = funding || '{"matured": true}' WHERE id = $1`, [e.id]);
       }
     }

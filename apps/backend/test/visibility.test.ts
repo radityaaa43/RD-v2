@@ -74,6 +74,9 @@ describe('BI: who reads what (spec §8.4)', () => {
       'GET /v1/coupon-events': biBusiness,
       'GET /v1/coupon-events/schedule': biBusiness,
       'GET /v1/redemption-events': [...biBusiness, 'bi.issuer-rep'],
+      // Retirement (spec §5.11): the Issuer Representative approves an SBN Series' Retirement.
+      'GET /v1/retirements': [...biBusiness, 'bi.issuer-rep'],
+      'GET /v1/retirements/conditions': [...biBusiness, 'bi.issuer-rep'],
       'GET /v1/redemptions': biBusiness,
       'GET /v1/dfabi/balances': biBusiness,
       'GET /v1/conversions': biBusiness,

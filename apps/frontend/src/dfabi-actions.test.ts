@@ -19,6 +19,8 @@ import {
   decidesTranche,
   redeems,
   redemptionEventActions,
+  requestsRetirement,
+  retirementActions,
   seriesActions,
   tradeActions,
 } from './dfabi-actions.ts';
@@ -278,4 +280,21 @@ test('a BI Approver decides a pending proceeds sweep, never its maker', () => {
   assert.equal(decidesSweep({ status: 'PENDING_APPROVAL', makerId: approver.id }, approver), false);
   assert.equal(decidesSweep({ status: 'APPROVED', makerId: operator.id }, approver), false);
   assert.equal(decidesSweep({ status: 'PENDING_APPROVAL', makerId: 'x' }, operator), false);
+});
+
+test('a BI Operator requests the Retirement of a MATURED or COMPROMISED Series only once every condition holds', () => {
+  const met = [{ met: true }, { met: true }];
+  assert.equal(requestsRetirement({ status: 'MATURED', conditions: met }, operator), true);
+  assert.equal(requestsRetirement({ status: 'COMPROMISED', conditions: met }, operator), true);
+  assert.equal(requestsRetirement({ status: 'MATURED', conditions: [{ met: true }, { met: false }] }, operator), false);
+  for (const status of ['ACTIVE', 'TRADING_CLOSED', 'RETIRED']) assert.equal(requestsRetirement({ status, conditions: met }, operator), false, status);
+  assert.equal(requestsRetirement({ status: 'MATURED', conditions: met }, approver), false);
+});
+
+test('a BI Approver, then for SBN the Issuer Representative, decide a Retirement; never its maker', () => {
+  const pending = { status: 'PENDING_APPROVAL', makerId: operator.id, checkerId: null };
+  assert.deepEqual(retirementActions(pending, approver), ['approve', 'reject']);
+  assert.deepEqual(retirementActions({ ...pending, makerId: approver.id }, approver), []);
+  assert.deepEqual(retirementActions({ status: 'PENDING_ISSUER_APPROVAL', makerId: operator.id, checkerId: approver.id }, issuerRep), ['issuer-approve', 'reject']);
+  assert.deepEqual(retirementActions({ status: 'RETIRED', makerId: operator.id, checkerId: approver.id }, approver), []);
 });

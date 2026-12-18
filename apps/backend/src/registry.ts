@@ -37,7 +37,7 @@ export function registryListener({ pool, paladin, registry, pollMs, log }: { poo
         [
           instanceId, r.seriesCode, r.termsVersion, r.termsManifestCid, r.moduleVersion, r.noto, r.group, r.hook, status,
           at(m.tradingCutoff), at(m.maturityDate), at(m.freezeWindowStart), at(m.freezeWindowEnd),
-          events.find((e) => e.instanceId === instanceId)?.blockNumber ?? null,
+          events.find((e) => e.instanceId === instanceId && e.registered)?.blockNumber ?? null,
         ],
       );
     }

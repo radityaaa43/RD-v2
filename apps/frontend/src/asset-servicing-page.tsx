@@ -9,9 +9,12 @@
 // BI also sees each Tranche's Primary Award proceeds sweep (spec §5.11): a BI Operator proposes it once every Award is
 // terminal and the unsold inventory is burned, a BI Approver, never the maker, approves it, and Mock RTGS credits the
 // issuer's account only once the Treasury Wallet's burn is final.
+// Retirement (spec §5.11): a BI Operator checks a MATURED Series against every condition and requests its Retirement; a BI
+// Approver, then for SBN the Issuer Representative, approve. BI's backend checks everything again, then the hook and the
+// registry move to RETIRED; nothing is deleted.
 import { useState, type FormEvent } from 'react';
-import { send, usePoll, type AssetInstance, type CouponEvent, type CouponScheduleEntry, type Instruction, type InventoryBurn, type MintAuthorization, type Page, type PrimaryAward, type Problem, type ProceedsSweep, type Redemption, type RedemptionEvent, type Session } from './api.ts';
-import { canProposeSweep, canRequestCouponOverride, decidesInstruction, decidesSweep, redeems, redemptionEventActions } from './dfabi-actions.ts';
+import { send, usePoll, type AssetInstance, type CouponEvent, type CouponScheduleEntry, type Instruction, type InventoryBurn, type MintAuthorization, type Page, type PrimaryAward, type Problem, type ProceedsSweep, type Redemption, type RedemptionEvent, type Retirement, type RetirementCheck, type RetirementCondition, type Session } from './api.ts';
+import { canProposeSweep, canRequestCouponOverride, decidesInstruction, decidesSweep, redeems, redemptionEventActions, requestsRetirement, retirementActions } from './dfabi-actions.ts';
 import { formatNominal, formatRupiah } from './format.ts';
 import { Bank, businessTime, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, useOrganizationNames } from './ui.tsx';
 
@@ -28,6 +31,7 @@ export function AssetServicingPage({ session, isBank, focus }: { session: Sessio
       <PageHeader crumb="DFABI" title="Asset servicing" />
       {reader && <CouponEvents session={session} isBank={isBank} focus={focus} />}
       {!isBank && <RedemptionEvents session={session} focus={focus} />}
+      {!isBank && <Retirements session={session} focus={focus} />}
       {reader && <Redemptions session={session} isBank={isBank} />}
     </>
   );
@@ -493,6 +497,221 @@ function RedemptionEventDetail({ event: e, session, names, onDecided }: { event:
             ))
           ) : (
             <span className="helper">{e.status === 'PENDING_APPROVAL' ? 'Awaiting a BI Approver' : 'Awaiting the Issuer Representative'}</span>
+          )}
+        </div>
+      )}
+      {problem && <ProblemNotice problem={problem} />}
+    </section>
+  );
+}
+
+const conditionLabels: Record<RetirementCondition['condition'], string> = {
+  'redemptions-settled': 'Every Redemption obligation settled',
+  'supply-zero': 'Canonical supply zero',
+  'no-custodian-inventory': 'No custodian inventory',
+  'no-open-lock': 'No open or unrecovered delegated lock',
+  'final-coupon-complete': 'Final Coupon Event complete',
+  'funding-reconciled': 'No unreconciled funding or proceeds sweep',
+  reconciled: 'Noto, mirror and application database reconciled',
+};
+
+function Conditions({ conditions }: { conditions: RetirementCondition[] }) {
+  return (
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Condition</th>
+          <th scope="col">Holds</th>
+          <th scope="col">Why not</th>
+        </tr>
+      </thead>
+      <tbody>
+        {conditions.map((c) => (
+          <tr key={c.condition}>
+            <td>{conditionLabels[c.condition]}</td>
+            <td>
+              <span className={`status status-${c.met ? 'success' : 'pending'}`}>{c.met ? 'Yes' : 'No'}</span>
+            </td>
+            <td>{c.detail ?? '—'}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+/** BI's Retirements: the conditions of a Series, the request, the approvals, and the hook's and registry's move to RETIRED. */
+function Retirements({ session, focus }: { session: Session; focus?: string }) {
+  const retirements = usePoll<Retirement[]>('/v1/retirements');
+  const operator = session.user.roles.includes('bi.operator');
+  const instances = usePoll<Page<AssetInstance>>(operator ? '/v1/asset-instances?limit=100' : null);
+  const series = (instances.data?.items ?? []).filter((i) => i.seriesId && i.status === 'ACTIVE');
+  const [assetInstanceId, setAssetInstanceId] = useState<string>();
+  const check = usePoll<RetirementCheck>(operator && assetInstanceId ? `/v1/retirements/conditions?assetInstanceId=${assetInstanceId}` : null);
+  const [selected, setSelected] = useState<string | undefined>(focus);
+  const [problem, setProblem] = useState<Problem>();
+  const [busy, setBusy] = useState(false);
+  const chosen = retirements.data?.find((r) => r.id === selected);
+
+  const request = async () => {
+    setBusy(true);
+    const result = await send<Retirement>('POST', '/v1/retirements', { assetInstanceId }, session.csrfToken);
+    setBusy(false);
+    setProblem(result.problem);
+    retirements.reload();
+    if (result.data) setSelected(result.data.id);
+  };
+
+  return (
+    <>
+      <section className="card" aria-live="polite">
+        <h2>Retirement</h2>
+        {operator && series.length > 0 && (
+          <div className="request-form">
+            <label>
+              Series
+              <select value={assetInstanceId ?? ''} onChange={(event) => setAssetInstanceId(event.target.value || undefined)}>
+                <option value="">Choose a Series</option>
+                {series.map((i) => (
+                  <option key={i.id} value={i.id}>
+                    {i.seriesCode}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {check.data && (
+              <button type="button" className="quiet" disabled={busy || !requestsRetirement(check.data, session.user)} onClick={request}>
+                Request Retirement
+              </button>
+            )}
+          </div>
+        )}
+        {check.problem && <ProblemNotice problem={check.problem} />}
+        {check.data && (
+          <>
+            <p className="helper">
+              {check.data.seriesCode} is <StatusPill status={check.data.status} />
+              {check.data.status === 'MATURED' || check.data.status === 'COMPROMISED' ? '' : ': only a MATURED Series retires'}
+            </p>
+            <Conditions conditions={check.data.conditions} />
+          </>
+        )}
+        {problem && <ProblemNotice problem={problem} />}
+        {retirements.problem ? (
+          <ProblemNotice problem={retirements.problem} />
+        ) : !retirements.data ? (
+          <div className="skeleton" />
+        ) : retirements.data.length === 0 ? (
+          <Empty line="No Retirements yet" helper="Request a Series' Retirement once it has matured and nothing is left open." />
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Series</th>
+                <th scope="col" className="num">Requested</th>
+                <th scope="col" className="num">Retired</th>
+                <th scope="col">Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              {retirements.data.map((r) => (
+                <tr
+                  key={r.id}
+                  className="selectable"
+                  aria-selected={selected === r.id}
+                  tabIndex={0}
+                  onClick={() => setSelected(r.id)}
+                  onKeyDown={(event) => (event.key === 'Enter' || event.key === ' ') && setSelected(r.id)}
+                >
+                  <td>{r.seriesCode}</td>
+                  <td className="num">{businessTime.format(new Date(r.createdAt))}</td>
+                  <td className="num">{r.retiredAt ? businessTime.format(new Date(r.retiredAt)) : '—'}</td>
+                  <td>
+                    <StatusPill status={r.status} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+      {chosen && <RetirementDetail retirement={chosen} session={session} onDecided={retirements.reload} />}
+    </>
+  );
+}
+
+const retirementDecisionLabels = { approve: 'Approve Retirement', 'issuer-approve': "Give the Issuer's approval", reject: 'Reject' } as const;
+
+function Evidence({ of }: { of: { transactionHash: string; blockNumber: number } }) {
+  return (
+    <>
+      <span className="mono" title={of.transactionHash}>
+        {middleTruncate(of.transactionHash)}
+      </span>{' '}
+      in block {of.blockNumber}
+    </>
+  );
+}
+
+function RetirementDetail({ retirement: r, session, onDecided }: { retirement: Retirement; session: Session; onDecided: () => void }) {
+  const [problem, setProblem] = useState<Problem>();
+  const [busy, setBusy] = useState(false);
+  const actions = retirementActions(r, session.user);
+
+  const decide = async (decision: (typeof actions)[number]) => {
+    setBusy(true);
+    const result = await send('POST', `/v1/retirements/${r.id}/${decision}`, undefined, session.csrfToken);
+    setBusy(false);
+    setProblem(result.problem);
+    onDecided();
+  };
+
+  return (
+    <section className="card">
+      <h2>
+        Retirement of {r.seriesCode} <StatusPill status={r.status} />
+      </h2>
+      <dl className="facts">
+        <dt>Asset Instance</dt>
+        <dd>
+          <span className="mono" title={r.instanceId}>
+            {middleTruncate(r.instanceId)}
+          </span>
+        </dd>
+        {r.hook && (
+          <>
+            <dt>Hook moved to RETIRED</dt>
+            <dd>
+              <Evidence of={r.hook} />
+            </dd>
+          </>
+        )}
+        {r.registry && (
+          <>
+            <dt>Registry moved to RETIRED</dt>
+            <dd>
+              <Evidence of={r.registry} />
+            </dd>
+          </>
+        )}
+        {r.failure && (
+          <>
+            <dt>Why it waits</dt>
+            <dd>{r.failure}</dd>
+          </>
+        )}
+      </dl>
+      <Conditions conditions={r.conditions} />
+      {(r.status === 'PENDING_APPROVAL' || r.status === 'PENDING_ISSUER_APPROVAL') && (
+        <div className="actions">
+          {actions.length > 0 ? (
+            actions.map((a) => (
+              <button key={a} type="button" className={a === 'reject' ? 'quiet' : 'primary'} disabled={busy} onClick={() => decide(a)}>
+                {retirementDecisionLabels[a]}
+              </button>
+            ))
+          ) : (
+            <span className="helper">{r.status === 'PENDING_APPROVAL' ? 'Awaiting a BI Approver' : 'Awaiting the Issuer Representative'}</span>
           )}
         </div>
       )}

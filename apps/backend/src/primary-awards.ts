@@ -1048,7 +1048,8 @@ export async function primaryAwardRoutes(app: FastifyInstance, { pool, paladin, 
     async () => {
       if (!paladin) throw new Problem(503, 'paladin-unconfigured', 'This Organization has no Paladin node configured');
       const { rows } = await pool.query<{ series_code: string; noto_address: string }>(
-        `SELECT series_code, noto_address FROM registry_instance WHERE series_code <> 'RD' AND status = 'ACTIVE' ORDER BY series_code`,
+        // Held until redeemed (spec §5.11): a Series past its trading cutoff is still held; a RETIRED one holds nothing.
+        `SELECT series_code, noto_address FROM registry_instance WHERE series_code <> 'RD' AND status IN ('ACTIVE', 'TRADING_CLOSED', 'MATURED') ORDER BY series_code`,
       );
       if (organization.role === 'bank') {
         const w = organization.wallets.find((x) => x.function === 'dfabi.holding')!;

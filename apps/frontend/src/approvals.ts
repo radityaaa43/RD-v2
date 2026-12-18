@@ -1,6 +1,6 @@
 // The Approvals queue (DESIGN.md sidebar): every pending maker-checker decision the signed-in User may take, across
 // modules, read from each module's own list. The rules are the ones the record pages offer; the backend still decides.
-import { operationNames, decidesAwards, decidesInstruction, decidesInventoryBurn, decidesMint, decidesSweep, decidesTranche, redemptionEventActions, seriesActions, type User } from './dfabi-actions.ts';
+import { operationNames, decidesAwards, decidesInstruction, decidesInventoryBurn, decidesMint, decidesSweep, decidesTranche, redemptionEventActions, retirementActions, seriesActions, type User } from './dfabi-actions.ts';
 import { instanceActions } from './asset-instance-actions.ts';
 import { formatDate, formatNominal, formatRupiah } from './format.ts';
 
@@ -257,6 +257,23 @@ export async function pendingApprovals(get: Get, organization: { role: 'bi' | 'b
             requestedAt: e.decidedAt ?? e.createdAt,
             view: 'asset-servicing' as const,
             focus: e.id,
+          })),
+      ),
+    );
+  }
+
+  if (products && (has('bi.approver') || has('bi.issuer-rep'))) {
+    sources.push(
+      get<{ id: string; seriesCode: string; status: string; makerId: string; checkerId: string | null; createdAt: string; decidedAt: string | null }[]>('/v1/retirements').then((retirements) =>
+        retirements
+          .filter((r) => retirementActions(r, user).length > 0)
+          .map((r) => ({
+            key: `retirement/${r.id}`,
+            what: r.status === 'PENDING_ISSUER_APPROVAL' ? "Issuer's approval of a Retirement" : 'Retirement',
+            subject: `${r.seriesCode} Retirement`,
+            requestedAt: r.decidedAt ?? r.createdAt,
+            view: 'asset-servicing' as const,
+            focus: r.id,
           })),
       ),
     );

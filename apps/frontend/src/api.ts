@@ -195,6 +195,41 @@ export interface CouponEvent {
 }
 
 /** A Redemption Event (spec §5.10): BI's snapshot at the trading cutoff, its approvals and its one funding. BI only. */
+/** One condition of a Series' Retirement (spec §5.11), as the backend checked it. */
+export interface RetirementCondition {
+  condition: 'redemptions-settled' | 'supply-zero' | 'no-custodian-inventory' | 'no-open-lock' | 'final-coupon-complete' | 'funding-reconciled' | 'reconciled';
+  met: boolean;
+  /** Why it is not met. */
+  detail: string | null;
+}
+
+export interface RetirementCheck {
+  seriesCode: string;
+  /** The lifecycle status in AssetRegistry. */
+  status: string;
+  conditions: RetirementCondition[];
+}
+
+export interface Retirement {
+  id: string;
+  assetInstanceId: string;
+  instanceId: string;
+  seriesCode: string;
+  status: 'PENDING_APPROVAL' | 'PENDING_ISSUER_APPROVAL' | 'APPROVED' | 'RETIRED' | 'REJECTED';
+  /** As checked when the request was made. */
+  conditions: RetirementCondition[];
+  makerId: string;
+  checkerId: string | null;
+  issuerRepresentativeId: string | null;
+  reconciliationRunId: string | null;
+  hook: LedgerEvidence | null;
+  registry: LedgerEvidence | null;
+  failure: string | null;
+  createdAt: string;
+  decidedAt: string | null;
+  retiredAt: string | null;
+}
+
 export interface RedemptionEvent {
   id: string;
   eventId: string;

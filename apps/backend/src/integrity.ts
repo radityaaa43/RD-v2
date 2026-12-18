@@ -201,7 +201,8 @@ export async function receiveInstanceCompromised(db: pg.PoolClient, e: Envelope)
 
 /**
  * Refuses new business on the live Asset Instance of a Series once it is COMPROMISED (§5.11): by this backend's check,
- * BI's notice or the registry. Cancellation and recovery never pass through here.
+ * BI's notice or the registry; and once it is RETIRED, as the registry shows it. Cancellation and recovery never pass
+ * through here.
  */
 export async function assertOperable(db: pg.Pool | pg.PoolClient, seriesCode: string) {
   const { rows } = await db.query<{ integrity_status: string; status: string }>(
@@ -212,4 +213,5 @@ export async function assertOperable(db: pg.Pool | pg.PoolClient, seriesCode: st
   if (latest && (latest.integrity_status === 'COMPROMISED' || latest.status === 'COMPROMISED')) {
     throw new Problem(409, 'instance-compromised', `The ${seriesCode} Asset Instance is COMPROMISED: no new operations`);
   }
+  if (latest?.status === 'RETIRED') throw new Problem(409, 'instance-retired', `The ${seriesCode} Series is RETIRED: no business operations`);
 }

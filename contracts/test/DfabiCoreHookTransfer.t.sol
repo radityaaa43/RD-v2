@@ -122,13 +122,10 @@ contract DfabiCoreHookTransferTest is DfabiCoreHookBase {
         _transfer(bri, bri, mandiri, DENOMINATION);
     }
 
+    /// `RETIRED` needs zero supply; SeriesLifecycle.t.sol covers it.
     function test_transfersNeedTheActiveStatus() public {
-        AssetRegistry.Status[4] memory closed = [
-            AssetRegistry.Status.TRADING_CLOSED,
-            AssetRegistry.Status.MATURED,
-            AssetRegistry.Status.COMPROMISED,
-            AssetRegistry.Status.RETIRED
-        ];
+        AssetRegistry.Status[3] memory closed =
+            [AssetRegistry.Status.TRADING_CLOSED, AssetRegistry.Status.MATURED, AssetRegistry.Status.COMPROMISED];
         for (uint256 i; i < closed.length; i++) {
             vm.prank(policyAdmin);
             hook.setStatus(closed[i]);
@@ -144,6 +141,8 @@ contract DfabiCoreHookTransferTest is DfabiCoreHookBase {
         hook.setStatus(AssetRegistry.Status.COMPROMISED);
         vm.expectRevert(DfabiCoreHook.InvalidStatus.selector);
         hook.setStatus(AssetRegistry.Status.TRADING_CLOSED);
+        // Supply is outstanding: a COMPROMISED Series retires only once it is zero (SeriesLifecycle.t.sol).
+        vm.expectRevert(DfabiCoreHook.SupplyOutstanding.selector);
         hook.setStatus(AssetRegistry.Status.RETIRED);
         vm.expectRevert(DfabiCoreHook.InvalidStatus.selector);
         hook.setStatus(AssetRegistry.Status.MATURED);

@@ -193,6 +193,9 @@ describe('the Redemption of an SBN Series at Maturity', () => {
     expect([...rdHook.authorizations.values()]).toMatchObject([{ status: 'AUTHORIZED', beneficiary: settlement(), amount: held, paymentType: 1 }]);
     // After the trading cutoff only Redemption remains.
     expect(s.ledger.hooks.get(instance.hook)!.status).toBe('TRADING_CLOSED');
+    // Mirrored in the registry, and reflected by BRI's backend (#102).
+    expect(s.ledger.registries.get(s.polling.assetRegistryAddress)!.entries.get(instance.instanceId)!.status).toBe('TRADING_CLOSED');
+    await until(async () => (await briGet('/v1/asset-registry')).json().items, (items: { instanceId: string; status: string }[]) => items.some((i) => i.instanceId === instance.instanceId && i.status === 'TRADING_CLOSED'));
     // T = S + I_p + R_p after funding (AC-03.4).
     expect(await reconciled()).toMatchObject({ t: String(held), s: String(held), iP: '0', rP: '0', findings: [] });
   });
@@ -274,6 +277,7 @@ describe('the Redemption of an SBN Series at Maturity', () => {
     const settled = await until(async () => (await events()).find((e) => e.id === event.id)!, (e) => e.status === 'SETTLED');
     expect(settled.status).toBe('SETTLED');
     expect(s.ledger.hooks.get(instance.hook)!.status).toBe('MATURED');
+    await until(async () => (await briGet('/v1/asset-registry')).json().items, (items: { instanceId: string; status: string }[]) => items.some((i) => i.instanceId === instance.instanceId && i.status === 'MATURED'));
     expect(mints() - mintsBefore).toBe(1);
     expect(await reconciled()).toMatchObject({ t: String(held), s: String(held), iP: '0', findings: [] });
   }, 30_000);

@@ -253,6 +253,17 @@ export function redemptionEventActions(event: { status: string; makerId: string 
   return [];
 }
 
+/** A Retirement is decided like a Redemption Event: a BI Approver, never its maker, then for SBN the Issuer Representative. */
+export const retirementActions = redemptionEventActions;
+
+/**
+ * A BI Operator requests a Series' Retirement (spec §5.11) once it is MATURED, or COMPROMISED with supply proven zero, and
+ * every condition holds. The backend checks them all again.
+ */
+export function requestsRetirement(check: { status: string; conditions: { met: boolean }[] }, user: User): boolean {
+  return user.roles.includes('bi.operator') && (check.status === 'MATURED' || check.status === 'COMPROMISED') && check.conditions.every((c) => c.met);
+}
+
 /** A Bank Operator redeems its bank's open Redemption: its own holding is burn-locked for one Settlement Attempt. */
 export function redeems(redemption: { status: string }, user: User): boolean {
   return user.roles.includes('bank.operator') && redemption.status === 'OPEN';
