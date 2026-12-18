@@ -78,7 +78,7 @@ contract RdCoreHookMintTest is RdCoreHookBase {
 
     function test_aVoidedReferenceMakesTheMintFail() public {
         _register(REF, bri, RP_1M);
-        vm.prank(minter);
+        vm.prank(conversionRegistrar);
         hook.voidConversionReference(REF);
 
         vm.expectRevert(RdCoreHook.InvalidReference.selector);
@@ -87,7 +87,7 @@ contract RdCoreHookMintTest is RdCoreHookBase {
     }
 
     function test_aRedemptionReferenceNeverMints() public {
-        vm.prank(minter);
+        vm.prank(conversionRegistrar);
         hook.registerConversionReference(
             REF, RdCoreHook.ConversionType.REDEMPTION, bri, RP_1M, keccak256(abi.encode("rtgs", REF))
         );
@@ -101,23 +101,38 @@ contract RdCoreHookMintTest is RdCoreHookBase {
         _mint(minter, bri, RP_1M, REF);
 
         vm.expectRevert(RdCoreHook.InvalidReference.selector);
-        vm.prank(minter);
+        vm.prank(conversionRegistrar);
         hook.voidConversionReference(REF);
     }
 
-    function test_onlyTheMinterRegistersAndVoidsReferences() public {
-        vm.expectRevert(RdCoreHook.Unauthorized.selector);
-        vm.prank(notary);
-        hook.registerConversionReference(REF, RdCoreHook.ConversionType.ISSUANCE, bri, RP_1M, keccak256("rtgs"));
+    function test_onlyTheConversionRegistrarRegistersAndVoidsReferences() public {
+        address[4] memory others = [minter, notary, deployer, policyAdmin];
+        for (uint256 i; i < others.length; i++) {
+            vm.expectRevert(RdCoreHook.Unauthorized.selector);
+            vm.prank(others[i]);
+            hook.registerConversionReference(REF, RdCoreHook.ConversionType.ISSUANCE, bri, RP_1M, keccak256("rtgs"));
+        }
 
         _register(REF, bri, RP_1M);
+        for (uint256 i; i < others.length; i++) {
+            vm.expectRevert(RdCoreHook.Unauthorized.selector);
+            vm.prank(others[i]);
+            hook.voidConversionReference(REF);
+        }
+    }
+
+    function test_theMinterCannotFundItsOwnMint() public {
         vm.expectRevert(RdCoreHook.Unauthorized.selector);
-        vm.prank(notary);
-        hook.voidConversionReference(REF);
+        vm.prank(minter);
+        hook.registerConversionReference(REF, RdCoreHook.ConversionType.ISSUANCE, bri, RP_1M, keccak256("rtgs"));
+
+        vm.expectRevert(RdCoreHook.InvalidReference.selector);
+        _mint(minter, bri, RP_1M, REF);
+        assertEq(hook.totalSupply(), 0);
     }
 
     function test_aReferenceNeedsAWalletAnAmountAndARtgsConfirmation() public {
-        vm.startPrank(minter);
+        vm.startPrank(conversionRegistrar);
         vm.expectRevert(RdCoreHook.InvalidReference.selector);
         hook.registerConversionReference(REF, RdCoreHook.ConversionType.ISSUANCE, address(0), RP_1M, keccak256("rtgs"));
         vm.expectRevert(RdCoreHook.InvalidReference.selector);

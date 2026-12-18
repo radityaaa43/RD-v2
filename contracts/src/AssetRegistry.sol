@@ -15,6 +15,7 @@ contract AssetRegistry {
         COMPROMISED
     }
 
+    /// @notice Immutable once registered: the instance's identity, terms and contract binding (spec §2.6, §4.8).
     struct Registration {
         string seriesCode;
         string termsVersion;
@@ -25,8 +26,20 @@ contract AssetRegistry {
         address hook;
     }
 
+    /// @notice What `bi.asset.registrar` may change after registration (§2.6, §4.4). Times are Besu seconds, read by
+    ///         the public settlement guard; zero means not set. RD sets none of the bond dates.
+    struct Metadata {
+        uint64 tradingCutoff;
+        uint64 maturityDate;
+        /// The Record Date freeze window: from the Record Date checkpoint to the payment date.
+        uint64 freezeWindowStart;
+        uint64 freezeWindowEnd;
+        bool paused;
+    }
+
     struct AssetInstance {
         Registration registration;
+        Metadata metadata;
         Status status;
     }
 
@@ -35,9 +48,11 @@ contract AssetRegistry {
     error NotRegistered();
     error SeriesHasLiveInstance();
     error InvalidStatus();
+    error InvalidMetadata();
 
     event InstanceRegistered(bytes32 indexed instanceId, string seriesCode, address noto, address group, address hook);
     event StatusChanged(bytes32 indexed instanceId, Status from, Status to);
+    event MetadataUpdated(bytes32 indexed instanceId, Metadata metadata);
 
     /// @notice `bi.asset.registrar`; maker-checker on its writes is enforced by BI's backend.
     address public immutable registrar;
@@ -68,7 +83,9 @@ contract AssetRegistry {
             revert SeriesHasLiveInstance();
         }
 
-        _instances[instanceId] = AssetInstance(registration, Status.DEPLOYED);
+        AssetInstance storage assetInstance = _instances[instanceId];
+        assetInstance.registration = registration;
+        assetInstance.status = Status.DEPLOYED;
         latestInstance[registration.seriesCode] = instanceId;
         emit InstanceRegistered(
             instanceId, registration.seriesCode, registration.noto, registration.group, registration.hook
@@ -97,5 +114,19 @@ contract AssetRegistry {
         }
         assetInstance.status = to;
         emit StatusChanged(instanceId, from, to);
+    }
+
+    /// @notice Updates only the mutable metadata. The registration (identity, terms, Noto, group, hook and module
+    ///         binding) and the status are not parameters, so no metadata update can change them.
+    function updateMetadata(bytes32 instanceId, Metadata calldata metadata) external onlyRegistrar {
+        AssetInstance storage assetInstance = _instances[instanceId];
+        if (assetInstance.status == Status.NONE) revert NotRegistered();
+        if (assetInstance.status == Status.RETIRED) revert InvalidStatus();
+        bool noWindow = metadata.freezeWindowStart == 0 && metadata.freezeWindowEnd == 0;
+        if (!noWindow && (metadata.freezeWindowStart == 0 || metadata.freezeWindowStart >= metadata.freezeWindowEnd)) {
+            revert InvalidMetadata();
+        }
+        assetInstance.metadata = metadata;
+        emit MetadataUpdated(instanceId, metadata);
     }
 }

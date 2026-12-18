@@ -14,6 +14,7 @@ contract RdCoreHookHandler is Test {
     RdCoreHook hook;
     address notary;
     address minter;
+    address conversionRegistrar;
     address noto;
     address[] public wallets;
     uint256 keyCount;
@@ -29,6 +30,7 @@ contract RdCoreHookHandler is Test {
         hook = hook_;
         notary = hook_.notary();
         minter = hook_.minter();
+        conversionRegistrar = hook_.conversionRegistrar();
         noto = hook_.noto();
         wallets = wallets_;
     }
@@ -52,7 +54,7 @@ contract RdCoreHookHandler is Test {
 
     function _newKey(address wallet, uint256 amount) internal returns (bytes32 key) {
         key = keccak256(abi.encode(keyCount++));
-        vm.prank(minter);
+        vm.prank(conversionRegistrar);
         hook.registerConversionReference(
             key, RdCoreHook.ConversionType.ISSUANCE, wallet, amount, keccak256(abi.encode("rtgs", key))
         );
@@ -70,7 +72,7 @@ contract RdCoreHookHandler is Test {
         address wallet = wallets[walletSeed % wallets.length];
         amount = bound(amount, 1, 1e22);
         bytes32 key = _newKey(wallet, amount);
-        vm.prank(minter);
+        vm.prank(conversionRegistrar);
         hook.voidConversionReference(key);
         sumOpenReferences -= amount;
         spentKeys.push(key);
@@ -92,7 +94,7 @@ contract RdCoreHookHandler is Test {
         if (_mint(sender, wallet, amount, key)) refusedMintSucceeded = true;
         // Some refused references stay open: funded but never minted, so supply stays below the funded total.
         if (amount % 2 == 0) return;
-        vm.prank(minter);
+        vm.prank(conversionRegistrar);
         hook.voidConversionReference(key);
         sumOpenReferences -= amount;
         spentKeys.push(key);
@@ -123,7 +125,7 @@ contract RdCoreHookInvariantTest is RdCoreHookBase {
         wallets[3] = makeAddr("bi.rd.treasury");
 
         handler = new RdCoreHookHandler(hook, wallets);
-        // The handler acts as the notary and the minter through vm.prank; it needs no identity of its own.
+        // The handler acts as the notary, the minter and the conversion registrar through vm.prank.
         targetContract(address(handler));
     }
 

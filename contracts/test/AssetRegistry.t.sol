@@ -168,6 +168,80 @@ contract AssetRegistryTest is Test {
         registry.setStatus(RD, AssetRegistry.Status.COMPROMISED);
     }
 
+    function _metadata() internal pure returns (AssetRegistry.Metadata memory) {
+        return AssetRegistry.Metadata({
+            tradingCutoff: 1_900_000_000,
+            maturityDate: 1_900_086_400,
+            freezeWindowStart: 1_850_000_000,
+            freezeWindowEnd: 1_850_259_200,
+            paused: true
+        });
+    }
+
+    function test_theRegistrarUpdatesMetadata() public {
+        _register();
+
+        vm.prank(registrar);
+        registry.updateMetadata(RD, _metadata());
+
+        AssetRegistry.Metadata memory m = registry.instance(RD).metadata;
+        assertEq(m.tradingCutoff, 1_900_000_000);
+        assertEq(m.maturityDate, 1_900_086_400);
+        assertEq(m.freezeWindowStart, 1_850_000_000);
+        assertEq(m.freezeWindowEnd, 1_850_259_200);
+        assertTrue(m.paused);
+    }
+
+    function test_aMetadataUpdateNeverChangesTheImmutableBindingOrStatus() public {
+        _register();
+        vm.prank(group);
+        registry.activate(RD);
+        bytes memory before = abi.encode(registry.instance(RD).registration);
+
+        vm.prank(registrar);
+        registry.updateMetadata(RD, _metadata());
+
+        assertEq(abi.encode(registry.instance(RD).registration), before);
+        assertEq(uint8(registry.instance(RD).status), uint8(AssetRegistry.Status.ACTIVE));
+    }
+
+    function test_onlyTheRegistrarUpdatesMetadata() public {
+        _register();
+        address[2] memory others = [group, makeAddr("bi.policy.admin")];
+        for (uint256 i; i < others.length; i++) {
+            vm.expectRevert(AssetRegistry.Unauthorized.selector);
+            vm.prank(others[i]);
+            registry.updateMetadata(RD, _metadata());
+        }
+    }
+
+    function test_aFreezeWindowStartsBeforeItEnds() public {
+        _register();
+        AssetRegistry.Metadata memory m = _metadata();
+        m.freezeWindowEnd = m.freezeWindowStart;
+        vm.expectRevert(AssetRegistry.InvalidMetadata.selector);
+        vm.prank(registrar);
+        registry.updateMetadata(RD, m);
+
+        m.freezeWindowStart = 0;
+        vm.expectRevert(AssetRegistry.InvalidMetadata.selector);
+        vm.prank(registrar);
+        registry.updateMetadata(RD, m);
+    }
+
+    function test_noMetadataUpdateForAnUnregisteredOrRetiredInstance() public {
+        vm.expectRevert(AssetRegistry.NotRegistered.selector);
+        vm.prank(registrar);
+        registry.updateMetadata(RD, _metadata());
+
+        _register();
+        vm.prank(registrar);
+        registry.setStatus(RD, AssetRegistry.Status.RETIRED);
+        vm.expectRevert(AssetRegistry.InvalidStatus.selector);
+        vm.prank(registrar);
+        registry.updateMetadata(RD, _metadata());
+    }
+
     function test_statusOfAnUnregisteredInstanceCannotChange() public {
         vm.expectRevert(AssetRegistry.NotRegistered.selector);
         vm.prank(registrar);

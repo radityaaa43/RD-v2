@@ -26,6 +26,8 @@ contract RdCoreHook is INotoHooks {
     error InvalidReference();
     error AlreadyRegistered();
     error ReferenceMismatch();
+    error PolicyNotInitialized();
+    error AlreadyInitialized();
 
     enum ConversionType {
         ISSUANCE,
@@ -49,18 +51,26 @@ contract RdCoreHook is INotoHooks {
     }
 
     event Activated();
+    event PolicyInitialized(uint256 policyVersion);
 
     /// @notice The instance's notary Signing Identity (`rd.notary`): the only caller of the Noto entry points.
     address public immutable notary;
-    /// @notice `bi.rd.minter`: the only Signing Identity whose mint is accepted.
+    /// @notice `bi.rd.minter`: the only Signing Identity whose mint is accepted. It never registers or voids references.
     address public immutable minter;
-    /// @notice The deployment identity: binds Noto and activates.
+    /// @notice `bi.rd.conversion.registrar`: registers Conversion References against verified Mock RTGS funding and
+    ///         voids them under the approved compensation workflow.
+    address public immutable conversionRegistrar;
+    /// @notice `bi.policy.admin`: initializes and administers private policy.
+    address public immutable policyAdmin;
+    /// @notice The deployment identity: binds Noto and activates, orchestrated by BI's deployment saga.
     address public immutable deployer;
     address public immutable registry;
     bytes32 public immutable instanceId;
 
     address public noto;
     bool public active;
+    /// @notice Zero until `bi.policy.admin` initializes private policy; activation needs it.
+    uint256 public policyVersion;
 
     /// @dev Keyed by the commitment the mint carries as its Noto `data`; the plaintext reference never goes on-ledger.
     mapping(bytes32 key => ConversionReference) internal _references;
@@ -69,13 +79,26 @@ contract RdCoreHook is INotoHooks {
     mapping(address wallet => uint256) public balanceOf;
     uint256 public totalSupply;
 
-    constructor(address notary_, address minter_, address registry_, bytes32 instanceId_) {
-        if (
-            notary_ == address(0) || minter_ == address(0) || registry_ == address(0) || notary_ == msg.sender
-                || minter_ == notary_ || minter_ == msg.sender
-        ) revert InvalidConfiguration();
+    constructor(
+        address notary_,
+        address minter_,
+        address conversionRegistrar_,
+        address policyAdmin_,
+        address registry_,
+        bytes32 instanceId_
+    ) {
+        if (registry_ == address(0)) revert InvalidConfiguration();
+        address[5] memory ids = [msg.sender, notary_, minter_, conversionRegistrar_, policyAdmin_];
+        for (uint256 i; i < ids.length; i++) {
+            if (ids[i] == address(0)) revert InvalidConfiguration();
+            for (uint256 j = i + 1; j < ids.length; j++) {
+                if (ids[i] == ids[j]) revert InvalidConfiguration();
+            }
+        }
         notary = notary_;
         minter = minter_;
+        conversionRegistrar = conversionRegistrar_;
+        policyAdmin = policyAdmin_;
         deployer = msg.sender;
         registry = registry_;
         instanceId = instanceId_;
@@ -86,8 +109,8 @@ contract RdCoreHook is INotoHooks {
         _;
     }
 
-    modifier onlyMinter() {
-        if (msg.sender != minter) revert Unauthorized();
+    modifier onlyConversionRegistrar() {
+        if (msg.sender != conversionRegistrar) revert Unauthorized();
         _;
     }
 
@@ -110,11 +133,23 @@ contract RdCoreHook is INotoHooks {
         noto = noto_;
     }
 
+    /// @notice Initializes mandatory private policy once (spec §5.1 step 9). The RD policy parameters (eligibility,
+    ///         limits, pause flags) extend this with the Garuda limits and policy administration ticket.
+    function initializePolicy(uint256 policyVersion_) external {
+        if (msg.sender != policyAdmin) revert Unauthorized();
+        if (policyVersion != 0) revert AlreadyInitialized();
+        if (policyVersion_ == 0) revert InvalidConfiguration();
+        policyVersion = policyVersion_;
+        emit PolicyInitialized(policyVersion_);
+    }
+
     /// @notice Activates the hook and, in the same Pente transition, moves the registry entry `DEPLOYED → ACTIVE`
-    ///         (AC-02.5). If the registry refuses, the whole transition reverts.
+    ///         (AC-02.5). Fails closed until Noto is bound and policy is initialized; if the registry refuses, the
+    ///         whole transition reverts.
     function activate() external onlyDeployer {
         if (noto == address(0)) revert NotoNotBound();
         if (active) revert AlreadyActive();
+        if (policyVersion == 0) revert PolicyNotInitialized();
         active = true;
         emit Activated();
         emit PenteExternalCall(registry, abi.encodeCall(AssetRegistry.activate, (instanceId)));
@@ -131,7 +166,7 @@ contract RdCoreHook is INotoHooks {
         address wallet,
         uint256 amount,
         bytes32 rtgsConfirmation
-    ) external onlyActive onlyMinter {
+    ) external onlyActive onlyConversionRegistrar {
         if (wallet == address(0) || amount == 0 || rtgsConfirmation == bytes32(0)) {
             revert InvalidReference();
         }
@@ -141,7 +176,7 @@ contract RdCoreHook is INotoHooks {
     }
 
     /// @notice Voids an unused reference, so its pending mint fails (void-before-compensate, spec §5.2).
-    function voidConversionReference(bytes32 key) external onlyActive onlyMinter {
+    function voidConversionReference(bytes32 key) external onlyActive onlyConversionRegistrar {
         if (_references[key].status != ReferenceStatus.REGISTERED) revert InvalidReference();
         _references[key].status = ReferenceStatus.VOIDED;
     }

@@ -18,6 +18,8 @@ abstract contract RdCoreHookBase is Test {
     address deployer = makeAddr("deployment identity");
     address notary = makeAddr("rd.notary");
     address minter = makeAddr("bi.rd.minter");
+    address conversionRegistrar = makeAddr("bi.rd.conversion.registrar");
+    address policyAdmin = makeAddr("bi.policy.admin");
     address registrar = makeAddr("bi.asset.registrar");
     address group = makeAddr("rd group");
     address noto = makeAddr("rd noto");
@@ -30,7 +32,7 @@ abstract contract RdCoreHookBase is Test {
     function setUp() public virtual {
         registry = new AssetRegistry(registrar);
         vm.prank(deployer);
-        hook = new RdCoreHook(notary, minter, address(registry), RD);
+        hook = new RdCoreHook(notary, minter, conversionRegistrar, policyAdmin, address(registry), RD);
     }
 
     function _bindAndRegister() internal {
@@ -51,12 +53,18 @@ abstract contract RdCoreHookBase is Test {
         );
     }
 
+    function _initializePolicy() internal {
+        vm.prank(policyAdmin);
+        hook.initializePolicy(1);
+    }
+
     function _activate() internal {
         _transition(deployer, abi.encodeCall(RdCoreHook.activate, ()));
     }
 
     function _deployActive() internal {
         _bindAndRegister();
+        _initializePolicy();
         _activate();
     }
 
@@ -91,7 +99,7 @@ abstract contract RdCoreHookBase is Test {
     }
 
     function _register(bytes32 ref, address wallet, uint256 amount) internal {
-        vm.prank(minter);
+        vm.prank(conversionRegistrar);
         hook.registerConversionReference(
             ref, RdCoreHook.ConversionType.ISSUANCE, wallet, amount, keccak256(abi.encode("rtgs", ref))
         );

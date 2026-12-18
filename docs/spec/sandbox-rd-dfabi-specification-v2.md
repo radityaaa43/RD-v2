@@ -307,12 +307,13 @@ More function Wallets per bank MAY be added by configuration. Eligibility is eva
 | Signing Identity | Function | Constraint |
 |---|---|---|
 | `<instance>.notary` (for example `rd.notary`, `srbi-001.notary`) | notary of one Asset Instance | never a Minting Wallet; no issuer rights at hook-policy level |
-| `bi.rd.minter` | authorizes RD mint | never holds a balance |
+| `bi.rd.minter` | authorizes RD mint | never holds a balance; never registers or voids a Conversion Reference |
+| `bi.rd.conversion.registrar` | registers Conversion References in the RD hook against verified Mock RTGS funding; voids an eligible reference under the approved compensation workflow (§5.2) | never mints, never holds a balance; distinct from `bi.rd.minter`, the notary and the deployment identity; no Business Role of its own |
 | `bi.dfabi.minter` | authorizes the mint of every DFABI Series (the Series' Minting Wallet), only to `bi.custodian` | never holds a balance; one identity for all Series in the sandbox, each Series' hook still checks its own authorization and caps |
 | `bi.rd.redemption` | delegate for RD Redemption burn-locks | never owns RD |
 | `bi.policy.admin` | changes private policy parameters | cannot change immutable parameters |
 | `bi.asset.registrar` | writes `AssetRegistry` registrations, metadata and status | under maker-checker |
-| deployment identity | the only identity that deploys into a hook group | only through the deployment saga |
+| deployment identity | the only identity that deploys into a hook group; binds Noto to the hook and activates it | only through the deployment saga, which BI's backend orchestrates |
 | recovery identity | restricted mirror correction | §9.7 |
 | `<org>.atom.<atomRef>` | executor or canceller of one atom | unique per atom, never reused [PROVISIONAL: T24] |
 
@@ -669,7 +670,8 @@ Common to the RD and DFABI core hooks:
 
 **RD core hook, in addition:**
 
-- Mint only when `sender == bi.rd.minter`, against a Conversion Reference that binds Wallet, amount, conversion type and the Mock RTGS confirmation. A reference is single-use; a voided reference makes its pending mint fail [PROVISIONAL: T14-A].
+- Mint only when `sender == bi.rd.minter`, against a Conversion Reference that binds Wallet, amount, conversion type and the Mock RTGS confirmation. Only `bi.rd.conversion.registrar` registers and voids references, so the minter cannot fund its own mint. A reference is single-use; a voided reference makes its pending mint fail [PROVISIONAL: T14-A].
+- The hook refuses activation until `bi.policy.admin` has initialized its private policy (§5.1 step 9).
 - RD Redemption burn-locks are delegable only to `bi.rd.redemption`.
 - The six Garuda limits (§6.3).
 - Typed payment authorizations: `COUPON`, `REDEMPTION`, `ISSUANCE_PROCEEDS_SWEEP`. Ordinary Treasury transfers cannot bypass payment authorization. Each authorization is consumed in the same Pente transition as its Treasury transfer [PROVISIONAL: T19-A].
@@ -688,11 +690,13 @@ The canonical directory of Asset Instances, on Besu, listened to by every backen
 
 | Writer | May write |
 |---|---|
-| `bi.asset.registrar` | registration, metadata and authorized status changes (`TRADING_CLOSED`, `MATURED`, `RETIRED`, `COMPROMISED`, pause, freeze window), under maker-checker |
+| `bi.asset.registrar` | registration, metadata (trading cutoff, maturity date, freeze window, pause) and authorized status changes (`TRADING_CLOSED`, `MATURED`, `RETIRED`, `COMPROMISED`), under maker-checker |
 | the instance's bound Pente group address | only `DEPLOYED → ACTIVE` for its own instance, in the transaction that activates the hook |
 | `bi.policy.admin` | nothing here; it administers policy in the private hook |
 
-Rules: one active Asset Instance per Series; the registry is never a source of ownership truth; a Series freeze window may be public, a per-Wallet freeze stays private.
+Rules: one active Asset Instance per Series, so a Series gets a new instance only once its latest one is `RETIRED` or `COMPROMISED`; `RETIRED` is final; the registry is never a source of ownership truth; a Series freeze window may be public, a per-Wallet freeze stays private.
+
+Immutable once registered: Asset Instance id, Series code, terms version, `termsManifestCid`, module version, and the bound Noto, group and hook addresses. A metadata update carries only the metadata fields, so it cannot change them or the status.
 
 ### 4.5 `RestrictedAtom`
 
@@ -799,10 +803,10 @@ Saga in BI's backend, idempotent and resumable. Status: `DRAFT → PENDING_APPRO
 | 5 | create the BI-only Pente group with external calls enabled | deployment identity |
 | 6 | deploy the module and the core hook into the group (inactive; notary address as constructor argument) | deployment identity |
 | 7 | deploy Noto with `notaryMode: hooks` | BI backend |
-| 8 | verify Noto's configuration, implementation address and bytecode hash; bind Noto to the hook (set once) | BI backend |
+| 8 | verify Noto's configuration, implementation address and bytecode hash; bind Noto to the hook (set once) | BI backend verifies; deployment identity binds |
 | 9 | initialize private policy: eligibility, Denomination, supply cap, limits, status | `bi.policy.admin` |
 | 10 | register in `AssetRegistry` as `DEPLOYED` | `bi.asset.registrar` |
-| 11 | activate: the hook's activation emits a `PenteExternalCall` that moves the registry entry `DEPLOYED → ACTIVE` in the same transition | BI backend |
+| 11 | activate: the hook's activation emits a `PenteExternalCall` that moves the registry entry `DEPLOYED → ACTIVE` in the same transition; the hook refuses activation until step 9 is done | deployment identity, orchestrated by BI backend |
 
 The order has no cycle: Noto fixes its group and hook addresses at deploy and the hook learns its Noto through the bind.
 
@@ -818,11 +822,11 @@ Funding first, mint second (ADR-0007). `ISSUANCE_REQUESTED → FUNDING_PENDING �
 | 2 | BI's backend creates the Conversion Reference. The same `requestId` returns the same reference; a reference is never reused with a different Wallet or amount. |
 | 3 | BI pre-checks policy. Pre-validation never replaces the hook's final validation. |
 | 4 | Mock RTGS debits the Giro Account and credits BI's RD technical account, keyed by the reference. |
-| 5 | BI's backend verifies the confirmation. |
+| 5 | BI's backend verifies the confirmation; `bi.rd.conversion.registrar` then registers the reference in the RD hook, bound to Wallet, amount, conversion type and confirmation. |
 | 6 | `bi.rd.minter` mints to `<bank>.rd.settlement`. The hook binds the reference to the destination Wallet and confirmed amount and rejects reuse. |
 | 7 | After finality, BI sends a Business Message to the bank. |
 
-**Failure.** A mint timeout is never a failure. Compensation of the debit is allowed only once the mint is proven not final and no longer executable: BI voids the reference in the hook's private state, confirms the void on the ledger, and only then reverses in Mock RTGS; both need maker-checker (**void-before-compensate**) [PROVISIONAL: T14-A]. Void-before-compensate applies only to an issuance whose mint is not final.
+**Failure.** A mint timeout is never a failure. Compensation of the debit is allowed only once the mint is proven not final and no longer executable: `bi.rd.conversion.registrar` voids the reference in the hook's private state, BI confirms the void on the ledger, and only then reverses in Mock RTGS; both need maker-checker (**void-before-compensate**) [PROVISIONAL: T14-A]. Void-before-compensate applies only to an issuance whose mint is not final.
 
 ### 5.3 RD transfer
 
@@ -1079,7 +1083,7 @@ No application authorization decision may override a ledger-enforced asset invar
 | # | Rule | Enforced by |
 |---|---|---|
 | 1 | mint only by the Minting Wallet (`sender == bi.rd.minter` for RD, `sender == bi.dfabi.minter` for DFABI; `msg.sender == notary`) | hook |
-| 2 | mint only after confirmed Mock RTGS funding | BI backend verifies with Mock RTGS; the hook rejects a reused or voided Conversion Reference |
+| 2 | mint only after confirmed Mock RTGS funding | BI backend verifies with Mock RTGS; `bi.rd.conversion.registrar`, never the minter, registers the reference; the hook rejects an unregistered, reused or voided Conversion Reference |
 | 3 | holder eligibility, sender and receiver, RD and DFABI | hook |
 | 4 | BI's RD limits (§6.3) | RD hook, reading the reconciled mirror |
 | 5 | bank self-limits, counterparty list, daily limit | that bank's backend |
@@ -1988,6 +1992,15 @@ Found while assembling §2 and §7 and resolved on 2026-12-17 in [Inter-Organiza
 | ODQ-3 | API, Receipt and Event Contract | OpenAPI 3.1, `/v1`, RFC 9457, cursor pagination, polling; `POST /v1/messages` with `202` after persistence; `domain.action` message types; three processing statuses | §7.2, §7.8 |
 | ODQ-4 | Business Calendar Distribution | BI authoritative; signed `calendar.version` plus REST; `calendarVersion` on every date-dependent message | §6.6, §7.9 |
 | ODQ-5 | DFABI Minting Identity | `bi.dfabi.minter` for every DFABI Series; each Series' hook checks minter, status, approved Tranche, amount, caps and duplicate prevention | §2.3, §4.3, §5.6, §6.1, ADR-0008 amendment |
+
+Resolved on 2026-12-18 while building [RD core hook and AssetRegistry](https://github.com/radityaaa43/RD-v2/issues/76):
+
+| ID | Question | Decision | Where |
+|---|---|---|---|
+| ODQ-6 | Who registers and voids Conversion References | dedicated `bi.rd.conversion.registrar`, distinct from the minter, the notary and the deployment identity; no new Business Role | §2.3, §4.3, §5.2, §6.1 |
+| ODQ-7 | Who binds Noto and activates the hook | the deployment identity, orchestrated by BI's backend through the deployment saga; only the bound group moves the registry `DEPLOYED → ACTIVE` | §2.3, §5.1 |
+| ODQ-8 | Registry metadata and immutable fields | the registrar updates trading cutoff, maturity date, freeze window and pause; identity, terms, module and contract binding are immutable | §4.4 |
+| ODQ-9 | Activation before policy initialization | activation fails closed until `bi.policy.admin` has initialized private policy | §4.3, §5.1 |
 
 The notary stays one dedicated Signing Identity per Asset Instance (`<instance>.notary`, §2.3, ADR-0002).
 
