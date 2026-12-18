@@ -1,6 +1,6 @@
-// T33 and T34-A (spec §11.3, §3.6): are the upstream Paladin fixes #1423 and #1394, which the pinned fork lacks, defects on the
-// devnet? Each test asserts what the pinned baseline does today, so a changed baseline fails it, and writes its evidence to
-// s3/evidence/. A reproduced defect that affects v2 triggers the cherry-pick process of §3.6; results: docs/validation/.
+// T33 and T34-A (spec §11.3, §3.6): upstream Paladin defects #1423 and #1394 on the devnet. The pinned baseline, official
+// v1.0.1-rc.2, contains both fixes. Each test asserts what the pinned baseline does today, so a changed baseline fails it, and
+// writes its evidence to s3/evidence/; results: docs/validation/.
 import { createRequire } from 'node:module';
 import { ethers } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
@@ -113,24 +113,23 @@ describe('T33: upstream #1423, Noto unlock input handling', () => {
     evidence.partialLockId = lock.domainReceipt!.lockInfo!.lockId;
   }, 3 * WAIT_MS);
 
-  test('unlock: a direct unlock of the partial lock fails on the pinned fork (#1423 reproduced)', async () => {
+  test('unlock: a direct unlock of the partial lock moves it to the recipient (#1423 fixed in the baseline)', async () => {
     const lockId = evidence.partialLockId as string;
     const unlock = await wait(
       noto.using(bri).unlock(owner, { lockId, from: owner, recipients: [{ to: recipient, amount: 30 }], data: '0x' }),
       'direct unlock 30',
     );
-    // The fork passes the lock-info state to spendLock as a second locked input, which Noto rejects on Besu. With the
-    // upstream fix the unlock succeeds and the recipient holds 30; then this assertion fails and T33 is re-run.
-    expect(unlock.success).not.toBe(true);
-    expect(unlock.failureMessage).toMatch(/NotoInvalidUnlockInputs\("1","2"\)/);
-    await expectBalance(recipient, 0);
+    // Without the fix (the former fork) Noto rejected it on Besu with NotoInvalidUnlockInputs("1","2"): the lock-info state
+    // went to spendLock as a second locked input.
+    expect(unlock.success).toBe(true);
+    await expectBalance(recipient, 30);
   }, 3 * WAIT_MS);
 
   test('unlock through a prepared spend: lock, prepareUnlock, delegate, spendLock moves the amount to the recipient', async () => {
     const leg = await lockAndPrepare(20, recipient, 'prepared unlock');
     const { delegated, run } = await delegateAndRun(leg.lockId, canceller, bi, leg.unlockCall, 'prepared unlock');
     expect([leg.lock, leg.prepared, delegated, run].map((r) => r.success)).toEqual([true, true, true, true]);
-    await expectBalance(recipient, 20);
+    await expectBalance(recipient, 50);
     await expectBalance(owner, 50);
   }, 6 * WAIT_MS);
 
@@ -140,7 +139,7 @@ describe('T33: upstream #1423, Noto unlock input handling', () => {
     const { delegated, run } = await delegateAndRun(leg.lockId, canceller, bi, leg.cancelCall, 'cancellation');
     expect([leg.lock, leg.prepared, delegated, run].map((r) => r.success)).toEqual([true, true, true, true]);
     await expectBalance(owner, 50);
-    await expectBalance(recipient, 20);
+    await expectBalance(recipient, 50);
   }, 6 * WAIT_MS);
 
   test('lock and recovery: a whole-balance lock, prepared and undelegated, is recovered by its owner (delegate to self, cancel)', async () => {
@@ -149,7 +148,7 @@ describe('T33: upstream #1423, Noto unlock input handling', () => {
     const { delegated, run } = await delegateAndRun(leg.lockId, owner, bri, leg.cancelCall, 'recovery');
     expect([leg.lock, leg.prepared, delegated, run].map((r) => r.success)).toEqual([true, true, true, true]);
     await expectBalance(owner, 50);
-    await expectBalance(recipient, 20);
+    await expectBalance(recipient, 50);
   }, 6 * WAIT_MS);
 });
 
@@ -183,9 +182,9 @@ describe('T34-A: upstream #1394, Pente event attribution', () => {
 
     expect(receipt.success).toBe(true);
     expect(logs).toHaveLength(1);
-    // #1394 reproduced on the pinned fork: the event is recorded against the contract the transaction was sent to.
-    // With the upstream fix it is recorded against the emitter; then this assertion fails and T34-A is re-run.
-    expect(logs[0]!.address.toLowerCase()).toBe(caller.toLowerCase());
-    expect(logs[0]!.address.toLowerCase()).not.toBe(emitter.toLowerCase());
+    // #1394 is fixed in the baseline: the event is recorded against its emitter. The former fork recorded it against the
+    // contract the transaction was sent to (ADR-0020 keeps v2 independent of either behaviour).
+    expect(logs[0]!.address.toLowerCase()).toBe(emitter.toLowerCase());
+    expect(logs[0]!.address.toLowerCase()).not.toBe(caller.toLowerCase());
   });
 });
