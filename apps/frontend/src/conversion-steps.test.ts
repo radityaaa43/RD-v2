@@ -35,6 +35,6 @@ test('after the final burn a failed Giro credit is retried, never shown as faile
 });
 
 test('a refused redemption locked nothing; a cancelled one returned the RD', () => {
-  assert.equal(nextStep({ ...redemption, status: 'REJECTED' }, 'bank'), 'Refused before anything was locked; you may request RD redemption again');
+  assert.equal(nextStep({ ...redemption, status: 'REJECTED' }, 'bank'), 'Refused before anything was locked; you may request RD Redemption again');
   assert.equal(nextStep({ ...redemption, status: 'CANCELLED' }, 'bank'), 'RD returned to your Wallet');
 });

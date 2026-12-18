@@ -53,7 +53,7 @@ function redemptionStep(c: ConversionState, role: 'bi' | 'bank'): string {
     case 'CREDIT_PENDING':
       return c.failure && role === 'bi' ? 'Burn final; the Giro credit is retried until it succeeds' : 'Burn final; crediting the Giro Account';
     case 'REJECTED':
-      return role === 'bank' ? 'Refused before anything was locked; you may request RD redemption again' : '—';
+      return role === 'bank' ? 'Refused before anything was locked; you may request RD Redemption again' : '—';
     case 'CANCELLED':
       return role === 'bank' ? 'RD returned to your Wallet' : 'RD returned to the bank';
     default:

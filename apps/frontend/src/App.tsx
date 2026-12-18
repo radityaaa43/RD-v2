@@ -438,7 +438,7 @@ function RdBalanceCard() {
 }
 
 const conversionTypeNames: Record<Conversion['conversionType'], string> = { ISSUANCE: 'RD Issuance', REDEMPTION: 'RD Redemption' };
-const requestNames = { 'rd.issuance': 'RD issuance', 'rd.redemption': 'RD redemption' } as const;
+const requestNames = { 'rd.issuance': 'RD issuance', 'rd.redemption': 'RD Redemption' } as const;
 
 /** A Bank Operator's RD Issuance or RD Redemption request; a Bank Approver approves it below. */
 function ConversionRequestCard({ session, operation }: { session: Session; operation: keyof typeof requestNames }) {
