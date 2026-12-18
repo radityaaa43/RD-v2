@@ -437,7 +437,7 @@ const errorNames = new Map(
  * A failure text with each raw error selector named: Paladin reports a revert it has no ABI for as
  * `PD012221: No error ABI available to decode 0x33d29c8c`, which becomes `… 0x33d29c8c (TradingCutoffPassed)`.
  */
-export const namedReverts = (failure: string) => failure.replace(/0x[0-9a-fA-F]{8}\b/g, (selector) => (errorNames.has(selector.toLowerCase()) ? `${selector} (${errorNames.get(selector.toLowerCase())})` : selector));
+export const namedReverts = (failure: string) => failure.replace(/0x[0-9a-fA-F]{8}\b(?! \()/g, (selector) => (errorNames.has(selector.toLowerCase()) ? `${selector} (${errorNames.get(selector.toLowerCase())})` : selector));
 
 // Upstream v1.0.1-rc.2 public ABI the adapter reads: Noto's configuration.
 const notoBuildConfig = { type: 'function', name: 'buildConfig', stateMutability: 'view', inputs: [{ name: 'data', type: 'bytes' }], outputs: [{ name: '', type: 'bytes' }] };
@@ -1211,5 +1211,6 @@ export function paladinAdapter(url: string): PaladinAdapter {
 /** The node's JSON-RPC error message, or the transport failure; never the SDK's error object, which carries request details. */
 function problemOf(err: unknown): string {
   const rpc = (err as { response?: { data?: { error?: { message?: string } } } }).response?.data?.error?.message;
-  return rpc ?? (err instanceof Error ? err.message : String(err));
+  // A write the node refuses at submission (v1.0.1-rc.2 estimates first) names its revert here, not in a receipt.
+  return namedReverts(rpc ?? (err instanceof Error ? err.message : String(err)));
 }

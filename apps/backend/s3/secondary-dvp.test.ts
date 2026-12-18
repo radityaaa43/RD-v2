@@ -212,7 +212,8 @@ describe('Secondary DvP between Bank Mandiri and Bank BRI on their own devnet no
   }, minutes(40));
 
   afterAll(async () => {
-    saveEvidence('secondary-dvp', evidence);
+    // Balances are bigints, which JSON.stringify refuses.
+    saveEvidence('secondary-dvp', JSON.parse(JSON.stringify(evidence, (_, v) => (typeof v === 'bigint' ? v.toString() : v))));
     await Promise.all(peers().map((p) => p?.stop()));
   });
 
