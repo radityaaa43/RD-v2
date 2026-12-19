@@ -368,6 +368,7 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
             registry,
             leaseGuard: leaseGuard!,
             instanceId: instance.instance_id,
+            chainId,
           });
           return {
             reference: key('deploy-core-hook'),

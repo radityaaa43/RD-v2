@@ -56,7 +56,7 @@ contract SeriesLifecycleTest is DfabiCoreHookBase {
     function _issuedAndDistributed() internal {
         _deployTradable(TRANCHE, AWARDED);
         _mint(minter, custodian, AWARDED, TRANCHE);
-        _transfer(custodian, custodian, bri, HELD);
+        _distribute(bri, HELD);
         this.transition(
             notary,
             abi.encodeCall(DfabiCoreHook.onBurn, (custodian, custodian, AWARDED - HELD, "", _prepared(NOTO_TRANSFER)))
@@ -165,7 +165,7 @@ contract SeriesLifecycleTest is DfabiCoreHookBase {
     function test_theGuardEnforcesTheTradingCutoffWhileTheHookIsStillActive() public {
         _deployTradable(TRANCHE, AWARDED);
         _mint(minter, custodian, AWARDED, TRANCHE);
-        _transfer(custodian, custodian, bri, HELD);
+        _distribute(bri, HELD);
         vm.warp(CUTOFF);
         assertEq(uint8(hook.status()), uint8(ACTIVE));
         vm.expectRevert(SettlementDeadlineGuard.TradingCutoffPassed.selector);

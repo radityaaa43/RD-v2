@@ -475,7 +475,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
       if (!series) continue;
       const custodianAddress = await paladin.resolveSigningIdentity(custodian!);
       const eligibilityKey = `dfabi-eligibility/${series.instanceId}/custodian`;
-      await paladin.sendToHook(eligibilityKey, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setEligible', [custodianAddress, true]);
+      await paladin.dfabiPolicyChange(eligibilityKey, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setEligible', [custodianAddress, true]);
       await auditGrant(eligibilityKey, `dfabi-eligibility ${series.instanceId} ${custodian} for Tranche ${m.tranche_reference}`);
       const receipt = await paladin.mintNoto(
         `dfabi-mint/${m.id}`,
@@ -579,7 +579,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
       if (!w.calendar_version) return wait(w, 'BI holds no Business Calendar version in effect on the settlement date');
       const holdingName = `${w.organization_id}.dfabi.holding@${w.organization_id}`;
       const eligible = await engine.submit(attempt, 'eligibility', async (key) =>
-        paladin.sendToHook(key, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setEligible', [await paladin.resolveSigningIdentity(holdingName), true]),
+        paladin.dfabiPolicyChange(key, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setEligible', [await paladin.resolveSigningIdentity(holdingName), true]),
       );
       if (eligible.status !== 'success') return wait(w, `the DFABI Holding Wallet is not eligible yet: ${eligible.status === 'failed' ? eligible.failure : 'submitted, not confirmed'}`);
       await auditGrant(keyOf(attempt, 'eligibility'), `dfabi-eligibility ${series.instanceId} ${w.organization_id}.dfabi.holding for Award ${w.award_reference}`);

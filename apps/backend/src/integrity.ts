@@ -110,7 +110,7 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi, baseline }: Inte
           await changeRdPolicy(pool, bi.paladin, { change: 'pause', paused: true }, null, target);
         } else {
           // A DFABI Series' own hook, from its policy administrator.
-          await bi.paladin.sendToHook(`integrity-pause/${instanceId}`, target.group, target.hook, dfabiSigningIdentities.policyAdmin, 'setPaused', [true]);
+          await bi.paladin.dfabiPolicyChange(`integrity-pause/${instanceId}`, target.group, target.hook, dfabiSigningIdentities.policyAdmin, 'setPaused', [true]);
         }
         outcome = 'paused';
       }

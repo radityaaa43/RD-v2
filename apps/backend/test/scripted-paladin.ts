@@ -73,9 +73,11 @@ interface Hook {
   module?: string;
   denomination?: string;
   /** Conversion References by the commitment a mint carries as its data. */
-  references: Map<string, { wallet: string; amount: string; rtgsConfirmation: string; status: 'REGISTERED' | 'USED' | 'VOIDED'; eventId?: string }>;
+  references: Map<string, { wallet: string; amount: string; rtgsConfirmation: string; status: 'REGISTERED' | 'USED' | 'VOIDED'; eventId?: string; redemption?: boolean }>;
   /** RD (#100): each Coupon Event's funding, reserved in the Treasury Wallet until paid; its authorizations' commitment. */
   couponFundings: Map<string, { treasury: string; amount: bigint; reserved: bigint; commitment: string }>;
+  /** RdCoreHook.redemptionFunding: each Redemption Event's funded amount (spec §5.10). */
+  redemptionFundings: Map<string, bigint>;
   /** RD (#100): single-use Payment Authorizations by Entitlement id, and the payment key each COUPON transfer carries. */
   /** Payment Authorizations by id (#100 COUPON, #101 REDEMPTION); a Treasury lock reserves a REDEMPTION one while it lasts. */
   authorizations: Map<string, { paymentType: number; eventId: string; beneficiary: string; amount: bigint; status: AuthorizationStatus; lockId: string }>;
@@ -368,6 +370,35 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     ledger.unlock(lockId, 'cancel');
   };
 
+
+  /** One DfabiCoreHook policy change, its version already checked: `args` follow the version. */
+  function dfabiPolicy(hook: Hook, method: string, args: unknown[]) {
+    if (method === 'approveTranche') {
+      const [reference, cap, cumulativeCap] = [args[0] as string, BigInt(args[1] as string), BigInt(args[2] as string)];
+      const denomination = BigInt(hook.denomination!);
+      if (cap % denomination !== 0n || cumulativeCap % denomination !== 0n) refuse('NotDenominationMultiple');
+      const bound = ledger.modules.get(hook.module!)!;
+      if (BigInt(reference) === 0n || cap === 0n || cap > cumulativeCap || cumulativeCap < bound.cumulativeCap) refuse('InvalidTranche');
+      // Core scope: one Tranche per Series (decisions of 2026-12-18).
+      if (bound.tranches.size) refuse('TrancheAlreadyApproved');
+      bound.tranches.set(reference, cap);
+      bound.cumulativeCap = cumulativeCap;
+    } else if (method === 'authorizeMint') {
+      const [reference, amount] = [args[0] as string, BigInt(args[1] as string)];
+      const bound = ledger.modules.get(hook.module!)!;
+      if (!bound.tranches.has(reference)) refuse('InvalidTranche');
+      if (bound.authorized.has(reference)) refuse('AlreadyAuthorized');
+      if (amount === 0n || amount > bound.tranches.get(reference)! || amount % BigInt(hook.denomination!) !== 0n) refuse('CapExceeded');
+      bound.authorized.set(reference, amount);
+    } else if (method === 'setEligible') {
+      if (args[1]) hook.eligible.add(args[0] as string);
+      else hook.eligible.delete(args[0] as string);
+    } else if (method === 'setFrozen') {
+      if (args[1]) hook.frozen.add(args[0] as string);
+      else hook.frozen.delete(args[0] as string);
+    } else if (method === 'setPaused') hook.paused = args[0] as boolean;
+    else hook.marketOpen = args[0] as boolean;
+  }
   return {
     async health(): Promise<NodeHealth> {
       return script.down ? { ok: false, problem: 'node down (scripted)' } : { ok: true, node: script.node, blockHeight: script.blockHeight };
@@ -410,6 +441,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           eligible: new Set(),
           references: new Map(),
           couponFundings: new Map(),
+          redemptionFundings: new Map(),
           authorizations: new Map(),
           paymentKeys: new Map(),
           treasuries: new Set(),
@@ -469,6 +501,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           eligible: new Set(),
           references: new Map(),
           couponFundings: new Map(),
+          redemptionFundings: new Map(),
           authorizations: new Map(),
           paymentKeys: new Map(),
           treasuries: new Set(),
@@ -501,6 +534,10 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       if (!found) throw new Error(`no Noto at ${noto}`);
       const { name, symbol, notary } = found;
       return { name, symbol, notary };
+    },
+
+    dfabiPolicyChange(key, group, hookAddress, from, method, args) {
+      return this.sendToHook(key, group, hookAddress, from, method, [(ledger.hooks.get(hookAddress)?.policyVersion ?? 0) + 1, ...args]);
     },
 
     sendToHook: (key, group, hookAddress, from, method, args) =>
@@ -565,36 +602,15 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           } else if (args[2]) hook.frozen.add(args[1] as string);
           else hook.frozen.delete(args[1] as string);
           hook.policyVersion = args[0] as number;
-        } else if (hook.kind === 'dfabi' && method === 'setEligible') {
+        } else if (hook.kind === 'dfabi' && ['approveTranche', 'authorizeMint', 'setEligible', 'setFrozen', 'setPaused', 'setMarketOpen'].includes(method)) {
+          // DfabiCoreHook policy changes (spec §6.2): bi.policy.admin, exactly the next policyVersion.
           if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
           if (!hook.policyVersion) refuse('PolicyNotInitialized');
-          if (args[1]) hook.eligible.add(args[0] as string);
-          else hook.eligible.delete(args[0] as string);
-        } else if (hook.kind === 'dfabi' && method === 'setMarketOpen') {
-          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
-          if (!hook.policyVersion) refuse('PolicyNotInitialized');
-          hook.marketOpen = args[0] as boolean;
-        } else if (method === 'approveTranche') {
-          if (hook.kind !== 'dfabi') refuse('no such method');
-          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
-          const [reference, cap, cumulativeCap] = [args[0] as string, BigInt(args[1] as string), BigInt(args[2] as string)];
-          const denomination = BigInt(hook.denomination!);
-          if (cap % denomination !== 0n || cumulativeCap % denomination !== 0n) refuse('NotDenominationMultiple');
-          const bound = ledger.modules.get(hook.module!)!;
-          if (BigInt(reference) === 0n || cap === 0n || cap > cumulativeCap || cumulativeCap < bound.cumulativeCap) refuse('InvalidTranche');
-          // Core scope: one Tranche per Series (decisions of 2026-12-18).
-          if (bound.tranches.size) refuse('TrancheAlreadyApproved');
-          bound.tranches.set(reference, cap);
-          bound.cumulativeCap = cumulativeCap;
-        } else if (method === 'authorizeMint') {
-          if (hook.kind !== 'dfabi') refuse('no such method');
-          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
-          const [reference, amount] = [args[0] as string, BigInt(args[1] as string)];
-          const bound = ledger.modules.get(hook.module!)!;
-          if (!bound.tranches.has(reference)) refuse('InvalidTranche');
-          if (bound.authorized.has(reference)) refuse('AlreadyAuthorized');
-          if (amount === 0n || amount > bound.tranches.get(reference)! || amount % BigInt(hook.denomination!) !== 0n) refuse('CapExceeded');
-          bound.authorized.set(reference, amount);
+          if (args[0] !== hook.policyVersion! + 1) refuse('StalePolicyVersion');
+          dfabiPolicy(hook, method, args.slice(1));
+          hook.policyVersion = args[0] as number;
+        } else if (method === 'approveTranche' || method === 'authorizeMint') {
+          refuse('no such method');
         } else if (method === 'registerCouponEvent') {
           // The Fixed Coupon Module's rules (#98), batch version 1 only: the module recomputes the commitment.
           if (hook.kind !== 'dfabi') refuse('no such method');
@@ -643,6 +659,15 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (hook.couponFundings.has(eventId)) refuse('AlreadyFunded');
           if (hook.references.has(key)) refuse('AlreadyRegistered');
           hook.references.set(key, { wallet, amount, rtgsConfirmation, status: 'REGISTERED', eventId });
+        } else if (method === 'registerRedemptionFundingReference') {
+          // RdCoreHook: one funding reference per Redemption Event, to the Treasury Wallet.
+          if (!hook.active) refuse('NotActive');
+          if (resolve(from) !== hook.conversionRegistrar) refuse('Unauthorized');
+          const [key, eventId, amount, rtgsConfirmation] = args as [string, string, string, string];
+          if (BigInt(eventId) === 0n || BigInt(amount) <= 0n || /^0x0*$/.test(rtgsConfirmation)) refuse('InvalidReference');
+          if (hook.redemptionFundings.has(eventId)) refuse('AlreadyFunded');
+          if (hook.references.has(key)) refuse('AlreadyRegistered');
+          hook.references.set(key, { wallet: hook.treasury!.toLowerCase(), amount, rtgsConfirmation, status: 'REGISTERED', eventId, redemption: true });
         } else if (method === 'authorizeCouponPayments') {
           if (!hook.active) refuse('NotActive');
           if (resolve(from) !== hook.couponServicer) refuse('Unauthorized');
@@ -679,9 +704,6 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           const reference = hook.references.get(args[0] as string);
           if (reference?.status !== 'REGISTERED') refuse('InvalidReference');
           reference!.status = 'VOIDED';
-        } else if (method === 'setPaused') {
-          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
-          hook.paused = args[0] as boolean;
         } else if (method === 'activate') {
           if (resolve(from) !== hook.deployer) refuse('Unauthorized');
           if (!hook.noto) refuse('NotoNotBound');
@@ -832,10 +854,13 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         const balances = ledger.balances.get(noto) ?? new Map<string, bigint>();
         const exceeds = (value: bigint, limit: string) => limit !== '0' && value > BigInt(limit);
         const supply = [...balances.values()].reduce((a, b) => a + b, 0n);
-        if (exceeds(BigInt(amount), hook.limits!.perIssuance)) refuse('IssuanceLimitExceeded');
+        if (!reference!.redemption && exceeds(BigInt(amount), hook.limits!.perIssuance)) refuse('IssuanceLimitExceeded');
         if (exceeds(supply + BigInt(amount), hook.limits!.totalCirculation)) refuse('CirculationLimitExceeded');
         if (exceeds((balances.get(resolve(to)) ?? 0n) + BigInt(amount), hook.limits!.maximumBalance)) refuse('MaximumBalanceExceeded');
-        if (reference!.eventId) {
+        if (reference!.redemption) {
+          if (hook.redemptionFundings.has(reference!.eventId!)) refuse('AlreadyFunded');
+          hook.redemptionFundings.set(reference!.eventId!, BigInt(amount));
+        } else if (reference!.eventId) {
           if (hook.couponFundings.has(reference!.eventId)) refuse('AlreadyFunded');
           hook.couponFundings.set(reference!.eventId, { treasury: resolve(to), amount: BigInt(amount), reserved: BigInt(amount), commitment: '' });
           hook.treasuries.add(resolve(to));

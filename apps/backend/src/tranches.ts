@@ -226,7 +226,7 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
       let receipt;
       try {
         // The first Tranche's cap is also the cumulative Series cap. The key makes a repeated approval the same transaction.
-        receipt = await paladin.sendToHook(
+        receipt = await paladin.dfabiPolicyChange(
           `tranche/${tranche.id}/approve-tranche`,
           group,
           hook,
@@ -353,7 +353,7 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
           const { group, hook } = await hookOf(tranche.asset_instance_id);
           try {
             // The key makes a repeated approval the same transaction; the hook refuses a second authorization.
-            const { transactionId, transactionHash, blockNumber } = await paladin.sendToHook(
+            const { transactionId, transactionHash, blockNumber } = await paladin.dfabiPolicyChange(
               `mint-authorization/${mint.id}/authorize-mint`,
               group,
               hook,

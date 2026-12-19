@@ -65,7 +65,7 @@ export function dfabiPolicy({ pool, engine, paladin, log }: { pool: pg.Pool; eng
           c.change === 'market'
             ? (['setMarketOpen', [c.open]] as const)
             : (['setEligible', [await paladin.resolveSigningIdentity(`${c.organizationId}.dfabi.holding@${c.organizationId}`), c.eligible]] as const);
-        const receipt = await paladin.sendToHook(`dfabi-policy/${r.instruction_id}`, series.group, series.hook, dfabiSigningIdentities.policyAdmin, method, [...args]);
+        const receipt = await paladin.dfabiPolicyChange(`dfabi-policy/${r.instruction_id}`, series.group, series.hook, dfabiSigningIdentities.policyAdmin, method, [...args]);
         await pool.query(`UPDATE dfabi_policy_change SET status = 'APPLIED', transaction_hash = $2, failure = NULL, updated_at = now() WHERE instruction_id = $1`, [r.instruction_id, receipt.transactionHash]);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);

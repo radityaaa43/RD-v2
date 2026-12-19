@@ -196,6 +196,8 @@ describe('the Redemption of an SBN Series at Maturity', () => {
     expect(s.ledger.balances.get(s.noto)!.get(treasury())).toBe(held);
     expect(mints() - mintsBefore).toBe(1);
     const rdHook = s.ledger.hooks.get(s.hook)!;
+    // Its own funding reference, reserved for the event and outside the per-issuance limit (spec §5.10, §5.11).
+    expect([...rdHook.redemptionFundings.values()]).toEqual([held]);
     expect([...rdHook.authorizations.values()]).toMatchObject([{ status: 'AUTHORIZED', beneficiary: settlement(), amount: held, paymentType: 1 }]);
     // After the trading cutoff only Redemption remains.
     expect(s.ledger.hooks.get(instance.hook)!.status).toBe('TRADING_CLOSED');

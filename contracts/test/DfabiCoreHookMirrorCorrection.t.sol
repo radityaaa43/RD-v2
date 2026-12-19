@@ -8,6 +8,7 @@ import {Vm} from "forge-std/Test.sol";
 import {ILockableCapability} from "paladin/domains/interfaces/ILockableCapability.sol";
 import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
 import {IPenteExternalCall} from "paladin/domains/interfaces/IPenteExternalCall.sol";
+import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {DfabiCoreHook} from "../src/DfabiCoreHook.sol";
 import {LeaseGuard} from "../src/LeaseGuard.sol";
 import {TransferLocks} from "../src/TransferLocks.sol";
@@ -29,6 +30,7 @@ contract DfabiCoreHookMirrorCorrectionTest is DfabiCoreHookBase {
         vm.warp(500_000); // trading time
         _deployTradable(TRANCHE, AWARDED);
         _mint(minter, custodian, AWARDED, TRANCHE);
+        _distribute(bri, DENOMINATION);
         vm.mockCall(noto, abi.encodeCall(ILockableCapability.isLockActive, (LOCK)), abi.encode(true));
     }
 
@@ -38,9 +40,7 @@ contract DfabiCoreHookMirrorCorrectionTest is DfabiCoreHookBase {
     }
 
     function _transferCall() internal view returns (bytes memory) {
-        return abi.encodeCall(
-            DfabiCoreHook.onTransfer, (custodian, custodian, bri, DENOMINATION, "", _prepared(NOTO_TRANSFER))
-        );
+        return abi.encodeCall(DfabiCoreHook.onTransfer, (bri, bri, mandiri, DENOMINATION, "", _prepared(NOTO_TRANSFER)));
     }
 
     /// One Denomination locked by bi.custodian, prepared to Bank BRI, delegated to an atom that executes; the callback fails.
@@ -91,19 +91,19 @@ contract DfabiCoreHookMirrorCorrectionTest is DfabiCoreHookBase {
 
         assertEq(hook.delegatedLocks().length, 0);
         assertEq(hook.lockedBalanceOf(custodian), 0);
-        assertEq(hook.balanceOf(bri), DENOMINATION);
+        assertEq(hook.balanceOf(bri), 2 * DENOMINATION, "the distributed Denomination and the corrected leg");
         assertEq(hook.totalSupply(), AWARDED);
         _transition(notary, _transferCall()); // the barrier is open again
-        assertEq(hook.balanceOf(bri), 2 * DENOMINATION);
+        assertEq(hook.balanceOf(mandiri), DENOMINATION);
     }
 
     function test_withoutAnUnappliedUnlockItNeedsTheSeriesPaused() public {
         vm.expectRevert(DfabiCoreHook.NotInReconciliationOrPause.selector);
         this.transition(recovery, _correction(false, custodian, -int256(DENOMINATION)));
         vm.prank(policyAdmin);
-        hook.setPaused(true);
+        hook.setPaused(_v(), true);
         _transition(recovery, _correction(false, custodian, -int256(DENOMINATION)));
-        assertEq(hook.balanceOf(custodian), AWARDED - DENOMINATION);
+        assertEq(hook.balanceOf(custodian), AWARDED - 2 * DENOMINATION);
         assertEq(hook.totalSupply(), AWARDED - DENOMINATION);
     }
 
@@ -114,5 +114,17 @@ contract DfabiCoreHookMirrorCorrectionTest is DfabiCoreHookBase {
         this.transition(recovery, _correction(true, bri, int256(DENOMINATION)));
         assertEq(hook.delegatedLocks().length, 1);
     }
+
+    /// Final review c4: a COMPROMISED Series is reconciled for evidence and never corrected (spec §9.7, #105), on chain as
+    /// well as in BI's backend.
+    function test_aCompromisedSeriesIsNeverCorrected() public {
+        vm.startPrank(policyAdmin);
+        hook.setPaused(_v(), true);
+        hook.setStatus(AssetRegistry.Status.COMPROMISED);
+        vm.stopPrank();
+        vm.expectRevert(DfabiCoreHook.StatusForbids.selector);
+        this.transition(recovery, _correction(false, custodian, -int256(DENOMINATION)));
+    }
 }
+
 // forge-lint: disable-end(unsafe-typecast)

@@ -21,7 +21,7 @@ contract DfabiCoreHookTransferTest is DfabiCoreHookBase {
         vm.warp(TRADING_TIME);
         _deployTradable(TRANCHE, AWARDED);
         _mint(minter, custodian, AWARDED, TRANCHE);
-        _transfer(custodian, custodian, bri, 4 * DENOMINATION);
+        _distribute(bri, 4 * DENOMINATION);
     }
 
     function test_theMirrorSeparatesCustodianInventoryFromCirculatingSupply() public view {
@@ -91,33 +91,33 @@ contract DfabiCoreHookTransferTest is DfabiCoreHookBase {
         _transfer(bri, bri, bca, DENOMINATION);
 
         vm.prank(policyAdmin);
-        hook.setEligible(bri, false);
+        hook.setEligible(_v(), bri, false);
         vm.expectRevert(DfabiCoreHook.NotEligible.selector);
         _transfer(bri, bri, mandiri, DENOMINATION);
     }
 
     function test_aFrozenWalletNeitherSendsNorReceives() public {
         vm.prank(policyAdmin);
-        hook.setFrozen(mandiri, true);
+        hook.setFrozen(_v(), mandiri, true);
         vm.expectRevert(DfabiCoreHook.WalletFrozen.selector);
         _transfer(bri, bri, mandiri, DENOMINATION);
 
         vm.prank(policyAdmin);
-        hook.setFrozen(bri, true);
+        hook.setFrozen(_v(), bri, true);
         vm.expectRevert(DfabiCoreHook.WalletFrozen.selector);
         _transfer(bri, bri, custodian, DENOMINATION);
     }
 
     function test_aPausedSeriesRefusesTransfers() public {
         vm.prank(policyAdmin);
-        hook.setPaused(true);
+        hook.setPaused(_v(), true);
         vm.expectRevert(DfabiCoreHook.SeriesPaused.selector);
         _transfer(bri, bri, mandiri, DENOMINATION);
     }
 
     function test_aClosedMarketRefusesTransfers() public {
         vm.prank(policyAdmin);
-        hook.setMarketOpen(false);
+        hook.setMarketOpen(_v(), false);
         vm.expectRevert(DfabiCoreHook.MarketClosed.selector);
         _transfer(bri, bri, mandiri, DENOMINATION);
     }
@@ -154,16 +154,38 @@ contract DfabiCoreHookTransferTest is DfabiCoreHookBase {
         for (uint256 i; i < others.length; i++) {
             vm.startPrank(others[i]);
             vm.expectRevert(DfabiCoreHook.Unauthorized.selector);
-            hook.setEligible(others[i], true);
+            hook.setEligible(_v(), others[i], true);
             vm.expectRevert(DfabiCoreHook.Unauthorized.selector);
-            hook.setFrozen(bri, false);
+            hook.setFrozen(_v(), bri, false);
             vm.expectRevert(DfabiCoreHook.Unauthorized.selector);
-            hook.setPaused(false);
+            hook.setPaused(_v(), false);
             vm.expectRevert(DfabiCoreHook.Unauthorized.selector);
-            hook.setMarketOpen(true);
+            hook.setMarketOpen(_v(), true);
             vm.expectRevert(DfabiCoreHook.Unauthorized.selector);
             hook.setStatus(AssetRegistry.Status.TRADING_CLOSED);
             vm.stopPrank();
         }
+    }
+
+    /// Final review (final-spec-dfabi-primary (c)2): `bi.custodian` never sends DFABI with a plain transfer, which has no
+    /// RD leg. Its inventory leaves only as a Primary Award leg, so M = N_s + N_b holds (spec §5.6).
+    function test_theCustodianNeverSendsWithoutAnRdLeg() public {
+        vm.expectRevert(DfabiCoreHook.InventoryTransfer.selector);
+        _transfer(custodian, custodian, mandiri, DENOMINATION);
+    }
+
+    /// Final review (c)5: a locked Award leg is still issuer inventory, never circulating supply (spec §5.6).
+    function test_aLockedAwardLegIsNotCirculatingSupply() public {
+        vm.prank(notary);
+        hook.onLock(
+            custodian,
+            keccak256("award leg"),
+            custodian,
+            2 * DENOMINATION,
+            "",
+            _prepared(bytes4(keccak256("createLock(bytes,bytes32,bytes32,bytes)")))
+        );
+        assertEq(hook.circulatingSupply(), 4 * DENOMINATION);
+        assertEq(hook.custodianInventory(), 4 * DENOMINATION, "the spendable inventory");
     }
 }

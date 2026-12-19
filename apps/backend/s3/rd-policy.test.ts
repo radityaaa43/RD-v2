@@ -114,8 +114,7 @@ describe('RD policy administration on the devnet', () => {
       reverted('IssuanceLimitExceeded'),
     );
 
-    // Paused, the hook refuses a mint within the limit as a new operation.
-    expect(await change({ change: 'pause', paused: true })).not.toBeNull();
+    // Paused, the hook refuses a mint within the limit as a new operation, and any new Conversion Reference.
     const within = keccakText(`${run}/rd-policy/within-limit`);
     await paladin.sendToHook(`${run}/rd-policy/register-within`, group, hook, rdSigningIdentities.conversionRegistrar, 'registerConversionReference', [
       within,
@@ -124,6 +123,16 @@ describe('RD policy administration on the devnet', () => {
       '1000000000',
       keccakText(`${run}/rd-policy/rtgs-within`),
     ]);
+    expect(await change({ change: 'pause', paused: true })).not.toBeNull();
+    await expect(
+      paladin.sendToHook(`${run}/rd-policy/register-paused`, group, hook, rdSigningIdentities.conversionRegistrar, 'registerConversionReference', [
+        keccakText(`${run}/rd-policy/paused`),
+        0,
+        wallet,
+        '1000000000',
+        keccakText(`${run}/rd-policy/rtgs-paused`),
+      ]),
+    ).rejects.toThrow(reverted('TokenPaused'));
     await expect(paladin.mintNoto(`${run}/rd-policy/mint-paused`, noto, rdSigningIdentities.minter, 'bri.rd.settlement@bri', '1000000000', within)).rejects.toThrow(
       reverted('TokenPaused'),
     );

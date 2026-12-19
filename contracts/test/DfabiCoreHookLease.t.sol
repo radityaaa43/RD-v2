@@ -34,9 +34,7 @@ contract DfabiCoreHookLeaseTest is DfabiCoreHookBase {
     }
 
     function _transferCall() internal view returns (bytes memory) {
-        return abi.encodeCall(
-            DfabiCoreHook.onTransfer, (custodian, custodian, bri, DENOMINATION, "", _prepared(NOTO_TRANSFER))
-        );
+        return abi.encodeCall(DfabiCoreHook.onTransfer, (bri, bri, mandiri, DENOMINATION, "", _prepared(NOTO_TRANSFER)));
     }
 
     function _lockCall() internal view returns (bytes memory) {
@@ -57,6 +55,7 @@ contract DfabiCoreHookLeaseTest is DfabiCoreHookBase {
 
     function test_theLeaseCheckRunsBeforeTheNotoCallOfANewOperation() public {
         _mint(minter, custodian, AWARDED, TRANCHE);
+        _distribute(bri, DENOMINATION);
         bytes32[] memory none;
         vm.expectEmit(address(hook));
         emit IPenteExternalCall.PenteExternalCall(address(lease), abi.encodeCall(LeaseGuard.check, (noto, none)));
@@ -72,16 +71,19 @@ contract DfabiCoreHookLeaseTest is DfabiCoreHookBase {
         _mint(minter, custodian, AWARDED, TRANCHE);
         vm.warp(lapse - 600); // back inside the lease: the same Tranche mints, nothing of the reverted mint remained
         _mint(minter, custodian, AWARDED, TRANCHE);
+        _distribute(bri, DENOMINATION);
         vm.warp(lapse);
         vm.expectRevert(LeaseGuard.LeaseLapsed.selector);
         this.transition(notary, _transferCall());
         vm.expectRevert(LeaseGuard.LeaseLapsed.selector);
         this.transition(notary, _lockCall());
-        assertEq(hook.balanceOf(custodian), AWARDED);
+        assertEq(hook.balanceOf(custodian), AWARDED - DENOMINATION);
+        assertEq(hook.balanceOf(bri), DENOMINATION);
     }
 
     function test_aDelegatedLegIsWatchedByTheBarrierUntilItsCallback() public {
         _mint(minter, custodian, AWARDED, TRANCHE);
+        _distribute(bri, DENOMINATION);
         _transition(notary, _lockCall());
         _transition(notary, _prepareCall(bri));
         _transition(notary, _delegateCall(atom));
@@ -95,7 +97,8 @@ contract DfabiCoreHookLeaseTest is DfabiCoreHookBase {
         hook.handleDelegateUnlock(atom, LOCK, _to(bri, DENOMINATION), "");
         assertEq(hook.delegatedLocks().length, 0);
         _transition(notary, _transferCall());
-        assertEq(hook.balanceOf(bri), 2 * DENOMINATION);
+        assertEq(hook.balanceOf(bri), DENOMINATION);
+        assertEq(hook.balanceOf(mandiri), DENOMINATION);
     }
 
     function test_callbacksCancellationAndRecoveryNeverDependOnTheLease() public {

@@ -20,7 +20,7 @@ import { paladinAdapter, type HookGroup } from '../src/paladin.ts';
 import { apiToken as rtgsToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
 import type { Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, fixture, leaseForTheRun, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, distribute, fixture, leaseForTheRun, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 import { approvedRdPolicyChange } from '../test/rd-policy-change.ts';
 
 const minutes = (n: number) => n * 60_000;
@@ -200,8 +200,8 @@ describe('Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank
     }
     // The Series' primary market, as after its Awards: minted to the custodian, then sold to both banks' holdings.
     const tranche = keccakText(`${run}/redemption/T1`);
-    const policy = (step: string, method: Parameters<typeof biPaladin.sendToHook>[4], args: unknown[]) =>
-      biPaladin.sendToHook(`${run}/redemption/${step}`, sbn.group, sbn.hook, dfabiSigningIdentities.policyAdmin, method, args);
+    const policy = (step: string, method: Parameters<typeof biPaladin.dfabiPolicyChange>[4], args: unknown[]) =>
+      biPaladin.dfabiPolicyChange(`${run}/redemption/${step}`, sbn.group, sbn.hook, dfabiSigningIdentities.policyAdmin, method, args);
     await policy('tranche', 'approveTranche', [tranche, MINTED.toString(), MINTED.toString()]);
     await policy('authorize', 'authorizeMint', [tranche, MINTED.toString()]);
     for (const wallet of ['bi.custodian', 'bri.dfabi.holding@bri', 'mandiri.dfabi.holding@mandiri']) {
@@ -209,8 +209,8 @@ describe('Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank
     }
     await policy('market', 'setMarketOpen', [true]);
     await biPaladin.mintNoto(`${run}/redemption/mint`, sbn.noto, dfabiSigningIdentities.minter, 'bi.custodian', MINTED.toString(), tranche);
-    await biPaladin.transferNoto(`${run}/redemption/sell/bri`, sbn.noto, 'bi.custodian', 'bri.dfabi.holding@bri', BRI_HELD.toString(), keccakText(`${run}/sell/bri`));
-    await biPaladin.transferNoto(`${run}/redemption/sell/mandiri`, sbn.noto, 'bi.custodian', 'mandiri.dfabi.holding@mandiri', MANDIRI_HELD.toString(), keccakText(`${run}/sell/mandiri`));
+    await distribute(biPaladin, `${run}/redemption/sell/bri`, sbn, 'bri.dfabi.holding@bri', BRI_HELD.toString());
+    await distribute(biPaladin, `${run}/redemption/sell/mandiri`, sbn, 'mandiri.dfabi.holding@mandiri', MANDIRI_HELD.toString());
     // The unsold inventory is burned after the Awards, while the Series is ACTIVE (spec §5.6).
     await biPaladin.burnNoto(`${run}/redemption/inventory-burn`, sbn.noto, 'bi.custodian', (MINTED - BRI_HELD - MANDIRI_HELD).toString(), tranche);
     for (const s of [briStack, mandiriStack]) {

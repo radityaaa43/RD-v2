@@ -174,4 +174,30 @@ contract SettlementDeadlineGuardTest is GuardFixture {
         vm.expectRevert(abi.encodeWithSelector(SettlementDeadlineGuard.InstanceCompromised.selector, SERIES));
         guard.checkTransfer(SERIES);
     }
+
+    /// Final review (open-gaps): a RETIRED Series is at its business end of life (spec §5.11): no atom and no FoP.
+    function test_aRetiredSeriesRefusesEveryAtomAndEveryTransfer() public {
+        _compromise(SERIES);
+        vm.prank(registrar);
+        registry.setStatus(SERIES, AssetRegistry.Status.RETIRED);
+        vm.expectRevert(abi.encodeWithSelector(SettlementDeadlineGuard.InstanceRetired.selector, SERIES));
+        guard.checkAtom(SettlementDeadlineGuard.Kind.PRIMARY, SERIES, RD, 10, 1);
+        vm.expectRevert(abi.encodeWithSelector(SettlementDeadlineGuard.InstanceRetired.selector, SERIES));
+        guard.checkTransfer(SERIES);
+        vm.expectRevert(abi.encodeWithSelector(SettlementDeadlineGuard.InstanceRetired.selector, SERIES));
+        guard.checkMint(SERIES);
+    }
+
+    /// Final review (open-gaps): the DFABI mint checks Besu time too: no mint from the trading cutoff on (spec
+    /// §5.11), whatever BI's scheduler thinks. A freeze window does not stop it: a mint reaches only `bi.custodian`.
+    function test_aMintIsRefusedFromTheTradingCutoffOnBesuTime() public {
+        vm.warp(FREEZE_START);
+        guard.checkMint(SERIES);
+        vm.warp(CUTOFF);
+        vm.expectRevert(SettlementDeadlineGuard.TradingCutoffPassed.selector);
+        guard.checkMint(SERIES);
+        _compromise(SERIES);
+        vm.expectRevert(abi.encodeWithSelector(SettlementDeadlineGuard.InstanceCompromised.selector, SERIES));
+        guard.checkMint(SERIES);
+    }
 }

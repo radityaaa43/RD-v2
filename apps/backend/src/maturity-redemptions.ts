@@ -4,8 +4,9 @@
 //   which gives each holder bank's Redemption Entitlement: its Nominal, paid at face. A BI Approver approves (never its
 //   maker); an SBN Series also needs the Issuer Representative's approval. Funding then runs once: Mock RTGS debits the
 //   Issuer's simulated account (the Government's RKUN for SBN, BI Monetary Operations for SRBI) to BI's RD technical
-//   account, the RD hook registers the Conversion Reference, and `bi.rd.minter` mints the total to `bi.rd.treasury` once.
-//   `bi.policy.admin` registers one REDEMPTION Payment Authorization per Entitlement (the funds reserved for the event),
+//   account, the RD hook registers the event's funding reference, and `bi.rd.minter` mints the total to `bi.rd.treasury`
+//   once, where the hook reserves it for the event. `bi.policy.admin` registers one REDEMPTION Payment Authorization per
+//   Entitlement, each paid from that reserve,
 //   the DFABI hook moves to TRADING_CLOSED, and each bank is sent its own Entitlement (FUNDED). At Maturity the DFABI hook
 //   moves to MATURED. The registry mirrors both statuses (#102). The event is SETTLED once every holder is paid.
 // - Redemption (per holder, a `dfabi.redemption` Settlement Attempt on both sides): nothing burns until the holder bank's
@@ -20,6 +21,7 @@
 //   cancelled atom releases both, and the RD hook moves the authorization to RELEASED), and the Redemption goes back to
 //   OPEN for the bank to redeem again. A RESERVED authorization is never reserved again, and BI starts a new attempt only
 //   once its last one ended.
+import { randomBytes } from 'node:crypto';
 import { AbiCoder, id as keccakText, keccak256 } from 'ethers';
 import type { FastifyBaseLogger, FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
@@ -27,7 +29,7 @@ import { atomSigningIdentity, verifyAtom } from './atoms.ts';
 import { audit, refuse } from './audit.ts';
 import type { BesuAdapter } from './besu.ts';
 import type { Envelope } from './business-message.ts';
-import { conversionReferenceCommitment, conversionTypes } from './commitments.ts';
+import { conversionReferenceCommitment } from './commitments.ts';
 import { biOrganizationId, type OrganizationConfig } from './config.ts';
 import { transaction } from './db.ts';
 import { dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './deployments.ts';
@@ -71,7 +73,7 @@ interface EventRow {
   holdings: { organizationId: string; owner: string; unlocked: string; locked: string }[] | null;
   total: string | null;
   conversion_reference: string | null;
-  funding: { rtgs?: object; mint?: { transactionHash: string; blockNumber: number }; matured?: boolean } | null;
+  funding: { salt?: string; rtgs?: object; mint?: { transactionHash: string; blockNumber: number }; matured?: boolean } | null;
   failure: { code: string; message: string } | null;
   maker_id: string | null;
   checker_id: string | null;
@@ -278,11 +280,16 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
     const attempt = await engine.open({ operationType: fundingOperation, businessReference: e.event_id, parties: [biOrganizationId], signingIdentities: [rdSigningIdentities.minter], deadline: new Date(Number(e.maturity_date) * 1000) });
     const reference = e.conversion_reference ?? `RED-${e.id}`;
     const treasuryAddress = (await paladin.resolveSigningIdentity(treasury!)).toLowerCase();
-    const commitment = conversionReferenceCommitment(chainId, { reference, conversionType: 'ISSUANCE', wallet: treasuryAddress, amount: e.total!, salt: e.event_id });
     if (!e.conversion_reference) await pool.query('UPDATE redemption_event SET conversion_reference = $2 WHERE id = $1', [e.id, reference]);
+    // One CSPRNG salt per commitment, kept so a retry registers the same commitment (spec §2.8).
+    let funding = e.funding ?? {};
+    if (!funding.salt) {
+      funding = { ...funding, salt: `0x${randomBytes(32).toString('hex')}` };
+      await pool.query('UPDATE redemption_event SET funding = $2 WHERE id = $1', [e.id, funding]);
+    }
+    const commitment = conversionReferenceCommitment(chainId, { reference, conversionType: 'REDEMPTION_FUNDING', wallet: treasuryAddress, amount: e.total!, salt: funding.salt! });
 
     // Funding once: Mock RTGS is asked first, so a debit whose reply was lost is found, never booked twice (spec §7.3).
-    let funding = e.funding ?? {};
     if (!funding.rtgs) {
       const request = { reference, type: 'debit' as const, account: e.issuer_account, amount: e.total! };
       const confirmation = (await mockRtgs.find('debit', reference)) ?? (await mockRtgs.move(request));
@@ -293,10 +300,10 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
     if (!funding.mint) {
       const confirmationId = (funding.rtgs as { confirmationId: string }).confirmationId;
       const registered = await engine.submit(attempt, 'register', (key) =>
-        paladin.sendToHook(key, rd.group, rd.hook, rdSigningIdentities.conversionRegistrar, 'registerConversionReference', [
+        // Its own reference kind: reserved for the event, outside the per-issuance limit, never swept (spec §5.10, §5.11).
+        paladin.sendToHook(key, rd.group, rd.hook, rdSigningIdentities.conversionRegistrar, 'registerRedemptionFundingReference', [
           commitment,
-          conversionTypes.ISSUANCE,
-          treasuryAddress,
+          e.event_id,
           e.total,
           `0x${confirmationId.replaceAll('-', '').padStart(64, '0')}`,
         ]),

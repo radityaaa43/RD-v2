@@ -27,10 +27,11 @@ const conversionReferenceTypes = {
 
 /**
  * The commitment's conversion type: the RD core hook's `ConversionType` for an issuance, a redemption or a Coupon Event's
- * funding (`COUPON_FUNDING`, minted to the Treasury Wallet), and 3 for a Primary Award proceeds sweep, whose commitment keys
- * its `ISSUANCE_PROCEEDS_SWEEP` Payment Authorization rather than a Conversion Reference.
+ * funding (`COUPON_FUNDING`, minted to the Treasury Wallet), 3 for a Primary Award proceeds sweep, whose commitment keys
+ * its `ISSUANCE_PROCEEDS_SWEEP` Payment Authorization rather than a Conversion Reference, and 4 for a Redemption Event's
+ * funding, which the hook registers through `registerRedemptionFundingReference` (its own `REDEMPTION_FUNDING`).
  */
-export const conversionTypes = { ISSUANCE: 0, REDEMPTION: 1, COUPON_FUNDING: 2, ISSUANCE_PROCEEDS_SWEEP: 3 } as const;
+export const conversionTypes = { ISSUANCE: 0, REDEMPTION: 1, COUPON_FUNDING: 2, ISSUANCE_PROCEEDS_SWEEP: 3, REDEMPTION_FUNDING: 4 } as const;
 
 export interface ConversionReferencePreimage {
   reference: string;

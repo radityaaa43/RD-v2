@@ -38,7 +38,8 @@ contract RdCoreHookActivationTest is RdCoreHookBase {
                     cfg[8],
                     address(registry),
                     address(lease),
-                    RD
+                    RD,
+                    chainId
                 );
             }
         }
@@ -58,7 +59,8 @@ contract RdCoreHookActivationTest is RdCoreHookBase {
             treasury,
             address(registry),
             address(lease),
-            RD
+            RD,
+            chainId
         );
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
         new RdCoreHook(
@@ -72,7 +74,8 @@ contract RdCoreHookActivationTest is RdCoreHookBase {
             treasury,
             address(registry),
             address(lease),
-            RD
+            RD,
+            chainId
         );
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
         new RdCoreHook(
@@ -86,7 +89,8 @@ contract RdCoreHookActivationTest is RdCoreHookBase {
             treasury,
             address(registry),
             address(lease),
-            RD
+            RD,
+            chainId
         );
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
         new RdCoreHook(
@@ -100,7 +104,8 @@ contract RdCoreHookActivationTest is RdCoreHookBase {
             treasury,
             address(registry),
             address(lease),
-            RD
+            RD,
+            chainId
         );
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
         new RdCoreHook(
@@ -114,7 +119,8 @@ contract RdCoreHookActivationTest is RdCoreHookBase {
             treasury,
             address(registry),
             address(lease),
-            RD
+            RD,
+            chainId
         );
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
         new RdCoreHook(
@@ -128,7 +134,8 @@ contract RdCoreHookActivationTest is RdCoreHookBase {
             treasury,
             address(registry),
             address(lease),
-            RD
+            RD,
+            chainId
         );
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
         new RdCoreHook(
@@ -142,7 +149,8 @@ contract RdCoreHookActivationTest is RdCoreHookBase {
             treasury,
             address(registry),
             address(lease),
-            RD
+            RD,
+            chainId
         );
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
         new RdCoreHook(
@@ -156,7 +164,8 @@ contract RdCoreHookActivationTest is RdCoreHookBase {
             treasury,
             address(registry),
             address(0),
-            RD
+            RD,
+            chainId
         );
         vm.stopPrank();
     }
