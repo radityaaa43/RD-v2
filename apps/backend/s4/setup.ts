@@ -4,7 +4,7 @@
 // it is the non-party bank of every S4 scenario.
 import { expect } from 'vitest';
 import { wibDate } from '../src/business-calendar.ts';
-import { rdSigningIdentities } from '../src/deployments.ts';
+import { rdSigningIdentities } from '../src/instances.ts';
 import type { HookGroup, RegistryMetadata } from '../src/paladin.ts';
 import { besu, instructed, minutes, nodeOf, psql, runId, until, type User, type Users } from './api.ts';
 import { kubectl, namespaceOf, orgs, type Org } from './orgs.ts';

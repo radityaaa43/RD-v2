@@ -2,7 +2,7 @@
 // adapter reads that version before it sends: one change at a time, or the second is refused.
 import type pg from 'pg';
 import { locked } from './db.ts';
-import { dfabiSigningIdentities } from './deployments.ts';
+import { dfabiSigningIdentities } from './instances.ts';
 import type { DfabiPolicyMethod, HookGroup, PaladinAdapter } from './paladin.ts';
 
 /**

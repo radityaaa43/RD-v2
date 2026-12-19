@@ -24,7 +24,7 @@ import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { primaryAwardRoutes, primaryAwards } from './primary-awards.ts';
 import { couponEventRoutes, couponEventScheduler } from './coupon-events.ts';
 import { couponPayments } from './coupon-payments.ts';
-import { defaultConversionTimeLimitMs } from './conversions.ts';
+import { defaultConversionTimeLimitMs } from './conversion-record.ts';
 import { dfabiPolicy, dfabiPolicyRoutes } from './dfabi-policy.ts';
 import { maturityRedemptionRoutes, maturityRedemptions } from './maturity-redemptions.ts';
 import { productRoutes } from './products.ts';

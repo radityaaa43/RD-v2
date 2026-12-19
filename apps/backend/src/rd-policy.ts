@@ -6,7 +6,7 @@ import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { biOrganizationId } from './config.ts';
 import { locked } from './db.ts';
-import { rdInstance, rdSigningIdentities } from './deployments.ts';
+import { rdInstance, rdSigningIdentities } from './instances.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import { ledgerWrite } from './ledger-writes.ts';
 import { isLedgerRevert, type HookGroup, type HookMethod, type PaladinAdapter } from './paladin.ts';

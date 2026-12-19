@@ -2,7 +2,7 @@
 // debit leaves the money to be returned by hand. The hook still decides; its policy may change after this check.
 import type pg from 'pg';
 import { transaction } from './db.ts';
-import type { rdInstance } from './deployments.ts';
+import type { rdInstance } from './instances.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import { currentRdPolicy, mintPolicyRefusal } from './rd-policy.ts';
 

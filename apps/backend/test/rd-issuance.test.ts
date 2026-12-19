@@ -2,7 +2,7 @@
 // peer listeners, the real Mock RTGS, and scripted Paladin nodes on one shared ledger that enforces the RD core hook.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { rdInstance } from '../src/deployments.ts';
+import { rdInstance } from '../src/instances.ts';
 import { reserveMint } from '../src/mint-room.ts';
 import { call } from './peer-stack.ts';
 import { startIssuanceStacks, until } from './issuance-stacks.ts';

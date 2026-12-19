@@ -5,7 +5,7 @@
 import { randomBytes, hexlify } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { validateBdt } from '../src/bdt.ts';
-import { rdSigningIdentities } from '../src/deployments.ts';
+import { rdSigningIdentities } from '../src/instances.ts';
 import { fetchVerified, ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter } from '../src/paladin.ts';
 import { startStack } from '../test/stack.ts';

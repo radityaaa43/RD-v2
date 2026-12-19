@@ -12,6 +12,7 @@ import { scriptedBesu } from './scripted-besu.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
+import { conversionsLock } from '../src/pauses.ts';
 
 const rd = `0x${'d1'.repeat(20)}`;
 const minutes = (m: number) => m * 60_000;
@@ -271,8 +272,6 @@ describe('Recovery Console (BI): a difference that recurs after its incident was
    * reads, so no run sees the supply before the change and the mirror after it (which would be a different difference).
    */
   async function betweenRuns(change: () => void) {
-    // Read after the app has loaded every module: reconciliation.ts sits in an import cycle with the flows.
-    const { conversionsLock } = await import('../src/reconciliation.ts');
     const client = await stack.pool.connect();
     try {
       await client.query('SELECT pg_advisory_lock_shared(hashtext($1))', [conversionsLock]);

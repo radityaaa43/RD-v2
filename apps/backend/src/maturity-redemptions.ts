@@ -32,7 +32,7 @@ import type { Envelope } from './business-message.ts';
 import { conversionReferenceCommitment } from './commitments.ts';
 import { biOrganizationId, type OrganizationConfig } from './config.ts';
 import { transaction } from './db.ts';
-import { dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './deployments.ts';
+import { dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './instances.ts';
 import { ledgerWrite, unlessPending } from './ledger-writes.ts';
 import { enqueueMessage } from './messaging.ts';
 import { reserveMint } from './mint-room.ts';

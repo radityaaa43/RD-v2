@@ -6,7 +6,7 @@ import { TransactionType } from '@lfdecentralizedtrust/paladin-sdk';
 import { id as keccakText, Interface, keccak256, type InterfaceAbi } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { besuAdapter } from '../src/besu.ts';
-import { rdSigningIdentities } from '../src/deployments.ts';
+import { rdSigningIdentities } from '../src/instances.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter } from '../src/paladin.ts';
 import { createPeerDirectory } from '../src/peers.ts';

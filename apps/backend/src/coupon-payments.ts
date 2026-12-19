@@ -30,9 +30,10 @@ import { addBusinessDays, isBusinessDay, versionInEffect, wibDate } from './busi
 import { heldVersions } from './calendar.ts';
 import { conversionReferenceCommitment, couponPaymentKey } from './commitments.ts';
 import { biOrganizationId } from './config.ts';
-import { confirmationBytes32, withConversionLock } from './conversions.ts';
+import { withConversionLock } from './conversion-record.ts';
+import { confirmationBytes32 } from './conversions.ts';
 import { transaction } from './db.ts';
-import { dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './deployments.ts';
+import { dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './instances.ts';
 import { notoTransfersListener } from './ledger-events.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
 import { reserveMint } from './mint-room.ts';

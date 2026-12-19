@@ -5,7 +5,7 @@
 // the public settlement guard on Besu time in the same transaction. Bank BCA is no party: its node holds none of the states.
 import { id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { rdSigningIdentities } from '../src/deployments.ts';
+import { rdSigningIdentities } from '../src/instances.ts';
 import { paladinAdapter } from '../src/paladin.ts';
 import { clock, credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
 import type { Session } from '../test/stack.ts';

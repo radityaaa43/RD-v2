@@ -11,7 +11,7 @@ import { TransactionType } from '@lfdecentralizedtrust/paladin-sdk';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { besuAdapter } from '../src/besu.ts';
 import { wibDate } from '../src/business-calendar.ts';
-import { rdSigningIdentities } from '../src/deployments.ts';
+import { rdSigningIdentities } from '../src/instances.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { mockDetpAdapter } from '../src/mock-detp.ts';
 import { mockRtgsAdapter } from '../src/mock-rtgs.ts';

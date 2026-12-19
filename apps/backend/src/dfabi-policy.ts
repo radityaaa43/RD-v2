@@ -8,7 +8,7 @@ import { biOrganizationId } from './config.ts';
 import { assertOperable } from './integrity.ts';
 import { ledgerWrite } from './ledger-writes.ts';
 import { isLedgerRevert, type PaladinAdapter } from './paladin.ts';
-import { biSeriesInstance } from './primary-awards.ts';
+import { biSeriesInstance } from './instances.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 import type { RecoveryEngine } from './recovery.ts';
 import { isStaleVersion, seriesPolicyChange } from './series-policy.ts';

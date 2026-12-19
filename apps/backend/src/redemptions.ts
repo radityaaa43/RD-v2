@@ -27,9 +27,9 @@ import {
   walletOnLedger,
   withConversionLock,
   type ConversionRow,
-} from './conversions.ts';
+} from './conversion-record.ts';
 import { transaction } from './db.ts';
-import { rdInstance, rdSigningIdentities } from './deployments.ts';
+import { rdInstance, rdSigningIdentities } from './instances.ts';
 import { isCompromised } from './integrity.ts';
 import { ledgerListener } from './ledger-events.ts';
 import { enqueueMessage, markSettlementFinalized } from './messaging.ts';
@@ -38,11 +38,9 @@ import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import type { NotoLockEvent, PaladinAdapter, PreparedLock } from './paladin.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 import { currentRdPolicy, redemptionRefusal } from './rd-policy.ts';
-import { currentPause } from './reconciliation.ts';
+import { currentPause } from './pauses.ts';
 import type { Attempt, RecoveryEngine } from './recovery.ts';
 
-export const redemptionStatuses = ['REDEMPTION_REQUESTED', 'LOCKED', 'DELEGATED', 'BURNED', 'CREDIT_PENDING', 'REDEEMED', 'CANCELLED'] as const;
-export type RedemptionStatus = (typeof redemptionStatuses)[number] | 'REJECTED';
 const finalStatuses = ['REDEEMED', 'REJECTED', 'CANCELLED'];
 const finalList = finalStatuses.map((s) => `'${s}'`).join(', ');
 /** Before the burn is final: what a cancel may still return. */

@@ -10,7 +10,7 @@ import { id as keccakText, Interface, type InterfaceAbi } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { atomSigningIdentity } from '../src/atoms.ts';
 import { besuAdapter } from '../src/besu.ts';
-import { rdSigningIdentities } from '../src/deployments.ts';
+import { rdSigningIdentities } from '../src/instances.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { mockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { paladinAdapter, type HookGroup } from '../src/paladin.ts';

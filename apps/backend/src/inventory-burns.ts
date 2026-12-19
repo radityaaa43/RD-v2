@@ -10,7 +10,8 @@ import { audit, refuse } from './audit.ts';
 import { transaction, tryLocked } from './db.ts';
 import { currentLedgerKey, ledgerWrite } from './ledger-writes.ts';
 import type { PaladinAdapter } from './paladin.ts';
-import { biSeriesInstance, trancheDistribution } from './primary-awards.ts';
+import { biSeriesInstance } from './instances.ts';
+import { trancheDistribution } from './tranche-distribution.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 
 const module = 'product-series';

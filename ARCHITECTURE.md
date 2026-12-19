@@ -391,6 +391,7 @@ a `…Routes` function. The header comment of each file is its detailed descript
 
 | Module | Owns | Runs on |
 |---|---|---|
+| `conversion-record.ts` | the record of one conversion, its moves and its lock, shared by the two flows below | both |
 | `conversions.ts` | RD Issuance, and void-before-compensate (§5.2) | both |
 | `transfers.ts` | RD transfer and a bank's own limits (§5.3) | bank |
 | `redemptions.ts` | RD Redemption (§5.4) | both |
@@ -402,13 +403,15 @@ a `…Routes` function. The header comment of each file is its detailed descript
 |---|---|---|
 | `products.ts`, `series.ts`, `bdt.ts` | Products, Series terms with approval, the BDT document (§2.5) | BI |
 | `asset-instances.ts`, `deployments.ts` | the request and the resumable deployment saga, for RD and every Series (§5.1) | BI |
+| `instances.ts` | BI's Asset Instances as deployed, and the Signing Identities that act on them; imports no flow | BI |
 | `registry.ts` | discovery of Asset Instances, pinning of their documents (§4.4) | both |
 | `tranches.ts` | Tranche cap and the single mint authorization | BI |
 | `auctions.ts` | Auctions, bids, Awards through Mock D-ETP (§5.5) | both |
 | `primary-awards.ts` | inventory mint and the Primary Award DvP (§5.6) | both |
+| `tranche-distribution.ts` | what became of a Tranche's Awards, asked by the burn, the sweep and Retirement | BI |
 | `inventory-burns.ts`, `proceeds-sweeps.ts` | burn of unsold inventory; Proceeds Sweep (§5.6, §5.11) | BI |
 | `secondary-trades.ts`, `trade-pricing.ts` | Trade Proposals, FoP and DvP, exact pricing (§5.7, §5.8) | bank |
-| `dfabi-policy.ts` | market status and eligibility of a Series | BI |
+| `dfabi-policy.ts` | market status, eligibility, freezes and requested pauses of a Series | BI |
 
 **Servicing**
 
@@ -426,6 +429,7 @@ a `…Routes` function. The header comment of each file is its detailed descript
 | Module | Owns | Runs on |
 |---|---|---|
 | `reconciliation.ts` | supply invariant, mirrors, trades, attempts; findings, incidents and pauses (§9.5) | BI in full; a bank for its own trades and attempts |
+| `pauses.ts` | which pauses are in force on RD conversions and each Series, and their lifts | BI |
 | `mirror-corrections.ts` | Mirror correction (§9.7) | BI |
 | `integrity.ts` | Noto implementation monitoring and **Compromised** (§8.7) | both |
 | `startup-barrier.ts` | lease renewal and the barrier after a BI outage (§9.6) | BI |

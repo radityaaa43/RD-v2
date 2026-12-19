@@ -6,7 +6,7 @@ import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { BesuAdapter } from './besu.ts';
 import type { Envelope } from './business-message.ts';
-import { rdSigningIdentities } from './deployments.ts';
+import { rdSigningIdentities } from './instances.ts';
 import { ledgerWrite } from './ledger-writes.ts';
 import { seriesPolicyChange } from './series-policy.ts';
 import { enqueueMessage } from './messaging.ts';

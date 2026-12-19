@@ -12,14 +12,15 @@ import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { audit, refuse } from './audit.ts';
 import { conversionReferenceCommitment } from './commitments.ts';
-import { withConversionLock } from './conversions.ts';
+import { withConversionLock } from './conversion-record.ts';
 import { transaction } from './db.ts';
-import { rdInstance, rdSigningIdentities } from './deployments.ts';
+import { rdInstance, rdSigningIdentities } from './instances.ts';
 import { ledgerWrite } from './ledger-writes.ts';
 import { book } from './giro.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import type { PaladinAdapter } from './paladin.ts';
-import { biSeriesInstance, trancheDistribution } from './primary-awards.ts';
+import { biSeriesInstance } from './instances.ts';
+import { trancheDistribution } from './tranche-distribution.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 
 const module = 'product-series';

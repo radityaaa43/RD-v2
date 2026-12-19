@@ -5,7 +5,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { NotoCoinEvent } from '../src/paladin.ts';
 import { refuseFirstTries, retriedWrites, startIssuanceStacks, until } from './issuance-stacks.ts';
-// After the stacks: reconciliation.ts sits in an import cycle that app.ts resolves.
 import { reconciliation } from '../src/reconciliation.ts';
 import { clock } from './peer-stack.ts';
 import { scriptedPaladin } from './scripted-paladin.ts';

@@ -9,7 +9,7 @@ import { id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { besuAdapter } from '../src/besu.ts';
 import type { OrganizationConfig } from '../src/config.ts';
-import { dfabiSigningIdentities, rdSigningIdentities } from '../src/deployments.ts';
+import { dfabiSigningIdentities, rdSigningIdentities } from '../src/instances.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter, type HookGroup, type RegistryMetadata } from '../src/paladin.ts';
 import { credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';

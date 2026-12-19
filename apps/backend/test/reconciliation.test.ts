@@ -11,7 +11,6 @@ import { scriptedBesu } from './scripted-besu.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
 import { leaseGuardAddress } from './issuance-stacks.ts';
-// After the stacks: the app's own module order, which the reconciliation ↔ conversions import cycle depends on.
 import { inFlightExplains } from '../src/reconciliation.ts';
 
 const rdTerms = {

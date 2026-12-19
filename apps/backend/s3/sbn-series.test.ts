@@ -9,7 +9,7 @@ import { id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { besuAdapter } from '../src/besu.ts';
 import { entitlementBatchCommitment } from '../src/commitments.ts';
-import { dfabiSigningIdentities, rdSigningIdentities } from '../src/deployments.ts';
+import { dfabiSigningIdentities, rdSigningIdentities } from '../src/instances.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter } from '../src/paladin.ts';
 import { startStack, type Session } from '../test/stack.ts';
