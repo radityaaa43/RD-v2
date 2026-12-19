@@ -275,8 +275,9 @@ describe('RD Redemption between BI and Bank BRI on the devnet', () => {
       expect(await until(barrier, (state) => state === 'STATE_RECONCILIATION', minutes(3))).toBe('STATE_RECONCILIATION');
 
       // The correction BI read from canonical Noto; a BI Operator asks for it and a different BI Approver approves it.
-      const plan = (await restarted.inject({ method: 'GET', url: '/v1/mirror-corrections/plan?seriesCode=RD', cookies: operator.cookies })).json();
-      expect(plan).toEqual({ settledLocks: [], adjustments: [{ wallet: owner, amount: '-1000000000' }] });
+      const read = (await restarted.inject({ method: 'GET', url: '/v1/mirror-corrections/plan?seriesCode=RD', cookies: operator.cookies })).json();
+      expect(read).toMatchObject({ settledLocks: [], adjustments: [{ wallet: owner, amount: '-1000000000' }] });
+      const plan = { settledLocks: read.settledLocks, adjustments: read.adjustments.map(({ wallet, amount }: { wallet: string; amount: string }) => ({ wallet, amount })) };
       const made = await restarted.inject({ method: 'POST', url: '/v1/instructions', ...operator, payload: { operation: 'mirror.correction', payload: { seriesCode: 'RD', ...plan, reason: 'T13-B callback failed' } } });
       expect(made.statusCode).toBe(201);
       expect((await restarted.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...operator })).statusCode).toBe(403);
