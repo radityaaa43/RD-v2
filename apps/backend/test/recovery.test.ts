@@ -159,6 +159,22 @@ describe('Recovery Engine', () => {
     expect(await engine.get(a.id)).toMatchObject({ status: 'PENDING', idempotencyKeys: { mint: keys[2] } });
   });
 
+  it('holds a step a lapsed lease reverted (LeaseLapsed), never fails it: settlement is only delayed during a BI-backend outage (§9.9)', async () => {
+    const a = await open();
+    let lapsed = true;
+    const send = (key: string) => {
+      if (lapsed) {
+        ledger.failures.set(key, `PrivateEVM transaction failed: 0x9f201845`);
+        return Promise.reject(new Error(`${key}: reverted: 0x9f201845`));
+      }
+      return biNode.createHookGroup(key, 'bi.notary').then((g) => g.receipt);
+    };
+    expect(await engine.submit(a, 'mint', send, { newOperation: true })).toMatchObject({ status: 'pending', held: true, reason: expect.stringMatching(/lease/) });
+    expect(await engine.get(a.id)).toMatchObject({ status: 'PENDING' });
+    lapsed = false;
+    expect(await engine.submit(await engine.get(a.id), 'mint', send, { newOperation: true })).toMatchObject({ status: 'success' });
+  });
+
   it('recovers a prepared, undelegated lock through the owner-authorized path of §9.4 once the grace period has passed, never before', async () => {
     const a = await open({ signingIdentities: ['bi.rd.treasury'] });
     const { lock } = await preparedLock(biNode, a.businessReference, 'bi.rd.treasury', 'bri.rd.settlement@bri');

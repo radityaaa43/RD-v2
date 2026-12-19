@@ -15,11 +15,13 @@ const endStatuses: readonly AttemptStatus[] = ['SETTLED', 'FAILED', 'CANCELLED']
 
 /**
  * Reverts that mean "not yet", never a failure, by name or selector: the ledger barrier (`LeaseGuard.UnprocessedUnlock`,
- * spec §9.6), which only a mirror-dependent operation meets, and the RD conversion pause (`ConversionPaused`), which blocks
- * new RD Issuance and Redemption but never ends one already under way (spec §5.4).
+ * spec §9.6), which only a mirror-dependent operation meets; a lapsed lease (`LeaseGuard.LeaseLapsed`), which delays
+ * settlement while BI's backend is down and never ends it (§9.9); and the RD conversion pause (`ConversionPaused`), which
+ * blocks new RD Issuance and Redemption but never ends one already under way (spec §5.4).
  */
 const notYet: [RegExp, string][] = [
   [/UnprocessedUnlock|5d3f8023/i, 'the ledger barrier'],
+  [/LeaseLapsed|9f201845/i, 'the lapsed lease'],
   [/ConversionPaused|8be54e1c/i, 'the conversion pause'],
 ];
 const notYetOf = (failure: string) => notYet.find(([revert]) => revert.test(failure))?.[1];
