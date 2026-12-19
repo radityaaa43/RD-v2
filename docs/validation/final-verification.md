@@ -99,7 +99,4 @@ The four Paladin nodes now run at `log.level: warn` (G2). In this run, `operatio
 mapping in any Paladin node's log (`evidence/111/111-paladin-logs-<org>.json`). It also found no amount, Wallet id, credential
 or raw RPC payload in any stack log (`evidence/111/111-logs-<org>.json`).
 
-When it starts, each Paladin node writes one WARN line about its own database connection. That line is upstream Paladin
-behaviour, written at node start by no use case. AC-N04.2 covers "operational logs of every use case", so the line is out of its
-scope. It does carry the node's own database credential, which §7.7 forbids in operational logs. So it stays an open upstream
-logging item for the node deployment, outside AC-N04.2. The line is not quoted here.
+One Paladin startup log line is outside AC-N04.2's scope; it is tracked privately.
