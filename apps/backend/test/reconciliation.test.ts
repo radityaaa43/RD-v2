@@ -172,7 +172,7 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
   };
   const pause = async () => (await bi.stack.app.inject({ method: 'GET', url: '/v1/rd/conversion-pause', cookies: supervisor.cookies })).json() as Pause;
   const atBi = async (requestId: string) =>
-    ((await bi.stack.app.inject({ method: 'GET', url: '/v1/conversions?limit=100', cookies: biOperator.cookies })).json().items as { id: string; requestId: string; status: string; failure: string | null; conversionReference: string; overdueAt: string | null }[]).find(
+    ((await bi.stack.app.inject({ method: 'GET', url: '/v1/conversions?limit=100', cookies: biOperator.cookies })).json().items as { id: string; requestId: string; status: string; failure: string | null; conversionReference: string; overdueAt: string | null; attempt?: { status: string } | null }[]).find(
       (c) => c.requestId === requestId,
     );
   /** A Bank Operator requests RD Issuance, a Bank Approver approves it and BI receives it; returns the requestId. */
