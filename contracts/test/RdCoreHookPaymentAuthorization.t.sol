@@ -22,9 +22,14 @@ contract RdCoreHookPaymentAuthorizationTest is RdCoreHookBase {
         super.setUp();
         _deployActive();
         _makeEligible(treasury);
-        // Redemption funding: one mint to the Treasury Wallet for the whole event.
-        _register(FUNDING, treasury, 2 * AMOUNT);
+        // Redemption funding: one mint to the Treasury Wallet for the whole event, reserved for it.
+        _registerFunding(FUNDING, EVENT, 2 * AMOUNT);
         _mint(minter, treasury, 2 * AMOUNT, FUNDING);
+    }
+
+    function _registerFunding(bytes32 key, bytes32 eventId, uint256 amount) internal {
+        vm.prank(conversionRegistrar);
+        hook.registerRedemptionFundingReference(key, eventId, amount, keccak256(abi.encode("rtgs", key)));
     }
 
     function _to(address to, uint256 amount) internal pure returns (INotoHooks.UnlockRecipient[] memory r) {
@@ -181,5 +186,81 @@ contract RdCoreHookPaymentAuthorizationTest is RdCoreHookBase {
         _delegate(LOCK, treasury);
         _unlocked(LOCK, treasury, _to(treasury, AMOUNT));
         assertEq(uint8(_status(AUTH)), uint8(RdCoreHook.AuthorizationStatus.RELEASED));
+    }
+
+    // ---- Final review G1 item 2: the Redemption funding reservation (spec §5.10 "reserve for the event", §5.11) ----
+
+    /// The funding mint reserves the whole amount for its Redemption Event. It is a funding, not an RD Issuance, so BI's
+    /// per-issuance limit does not apply (the circulation cap still does).
+    function test_redemptionFundingIsReservedForItsEventOutsideThePerIssuanceLimit() public {
+        assertEq(hook.reservedOf(treasury), 2 * AMOUNT);
+        assertEq(hook.redemptionFunding(EVENT).amount, 2 * AMOUNT);
+        assertEq(hook.redemptionFunding(EVENT).reserved, 2 * AMOUNT);
+
+        RdCoreHook.Limits memory l = _defaultLimits();
+        l.perIssuance = AMOUNT;
+        uint256 next = hook.policyVersion() + 1;
+        vm.prank(policyAdmin);
+        hook.setLimits(next, l);
+        bytes32 other = keccak256("another redemption event");
+        _registerFunding(keccak256("large funding"), other, 3 * AMOUNT);
+        _mint(minter, treasury, 3 * AMOUNT, keccak256("large funding"));
+        assertEq(hook.reservedOf(treasury), 5 * AMOUNT);
+    }
+
+    /// One funding per Redemption Event, only to the Treasury Wallet, and only by the registrar.
+    function test_aRedemptionEventIsFundedOnce() public {
+        vm.prank(conversionRegistrar);
+        vm.expectRevert(RdCoreHook.AlreadyFunded.selector);
+        hook.registerRedemptionFundingReference(keccak256("second"), EVENT, AMOUNT, keccak256("rtgs2"));
+
+        bytes32 other = keccak256("other event");
+        _registerFunding(keccak256("a"), other, AMOUNT);
+        _registerFunding(keccak256("b"), other, AMOUNT);
+        _mint(minter, treasury, AMOUNT, keccak256("a"));
+        vm.prank(notary);
+        vm.expectRevert(RdCoreHook.AlreadyFunded.selector);
+        hook.onMint(minter, treasury, AMOUNT, abi.encode(keccak256("b")), _prepared(NOTO_MINT));
+
+        vm.prank(minter);
+        vm.expectRevert(RdCoreHook.Unauthorized.selector);
+        hook.registerRedemptionFundingReference(keccak256("c"), keccak256("third"), AMOUNT, keccak256("rtgs3"));
+    }
+
+    /// The proceeds sweep never touches funds allocated to a Redemption Event (spec §5.11).
+    function test_theProceedsSweepNeverBurnsRedemptionFunding() public {
+        bytes32 sweep = keccak256("sweep");
+        vm.prank(conversionRegistrar);
+        hook.authorizeProceedsSweep(sweep, treasury, AMOUNT);
+        vm.prank(notary);
+        vm.expectRevert(RdCoreHook.ReservedFunds.selector);
+        hook.onBurn(treasury, treasury, AMOUNT, abi.encode(sweep), _prepared(NOTO_TRANSFER));
+    }
+
+    /// Each payment draws its amount from its own event's reserve when its lock reserves the authorization; a lock that
+    /// comes back returns it to the reserve, so funds for holders not yet redeemed stay allocated (spec §5.10).
+    function test_aReservedPaymentDrawsOnItsEventsReserveAndAReturnedLockGivesItBack() public {
+        _authorize(AUTH, RdCoreHook.PaymentType.REDEMPTION, bri, AMOUNT);
+        _reservedLeg(LOCK, atom);
+        assertEq(hook.redemptionFunding(EVENT).reserved, AMOUNT);
+        assertEq(hook.reservedOf(treasury), AMOUNT);
+
+        _unlocked(LOCK, atom, _to(treasury, AMOUNT));
+        assertEq(hook.redemptionFunding(EVENT).reserved, 2 * AMOUNT);
+        assertEq(hook.reservedOf(treasury), 2 * AMOUNT);
+
+        _reservedLeg(LOCK_2, atom2);
+        _unlocked(LOCK_2, atom2, _to(bri, AMOUNT));
+        assertEq(hook.redemptionFunding(EVENT).reserved, AMOUNT, "a paid holder's share leaves the reserve for good");
+        assertEq(hook.reservedOf(treasury), AMOUNT);
+    }
+
+    /// A payment never draws on funds its event does not hold: not an unfunded event's, nor a Coupon Event's reserve.
+    function test_aRedemptionPaymentPaysOnlyFromItsOwnEventsFunding() public {
+        vm.prank(policyAdmin);
+        hook.registerPaymentAuthorization(AUTH, RdCoreHook.PaymentType.REDEMPTION, keccak256("unfunded"), bri, AMOUNT);
+        _lock(LOCK);
+        vm.expectRevert(RdCoreHook.NotFunded.selector);
+        _prepare(LOCK, _to(bri, AMOUNT), abi.encode(AUTH));
     }
 }

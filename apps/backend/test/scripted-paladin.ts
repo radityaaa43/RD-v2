@@ -73,9 +73,11 @@ interface Hook {
   module?: string;
   denomination?: string;
   /** Conversion References by the commitment a mint carries as its data. */
-  references: Map<string, { wallet: string; amount: string; rtgsConfirmation: string; status: 'REGISTERED' | 'USED' | 'VOIDED'; eventId?: string }>;
+  references: Map<string, { wallet: string; amount: string; rtgsConfirmation: string; status: 'REGISTERED' | 'USED' | 'VOIDED'; eventId?: string; redemption?: boolean }>;
   /** RD (#100): each Coupon Event's funding, reserved in the Treasury Wallet until paid; its authorizations' commitment. */
   couponFundings: Map<string, { treasury: string; amount: bigint; reserved: bigint; commitment: string }>;
+  /** RdCoreHook.redemptionFunding: each Redemption Event's funded amount (spec §5.10). */
+  redemptionFundings: Map<string, bigint>;
   /** RD (#100): single-use Payment Authorizations by Entitlement id, and the payment key each COUPON transfer carries. */
   /** Payment Authorizations by id (#100 COUPON, #101 REDEMPTION); a Treasury lock reserves a REDEMPTION one while it lasts. */
   authorizations: Map<string, { paymentType: number; eventId: string; beneficiary: string; amount: bigint; status: AuthorizationStatus; lockId: string }>;
@@ -400,6 +402,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           eligible: new Set(),
           references: new Map(),
           couponFundings: new Map(),
+          redemptionFundings: new Map(),
           authorizations: new Map(),
           paymentKeys: new Map(),
           treasuries: new Set(),
@@ -459,6 +462,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           eligible: new Set(),
           references: new Map(),
           couponFundings: new Map(),
+          redemptionFundings: new Map(),
           authorizations: new Map(),
           paymentKeys: new Map(),
           treasuries: new Set(),
@@ -633,6 +637,15 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (hook.couponFundings.has(eventId)) refuse('AlreadyFunded');
           if (hook.references.has(key)) refuse('AlreadyRegistered');
           hook.references.set(key, { wallet, amount, rtgsConfirmation, status: 'REGISTERED', eventId });
+        } else if (method === 'registerRedemptionFundingReference') {
+          // RdCoreHook: one funding reference per Redemption Event, to the Treasury Wallet.
+          if (!hook.active) refuse('NotActive');
+          if (resolve(from) !== hook.conversionRegistrar) refuse('Unauthorized');
+          const [key, eventId, amount, rtgsConfirmation] = args as [string, string, string, string];
+          if (BigInt(eventId) === 0n || BigInt(amount) <= 0n || /^0x0*$/.test(rtgsConfirmation)) refuse('InvalidReference');
+          if (hook.redemptionFundings.has(eventId)) refuse('AlreadyFunded');
+          if (hook.references.has(key)) refuse('AlreadyRegistered');
+          hook.references.set(key, { wallet: hook.treasury!.toLowerCase(), amount, rtgsConfirmation, status: 'REGISTERED', eventId, redemption: true });
         } else if (method === 'authorizeCouponPayments') {
           if (!hook.active) refuse('NotActive');
           if (resolve(from) !== hook.couponServicer) refuse('Unauthorized');
@@ -822,10 +835,13 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         const balances = ledger.balances.get(noto) ?? new Map<string, bigint>();
         const exceeds = (value: bigint, limit: string) => limit !== '0' && value > BigInt(limit);
         const supply = [...balances.values()].reduce((a, b) => a + b, 0n);
-        if (exceeds(BigInt(amount), hook.limits!.perIssuance)) refuse('IssuanceLimitExceeded');
+        if (!reference!.redemption && exceeds(BigInt(amount), hook.limits!.perIssuance)) refuse('IssuanceLimitExceeded');
         if (exceeds(supply + BigInt(amount), hook.limits!.totalCirculation)) refuse('CirculationLimitExceeded');
         if (exceeds((balances.get(resolve(to)) ?? 0n) + BigInt(amount), hook.limits!.maximumBalance)) refuse('MaximumBalanceExceeded');
-        if (reference!.eventId) {
+        if (reference!.redemption) {
+          if (hook.redemptionFundings.has(reference!.eventId!)) refuse('AlreadyFunded');
+          hook.redemptionFundings.set(reference!.eventId!, BigInt(amount));
+        } else if (reference!.eventId) {
           if (hook.couponFundings.has(reference!.eventId)) refuse('AlreadyFunded');
           hook.couponFundings.set(reference!.eventId, { treasury: resolve(to), amount: BigInt(amount), reserved: BigInt(amount), commitment: '' });
           hook.treasuries.add(resolve(to));

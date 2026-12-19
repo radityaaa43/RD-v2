@@ -71,10 +71,12 @@ contract RdCoreHook is INotoHooks {
     error NotInReconciliationOrPause();
 
     /// @dev `COUPON_FUNDING`: the Government's funding of one Coupon Event, minted to the Treasury Wallet (spec §5.9 step 6).
+    ///      `REDEMPTION_FUNDING`: the Issuer's funding of one Redemption Event, minted to the Treasury Wallet (spec §5.10).
     enum ConversionType {
         ISSUANCE,
         REDEMPTION,
-        COUPON_FUNDING
+        COUPON_FUNDING,
+        REDEMPTION_FUNDING
     }
 
     /// @notice The `ISSUANCE_PROCEEDS_SWEEP` Payment Authorization (spec §4.3, §5.11): `treasury` burns exactly `amount`
@@ -92,6 +94,13 @@ contract RdCoreHook is INotoHooks {
         uint256 amount;
         uint256 reserved;
         bytes32 commitment;
+    }
+
+    /// @notice A Redemption Event's funding (spec §5.10): minted once to the Treasury Wallet; `reserved` is what its
+    ///         holders not yet paid still have allocated. A lock reserving a `REDEMPTION` authorization draws on it.
+    struct RedemptionFunding {
+        uint256 amount;
+        uint256 reserved;
     }
 
     enum ReferenceStatus {
@@ -205,9 +214,10 @@ contract RdCoreHook is INotoHooks {
     /// @dev Keyed by the commitment of the sweep's Conversion Reference, which the Noto burn carries as its `data`.
     mapping(bytes32 key => ProceedsSweepAuthorization) internal _sweeps;
 
-    /// @dev The Coupon Event each funding reference funds; set only by `registerCouponFundingReference`.
+    /// @dev The Coupon or Redemption Event each funding reference funds; set only by its funding registration.
     mapping(bytes32 key => bytes32 eventId) internal _fundingEvents;
     mapping(bytes32 eventId => CouponFunding) internal _couponFundings;
+    mapping(bytes32 eventId => RedemptionFunding) internal _redemptionFundings;
     mapping(bytes32 entitlementId => PaymentAuthorization) internal _authorizations;
     /// @dev The opaque payment key a `COUPON` transfer carries as its Noto `data`, to its Entitlement id.
     mapping(bytes32 paymentKey => bytes32 entitlementId) internal _paymentKeys;
@@ -215,6 +225,8 @@ contract RdCoreHook is INotoHooks {
     mapping(address wallet => bool) public treasuries;
     /// @notice RD a Wallet holds reserved for Coupon Events not yet paid: no lock or ordinary transfer may spend it.
     mapping(address wallet => uint256) public reservedOf;
+    /// @dev The part of the Treasury Wallet's `reservedOf` that Redemption Events hold: its locks may draw on it.
+    uint256 internal _redemptionReserved;
 
     /// @notice The mirror: derived from hook callbacks and reconciled against Noto, never a source of ownership.
     ///         `balanceOf` is the unlocked balance; locked RD is in `lockedBalanceOf` until its lock is spent or returned.
@@ -441,6 +453,22 @@ contract RdCoreHook is INotoHooks {
         _fundingEvents[key] = eventId;
     }
 
+    /// @notice Registers the one funding Conversion Reference of a Redemption Event (spec §5.10) once Mock RTGS confirmed the
+    ///         Issuer account's debit: its mint goes to the Treasury Wallet and is reserved for the event.
+    function registerRedemptionFundingReference(bytes32 key, bytes32 eventId, uint256 amount, bytes32 rtgsConfirmation)
+        external
+        onlyConversionRegistrar
+    {
+        if (eventId == bytes32(0)) revert InvalidReference();
+        if (_redemptionFundings[eventId].amount != 0) revert AlreadyFunded();
+        _registerReference(key, ConversionType.REDEMPTION_FUNDING, treasury, amount, rtgsConfirmation);
+        _fundingEvents[key] = eventId;
+    }
+
+    function redemptionFunding(bytes32 eventId) external view returns (RedemptionFunding memory) {
+        return _redemptionFundings[eventId];
+    }
+
     function _registerReference(
         bytes32 key,
         ConversionType conversionType,
@@ -583,8 +611,20 @@ contract RdCoreHook is INotoHooks {
             f.reserved = amount;
             reservedOf[to] += amount;
             treasuries[to] = true;
+        } else if (ref.conversionType == ConversionType.REDEMPTION_FUNDING) {
+            // casting to bytes32 is safe because data is exactly 32 bytes
+            // forge-lint: disable-next-line(unsafe-typecast)
+            RedemptionFunding storage r = _redemptionFundings[_fundingEvents[bytes32(data)]];
+            if (r.amount != 0) revert AlreadyFunded();
+            r.amount = amount;
+            r.reserved = amount;
+            reservedOf[to] += amount;
+            _redemptionReserved += amount;
         }
-        if (_exceeds(amount, _limits.perIssuance)) revert IssuanceLimitExceeded();
+        // A Redemption funding is not an RD Issuance: the per-issuance limit is not its own (spec §5.10, §6.3).
+        if (ref.conversionType != ConversionType.REDEMPTION_FUNDING && _exceeds(amount, _limits.perIssuance)) {
+            revert IssuanceLimitExceeded();
+        }
         if (_exceeds(totalSupply + amount, _limits.totalCirculation)) revert CirculationLimitExceeded();
         _checkMaximumBalance(to, amount);
 
@@ -662,7 +702,10 @@ contract RdCoreHook is INotoHooks {
     /// @dev Every outgoing path: RD reserved for a Coupon Event is never spent by it (spec §5.9), and the minimum balance
     ///      is checked against spendable balance after the operation (spec §6.3).
     function _checkMinimumBalance(address wallet, uint256 outgoing) internal view {
-        uint256 reserved = reservedOf[wallet];
+        _checkSpendable(wallet, outgoing, reservedOf[wallet]);
+    }
+
+    function _checkSpendable(address wallet, uint256 outgoing, uint256 reserved) internal view {
         if (reserved != 0 && balanceOf[wallet] < outgoing + reserved) revert ReservedFunds();
         uint256 min = _limits.minimumBalance;
         if (min != 0 && balanceOf[wallet] < outgoing + reserved + min) revert BelowMinimumBalance();
@@ -739,7 +782,10 @@ contract RdCoreHook is INotoHooks {
         if (sender != from) revert Unauthorized();
         _requireOpen(from);
         if (!eligible[from]) revert NotEligible();
-        _checkMinimumBalance(from, amount);
+        // The Treasury Wallet may lock its Redemption funding, never a Coupon Event's: such a lock pays out only under a
+        // `REDEMPTION` authorization, whose reservation draws on its own event's funding (`_reserve`).
+        uint256 reserved = reservedOf[from];
+        _checkSpendable(from, amount, from == treasury ? reserved - _redemptionReserved : reserved);
         _locks.open(balanceOf, lockId, from, amount);
         _submitNew(prepared, NOTO_CREATE_LOCK);
     }
@@ -950,14 +996,30 @@ contract RdCoreHook is INotoHooks {
         if (recipients.length != 1 || recipients[0].to != a.beneficiary || recipients[0].amount != a.amount) {
             revert InvalidAuthorization();
         }
+        if (_redemptionFundings[a.eventId].reserved < a.amount) revert NotFunded();
         a.lockId = lockId;
         _reservations[lockId] = id;
         _settleAuthorization(id, AuthorizationStatus.RESERVED);
     }
 
+    /// @dev A `REDEMPTION` authorization's amount leaves its event's reserve when a lock reserves it and comes back when
+    ///      it is released; a consumed one was paid, and its share stays out.
     function _settleAuthorization(bytes32 id, AuthorizationStatus status) internal {
-        _authorizations[id].status = status;
-        if (status != AuthorizationStatus.RESERVED) _authorizations[id].lockId = 0;
+        PaymentAuthorization storage a = _authorizations[id];
+        RedemptionFunding storage r = _redemptionFundings[a.eventId];
+        if (status == AuthorizationStatus.RESERVED) {
+            r.reserved -= a.amount;
+            reservedOf[treasury] -= a.amount;
+            _redemptionReserved -= a.amount;
+        } else {
+            if (status == AuthorizationStatus.RELEASED) {
+                r.reserved += a.amount;
+                reservedOf[treasury] += a.amount;
+                _redemptionReserved += a.amount;
+            }
+            a.lockId = 0;
+        }
+        a.status = status;
         emit PaymentAuthorizationChanged(id, status);
     }
 

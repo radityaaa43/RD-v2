@@ -116,6 +116,7 @@ export type HookMethod =
   | 'registerPaymentAuthorization'
   | 'setStatus'
   | 'registerCouponFundingReference'
+  | 'registerRedemptionFundingReference'
   | 'authorizeCouponPayments'
   | 'correctMirror';
 
