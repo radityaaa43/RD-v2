@@ -192,21 +192,11 @@ test('a Bank Approver decides Trade Proposals, Acceptances and Rejections, never
   }
 });
 
-test('a BI Operator asks to release a held Coupon Event; nothing on the happy path, and a blocked beneficiary is not released', () => {
-  const event = (statuses: string[], paymentStatus: string | null = 'PAYING', paymentFailure: string | null = null, status = 'REGISTERED') => ({
-    status,
-    paymentStatus,
-    paymentFailure,
-    entitlements: statuses.map((status) => ({ status })),
-  });
-  assert.equal(canRequestCouponOverride(event(['PAID', 'RETRY_PENDING']), operator), true);
-  assert.equal(canRequestCouponOverride(event(['PAID', 'RETRY_PENDING']), approver), false);
-  assert.equal(canRequestCouponOverride(event(['PAID', 'PAYMENT_BLOCKED']), operator), false);
-  assert.equal(canRequestCouponOverride(event([], null, null, 'SNAPSHOT_FAILED'), operator), true);
-  assert.equal(canRequestCouponOverride(event(['AUTHORIZED'], 'MINT_PENDING', 'the funding mint reverted: LeaseLapsed'), operator), true);
-  assert.equal(canRequestCouponOverride(event(['APPROVED'], 'AUTHORIZATION_PENDING', 'the RD hook refused the Payment Authorizations: InvalidCommitment'), operator), true);
-  assert.equal(canRequestCouponOverride(event(['APPROVED'], 'MINT_PENDING', 'the funding mint is not confirmed: submitted'), operator), false);
-  assert.equal(canRequestCouponOverride(event(['APPROVED'], 'SCHEDULED'), operator), false);
+test('a BI Operator asks to release a Coupon Event the backend reports held; nothing else, and never another role', () => {
+  assert.equal(canRequestCouponOverride({ held: true }, operator), true);
+  assert.equal(canRequestCouponOverride({ held: true }, approver), false);
+  // A blocked beneficiary, a step still waiting on the ledger or the happy path: not held.
+  assert.equal(canRequestCouponOverride({ held: false }, operator), false);
 });
 
 test('a BI Operator proposes the inventory burn once the mint is final and every Award of the Tranche is terminal', () => {

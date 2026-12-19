@@ -229,17 +229,12 @@ export function awardsFrom(
 }
 
 /**
- * A BI Operator asks for the maker-checker override of a held Coupon Event (spec §5.9): a failed snapshot, a refused funding
- * step or a reverted Coupon Payment. A blocked beneficiary is not held for an override: it is a correction.
+ * A BI Operator asks for the maker-checker override of a held Coupon Event (spec §5.9): the backend reports what an
+ * override would release (a failed snapshot, a held funding step or a reverted Coupon Payment) as `held`. A blocked
+ * beneficiary is not held for an override.
  */
-export function canRequestCouponOverride(
-  event: { status: string; paymentStatus: string | null; paymentFailure: string | null; entitlements: { status: string }[] },
-  user: User,
-): boolean {
-  if (!user.roles.includes('bi.operator')) return false;
-  if (event.status === 'SNAPSHOT_FAILED') return true;
-  const funding = event.paymentStatus === 'FUNDED' || event.paymentStatus === 'MINT_PENDING' || event.paymentStatus === 'AUTHORIZATION_PENDING';
-  return event.entitlements.some((n) => n.status === 'RETRY_PENDING') || (funding && /refused|reverted/.test(event.paymentFailure ?? ''));
+export function canRequestCouponOverride(event: { held: boolean }, user: User): boolean {
+  return user.roles.includes('bi.operator') && event.held;
 }
 
 /**

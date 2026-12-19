@@ -65,11 +65,6 @@ export interface AppOptions {
   peers?: PeerDirectory;
   /** The clock business dates are taken from; the system clock when absent. */
   now?: () => Date;
-  /**
-   * The Record Date Checkpoint instant, Besu seconds: 00:00:00 WIB on the day after the Record Date when absent. Only S3
-   * sets it, to a recent instant, because the devnet's Besu clock is today's and a Record Date is not.
-   */
-  recordDateCheckpoint?: (recordDate: string) => number;
 }
 
 /** Logger options of every listener of this backend. */
@@ -83,7 +78,7 @@ export const loggerOptions = (level: string, stream?: AppOptions['logStream']) =
   },
 });
 
-export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mockDetp, peers, logStream, now = () => new Date(), recordDateCheckpoint }: AppOptions) {
+export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mockDetp, peers, logStream, now = () => new Date() }: AppOptions) {
   const app = Fastify({
     logger: loggerOptions(config.logLevel, logStream),
     genReqId: () => randomUUID(),
@@ -164,7 +159,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   // BI's startup barrier and lease (spec §9.6); its RD reconciliation run is wired below.
   let reconcile: (() => Promise<boolean>) | undefined;
   /** A run now, wired with the reconciler below: before every Checkpoint (spec §9.5) and after a mirror correction (§9.7). */
-  let reconcileNow: ((trigger: Trigger) => Promise<{ runId: string | null }>) | undefined;
+  let reconcileNow: ((trigger: Trigger) => Promise<{ clean: boolean; runId: string | null }>) | undefined;
   const barrier =
     config.organization.role === 'bi' && paladin && config.leaseGuardAddress
       ? startupBarrier({
@@ -235,7 +230,6 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       paladin,
       mockRtgs,
       chainId: config.chainId,
-      registry: config.assetRegistryAddress,
       timeLimitMs: config.conversionSettlementLimitMs ?? defaultConversionTimeLimitMs,
       now,
       log: app.log,
@@ -248,9 +242,9 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       besu,
       peers,
       chainId: config.chainId,
+      registry: config.assetRegistryAddress,
       custodian,
-      checkpointOf: recordDateCheckpoint,
-      reconcile: async () => reconcileNow?.('CHECKPOINT'),
+      reconcile: async () => reconcileNow?.('CHECKPOINT') ?? { clean: false, runId: null },
       now,
       log: app.log,
     });
@@ -270,7 +264,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     });
     reconcile = async () => (await reconciling.reconcile()).clean;
     reconcileNow = (trigger) => reconciling.reconcile(trigger);
-    app.register(mirrorCorrectionRoutes, { pool, paladin });
+    app.register(mirrorCorrectionRoutes, { pool, paladin, organization: config.organization, peers });
     const correcting = mirrorCorrections({ pool, engine, paladin, reconcile: (trigger) => reconcileNow!(trigger), log: app.log });
     app.addHook('onReady', async () => correcting.start());
     // Retirement (spec §5.11): conditions, maker-checker and the Issuer's approval for SBN, then the hook and the registry.
@@ -336,7 +330,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   }
   app.register(secondaryTradeRoutes, { pool, organization: config.organization });
   // Coupon Events (spec §5.9): BI's scheduler takes, registers and pays them (below); each bank reads its own.
-  app.register(couponEventRoutes, { pool, checkpointOf: recordDateCheckpoint });
+  app.register(couponEventRoutes, { pool });
   // Maturity and Redemption (spec §5.10): BI funds each Redemption Event once and pays each holder by atom from Maturity.
   const redeemingAtMaturity = maturityRedemptions({
     pool,

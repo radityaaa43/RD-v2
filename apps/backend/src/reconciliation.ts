@@ -201,7 +201,9 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
        SELECT e.funding->>'conversionReference', 'bi', e.total::text, e.payment_status, e.created_at,
               EXISTS (SELECT 1 FROM settlement_attempt a JOIN ledger_event l ON l.transaction_hash = a.transactions->'mint'->>'transactionHash'
                        WHERE a.operation_type = 'rd.coupon-funding' AND a.business_reference = e.funding->>'conversionReference'),
-              EXISTS (SELECT 1 FROM settlement_attempt a WHERE a.operation_type = 'rd.coupon-funding' AND a.business_reference = e.funding->>'conversionReference' AND a.status = 'FAILED')
+              -- The latest attempt: an override retries a held funding under a new one.
+              coalesce((SELECT a.status = 'FAILED' FROM settlement_attempt a WHERE a.operation_type = 'rd.coupon-funding' AND a.business_reference = e.funding->>'conversionReference'
+                         ORDER BY a.attempt_number DESC LIMIT 1), false)
          FROM coupon_event e
         WHERE e.payment_status IN ('FUNDING_PENDING', 'FUNDED', 'MINT_PENDING')
         ORDER BY created_at`,
@@ -737,6 +739,18 @@ const toPause = (p: PauseRow | undefined) => ({
 
 const viewers = ['bi.operator', 'bi.approver', 'bi.supervisor', 'bi.policy-admin'] as const;
 
+/**
+ * A finding as each reader may see it (spec §8.4): the BI Supervisor sees every differing owner (its reads are audited);
+ * a BI Operator or Approver sees the Asset Instance totals, with only the count of differing owners; the BI Policy
+ * Administrator sees no detail at all.
+ */
+function findingFor(roles: readonly string[], finding: RunRow['findings'][number]) {
+  if (roles.includes('bi.supervisor')) return finding;
+  if (!roles.includes('bi.operator') && !roles.includes('bi.approver')) return { ...finding, detail: {} };
+  const { owners, ...totals } = finding.detail as { owners?: unknown[] };
+  return owners ? { ...finding, detail: { ...totals, ownersDiffering: owners.length } } : finding;
+}
+
 /** Reconciliation runs with their findings, newest first, and the conversion pause. BI only. */
 export async function reconciliationRoutes(app: FastifyInstance, { pool }: { pool: pg.Pool }) {
   app.get<{ Querystring: { limit: number; cursor?: string } }>(
@@ -775,7 +789,7 @@ export async function reconciliationRoutes(app: FastifyInstance, { pool }: { poo
           rP: r.r_p,
           failure: r.failure,
           startedAt: r.started_at.toISOString(),
-          findings: r.findings,
+          findings: r.findings.map((f) => findingFor(request.user!.roles, f)),
         }),
         (r) => [r.started_at_key, r.id],
       );

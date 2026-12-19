@@ -1,6 +1,7 @@
 # Multi-Organization end-to-end suite (S4)
 
-Results of issue #111 (spec §11.1, §11.2, §11.4, §11.5), recorded under the result rules of spec §11.7.
+Results of issue #111 (spec §11.1, §11.2, §11.4, §11.5), recorded under the result rules of spec §11.7. The matrix of every
+§11 criterion is [traceability.md](traceability.md).
 
 - **Where:** the local four-Organization deployment (`infra/s4`, ADR-0022) in the kind cluster `rd-v2-devnet`. BI, Bank BRI,
   Bank Mandiri and Bank BCA each run their stack in their own namespace, next to their own Besu, Paladin and IPFS node, on
@@ -10,12 +11,19 @@ Results of issue #111 (spec §11.1, §11.2, §11.4, §11.5), recorded under the 
   `rd`, `primary-award`, `secondary`, `integrity`, `redemption`, `recovery`, `peer-trust`, then `operations`, which reads what the others
   left on every node. Fresh evidence goes to `apps/backend/s4/evidence/`; the evidence of this run is in `evidence/111/`.
 - **How it runs:** every use case is driven through each Organization's deployed frontend as its seeded Users, under
-  maker-checker. Each bank uses its own stack and node, and Bank BCA is the non-party bank of every scenario. The only test
-  access is read access to each node and database (the five perspectives), plus four faults:
+  maker-checker. Each bank uses its own stack and node, and Bank BCA is the non-party bank of every scenario. The test reads
+  each node and database (the five perspectives). It also makes these faults:
   - a Business Message route cut with NetworkPolicy;
   - a backend killed, or scaled to zero;
   - a projection deleted from an application database;
   - a test Series' dates or freeze window moved in AssetRegistry by BI's registrar, from BI's node, as at S3.
+
+  The test also writes directly to application databases:
+  - `apps/backend/s4/setup.ts` disables the triggers of `calendar_version` and rewrites version 1's `effectiveDate` in all
+    four databases, then enables the triggers again.
+  - `apps/backend/s4/faults.ts` updates `outbox_message` when it restores a cut route, so the held messages are due at once.
+  - `apps/backend/s4/redemption.test.ts` updates `redemption_event.maturity_date` in BI's database when it moves a test
+    Series' Maturity in AssetRegistry.
 
   The data is synthetic and named after the run. RD is one Asset Instance per AssetRegistry: the first run deploys it and later
   runs reuse it. On a devnet with fewer than four Organizations (CI runs two), each file skips with a message.
@@ -28,7 +36,7 @@ Each file is in `apps/backend/s4/`; each evidence file is `evidence/111/<name>.j
 
 | ID | Result | Finding | Where |
 |---|---|---|---|
-| T10-B | `NOT_TESTED` | Needs a node or peer that returns a conflicting receipt: the rogue peer of #110, which stays blocked. | |
+| T10-B | `NOT_TESTED` | Needs a peer that returns a conflicting receipt. That run belongs to #110, which is blocked on an upstream Paladin advisory. | |
 | T12-B | `PASSED` (local) | A contract in the active hook group points the Noto proxy at a third address, with no `Upgraded` event for that address. BI's notices are held with NetworkPolicy, so each backend must find the change itself. All four backends record `source: integrity-check` from the ERC-1967 slot and code hash, read through their own Besu node. BI marks the instance `COMPROMISED` and notifies every bank. A bank then refuses a new trade with `instance-compromised`. | `integrity`; `111-t12b` |
 | T16-B | `PASSED` (local) | BI's messages to Bank BRI are held, so BI has created the atom and delegated its own DFABI leg while Bank BRI has not delegated. Bank BRI's Operator cancels. The atom ends `CANCELLED`, and each Recovery Engine returns its own lock: BI's DFABI, Bank BRI's RD. Bank BRI's RD balance is restored. The unsold inventory is burned under maker-checker, and supply is 0 on BI, Bank Mandiri and Bank BCA. | `primary-award`; `111-primary-award` (`t16b`) |
 | T18-B | `NOT_TESTED` | See "Not tested here". | |
@@ -38,8 +46,8 @@ Each file is in `apps/backend/s4/`; each evidence file is `evidence/111/<name>.j
 | T26-B | `PASSED` (local, S4 path) | BI's backend pod is killed with an RD Issuance and an RD Redemption queued. The new pod walks `RECONCILIATION_PENDING`, `EVENT_CATCH_UP`, `STATE_RECONCILIATION`, `READY` (read from `startup_barrier_transition`). Each conversion then applies once: exact balance changes on each bank's node, and one Mock RTGS movement each. | `recovery`; `111-recovery` (`t26b`) |
 | T27-B | `PASSED` (local), after a fix | Bank Mandiri's backend executes once its node shows Bank BRI's delegation; Bank BRI's Operator cancels the moment it has delegated. Besu has one outcome, and both backends record it (`CANCELLED`/`CANCELLED`). The first run was `FAILED`: the seller's step read DELEGATING, then wrote DELEGATED over the CANCELLING its inbox had just applied, and executed an atom already cancelled. Fixed in `secondary-trades.ts` `advance()`, which now guards like the Primary Award's, with a unit test in `test/secondary-dvp.test.ts`. | `secondary`; `111-secondary` (`t27b`) |
 | T28 | `PASSED` (local, S4 path) | Bank BRI's backend pod is killed once its RD transfer is on its node and its attempt is still `PENDING`. After the restart, the node holds one transaction under one idempotency key, and the transfer settles once from canonical state. | `recovery`; `111-recovery` (`t28`) |
-| T29 | `INCONCLUSIVE` | The database part passes at S4. BI's backend is scaled to zero, and its RD Noto event projection and checkpoint are deleted. On restart the projection rebuilds to the same 16 events, the barrier reaches `READY`, and no Mock RTGS movement is added. The Pente mirror out of sync with Noto needs a failed hook callback. That is proven at S3 (`s3/redemption.test.ts`, #105), not forced on the shared RD instance here. | `recovery`; `111-recovery` (`t29`) |
-| T32-B | `PASSED` (local) | After every use case, including cancellation, retry, recovery, restart and deployment, `ptx_queryPreparedTransactions` is empty on all four Paladin nodes. Those nodes ran 1000+, 168, 121 and 1 transactions. Paladin does not log incoming RPC at `info`, so each node's own record of prepared transactions is the trace. | `operations`; `111-t32b-<org>` |
+| T29 | `INCONCLUSIVE` | The database part passes at S4. BI's backend is scaled to zero, and its RD Noto event projection and checkpoint are deleted. On restart the projection rebuilds to the same 16 events, the barrier reaches `READY`, and no Mock RTGS movement is added. The Pente mirror out of sync with Noto needs a failed hook callback. Its S3 test (`s3/redemption.test.ts`, #105) has no recorded run in `docs/validation/`, and it is not forced on the shared RD instance here. | `recovery`; `111-recovery` (`t29`) |
+| T32-B | `INCONCLUSIVE` | The evidence is not an RPC trace of every use case. After every use case, including cancellation, retry, recovery, restart and deployment, `ptx_queryPreparedTransactions` is empty on all four Paladin nodes. A static check backs it: `apps/backend/src` has no `prepareTransaction` call. `queryTransactions` is capped at 1000, so BI's count (1000+) is not complete; the other nodes ran 168, 121 and 1 transactions. Paladin does not log incoming RPC at `info`. | `operations`; `111-t32b-<org>` |
 
 ### #111 criteria
 
@@ -47,7 +55,7 @@ Each file is in `apps/backend/s4/`; each evidence file is `evidence/111/<name>.j
 |---|---|---|---|
 | T25-A | `PASSED` (local) | As T25-B, for the secondary DvP: no amount, holder or Wallet id in public calldata, events or transaction metadata seen from Bank BCA's node. | `secondary` (`dvp`) |
 | T15, non-party part | `PASSED` (local) | Bank BCA's node holds no state, and its supply view is empty, for a Primary Award and for each secondary trade. The DvP legs move both ways (DFABI to the buyer, RD to the seller). Its backend's API and inbox hold none of the references. The other party bank also holds none of a stranger's states made in the range. | `primary-award`, `secondary` |
-| AC-PRIV | `PASSED` for every use case run here; Coupon `NOT_TESTED` | Five perspectives: sending bank, receiving bank, BI as notary, non-party bank, Besu observer. Covered: RD Issuance, transfer and Redemption; Primary Award; secondary FoP and DvP; Maturity Redemption. | each file; `perspectives` in the evidence |
+| AC-PRIV | `INCONCLUSIVE`, pending re-run after the Paladin log-level change; Coupon `NOT_TESTED` | Five perspectives: sending bank, receiving bank, BI as notary, non-party bank, Besu observer. Checked: RD Issuance, transfer and Redemption; Primary Award; secondary FoP and DvP; Maturity Redemption. No finding in calldata, events, metadata, Noto state, Pente access, application API, Business Messages or IPFS. Logs are part of AC-PRIV, and AC-N04.2 found Wallet ids in the Paladin logs. | each file; `perspectives` in the evidence |
 
 ### Functional criteria
 
@@ -65,14 +73,14 @@ Each file is in `apps/backend/s4/`; each evidence file is `evidence/111/<name>.j
 | AC-11.1 | `PASSED` (local) | The Redemption Event under maker-checker takes the snapshot at one checkpoint block (Bank BRI and Bank Mandiri, Rp10 tn each). It debits `bi.monetary-operations` once and funds `bi.rd.treasury` once with Rp20 tn. Trading closes on every bank (`TRADING_CLOSED`). |
 | AC-12.1 | `PASSED` (local) | Retirement of the redemption file's Series. The Tranche's proceeds are swept first, then the next clean reconciliation run is awaited. Under maker-checker every condition is met, the Series retires, every bank discovers `RETIRED`, and it never comes back. |
 | AC-12.2 | `PASSED` (local) | The sweep of the Tranche is the sum of its settlement amounts, debited from `bi.rd.treasury` and credited once to `bi.monetary-operations`. |
-| AC-15.2 | `PASSED` (local) | No `trade.*` row in BI's inbox. BI's backend cannot reach a bank's database: T7 (b) of #108 (`s4-deployment.md`). |
+| AC-15.2 | `PASSED` (local) | No `trade.*` row in BI's inbox. BI's backend cannot reach a bank's database: each database refuses every other Organization's backend (the T7 (b) checks of #108, `s4-deployment.md`). |
 | AC-N01.1 | `PASSED` (local) | Each run creates a new SRBI Product, then deploys and settles its Series, with no code change. |
 | AC-N02.1 | `PASSED` (local) | Every bank verifies the Terms Manifest. The BDT, fetched from each Organization's own IPFS node, validates. No pin on any node holds an amount the suite moved or a Wallet id. The only match was `1000000000`, the published SRBI Denomination, which is excluded. |
 | AC-N03.1 | `PASSED` (local) | #108 (`s4-deployment.md`); its tests stay in this suite. |
 | AC-N04.1 | `PASSED` (local) | Bank BRI revokes Bank BCA's signing key: 401, while the certificate is still admitted. It then revokes the certificate: the TLS handshake is refused (`ECONNRESET`). BI is unaffected. Bank BCA then rotates both at every peer, with no shared CA (each certificate is self-signed). The new key gets past the signature check (400), the old key gets 401, and the old certificate is refused. Every reload and change is audited (`reload-peers`, `revoke-peer-*`, `pin-peer-certificate`, `add-peer-signing-key`). The deployment is restored afterwards. |
-| AC-N04.2 | `FAILED` | Clean: every backend, frontend and BI mock log holds no suite amount, Wallet id, credential or raw RPC payload. Not clean: at `log.level: info` the Paladin nodes log plaintext Wallet ids (`handling transaction … from signer bri.rd.settlement@bri`) and key mappings (`Resolved key: identifier=… verifier=0x…`). No amounts were found. Proposed fix: `log.level: warn` in `NODE_CONFIG` (`infra/devnet/devnet.sh`). It is not applied here because it rolls every Paladin node of the shared devnet. |
+| AC-N04.2 | `INCONCLUSIVE`, pending re-run after the Paladin log-level change | The last run failed. Clean: every backend, frontend and BI mock log holds no suite amount, Wallet id, credential or raw RPC payload. Not clean: at `log.level: info` the Paladin nodes log plaintext Wallet ids (`handling transaction … from signer bri.rd.settlement@bri`) and key mappings (`Resolved key: identifier=… verifier=0x…`). No amounts were found. The devnet Paladin log level is being changed to `warn`; AC-N04.2 and AC-PRIV are re-run after that change. |
 | AC-N05.1 | `INCONCLUSIVE` | T16-B, T26-B, T27-B and T28 pass at S4. T29 is `INCONCLUSIVE`. T30 is S1. |
-| AC-N06.1 | `PASSED` (local, S4 part) | Every namespace runs the backend and frontend images (and at BI the Mock RTGS and Mock D-ETP images) that this checkout builds. Each image is tagged by content. The builds have no provenance attestation, because the attestation's build time gave the same source a new tag on every build. `.dockerignore` leaves out the test evidence. |
+| AC-N06.1 | `INCONCLUSIVE` at S4 | Every namespace runs the backend and frontend images (and at BI the Mock RTGS and Mock D-ETP images) that this checkout builds. Each image is tagged by content. That is the only S4 check: it compares the four app image ids, with build attestation off (the attestation's build time gave the same source a new tag on every build). No §3.7 record (contract, deployment, proxy, asset binding) is built for the S4 ledger contracts or the S4 RD instance. The record is `PASSED` on the devnet (`platform-checks.md`). |
 | AC-N07.1 | `sequencerManager` part `PASSED` (local, #108); sizing part `NOT_TESTED`, deferred to #124 | |
 
 ### Repeatability
@@ -82,13 +90,17 @@ itself. After the run, every settlement attempt on every Organization is final a
 owner's node (`111-locks-<org>`). Holdings of each run's test Series stay with the banks as ordinary positions. The
 redemption file's Series is redeemed in full and retired. RD stays issued.
 
+The #111 criterion "leaves no outstanding test lock or balance" is partial: locks clear, but balances stay with the banks.
+Pending the S4 cleanup fix (each run undoes its own holdings).
+
 ## Not tested here
 
-- **T10-B** (`NOT_TESTED`): a conflicting receipt needs the rogue node or peer of the security suite (#110), which stays
-  blocked.
+- **T10-B** (`NOT_TESTED`): needs a peer that returns a conflicting receipt. That run belongs to #110, which is blocked on
+  an upstream Paladin advisory.
 - **T24 permissioning and node sizing** (`NOT_TESTED`): deferred to cluster migration (#124). This covers the AC-N07.1 sizing
   part.
-- **The #110 security tests:** not part of this suite.
+- **T1, T2, T3, T4, T6, T7 (a), T8, T9, T10-A, T11-A, T16-A-U (BI-down part), AC-14.4:** `NOT_TESTED` — blocked on an
+  upstream Paladin advisory.
 - **Coupons: T18-B, AC-10.1, AC-10.3, AC-11.2** (`NOT_TESTED` at S4). The Record Date Checkpoint is 00:00 WIB on the day after
   the Record Date. A deployed backend takes it from the clock, and only the S3 harness can inject it. A coupon cycle at S4 would
-  run across a WIB midnight. The S3 paths (`s3/coupon-event.test.ts`) prove them on the devnet with real nodes.
+  run across a WIB midnight. The S3 paths (`s3/coupon-event.test.ts`) cover them on the devnet; no S3 run of them is recorded in `docs/validation/`.

@@ -91,10 +91,12 @@ describe('BI: who reads what (spec §8.4)', () => {
       'GET /v1/instructions': [...biBusiness, 'bi.policy-admin'],
       'GET /v1/instructions/{id}': [...biBusiness, 'bi.policy-admin'],
       'GET /v1/rd/conversion-pause': [...biBusiness, 'bi.policy-admin'],
+      // Per-owner reconciliation detail: the Supervisor only; Operator and Approver see totals, the Policy Administrator no detail (§8.4).
       'GET /v1/reconciliation/runs': [...biBusiness, 'bi.policy-admin'],
-      // Mirror correction (spec §9.7): asked for by a BI Operator, checked by a BI Approver, supervised.
+      // Mirror correction (spec §9.7): asked for by a BI Operator, checked by a BI Approver, supervised. The plan's per-owner
+      // figures go to its maker and the Supervisor; the Approver sees them on the request it decides (§8.4, mirror-correction.test.ts).
       'GET /v1/mirror-corrections': biBusiness,
-      'GET /v1/mirror-corrections/plan': biBusiness,
+      'GET /v1/mirror-corrections/plan': ['bi.operator', 'bi.supervisor'],
       // The Recovery Console (spec §9.8): BI's own Settlement Attempts; incidents also for the BI Policy Administrator, who lifts their pauses.
       'GET /v1/settlement-attempts': biBusiness,
       'GET /v1/settlement-attempts/{id}': biBusiness,

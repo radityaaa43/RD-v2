@@ -8,7 +8,7 @@ import { dfabiSigningIdentities, rdSigningIdentities } from './deployments.ts';
 import { approveDfabiPolicyChange, checkDfabiPolicyChange, eligibilityPayload, marketStatusPayload, type DfabiPolicyChange } from './dfabi-policy.ts';
 import type { PeerDirectory } from './peers.ts';
 import { approveRdPolicyChange, changeSchema, checkRdPolicyChange, type RdPolicyChange } from './rd-policy.ts';
-import { approveCorrection, checkCorrectionRequest, correctionPayload, type CorrectionRequest } from './mirror-corrections.ts';
+import { approveCorrection, checkCorrectionRequest, correctionPayload, maskedCorrection, type CorrectionRequest } from './mirror-corrections.ts';
 import { checkDfabiPauseLift, checkPauseLift, liftConversionPause, liftDfabiPause, type DfabiPauseLift, type PauseLift } from './reconciliation.ts';
 import { requestRedemption } from './redemptions.ts';
 import { approveIncidentUpdate, approveRecovery, checkIncidentUpdate, checkRecovery, incidentPayload, recoveryPayload, type IncidentUpdate } from './recovery-console.ts';
@@ -37,6 +37,11 @@ export interface Operation {
   payload: object;
   /** Refuses, with a Problem, an instruction that cannot be carried out now; runs on submission. */
   check?: (db: pg.Pool, payload: object, organization: OrganizationConfig, now: Date, peers?: PeerDirectory, ipfs?: IpfsAdapter) => Promise<unknown>;
+  /**
+   * The payload as a reader without per-owner access sees it (spec §8.4); absent, everyone who reads Instructions sees it
+   * whole. Whole for an auditor, and for a checker of the operation while it awaits a decision.
+   */
+  masked?: (payload: object) => object;
   /** Runs in the approval's transaction: an approval with no business effect, or an effect without approval, never commits. */
   approved?: (
     db: pg.PoolClient,
@@ -208,6 +213,7 @@ export const operations = {
     method: 'correctMirror',
     payload: correctionPayload,
     check: (db, payload) => checkCorrectionRequest(db, payload as CorrectionRequest),
+    masked: (payload) => maskedCorrection(payload as CorrectionRequest),
     approved: (db, instruction) => approveCorrection(db, instruction),
   },
   // RD policy (spec §6.2 to §6.4, FR-13): a BI Policy Administrator makes the change, a BI Approver checks it; once approved

@@ -156,7 +156,7 @@ export interface Entitlement {
   beneficiary: string;
   nominal: string;
   amount: string;
-  status: 'CALCULATED' | 'APPROVED' | 'AUTHORIZED' | 'PAYMENT_PENDING' | 'PAID' | 'DISPUTED' | 'PAYMENT_BLOCKED' | 'RETRY_PENDING';
+  status: 'CALCULATED' | 'APPROVED' | 'AUTHORIZED' | 'PAYMENT_PENDING' | 'PAID' | 'PAYMENT_BLOCKED' | 'RETRY_PENDING';
   failure: string | null;
   /** The COUPON transfer in a confirmed block. */
   payment: LedgerEvidence | null;
@@ -189,6 +189,8 @@ export interface CouponEvent {
   paymentFailure: string | null;
   funding: { conversionReference: string; rtgsConfirmation: { confirmationId: string; account: string; amount: string } | null; mint: LedgerEvidence | null } | null;
   authorization: (LedgerEvidence & { commitment: string }) | null;
+  /** BI: whether something of the event is held until a coupon-event.retry override releases it. */
+  held: boolean;
   createdAt: string;
   decidedAt: string | null;
   entitlements: Entitlement[];
