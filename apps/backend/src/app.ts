@@ -264,7 +264,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     });
     reconcile = async () => (await reconciling.reconcile()).clean;
     reconcileNow = (trigger) => reconciling.reconcile(trigger);
-    app.register(mirrorCorrectionRoutes, { pool, paladin });
+    app.register(mirrorCorrectionRoutes, { pool, paladin, organization: config.organization, peers });
     const correcting = mirrorCorrections({ pool, engine, paladin, reconcile: (trigger) => reconcileNow!(trigger), log: app.log });
     app.addHook('onReady', async () => correcting.start());
     // Retirement (spec §5.11): conditions, maker-checker and the Issuer's approval for SBN, then the hook and the registry.

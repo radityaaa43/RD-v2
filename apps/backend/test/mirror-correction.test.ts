@@ -149,11 +149,49 @@ describe('mirror correction after a failed callback', { timeout: 30_000 }, () =>
     expect((await plan(policyAdmin)).statusCode).toBe(403);
     const res = await plan();
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ settledLocks: [lockId], adjustments: [{ wallet: ledger.addressOf('bi', 'bi.rd.treasury'), amount: String(locked) }] });
+    expect(res.json()).toEqual({ settledLocks: [lockId], adjustments: [{ wallet: ledger.addressOf('bi', 'bi.rd.treasury'), amount: String(locked), organizationId: 'bi', walletId: 'bi.rd.treasury' }] });
+  });
+
+  it('serves per-owner figures only to the BI Supervisor and to the BI Approver on the pending item it decides (spec §8.4, AC-15.1)', async () => {
+    const treasury = ledger.addressOf('bi', 'bi.rd.treasury');
+    const read = async (session: Session, url: string) => (await bi.stack.app.inject({ method: 'GET', url, cookies: session.cookies })).json();
+    const mirrorFinding = async (session: Session) => ((await read(session, '/v1/reconciliation/runs?limit=1')).items as Run[])[0]!.findings.find((f) => f.scope === 'RD_MIRROR')!;
+    // Reconciliation: the Supervisor sees each differing owner; Operator and Approver the Asset Instance totals; the Policy Administrator no detail.
+    expect((await mirrorFinding(supervisor)).detail).toHaveProperty('owners');
+    for (const session of [biOperator, biApprover]) {
+      const { detail } = await mirrorFinding(session);
+      expect(detail).not.toHaveProperty('owners');
+      expect(detail).toMatchObject({ canonical: expect.any(String), mirror: expect.any(String), ownersDiffering: expect.any(Number) });
+    }
+    expect(await mirrorFinding(policyAdmin)).toMatchObject({ scope: 'RD_MIRROR', class: 'MISMATCH', detail: {} });
+    expect(Object.keys((await mirrorFinding(policyAdmin)).detail)).toEqual([]);
+    // The plan is the maker's: the Approver decides the request, never reads the plan.
+    expect((await plan(biApprover)).statusCode).toBe(403);
+
+    const { settledLocks } = (await plan()).json();
+    const made = await ask({ seriesCode: 'RD', settledLocks, adjustments: [{ wallet: treasury, amount: String(locked) }], reason: 'Callback failed' });
+    expect(made.statusCode).toBe(201);
+    const masked = { settledLocks, adjustments: [], walletsAdjusted: 1, netAdjustment: String(locked) };
+    const named = { settledLocks, adjustments: [{ wallet: treasury, amount: String(locked), organizationId: 'bi', walletId: 'bi.rd.treasury' }] };
+    const requested = async (session: Session) => ((await read(session, '/v1/mirror-corrections')) as (Correction & { correction: object })[]).find((c) => c.instructionId === made.json().id);
+    expect(await requested(biApprover)).toMatchObject({ status: 'REQUESTED', seriesCode: 'RD', correction: named });
+    expect(await requested(supervisor)).toMatchObject({ status: 'REQUESTED', correction: named });
+    expect((await requested(biOperator))!.correction).toEqual(masked);
+    // The Instruction itself: whole for the Approver while pending and for the Supervisor; totals for everyone else.
+    const instruction = (session: Session) => read(session, `/v1/instructions/${made.json().id}`);
+    expect((await instruction(biApprover)).payload.adjustments).toEqual([{ wallet: treasury, amount: String(locked) }]);
+    expect((await instruction(supervisor)).payload.adjustments).toEqual([{ wallet: treasury, amount: String(locked) }]);
+    for (const session of [biOperator, policyAdmin]) expect((await instruction(session)).payload).toMatchObject({ seriesCode: 'RD', ...masked });
+
+    // Once decided, the Approver sees the totals only.
+    expect((await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/reject`, ...biApprover })).statusCode).toBe(200);
+    expect((await instruction(biApprover)).payload).toMatchObject(masked);
+    expect(await requested(biApprover)).toBeUndefined();
   });
 
   it('corrects the mirror only under maker-checker, from the recovery identity, without changing Noto; reconciliation reruns clean (AC-14.3)', async () => {
-    const correction = (await plan()).json();
+    const { settledLocks, adjustments } = (await plan()).json() as { settledLocks: string[]; adjustments: { wallet: string; amount: string }[] };
+    const correction = { settledLocks, adjustments: adjustments.map(({ wallet, amount }) => ({ wallet, amount })) };
     const balancesBefore = new Map(ledger.balances.get(noto));
     expect((await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'mirror.correction', payload: { seriesCode: 'RD', ...correction, reason: 'Callback failed' } } })).statusCode).toBe(403);
     const made = await ask({ seriesCode: 'RD', ...correction, reason: 'Callback failed' });

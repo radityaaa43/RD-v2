@@ -2,12 +2,12 @@
 // received, each under its own maker-checker, and their Secondary Settlement by FoP transfer or by DvP atom, with the ledger
 // evidence on the record; either bank cancels a DvP until it settles. BI: the Secondary Settlements its notary node sees on the ledger (#107's supervisory view); never the negotiation.
 import { useEffect, useState, type FormEvent } from 'react';
-import { decideInstruction, getJson, send, usePoll, type Instruction, type Organization, type Page, type Problem, type RegistryInstance, type SecondaryTrade, type Session } from './api.ts';
+import { getJson, send, usePoll, type Instruction, type Organization, type Page, type Problem, type RegistryInstance, type SecondaryTrade, type Session } from './api.ts';
 import { wibInstant } from './auctions-page.tsx';
-import { decidesInstruction, operationNames, tradeActions } from './dfabi-actions.ts';
+import { operationNames, tradeActions } from './dfabi-actions.ts';
 import { formatNominal, formatRupiah, nominalFromText } from './format.ts';
 import { secondarySettlements, type SupervisedLedger } from './supervision.ts';
-import { Bank, businessDate, businessTime, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, time, useOrganizationNames } from './ui.tsx';
+import { Bank, businessDate, businessTime, Decision, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, time, useOrganizationNames } from './ui.tsx';
 
 export function SecondaryMarketPage({ organization, session }: { organization: Organization; session: Session }) {
   return organization.role === 'bank' ? <BankSecondaryMarket organization={organization} session={session} /> : <BiSecondarySettlements />;
@@ -153,16 +153,16 @@ function ProposalForm({ organization, session, onSent, revising }: { organizatio
       <label>
         Settlement mode
         <select name="settlementMode" value={mode} onChange={(event) => setMode(event.target.value as 'FOP' | 'DVP')}>
-          <option value="FOP">Free of payment (FoP)</option>
-          <option value="DVP">Delivery versus payment (DvP)</option>
+          <option value="FOP">FoP (Free of Payment)</option>
+          <option value="DVP">DvP (Delivery versus Payment)</option>
         </select>
       </label>
       {mode === 'FOP' ? (
-        <p className="helper">Free of payment (FoP): the DFABI moves in one transfer once the buyer accepts. Any payment is outside the sandbox.</p>
+        <p className="helper">FoP (Free of Payment): the DFABI moves in one transfer once the buyer accepts. Any payment is outside the sandbox.</p>
       ) : (
         <>
           <p className="helper">
-            Delivery versus payment (DvP): DFABI against RD in one atom, both legs or neither. Both banks compute accrued interest and the Settlement Amount from the
+            DvP (Delivery versus Payment): DFABI against RD in one atom, both legs or neither. Both banks compute accrued interest and the Settlement Amount from the
             Series terms; a cum-coupon trade must settle before the Record Date.
           </p>
           <label>
@@ -180,7 +180,7 @@ function ProposalForm({ organization, session, onSent, revising }: { organizatio
         <input name="settlementDate" type="date" required defaultValue={revising?.settlementDate} />
       </label>
       <label>
-        {mode === 'DVP' ? 'Settlement deadline, D_trade (WIB)' : 'Trade deadline (WIB)'}
+        {mode === 'DVP' ? 'Settlement deadline (WIB)' : 'Trade deadline (WIB)'}
         <input name="deadline" type="datetime-local" required />
       </label>
       {problem && <ProblemNotice problem={problem} />}
@@ -200,8 +200,8 @@ function PendingTradeInstructions({ session }: { session: Session }) {
   const pending = instructions.data?.items.filter((i) => i.operation.startsWith('trade.') && i.status === 'pending') ?? [];
   if (!instructions.data && !instructions.problem) return null;
 
-  const decide = async (id: string, decision: 'approve' | 'reject') => {
-    setProblem(await decideInstruction(id, decision, session.csrfToken));
+  const decided = (next?: Problem) => {
+    setProblem(next);
     instructions.reload();
   };
 
@@ -244,18 +244,7 @@ function PendingTradeInstructions({ session }: { session: Session }) {
                   )}
                 </td>
                 <td className="num">
-                  {decidesInstruction(i, session.user) ? (
-                    <>
-                      <button type="button" className="quiet" onClick={() => decide(i.id, 'reject')}>
-                        Reject
-                      </button>
-                      <button type="button" className="quiet" onClick={() => decide(i.id, 'approve')}>
-                        Approve
-                      </button>
-                    </>
-                  ) : (
-                    <span className="helper">Awaiting a Bank Approver</span>
-                  )}
+                  <Decision instruction={i} session={session} awaiting="a Bank Approver" onDecided={decided} />
                 </td>
               </tr>
             ))}
@@ -319,7 +308,7 @@ function TradeDetail({ trade: t, organization, session, names, onChanged }: { tr
           <dt>Series</dt>
           <dd>{t.seriesCode}</dd>
           <dt>Settlement mode</dt>
-          <dd>{dvp ? 'Delivery versus payment (DvP)' : 'Free of payment (FoP)'}</dd>
+          <dd>{dvp ? 'DvP (Delivery versus Payment)' : 'FoP (Free of Payment)'}</dd>
           <dt>Nominal</dt>
           <dd>{formatNominal(t.nominal)}</dd>
           {dvp && (
@@ -336,7 +325,7 @@ function TradeDetail({ trade: t, organization, session, names, onChanged }: { tr
           <dd>
             {formatDate(t.settlementDate)} · Business Calendar version {t.calendarVersion}
           </dd>
-          <dt>{dvp ? 'Settlement deadline (D_trade)' : 'Trade deadline'}</dt>
+          <dt>{dvp ? 'Settlement deadline' : 'Trade deadline'}</dt>
           <dd>{businessTime.format(new Date(t.deadline))} WIB</dd>
           <dt>Proposal commitment</dt>
           <dd className="mono" title={t.commitment}>
