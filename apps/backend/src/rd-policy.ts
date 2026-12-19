@@ -208,12 +208,11 @@ export async function currentRdPolicy(db: pg.Pool | pg.PoolClient, instanceId: s
 }
 
 /**
- * BI's pre-check of an RD Issuance against the policy in force (spec §5.2 step 3), so the hook's refusal of the mint
- * never comes after the debit. The circulation cap and maximum balance need the reconciled mirror: the hook alone
- * checks them.
+ * BI's pre-check of an RD mint against the policy in force (spec §5.2 step 3). The circulation cap and the maximum balance
+ * need what the hook holds: `reserveMint` checks them.
  */
-export function issuanceRefusal(current: Awaited<ReturnType<typeof currentRdPolicy>>, c: { organization_id: string; wallet: string; amount: string }) {
-  return conversionRefusal(current, c, 'perIssuance');
+export function mintPolicyRefusal(current: Awaited<ReturnType<typeof currentRdPolicy>>, m: { organizationId: string; wallet: string; amount: string; perIssuance: boolean }) {
+  return conversionRefusal(current, { organization_id: m.organizationId, wallet: m.wallet, amount: m.amount }, m.perIssuance ? 'perIssuance' : null);
 }
 
 /**
@@ -227,14 +226,14 @@ export function redemptionRefusal(current: Awaited<ReturnType<typeof currentRdPo
 function conversionRefusal(
   current: Awaited<ReturnType<typeof currentRdPolicy>>,
   c: { organization_id: string; wallet: string; amount: string },
-  limit: 'perIssuance' | 'perRedemption',
+  limit: 'perIssuance' | 'perRedemption' | null,
 ) {
   if (!current) return 'RD has no recorded policy';
   const { limits, paused, marketOpen, frozenWallets } = current.policy;
   if (paused) return 'RD is paused';
   if (!marketOpen) return 'The RD market is closed';
   if (frozenWallets.some(sameWallet({ organizationId: c.organization_id, wallet: c.wallet }))) return 'The wallet is frozen';
-  if (limits[limit] !== '0' && BigInt(c.amount) > BigInt(limits[limit])) return `The amount is above the ${limit === 'perIssuance' ? 'per-issuance' : 'per-redemption'} limit`;
+  if (limit && limits[limit] !== '0' && BigInt(c.amount) > BigInt(limits[limit])) return `The amount is above the ${limit === 'perIssuance' ? 'per-issuance' : 'per-redemption'} limit`;
   return null;
 }
 

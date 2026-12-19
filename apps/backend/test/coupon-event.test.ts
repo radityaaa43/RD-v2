@@ -11,7 +11,7 @@ import { refuseFirstTries, retriedWrites, startIssuanceStacks, until } from './i
 import { call, clock, signed } from './peer-stack.ts';
 import { scriptedPaladin } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
-import { approvedRdPolicyChange } from './rd-policy-change.ts';
+import { approvedRdPolicyChange, setCirculationLimit } from './rd-policy-change.ts';
 
 const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
 // The first coupon, Thursday 15 July 2027, has its Record Date two business days before: Tuesday 13 July.
@@ -60,6 +60,8 @@ beforeAll(async () => {
   await refuseFirstTries(s, 'coupon-event/.+/register|freeze-window/.+');
   await s.bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   issuer = await s.bi.stack.signIn('bi.issuer-rep');
+  // No RD may circulate until the funding tests say so.
+  await setCirculationLimit(s.bi.stack.app, await s.bi.stack.signIn('bi.policy-admin'), s.biApprover, '100');
   const product = (await biPost('/v1/products', s.biOperator, { name: 'SBN freeze', preset: 'SBN', contractModule: 'fixed-coupon-module/1.0.0', recordDateFreezeWindow: true })).json();
   const series = (await biPost('/v1/series', s.biOperator, { productId: product.id, terms: sbnTerms })).json();
   await biPost(`/v1/series/${series.id}/submit`, s.biOperator);
@@ -323,6 +325,14 @@ describe('paying a Coupon Event', () => {
   beforeAll(async () => {
     policyAdmin = await s.bi.stack.signIn('bi.policy-admin');
     event = (await events('bi')).find((e) => e.status === 'REGISTERED') as PaidCouponEvent;
+  });
+
+  it('debits nothing while the RD hook would refuse the mint, and funds the event by itself once it would not', async () => {
+    const held = await untilEvent(event.eventId, (e) => !!e.paymentFailure);
+    expect(held).toMatchObject({ paymentStatus: null, paymentFailure: expect.stringMatching(/limit on RD in circulation/) });
+    expect(await government()).toBe(governmentSeed);
+
+    await setCirculationLimit(s.bi.stack.app, policyAdmin, s.biApprover);
   });
 
   it('funds the approved total once from the Government account and mints it to the Treasury Wallet under one funding Conversion Reference (AC-10.1)', async () => {

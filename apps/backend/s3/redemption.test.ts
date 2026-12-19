@@ -292,6 +292,8 @@ describe('RD Redemption between BI and Bank BRI on the devnet', () => {
       expect(await supply()).toBe(supplyBefore);
       expect(await mirror()).toBe(supplyBefore);
       expect((await biPaladin.hookMirror(group, hook, [owner])).balances[owner]).toBe((await biPaladin.notoSupply(noto)).balances[owner] ?? '0');
+      // What a mint is checked against before its debit: no RD is on its way to this Wallet.
+      expect(await biPaladin.rdHoldings(group, hook, owner)).toEqual({ totalSupply: String(supplyBefore), held: (await biPaladin.notoSupply(noto)).balances[owner] ?? '0' });
       const runs = (await restarted.inject({ method: 'GET', url: '/v1/reconciliation/runs?limit=20', cookies: viewer.cookies })).json().items as (Run & { id: string; trigger: string })[];
       const rerun = runs.find((r) => r.id === applied.rerunId)!;
       expect(rerun).toMatchObject({ trigger: 'CORRECTION', failure: null });

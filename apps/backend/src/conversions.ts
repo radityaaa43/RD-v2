@@ -28,7 +28,7 @@ import { book } from './giro.ts';
 import { MockRtgsRefusal, type Confirmation, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import type { LedgerReceipt, NotoTransfer, PaladinAdapter } from './paladin.ts';
-import { currentRdPolicy, issuanceRefusal } from './rd-policy.ts';
+import { reserveMint } from './mint-room.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 import { conversionsLock, currentPause } from './reconciliation.ts';
 import { attemptStatuses, type Attempt, type AttemptStatus, type RecoveryEngine } from './recovery.ts';
@@ -295,12 +295,12 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
     return false;
   }
 
-  /** Pre-validation (spec §5.2 step 3): refuses what policy refuses; the hook still validates the mint itself. */
-  async function precheck(c: ConversionRow): Promise<string | null> {
+  /** Pre-validation (spec §5.2 step 3): refuses what the hook would refuse, or moves the conversion on to its debit. */
+  async function precheck(c: ConversionRow, paladin: PaladinAdapter): Promise<string | null> {
     if (c.wallet !== settlementWallet(c.organization_id)) return 'The wallet is not the RD Settlement Wallet of the requesting bank';
-    if (!(await rdInstance(pool))) return 'RD has no active Asset Instance';
-    if ((await currentPause(pool))?.paused) return 'RD conversions are paused';
-    return issuanceRefusal(await currentRdPolicy(pool), c);
+    const rd = await rdInstance(pool);
+    if (!rd) return 'RD has no active Asset Instance';
+    return reserveMint(pool, paladin, rd, { organizationId: c.organization_id, wallet: c.wallet, amount: c.amount, perIssuance: true }, (db) => advance(db, c.id, 'FUNDING_PENDING'));
   }
 
   /** Refuses the conversion before anything was debited, and tells the bank why. */
@@ -317,11 +317,8 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
   /** Performs the step of the conversion's status; returns false when it must wait. */
   async function step(c: ConversionRow, paladin: PaladinAdapter, mockRtgs: MockRtgsAdapter): Promise<boolean> {
     if (c.status === 'ISSUANCE_REQUESTED') {
-      const problem = await precheck(c);
-      if (problem) return reject(c, problem);
-      await openAttempt(c);
-      await advance(pool, c.id, 'FUNDING_PENDING');
-      return true;
+      const problem = await precheck(c, paladin);
+      return problem ? reject(c, problem) : true;
     }
 
     const attempt = await openAttempt(c);

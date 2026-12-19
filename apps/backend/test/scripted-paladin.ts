@@ -1020,6 +1020,12 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       };
     },
 
+    async rdHoldings(_group, hookAddress, wallet) {
+      up();
+      const balances = ledger.balances.get(hookAt(hookAddress).noto!) ?? new Map<string, bigint>();
+      return { totalSupply: String([...balances.values()].reduce((a, b) => a + b, 0n)), held: String(balances.get(wallet) ?? 0n) };
+    },
+
     async delegatedLocks(_group, hookAddress) {
       up();
       return [...hookAt(hookAddress).delegated];

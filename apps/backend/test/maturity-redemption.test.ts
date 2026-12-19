@@ -10,7 +10,7 @@ import { reconciliation } from '../src/reconciliation.ts';
 import { clock } from './peer-stack.ts';
 import { scriptedPaladin } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
-import { approvedRdPolicyChange } from './rd-policy-change.ts';
+import { approvedRdPolicyChange, setCirculationLimit } from './rd-policy-change.ts';
 
 const minute = 60_000;
 const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
@@ -189,7 +189,13 @@ describe('the Redemption of an SBN Series at Maturity', () => {
     // Nothing moves before the Issuer's approval.
     expect(await rtgs('government.rkun')).toBe(100_000_000_000_000_000n);
     mintsBefore = mints();
+    const policyAdmin = await s.bi.stack.signIn('bi.policy-admin');
+    await setCirculationLimit(s.bi.stack.app, policyAdmin, s.biApprover, '100');
     expect((await biPost(`/v1/redemption-events/${event.id}/issuer-approve`, issuer)).json()).toMatchObject({ status: 'APPROVED' });
+    // Nothing is debited while the RD hook would refuse the mint; once it would not, the event is funded by itself.
+    await until(async () => (await s.bi.stack.pool.query<{ message: string | null }>(`SELECT failure->>'message' AS message FROM redemption_event WHERE id = $1`, [event.id])).rows[0]!.message, (m) => /limit on RD in circulation/.test(m ?? ''));
+    expect(await rtgs('government.rkun')).toBe(100_000_000_000_000_000n);
+    await setCirculationLimit(s.bi.stack.app, policyAdmin, s.biApprover);
   });
 
   it('funds the event once: the Government is debited, BI mints the total to the Treasury Wallet once and reserves it (AC-11.1)', async () => {

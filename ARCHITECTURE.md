@@ -381,6 +381,7 @@ a `…Routes` function. The header comment of each file is its detailed descript
 | `ledger-writes.ts` | `ledgerWrite`: a write outside a Settlement Attempt, sent again under a new key after a refusal; the fifth refusal raises an incident, and resolving it starts the write again |
 | `series-policy.ts` | `seriesPolicyChange`: every policy change on a Series' DFABI hook, one at a time under a database lock, since the hook takes only the next version |
 | `giro.ts` | `book`: every Mock RTGS movement, once per reference. It answers a confirmation, throws `MockRtgsRefusal` when nothing was booked for certain, and any other error means the outcome is unknown |
+| `mint-room.ts` | `reserveMint`: whether the RD hook would take a mint, asked under one database lock before the debit that funds it; debits whose mint has not landed count |
 | `atoms.ts` | `atomSigningIdentity`, `verifyAtom`, `atomCommitment` | per-atom identities and the check before delegation |
 | `commitments.ts` | EIP-712 hash functions (§2.8) | a commitment binds data and grants no authority |
 | `ledger-events.ts` | event intake with a saved checkpoint (§7.4) | gives confirmed blocks to the flows |

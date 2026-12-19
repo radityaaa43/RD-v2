@@ -415,6 +415,8 @@ export interface PaladinAdapter {
   notoSupply(noto: string): Promise<Supply>;
   /** A core hook's mirror (#76): its `totalSupply` and each given owner's holding, unlocked plus locked. Derived, never canonical. */
   hookMirror(group: HookGroup, hook: string, owners: string[]): Promise<{ totalSupply: string; balances: Record<string, string> }>;
+  /** What the RD hook counts against its limits: all RD, and what it `held` for a Wallet, its locked and incoming RD included. */
+  rdHoldings(group: HookGroup, hook: string, wallet: string): Promise<{ totalSupply: string; held: string }>;
   /** The locks a core hook's mirror holds as delegated (spec §9.6), from the group's confirmed private state on this node. */
   delegatedLocks(group: HookGroup, hook: string): Promise<string[]>;
   /**
@@ -771,6 +773,13 @@ export function paladinAdapter(url: string): PaladinAdapter {
       // Canonical supply counts locked states too, so an owner's mirrored holding is its unlocked plus its locked RD.
       for (const owner of owners) balances[owner] = (BigInt(await read('balanceOf', [owner])) + BigInt(await read('lockedBalanceOf', [owner]))).toString();
       return { totalSupply: await read('totalSupply', []), balances };
+    },
+
+    async rdHoldings(group, hook, wallet) {
+      const read = async (name: string, input: unknown[]) =>
+        BigInt(String(firstOutput(await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, name), input }))));
+      const held = (await read('balanceOf', [wallet])) + (await read('lockedBalanceOf', [wallet])) + (await read('incomingOf', [wallet]));
+      return { totalSupply: String(await read('totalSupply', [])), held: String(held) };
     },
 
     async delegatedLocks(group, hook) {

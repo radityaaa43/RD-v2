@@ -35,6 +35,7 @@ import { transaction } from './db.ts';
 import { dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './deployments.ts';
 import { ledgerWrite } from './ledger-writes.ts';
 import { enqueueMessage } from './messaging.ts';
+import { reserveMint } from './mint-room.ts';
 import { book } from './giro.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import { paymentTypes, type AuthorizationStatus, type HookGroup, type PaladinAdapter, type PreparedLock } from './paladin.ts';
@@ -282,7 +283,13 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
     const attempt = await engine.open({ operationType: fundingOperation, businessReference: e.event_id, parties: [biOrganizationId], signingIdentities: [rdSigningIdentities.minter], deadline: new Date(Number(e.maturity_date) * 1000) });
     const reference = e.conversion_reference ?? `RED-${e.id}`;
     const treasuryAddress = (await paladin.resolveSigningIdentity(treasury!)).toLowerCase();
-    if (!e.conversion_reference) await pool.query('UPDATE redemption_event SET conversion_reference = $2 WHERE id = $1', [e.id, reference]);
+    if (!e.conversion_reference) {
+      // Nothing is debited while the RD hook would refuse the mint: asked again every poll.
+      const refusal = await reserveMint(pool, paladin, rd, { organizationId: biOrganizationId, wallet: treasury!, amount: e.total!, perIssuance: false }, (db) =>
+        db.query('UPDATE redemption_event SET conversion_reference = $2, failure = NULL WHERE id = $1', [e.id, reference]),
+      );
+      if (refusal) throw new Error(`not funded yet: ${refusal}`);
+    }
     // One CSPRNG salt per commitment, kept so a retry registers the same commitment (spec §2.8).
     let funding = e.funding ?? {};
     if (!funding.salt) {

@@ -35,6 +35,7 @@ import { transaction } from './db.ts';
 import { dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './deployments.ts';
 import { notoTransfersListener } from './ledger-events.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
+import { reserveMint } from './mint-room.ts';
 import { book } from './giro.ts';
 import { MockRtgsRefusal, type Confirmation, type MockRtgsAdapter } from './mock-rtgs.ts';
 import type { HookGroup, PaladinAdapter } from './paladin.ts';
@@ -157,8 +158,13 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeL
       const conversionReference = `CR-${randomUUID()}`;
       const salt = `0x${randomBytes(32).toString('hex')}`;
       const commitment = conversionReferenceCommitment(chainId, { reference: conversionReference, conversionType: 'COUPON_FUNDING', wallet: treasury, amount: e.total, salt });
-      await setEvent(pool, e, { payment_status: 'FUNDING_PENDING', funding: { conversionReference, salt, commitment, rtgsConfirmation: null, mint: null } });
-      return true;
+      const rd = await rdInstance(pool);
+      if (!rd) throw new Error('RD has no active Asset Instance');
+      // Nothing is debited while the RD hook would refuse the mint: asked again every poll.
+      const refusal = await reserveMint(pool, paladin, rd, { organizationId: biOrganizationId, wallet: treasury, amount: e.total, perIssuance: true }, (db) =>
+        setEvent(db, e, { payment_status: 'FUNDING_PENDING', funding: { conversionReference, salt, commitment, rtgsConfirmation: null, mint: null } }),
+      );
+      return refusal ? waitEvent(e, `not funded yet: ${refusal}`) : true;
     }
     if (e.payment_status === 'SCHEDULED') {
       if (wibDate(now()) < (await paymentDate(e.coupon_date))) return false;
