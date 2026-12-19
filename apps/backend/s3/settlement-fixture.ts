@@ -107,7 +107,7 @@ export async function deploySettlementFixture(bi: PaladinClient, bri: PaladinCli
           couponServicer_: couponServicer,
           recovery_: recovery,
           treasury_: rdTreasury,
-          registry_: registry, leaseGuard_: leaseGuard, instanceId_: keccakText(`${runId}/RD`) },
+          registry_: registry, leaseGuard_: leaseGuard, instanceId_: keccakText(`${runId}/RD`), chainId_: 1337 },
       })
       .waitForDeploy(WAIT_MS),
     { limits_: defaultRdPolicy.limits },

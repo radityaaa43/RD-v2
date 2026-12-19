@@ -242,7 +242,8 @@ contract RdCoreHookPolicyTest is RdCoreHookBase {
             treasury,
             address(registry),
             address(lease),
-            RD
+            RD,
+            chainId
         );
         vm.expectRevert(RdCoreHook.PolicyNotInitialized.selector);
         vm.prank(policyAdmin);

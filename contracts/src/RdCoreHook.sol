@@ -181,6 +181,8 @@ contract RdCoreHook is INotoHooks {
     /// @notice The lease guard on Besu (spec §9.6), checked before the Noto call of every new operation.
     address public immutable leaseGuard;
     bytes32 public immutable instanceId;
+    /// @dev The one canonical commitment domain (spec §2.8) for the configured `CHAIN_ID`, as the Fixed Coupon Module's.
+    bytes32 internal immutable _domainSeparator;
 
     address public noto;
     bool public active;
@@ -240,9 +242,12 @@ contract RdCoreHook is INotoHooks {
         address treasury_,
         address registry_,
         address leaseGuard_,
-        bytes32 instanceId_
+        bytes32 instanceId_,
+        uint256 chainId_
     ) {
-        if (registry_ == address(0) || leaseGuard_ == address(0)) revert InvalidConfiguration();
+        if (registry_ == address(0) || leaseGuard_ == address(0) || chainId_ == 0) {
+            revert InvalidConfiguration();
+        }
         address[9] memory ids = [
             msg.sender,
             notary_,
@@ -272,6 +277,7 @@ contract RdCoreHook is INotoHooks {
         registry = registry_;
         leaseGuard = leaseGuard_;
         instanceId = instanceId_;
+        _domainSeparator = EntitlementBatch.domainSeparator(chainId_);
     }
 
     modifier onlyDeployer() {
@@ -478,11 +484,9 @@ contract RdCoreHook is INotoHooks {
         if (f.amount == 0) revert NotFunded();
         if (f.commitment != bytes32(0)) revert AlreadyAuthorized();
         if (entitlements.length == 0) revert InvalidEntitlements();
-        // The sandbox CHAIN_ID 1337: this hook does not take CHAIN_ID from configuration yet (the module does).
-        if (
-            EntitlementBatch.commitment(EntitlementBatch.domainSeparator(1337), eventId, entitlements, salt)
-                != commitment
-        ) revert InvalidCommitment();
+        if (EntitlementBatch.commitment(_domainSeparator, eventId, entitlements, salt) != commitment) {
+            revert InvalidCommitment();
+        }
         uint256 total;
         for (uint256 i; i < entitlements.length; i++) {
             ICouponModule.Entitlement calldata e = entitlements[i];

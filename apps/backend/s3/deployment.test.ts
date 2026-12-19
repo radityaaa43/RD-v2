@@ -159,6 +159,7 @@ describe('RD Asset Instance deployment on the devnet', () => {
         registry,
         leaseGuard,
         instanceId: keccakText(key),
+        chainId: 1337,
       })
     ).contractAddress!;
     const noto = (

@@ -103,6 +103,34 @@ contract RdCoreHookCouponTest is RdCoreHookBase {
         hook.registerCouponFundingReference(FUNDING, EVENT, treasury, TOTAL, keccak256("rtgs"));
     }
 
+    /// Final review G1 item 1: the commitment domain takes its chain id from configuration (spec §2.8 `CHAIN_ID`), set
+    /// at construction like the Fixed Coupon Module's, so a hook configured for another chain refuses the 1337 vector.
+    function test_theCommitmentDomainUsesTheConfiguredChainId() public {
+        chainId = 31337;
+        setUp();
+        _fund();
+        vm.expectRevert(RdCoreHook.InvalidCommitment.selector);
+        _authorize(_batch(), COMMITMENT);
+    }
+
+    function test_aZeroChainIdIsRefusedAtConstruction() public {
+        vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
+        new RdCoreHook(
+            notary,
+            minter,
+            conversionRegistrar,
+            policyAdmin,
+            redemptionDelegate,
+            couponServicer,
+            recovery,
+            treasury,
+            address(registry),
+            address(lease),
+            RD,
+            0
+        );
+    }
+
     function test_theAuthorizationsMustProduceTheCommitmentAndTheFundedTotal() public {
         vm.expectRevert(RdCoreHook.NotFunded.selector);
         _authorize(_batch(), COMMITMENT);

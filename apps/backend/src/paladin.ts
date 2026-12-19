@@ -46,6 +46,8 @@ export interface CoreHookArguments {
   registry: string;
   /** The lease guard on Besu (spec §9.6), checked before every new operation. */
   leaseGuard: string;
+  /** The configured `CHAIN_ID` (spec §2.8): the commitment domain of the coupon Payment Authorizations. */
+  chainId: number;
   instanceId: string;
 }
 
@@ -650,6 +652,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
             registry_: args.registry,
             leaseGuard_: args.leaseGuard,
             instanceId_: args.instanceId,
+            chainId_: args.chainId,
           },
         }),
       );
