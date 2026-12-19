@@ -200,7 +200,7 @@ export async function startNode(org: string) {
 export async function distribute(bi: PaladinAdapter, key: string, series: { noto: string; hook: string; group: HookGroup }, holder: string, amount: string) {
   const delegate = 'bi.s3.award';
   const { lockId } = await bi.lockNoto(`${key}/lock`, series.noto, 'bi.custodian', amount);
-  const leg = await bi.prepareUnlock(`${key}/prepare`, series.noto, 'bi.custodian', lockId, [{ to: await bi.resolveSigningIdentity(holder), amount }]);
+  const leg = await bi.prepareUnlock(`${key}/prepare`, series.noto, 'bi.custodian', lockId, [{ to: holder, amount }]);
   await bi.delegateLock(`${key}/delegate`, series.noto, 'bi.custodian', lockId, await bi.resolveSigningIdentity(delegate));
   await bi.spendLock(`${key}/spend`, delegate, series.noto, leg.spendCall);
   const deadline = Date.now() + 120_000;
