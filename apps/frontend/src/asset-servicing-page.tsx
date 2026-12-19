@@ -729,7 +729,8 @@ function Redemptions({ session, isBank }: { session: Session; isBank: boolean })
 
   const redeem = async (r: Redemption) => {
     setBusy(true);
-    const result = await send('POST', `/v1/redemptions/${r.entitlementId}/redeem`, undefined, session.csrfToken);
+    // D5: the Operator asks; a Bank Approver approves it in Approvals before anything is burn-locked.
+    const result = await send('POST', '/v1/instructions', { operation: 'dfabi.redemption', payload: { entitlementId: r.entitlementId } }, session.csrfToken);
     setBusy(false);
     setProblem(result.problem);
     redemptions.reload();

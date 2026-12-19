@@ -111,9 +111,13 @@ describe('Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank
       timeoutMs,
     );
   const of = (rows: Redemption[], org: string) => rows.find((r) => r.organizationId === org);
+  /** The bank's Operator asks to redeem and its Approver approves (D5, maker-checker like rd.redemption). */
   const redeem = async (stack: typeof briStack, session: Session) => {
     const [r] = await redemptions(stack, session);
-    const res = await stack.stack.app.inject({ method: 'POST', url: `/v1/redemptions/${r!.entitlementId}/redeem`, ...session });
+    const made = await stack.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...session, payload: { operation: 'dfabi.redemption', payload: { entitlementId: r!.entitlementId } } });
+    expect(made.statusCode, made.body).toBe(201);
+    const approver = await stack.stack.signIn('bank.approver');
+    const res = await stack.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...approver });
     expect(res.statusCode, res.body).toBe(200);
   };
   /** Bank BRI's and Bank Mandiri's backends show the Series in `status`, as each discovered it from the registry. */

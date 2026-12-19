@@ -11,6 +11,7 @@ import { approveRdPolicyChange, changeSchema, checkRdPolicyChange, type RdPolicy
 import { approveCorrection, checkCorrectionRequest, correctionPayload, type CorrectionRequest } from './mirror-corrections.ts';
 import { checkDfabiPauseLift, checkPauseLift, liftConversionPause, liftDfabiPause, type DfabiPauseLift, type PauseLift } from './reconciliation.ts';
 import { requestRedemption } from './redemptions.ts';
+import { approveRedemption, checkRedemption } from './maturity-redemptions.ts';
 import { approveIncidentUpdate, approveRecovery, checkIncidentUpdate, checkRecovery, incidentPayload, recoveryPayload, type IncidentUpdate } from './recovery-console.ts';
 import { approveProposal, approveResponse, checkProposal, checkResponse, proposalPayload, responsePayload, type ProposalPayload } from './secondary-trades.ts';
 import { approveTransfer, checkTransfer, type TransferPayload } from './transfers.ts';
@@ -241,6 +242,23 @@ export const operations = {
     payload: eligibilityPayload,
     check: (db, payload) => checkDfabiPolicyChange(db, { ...payload, change: 'eligibility' } as DfabiPolicyChange),
     approved: (db, instruction) => approveDfabiPolicyChange(db, instruction, 'eligibility'),
+  },
+  // Maturity Redemption (spec §5.10, D5): the bank's DFABI Holding Wallet burn-locks its holding for the Redemption atom.
+  // Like rd.redemption, a Bank Approver checks it; nothing is locked before the approval.
+  'dfabi.redemption': {
+    makers: ['bank.operator'],
+    checkers: ['bank.approver'],
+    walletFunction: 'dfabi.holding',
+    method: 'createBurnLock',
+    payload: {
+      type: 'object',
+      required: ['entitlementId'],
+      additionalProperties: false,
+      properties: { entitlementId: { type: 'string', pattern: '^0x[0-9a-fA-F]{64}$', description: "The bank's own OPEN Redemption Entitlement" } },
+    },
+    // Arrow functions: maturity-redemptions.ts is read at call time, like the other modules this one names.
+    check: (db, payload) => checkRedemption(db, payload as { entitlementId: string }, false),
+    approved: (db, instruction) => approveRedemption(db, instruction.payload as { entitlementId: string }),
   },
   // Releasing a held coupon (spec §5.9, control by exception): an anomaly holds a Coupon Event's snapshot, funding or a
   // payment and never pays it; a BI Operator makes the override, a BI Approver checks it. It signs nothing itself: the
