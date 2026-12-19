@@ -1,0 +1,16 @@
+{
+  "org": "mandiri",
+  "prepared": [],
+  "transactions": 141,
+  "byFunction": {
+    "noto:delegateLock(bytes32,address,bytes)": 39,
+    "noto:createBurnLock(string,uint256,bytes,bytes)": 9,
+    "noto:prepareUnlock(bytes32,string,(string,uint256)[],bytes,bytes)": 29,
+    "noto:lock(uint256,bytes)": 30,
+    "public:cancel()": 3,
+    "public:create((uint8,bytes32,bytes32,uint64,bytes32),(address,bytes)[],(address,bytes32,bytes)[],address[],address[])": 16,
+    "public:execute()": 9,
+    "noto:transfer(string,uint256,bytes)": 5,
+    "public:setIdentityProperty(bytes32,string,string)": 1
+  }
+}

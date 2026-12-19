@@ -1,0 +1,49 @@
+{
+  "org": "bri",
+  "lines": 18357,
+  "findings": [
+    {
+      "line": 14185,
+      "found": [
+        "Wallet id bri.dfabi.holding"
+      ],
+      "text": "[2026-12-19T00:09:32.937Z]  INFO handling transaction 19bd4c4f-cb48-42f4-b321-aea744b8b065 from signer bri.dfabi.holding@bri component=sequencer_manager pid=1"
+    },
+    {
+      "line": 14312,
+      "found": [
+        "Wallet id bri.dfabi.holding"
+      ],
+      "text": "[2026-12-19T00:09:33.024Z]  INFO Resolved key (cached): identifier=bri.dfabi.holding algorithm=ecdsa:secp256k1 verifierType=eth_address keyHandle=m/44'/60'/3'/1/0 verifier=0x6c69928fe077934821f5b80c724d4e173f950497 component=sequencer_manager component=sequencer component=keymanager component=keyman"
+    },
+    {
+      "line": 14316,
+      "found": [
+        "Wallet id bri.dfabi.holding"
+      ],
+      "text": "[2026-12-19T00:09:33.024Z]  INFO Wallet 'signer-1' signing 32 bytes with keyIdentifier=bri.dfabi.holding keyHandle=m/44'/60'/3'/1/0 algorithm=ecdsa:secp256k1 payloadType=opaque:rsv component=sequencer_manager component=sequencer component=keymanager contract=0xd9cef01aadf7227321be5012eb1c91ec85e97ec"
+    },
+    {
+      "line": 14852,
+      "found": [
+        "Wallet id bri.dfabi.holding"
+      ],
+      "text": "[2026-12-19T00:09:44.979Z]  INFO handling transaction 0c2db636-3ce0-4683-aa69-a92905d23983 from signer bri.dfabi.holding@bri component=sequencer_manager pid=1"
+    },
+    {
+      "line": 14928,
+      "found": [
+        "Wallet id bri.dfabi.holding"
+      ],
+      "text": "[2026-12-19T00:09:45.038Z]  INFO Resolved key (cached): identifier=bri.dfabi.holding algorithm=ecdsa:secp256k1 verifierType=eth_address keyHandle=m/44'/60'/3'/1/0 verifier=0x6c69928fe077934821f5b80c724d4e173f950497 component=sequencer_manager component=sequencer component=keymanager component=keyman"
+    },
+    {
+      "line": 14932,
+      "found": [
+        "Wallet id bri.dfabi.holding"
+      ],
+      "text": "[2026-12-19T00:09:45.038Z]  INFO Wallet 'signer-1' signing 32 bytes with keyIdentifier=bri.dfabi.holding keyHandle=m/44'/60'/3'/1/0 algorithm=ecdsa:secp256k1 payloadType=opaque:rsv component=sequencer_manager component=sequencer component=keymanager contract=0xd9cef01aadf7227321be5012eb1c91ec85e97ec"
+    }
+  ],
+  "total": 6
+}

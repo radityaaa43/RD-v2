@@ -156,15 +156,21 @@ const commitmentOf = (
     salt: t.salt,
   });
 
-/** Moves a trade to `status`, recording it with its version in the history; progress clears the last failure. */
+/**
+ * Moves a trade to `status`, recording it with its version in the history; progress clears the last failure. An ended trade
+ * never moves again, and a CANCELLING one only to its end or to the settlement of an atom that went final anyway: a step that
+ * read the trade before a cancellation landed never overwrites it (T27-B). Whether the trade moved.
+ */
 async function advance(db: pg.Pool | pg.PoolClient, tradeId: string, status: TradeStatus, set: Record<string, unknown> = {}) {
   const assignments = Object.keys(set).map((column, i) => `, ${column} = $${i + 3}`);
-  await db.query(
+  const { rowCount } = await db.query(
     `UPDATE secondary_trade SET status = $2, history = history || jsonb_build_array(jsonb_build_object('status', $2::text, 'version', version, 'at', now())),
             failure = NULL, updated_at = now()${assignments.join('')}
-      WHERE trade_id = $1`,
+      WHERE trade_id = $1 AND status NOT IN (${finalList})
+        AND (status <> 'CANCELLING' OR $2 IN ('CANCELLED', 'FAILED', 'EXPIRED', 'LEDGER_SETTLED'))`,
     [tradeId, status, ...Object.values(set)],
   );
+  return !!rowCount;
 }
 
 /** An active Asset Instance as AssetRegistry shows it to this bank. */
@@ -859,7 +865,7 @@ export function secondaryTrades({ pool, engine, organization, chainId, paladin, 
       });
       if (problems.length) return wait(t, `this bank does not delegate: ${problems.join('; ')}`);
       await transaction(pool, async (db) => {
-        await advance(db, t.trade_id, 'DELEGATING', { atom, atom_transaction: transactionHash });
+        if (!(await advance(db, t.trade_id, 'DELEGATING', { atom, atom_transaction: transactionHash }))) return;
         await enqueueMessage(db, { messageType: 'trade.atom', recipientOrganizationId: t.buyer, correlationId: t.trade_id, schemaVersion: 1, payload: { tradeId: t.trade_id, version: t.version, atom, transactionHash } });
       });
       return true;
@@ -919,7 +925,7 @@ export function secondaryTrades({ pool, engine, organization, chainId, paladin, 
       if (typeof leg === 'string') return leg === 'ended' ? false : wait(t, leg);
       const executor = (await paladin.resolveSigningIdentity(buyerAtom)).toLowerCase();
       await transaction(pool, async (db) => {
-        await advance(db, t.trade_id, 'PREPARED', { rd_lock: leg, buyer_executor: executor });
+        if (!(await advance(db, t.trade_id, 'PREPARED', { rd_lock: leg, buyer_executor: executor }))) return;
         await enqueueMessage(db, { messageType: 'trade.prepared', recipientOrganizationId: t.seller, correlationId: t.trade_id, schemaVersion: 1, payload: { tradeId: t.trade_id, version: t.version, ...leg, executor } });
       });
       return false;

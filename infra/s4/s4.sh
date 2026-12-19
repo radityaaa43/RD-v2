@@ -23,9 +23,10 @@ APP_RESOURCES='{requests: {cpu: 50m, memory: 128Mi}, limits: {cpu: "1", memory: 
 PEER_PORT=8443
 
 # One image each for every Organization, tagged by content so a changed build rolls the Deployments, loaded into kind.
+# No provenance attestation: it carries the build time, so the same source would get a new tag on every build.
 image() {
   local name=$1 dockerfile=$2 id
-  id=$(docker build -q -f "$dockerfile" .)
+  id=$(docker build -q --provenance=false -f "$dockerfile" .)
   docker tag "$id" "$name:${id:7:12}"
   kind load docker-image "$name:${id:7:12}" --name "$CLUSTER" >/dev/null
   echo "$name:${id:7:12}"

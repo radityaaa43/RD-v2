@@ -7,7 +7,7 @@
     "typecheck": "tsc",
     "test": "vitest run --dir test",
     "test:s3": "vitest run --dir s3",
-    "test:s4": "vitest run --dir s4 --no-file-parallelism --test-timeout 60000"
+    "test:s4": "vitest run --dir s4 --no-file-parallelism --test-timeout 60000 --exclude s4/operations.test.ts && vitest run --dir s4 --test-timeout 60000 s4/operations.test.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.6",

@@ -9,10 +9,10 @@ export default tseslint.config(
   tseslint.configs.recommended,
   { files: ['apps/backend/**/*.ts'], languageOptions: { globals: globals.node } },
   {
-    // The Paladin adapter is the only application code that touches the Paladin SDK (spec §3.3, ADR-0015). S3 tests may use
-    // the SDK directly, for example to deploy contracts (spec §11.2), and so may the S4 deployment's contract deployer.
+    // The Paladin adapter is the only application code that touches the Paladin SDK (spec §3.3, ADR-0015). S3 and S4 tests may
+    // use the SDK directly, for example to deploy contracts or to read a node's own records (spec §11.2).
     files: ['**/*.{js,ts,tsx}'],
-    ignores: ['apps/backend/src/paladin.ts', 'apps/backend/s3/**', 'apps/backend/s4/ledger-contracts.ts'],
+    ignores: ['apps/backend/src/paladin.ts', 'apps/backend/s3/**', 'apps/backend/s4/**'],
     rules: {
       'no-restricted-imports': [
         'error',
