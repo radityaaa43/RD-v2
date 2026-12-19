@@ -47,7 +47,10 @@ One kubo node per Organization (`ipfs-bi`, `ipfs-bri`, ...), image `ipfs/kubo:v0
 
 ## CI
 
-GitHub CI runs no devnet (ADR-0022). Run S3 on this host: `flock /home/ecs-user/project/rd/rd-v2-impl-notes/devnet.lock pnpm devnet:smoke`, and S4 with `pnpm s4:smoke`.
+GitHub CI runs no devnet (ADR-0022). Run S3 on this host with `pnpm devnet:smoke [s3 file ...]` and S4 with `pnpm s4:smoke`.
+
+- **The devnet lock.** The scripts take one host-wide lock (`RDV2_DEVNET_LOCK`, default `/tmp/rd-v2-devnet.lock`). S3 files share it, so several S3 runs go in parallel. `up`, S4, the whole S3 suite, `bi-outage` and `upstream-defects` take it alone. `vitest` collects `s3/` and `s4/` only under that lock; a bare `vitest run` runs S1.
+- **What to run.** After a change, run the S3 files it touches, and leave files that already passed on unchanged code. The whole suite runs once, at the final review. Each file deploys its own contracts and databases, because its tests change ledger state.
 
 ## Isolation
 

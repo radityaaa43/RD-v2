@@ -44,5 +44,7 @@ jobs:
       - run: forge fmt --check
       - run: forge build --deny warnings
       - run: forge test
+      - name: Every contract keeps 1 KiB under EIP-170
+        run: forge build --sizes --json | jq -e 'to_entries | map(select(.value.runtime_margin < 1024)) | if length == 0 then true else (map(.key) | error("under 1 KiB margin: \(join(", "))")) end'
       - name: Backend contract artifacts match the sources
         run: ./export-artifacts.sh && git diff --exit-code ../apps/backend/contracts

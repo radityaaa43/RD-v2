@@ -405,6 +405,7 @@ EOF
 }
 
 s4_up() {
+  lock x
   local org i address hash host contracts lines peers
   for org in "${ORGS[@]}"; do
     k "$org" rollout status "statefulset/paladin-$org" --timeout=5s >/dev/null 2>&1 || die "the devnet has no ready $org node: run pnpm devnet:up"
@@ -453,6 +454,7 @@ s4_up() {
 }
 
 s4_smoke() {
+  lock x
   pnpm --filter @rd-v2/backend test:s4
 }
 

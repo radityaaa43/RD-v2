@@ -53,6 +53,19 @@ h() {
     HELM_REPOSITORY_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/rd-v2-devnet/helm" helm --kube-context "$CONTEXT" "$@"
 }
 die() { echo "devnet: $*" >&2; exit 1; }
+# One host-wide devnet lock: S3 runs share it (s); rolls, S4 and the S3 files that stop or probe nodes take it alone (x).
+# A process tree takes it once; RDV2_DEVNET_LOCKED marks it held and lets vitest collect s3/ and s4/.
+LOCK=${RDV2_DEVNET_LOCK:-/tmp/rd-v2-devnet.lock}
+lock() {
+  case "${RDV2_DEVNET_LOCKED:-}" in
+    x) return ;;
+    s) [[ $1 == s ]] && return; die "this needs the devnet lock alone; the caller holds it shared" ;;
+  esac
+  exec 9>"$LOCK"
+  echo "devnet: waiting for the devnet lock ($1) at $LOCK" >&2
+  flock "-$1" 9
+  export RDV2_DEVNET_LOCKED=$1
+}
 # Node with this repository's dependencies (ethers), for key and genesis generation.
 js() { (cd "$ROOT/apps/backend" && node --input-type=module -e "$@"); }
 
@@ -403,6 +416,7 @@ admit() {
 }
 
 up() {
+  lock x
   local i org refs
   if kind get clusters | grep -qx "$CLUSTER"; then
     # Host ports and the genesis validators are fixed when the cluster is created: a new bank needs a fresh devnet.
@@ -499,6 +513,8 @@ down() { kind delete cluster --name "$CLUSTER"; }
 
 smoke() {
   local urls=() i
+  # The whole suite, bi-outage (stops BI's node) and upstream-defects (probes the nodes) run alone.
+  if [[ $# -eq 0 || " $* " == *bi-outage* || " $* " == *upstream-defects* ]]; then lock x; else lock s; fi
   for i in "${!ORGS[@]}"; do
     urls+=("${ORGS[$i]}=http://127.0.0.1:$(host_port "$(paladin_port "$i")"),http://127.0.0.1:$(host_port "$(besu_port "$i")"),http://$(kind_node_ip):$(ipfs_port "$i")")
   done

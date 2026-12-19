@@ -5,7 +5,7 @@
   "scripts": {
     "start": "node src/server.ts",
     "typecheck": "tsc",
-    "test": "vitest run --dir test",
+    "test": "vitest run",
     "test:s3": "vitest run --dir s3",
     "test:s4": "vitest run --dir s4 --no-file-parallelism --test-timeout 60000 --exclude '**/operations.test.ts' && vitest run --dir s4 --test-timeout 60000 s4/operations.test.ts"
   },
