@@ -1,0 +1,10 @@
+{
+  "org": "bca",
+  "workloads": [
+    "backend",
+    "frontend"
+  ],
+  "lines": 39,
+  "amounts": 26,
+  "findings": []
+}

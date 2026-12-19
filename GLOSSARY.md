@@ -51,12 +51,16 @@ A **Fixed Income Bond** **Product**: fixed-coupon government instrument, simulat
 The face amount of a **DFABI** holding or movement, in rupiah. Holdings are counted in Nominal, not in notes.
 _Avoid_: units, quantity of notes
 
+**Portfolio**:
+A bank's **DFABI** holdings across every **Series**, in **Nominal**, held in its **DFABI Holding Wallet**. A console section on a bank stack.
+_Avoid_: securities account, custody
+
 **Denomination**:
 The smallest Nominal increment a **Series** may be issued, held or moved in, such as Rp1,000,000. Unit count is Nominal divided by Denomination.
 _Avoid_: lot, face value per unit
 
 **Tranche**:
-One issuance into a **Series**. The first issuance is the first Tranche; each reopening adds another under the same terms, with its own approved size.
+One issuance into a **Series**. The first issuance is the first Tranche; each reopening adds another under the same terms, with its own approved size. Core scope has one Tranche per Series; reopening is Extended.
 _Avoid_: reissue, batch
 
 **Series**:
@@ -153,7 +157,11 @@ The unique reference that ties one **RD Issuance** or **RD Redemption** across *
 ## Lifecycle
 
 **Auction**:
-BI's sale of a **Series** to banks by bidding, run in **Mock D-ETP**.
+BI's sale of a **Series** to banks by bidding, run in **Mock D-ETP**. It fixes the **Settlement Date** of its **Awards**.
+
+**Settlement Date**:
+The date an **Auction**'s **Awards** settle on, from which price, yield and settlement amount are computed under the **Series**' calculation convention.
+_Avoid_: auction date, value date
 
 **Award**:
 The result of an **Auction** for one winning bank: **Series**, **Nominal**, price, settlement amount and date. An Award is not settled until its **Primary Award** completes.
@@ -193,6 +201,18 @@ The part of each **Organization**'s application that brings every **Settlement A
 **Recovery Console**:
 Where an **Organization**'s **Users** monitor **Settlement Attempts** and approve recovery actions within their own authority.
 
+**Mirror correction**:
+A **Recovery Console** action under maker-checker that brings an **Asset Instance**'s policy balances back to canonical ownership after a failed callback. It never changes ownership or supply. BI's recovery **Signing Identity** (`bi.recovery`) applies it, and only it.
+_Avoid_: rebalance, mirror reset
+
+**Secondary Market**:
+Where banks trade **DFABI** with each other after the **Primary Award**: **Trade Proposals**, **Trade Acceptances** and their **Secondary Settlements**. A console section; in page text prefer the specific term.
+_Avoid_: OTC desk, exchange
+
+**Asset Servicing**:
+BI's and each bank's handling of a **Series** after issuance: **Coupon Events**, **Redemption Events** and the **Treasury Wallet** payments behind them. A console section; in page text prefer the specific term.
+_Avoid_: corporate actions
+
 **Coupon Event**:
 One scheduled **Coupon Payment** of a **Series**, from its **Record Date** snapshot until every **Entitlement** is paid or settled.
 _Avoid_: coupon run, payout batch
@@ -205,11 +225,15 @@ The single point in ledger history at which holdings are fixed, for a **Record D
 _Avoid_: snapshot time, cut-off
 
 **Entitlement**:
-The amount of a **Coupon Payment** or **Redemption** a holder is owed, from its holding on the **Record Date**.
+The amount of a **Coupon Payment** or **Redemption** a holder is owed, from its holding on the **Record Date**. BI's internal payment authorization record: a bank receives its own calculation details and payment confirmation, and approves nothing.
 
 **Payment Authorization**:
 BI's approval of one specific **RD** payment from the **Treasury Wallet**: a **Coupon Payment**, a **Redemption** or the return of **Primary Award** proceeds to the **Issuer**. Usable once.
 _Avoid_: payment instruction
+
+**Proceeds Sweep**:
+The return of a **Tranche**'s **Primary Award** proceeds from the **Treasury Wallet** to the **Issuer** once its distribution is over: the **RD** is burned under a **Payment Authorization**, then the Issuer's account is credited.
+_Avoid_: proceeds transfer
 
 **Maturity**:
 The contractual date on which the principal of a **Series** becomes due and **Redemption** becomes eligible for execution. Trading terminates separately at the applicable Trading Cutoff.

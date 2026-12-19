@@ -1,0 +1,12 @@
+{
+  "org": "bi",
+  "workloads": [
+    "backend",
+    "frontend",
+    "mock-rtgs",
+    "mock-detp"
+  ],
+  "lines": 3501,
+  "amounts": 26,
+  "findings": []
+}

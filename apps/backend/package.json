@@ -5,22 +5,31 @@
   "scripts": {
     "start": "node src/server.ts",
     "typecheck": "tsc",
-    "test": "vitest run --dir test",
-    "test:s3": "vitest run --dir s3"
+    "test": "vitest run",
+    "test:s3": "vitest run --dir s3",
+    "test:s4": "vitest run --dir s4 --no-file-parallelism --test-timeout 60000 --exclude '**/operations.test.ts' && vitest run --dir s4 --test-timeout 60000 s4/operations.test.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^11.1.6",
     "@fastify/swagger": "^9.10.0",
-    "@lfdecentralizedtrust/paladin-sdk": "1.0.0",
+    "@lfdecentralizedtrust/paladin-sdk": "1.0.1-rc.2",
     "@node-rs/argon2": "^2.2.2",
+    "@rd-v2/business-messages": "workspace:*",
+    "@rd-v2/convention": "workspace:*",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
     "axios": "^1.22.0",
     "ethers": "^6.17.0",
     "fastify": "^5.12.10",
-    "pg": "^8.23.1"
+    "pg": "^8.23.1",
+    "xmllint-wasm": "5.3.0"
   },
   "devDependencies": {
+    "@openzeppelin/contracts": "5.4.0",
+    "@openzeppelin/contracts-upgradeable": "5.4.0",
     "@types/node": "^22.20.8",
     "@types/pg": "^8.23.1",
+    "solc": "0.8.30",
     "vitest": "^5.1.2"
   }
 }

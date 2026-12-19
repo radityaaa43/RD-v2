@@ -1,4 +1,20 @@
+import type pg from 'pg';
+import { bidPayload, checkBid, submitBid } from './auctions.ts';
 import type { OrganizationConfig } from './config.ts';
+import type { IpfsAdapter } from './ipfs.ts';
+import { requestIssuance, startCompensation } from './conversions.ts';
+import { couponEventRetry } from './coupon-payments.ts';
+import { dfabiSigningIdentities, rdSigningIdentities } from './deployments.ts';
+import { approveDfabiPolicyChange, checkDfabiPolicyChange, eligibilityPayload, marketStatusPayload, type DfabiPolicyChange } from './dfabi-policy.ts';
+import type { PeerDirectory } from './peers.ts';
+import { approveRdPolicyChange, changeSchema, checkRdPolicyChange, type RdPolicyChange } from './rd-policy.ts';
+import { approveCorrection, checkCorrectionRequest, correctionPayload, maskedCorrection, type CorrectionRequest } from './mirror-corrections.ts';
+import { checkDfabiPauseLift, checkPauseLift, liftConversionPause, liftDfabiPause, type DfabiPauseLift, type PauseLift } from './reconciliation.ts';
+import { requestRedemption } from './redemptions.ts';
+import { approveRedemption, checkRedemption } from './maturity-redemptions.ts';
+import { approveIncidentUpdate, approveRecovery, checkIncidentUpdate, checkRecovery, incidentPayload, recoveryPayload, type IncidentUpdate } from './recovery-console.ts';
+import { approveProposal, approveResponse, checkProposal, checkResponse, proposalPayload, responsePayload, type ProposalPayload } from './secondary-trades.ts';
+import { approveTransfer, checkTransfer, type TransferPayload } from './transfers.ts';
 import type { BusinessRole } from './roles.ts';
 
 /**
@@ -8,29 +24,306 @@ import type { BusinessRole } from './roles.ts';
 export interface Operation {
   makers: readonly BusinessRole[];
   checkers: readonly BusinessRole[];
-  /** The Wallet function whose Signing Identity becomes `from`. */
-  walletFunction: string;
+  /** The Wallet function whose Signing Identity becomes `from`; absent, `signingIdentity` names it. */
+  walletFunction?: string;
+  /** A fixed BI Signing Identity that is no Wallet's, or null when the operation signs nothing on the ledger. */
+  signingIdentity?: string | null;
   method: string;
+  /**
+   * The Series code of the Asset Instance it acts on: refused while that instance is COMPROMISED (spec §5.11). Absent on
+   * a recovery operation, which a COMPROMISED instance never blocks.
+   */
+  seriesCode?: string;
   /** JSON Schema of the instruction payload; it never carries a Signing Identity. */
   payload: object;
+  /** Refuses, with a Problem, an instruction that cannot be carried out now; runs on submission. */
+  check?: (db: pg.Pool, payload: object, organization: OrganizationConfig, now: Date, peers?: PeerDirectory, ipfs?: IpfsAdapter) => Promise<unknown>;
+  /**
+   * The payload as a reader without per-owner access sees it (spec §8.4); absent, everyone who reads Instructions sees it
+   * whole. Whole for an auditor, and for a checker of the operation while it awaits a decision.
+   */
+  masked?: (payload: object) => object;
+  /** Runs in the approval's transaction: an approval with no business effect, or an effect without approval, never commits. */
+  approved?: (
+    db: pg.PoolClient,
+    instruction: { id: string; payload: object; maker_id: string; checker_id: string },
+    organization: OrganizationConfig,
+    chainId: number,
+    now: Date,
+    ipfs?: IpfsAdapter,
+  ) => Promise<void>;
 }
 
+const conversionPayload = {
+  type: 'object',
+  required: ['conversionId'],
+  additionalProperties: false,
+  properties: { conversionId: { type: 'string', format: 'uuid', description: 'The RD Issuance conversion' } },
+} as const;
+const conversionOf = (payload: object) => (payload as { conversionId: string }).conversionId;
+
 export const operations = {
-  // Sandbox seed operation; RD transfer between banks is built out in #82.
+  // RD transfer between banks (spec §5.3): the RD Settlement Wallet pays the payee bank's RD Settlement Wallet. The bank's
+  // own limits are checked on submission and again on approval; then its backend submits the Noto transfer (src/transfers.ts).
   'rd.transfer': {
     makers: ['bank.operator'],
     checkers: ['bank.approver'],
     walletFunction: 'rd.settlement',
     method: 'transfer',
+    seriesCode: 'RD',
     payload: {
       type: 'object',
-      required: ['to', 'amount'],
+      required: ['recipient', 'amount'],
       additionalProperties: false,
       properties: {
-        to: { type: 'string', minLength: 1, description: 'Receiving Wallet id' },
-        amount: { type: 'string', pattern: '^[1-9][0-9]*$', description: 'Raw ledger units, decimal string' },
+        recipient: { type: 'string', pattern: '^[a-z0-9-]+$', maxLength: 50, description: 'The payee bank (Organization id); its RD Settlement Wallet receives' },
+        amount: { type: 'string', pattern: '^[1-9][0-9]*00$', maxLength: 78, description: 'Raw ledger units (scale 4), decimal string, whole sen' },
       },
     },
+    // Arrow functions: transfers.ts is read at call time, like the other modules this one names.
+    check: (db, payload, organization) => checkTransfer(db, payload as TransferPayload, organization),
+    approved: (db, instruction, organization, chainId) => approveTransfer(db, instruction, organization, chainId),
+  },
+  // RD Issuance (spec §5.2): on approval the bank sends conversion.request to BI. BI's bi.rd.minter signs the mint; the
+  // Wallet named here is the one that receives it.
+  'rd.issuance': {
+    makers: ['bank.operator'],
+    checkers: ['bank.approver'],
+    walletFunction: 'rd.settlement',
+    method: 'conversion.request',
+    seriesCode: 'RD',
+    payload: {
+      type: 'object',
+      required: ['amount'],
+      additionalProperties: false,
+      properties: {
+        amount: { type: 'string', pattern: '^[1-9][0-9]*00$', maxLength: 78, description: 'Raw ledger units (scale 4), decimal string, whole sen' },
+      },
+    },
+    // An arrow function: conversions.ts reaches this module through messaging.ts, so its export is read at call time.
+    approved: (db, instruction, organization) => requestIssuance(db, instruction as { id: string; payload: { amount: string } }, organization),
+  },
+  // RD Redemption (spec §5.4): on approval the bank sends conversion.request to BI. Once BI accepts it, the Wallet named
+  // here burn-locks the RD and delegates the lock to bi.rd.redemption, which burns it before Mock RTGS credits the Giro Account.
+  'rd.redemption': {
+    makers: ['bank.operator'],
+    checkers: ['bank.approver'],
+    walletFunction: 'rd.settlement',
+    method: 'conversion.request',
+    seriesCode: 'RD',
+    payload: {
+      type: 'object',
+      required: ['amount'],
+      additionalProperties: false,
+      properties: {
+        amount: { type: 'string', pattern: '^[1-9][0-9]*00$', maxLength: 78, description: 'Raw ledger units (scale 4), decimal string, whole sen' },
+      },
+    },
+    approved: (db, instruction, organization) => requestRedemption(db, instruction as { id: string; payload: { amount: string } }, organization),
+  },
+  // A competitive bid (spec §5.5 step 2): on approval the bank sends a signed auction.bid to BI. Off the ledger: Mock D-ETP
+  // records it, so it signs nothing.
+  'auction.bid': {
+    makers: ['bank.operator'],
+    checkers: ['bank.approver'],
+    signingIdentity: null,
+    method: 'auction.bid',
+    payload: bidPayload,
+    // Arrow functions: auctions.ts reaches this module through messaging.ts, so its exports are read at call time.
+    check: (db, payload) => checkBid(db, payload),
+    approved: (db, instruction) => submitBid(db, instruction),
+  },
+  // Secondary FoP and DvP (spec §5.7, §5.8): the seller's Trade Proposal, one version, sent on approval to the buyer only. Its
+  // DFABI Holding Wallet signs the transfer (FoP) or the DFABI lock (DvP) once the buyer accepts. The buyer's Trade Acceptance or Rejection answers one
+  // version; both travel as signed Business Messages, off the ledger.
+  'trade.proposal': {
+    makers: ['bank.operator'],
+    checkers: ['bank.approver'],
+    walletFunction: 'dfabi.holding',
+    method: 'transfer',
+    payload: proposalPayload,
+    // Arrow functions: secondary-trades.ts reaches this module through messaging.ts, so its exports are read at call time.
+    check: (db, payload, organization, now, _peers, ipfs) => checkProposal(db, payload as ProposalPayload, organization, now, ipfs),
+    approved: (db, instruction, organization, chainId, now, ipfs) => approveProposal(db, instruction, organization, chainId, now, ipfs),
+  },
+  'trade.acceptance': {
+    makers: ['bank.operator'],
+    checkers: ['bank.approver'],
+    signingIdentity: null,
+    method: 'trade.acceptance',
+    payload: responsePayload(false),
+    check: (db, payload, _organization, now) => checkResponse(db, payload as { tradeId: string; version: number }, now),
+    approved: (db, instruction, _organization, _chainId, now) => approveResponse(db, instruction, true, now),
+  },
+  'trade.rejection': {
+    makers: ['bank.operator'],
+    checkers: ['bank.approver'],
+    signingIdentity: null,
+    method: 'trade.rejection',
+    payload: responsePayload(true),
+    check: (db, payload, _organization, now) => checkResponse(db, payload as { tradeId: string; version: number }, now),
+    approved: (db, instruction, _organization, _chainId, now) => approveResponse(db, instruction, false, now),
+  },
+  // Lifting the RD conversion pause (spec §5.4, §9.8): a BI Policy Administrator makes it, a BI Approver checks it;
+  // `bi.policy.admin` then clears the pause on the RD core hook.
+  'rd.conversion-pause.lift': {
+    makers: ['bi.policy-admin'],
+    checkers: ['bi.approver'],
+    signingIdentity: rdSigningIdentities.policyAdmin,
+    method: 'setConversionPaused',
+    seriesCode: 'RD',
+    payload: {
+      type: 'object',
+      required: ['reason', 'incidentId'],
+      additionalProperties: false,
+      properties: {
+        reason: { type: 'string', minLength: 1, maxLength: 500 },
+        incidentId: { type: ['string', 'null'], format: 'uuid', description: 'The incident whose pause this lifts; null for a pause set by a BI Policy Administrator' },
+      },
+    },
+    check: (db, payload) => checkPauseLift(db, payload as PauseLift),
+    approved: (db, instruction) => liftConversionPause(db, instruction as { id: string; payload: PauseLift }),
+  },
+  // Lifting a Series' hook pause that reconciliation set on an unexplained mirror difference (spec §9.5): a BI Policy
+  // Administrator makes it, a BI Approver checks it; `bi.policy.admin` then clears the pause on the Series' DFABI core hook.
+  'dfabi.pause.lift': {
+    makers: ['bi.policy-admin'],
+    checkers: ['bi.approver'],
+    signingIdentity: dfabiSigningIdentities.policyAdmin,
+    method: 'setPaused',
+    payload: {
+      type: 'object',
+      required: ['seriesCode', 'reason', 'incidentId'],
+      additionalProperties: false,
+      properties: {
+        seriesCode: { type: 'string', minLength: 1, maxLength: 100 },
+        reason: { type: 'string', minLength: 1, maxLength: 500 },
+        incidentId: { type: 'string', format: 'uuid', description: 'The incident whose pause this lifts' },
+      },
+    },
+    check: (db, payload) => checkDfabiPauseLift(db, payload as DfabiPauseLift),
+    approved: (db, instruction) => liftDfabiPause(db, instruction as { id: string; payload: DfabiPauseLift }),
+  },
+  // Mirror correction (spec §9.7, AC-14.3, ADR-0013, ADR-0024): a Recovery Console manual action. A BI Operator asks for
+  // the correction BI read from canonical Noto, a different BI Approver checks it; the recovery identity then applies it to
+  // the instance's core hook (src/mirror-corrections.ts). A recovery operation: it names its instance in its payload.
+  'mirror.correction': {
+    makers: ['bi.operator'],
+    checkers: ['bi.approver'],
+    signingIdentity: rdSigningIdentities.recovery,
+    method: 'correctMirror',
+    payload: correctionPayload,
+    check: (db, payload) => checkCorrectionRequest(db, payload as CorrectionRequest),
+    masked: (payload) => maskedCorrection(payload as CorrectionRequest),
+    approved: (db, instruction) => approveCorrection(db, instruction),
+  },
+  // RD policy (spec §6.2 to §6.4, FR-13): a BI Policy Administrator makes the change, a BI Approver checks it; once approved
+  // `bi.policy.admin` sends it to the RD core hook as the next policyVersion (src/rd-policy.ts).
+  'rd.policy.change': {
+    makers: ['bi.policy-admin'],
+    checkers: ['bi.approver'],
+    signingIdentity: rdSigningIdentities.policyAdmin,
+    method: 'rd-policy.change',
+    seriesCode: 'RD',
+    payload: changeSchema,
+    check: (db, payload, organization, _now, peers) => checkRdPolicyChange(db, payload as RdPolicyChange, organization.id, peers),
+    approved: (db, instruction) => approveRdPolicyChange(db, instruction),
+  },
+  // DFABI market status and DvP eligibility (spec §6.1, decisions item 3): a BI Policy Administrator makes the change, a BI
+  // Approver checks it; `bi.policy.admin` then applies it to the Series' DFABI core hook (src/dfabi-policy.ts).
+  'dfabi.market-status': {
+    makers: ['bi.policy-admin'],
+    checkers: ['bi.approver'],
+    signingIdentity: dfabiSigningIdentities.policyAdmin,
+    method: 'setMarketOpen',
+    payload: marketStatusPayload,
+    check: (db, payload) => checkDfabiPolicyChange(db, { ...payload, change: 'market' } as DfabiPolicyChange),
+    approved: (db, instruction) => approveDfabiPolicyChange(db, instruction, 'market'),
+  },
+  'dfabi.eligibility': {
+    makers: ['bi.policy-admin'],
+    checkers: ['bi.approver'],
+    signingIdentity: dfabiSigningIdentities.policyAdmin,
+    method: 'setEligible',
+    payload: eligibilityPayload,
+    check: (db, payload) => checkDfabiPolicyChange(db, { ...payload, change: 'eligibility' } as DfabiPolicyChange),
+    approved: (db, instruction) => approveDfabiPolicyChange(db, instruction, 'eligibility'),
+  },
+  // Maturity Redemption (spec §5.10, D5): the bank's DFABI Holding Wallet burn-locks its holding for the Redemption atom.
+  // Like rd.redemption, a Bank Approver checks it; nothing is locked before the approval.
+  'dfabi.redemption': {
+    makers: ['bank.operator'],
+    checkers: ['bank.approver'],
+    walletFunction: 'dfabi.holding',
+    method: 'createBurnLock',
+    payload: {
+      type: 'object',
+      required: ['entitlementId'],
+      additionalProperties: false,
+      properties: { entitlementId: { type: 'string', pattern: '^0x[0-9a-fA-F]{64}$', description: "The bank's own OPEN Redemption Entitlement" } },
+    },
+    // Arrow functions: maturity-redemptions.ts is read at call time, like the other modules this one names.
+    check: (db, payload) => checkRedemption(db, payload as { entitlementId: string }, false),
+    approved: (db, instruction) => approveRedemption(db, instruction.payload as { entitlementId: string }),
+  },
+  // Releasing a held coupon (spec §5.9, control by exception): an anomaly holds a Coupon Event's snapshot, funding or a
+  // payment and never pays it; a BI Operator makes the override, a BI Approver checks it. It signs nothing itself: the
+  // coupon scheduler then retakes or retries, under the same funding and single-use authorizations.
+  'coupon-event.retry': {
+    makers: ['bi.operator'],
+    checkers: ['bi.approver'],
+    signingIdentity: null,
+    method: 'coupon-event.retry',
+    payload: {
+      type: 'object',
+      required: ['couponEventId'],
+      additionalProperties: false,
+      properties: { couponEventId: { type: 'string', format: 'uuid', description: 'The held Coupon Event' } },
+    },
+    check: (db, payload) => couponEventRetry(db, (payload as { couponEventId: string }).couponEventId, false),
+    approved: (db, instruction) => couponEventRetry(db, (instruction.payload as { couponEventId: string }).couponEventId, true),
+  },
+  // Recovery Console manual actions (spec §9.8, ADR-0013, ADR-0024): each Organization's Operator makes them and its Approver
+  // checks them. A recovery signs nothing itself: the Recovery Engine runs it from canonical state with the attempt's own
+  // Signing Identities (spec §9.3), so it returns locks to their owners and never moves another Organization's assets.
+  'settlement-attempt.recover': {
+    makers: ['bi.operator', 'bank.operator'],
+    checkers: ['bi.approver', 'bank.approver'],
+    signingIdentity: null,
+    method: 'settlement-attempt.recover',
+    payload: recoveryPayload,
+    check: (db, payload, _organization, now) => checkRecovery(db, (payload as { attemptId: string }).attemptId, now, true),
+    approved: (db, instruction, _organization, _chainId, now) => approveRecovery(db, instruction, now),
+  },
+  // An incident's lifecycle (spec §9.8): opened when raised, then investigated and resolved, each step approved.
+  'incident.update': {
+    makers: ['bi.operator', 'bank.operator'],
+    checkers: ['bi.approver', 'bank.approver'],
+    signingIdentity: null,
+    method: 'incident.update',
+    payload: incidentPayload,
+    check: (db, payload) => checkIncidentUpdate(db, payload as IncidentUpdate, true),
+    approved: (db, instruction) => approveIncidentUpdate(db, instruction),
+  },
+  // Void-before-compensate (spec §5.2, AC-03.3): BI owns Mock RTGS compensation; each step needs its own approval. The
+  // void runs as bi.rd.conversion.registrar in the RD hook; the reversal signs nothing on the ledger.
+  'rd.issuance.void': {
+    makers: ['bi.operator'],
+    checkers: ['bi.approver'],
+    signingIdentity: rdSigningIdentities.conversionRegistrar,
+    method: 'voidConversionReference',
+    payload: conversionPayload,
+    check: (db, payload) => startCompensation(db, conversionOf(payload), 'void', false),
+    approved: (db, instruction) => startCompensation(db, conversionOf(instruction.payload), 'void', true),
+  },
+  'rd.issuance.reversal': {
+    makers: ['bi.operator'],
+    checkers: ['bi.approver'],
+    signingIdentity: null,
+    method: 'mock-rtgs.reversal',
+    payload: conversionPayload,
+    check: (db, payload) => startCompensation(db, conversionOf(payload), 'reversal', false),
+    approved: (db, instruction) => startCompensation(db, conversionOf(instruction.payload), 'reversal', true),
   },
 } as const satisfies Record<string, Operation>;
 
@@ -38,6 +331,7 @@ export type OperationName = keyof typeof operations;
 
 /** User → Business Role → authorized operation → Signing Identity: the only way `from` is chosen. */
 export function resolveSigner(organization: OrganizationConfig, operation: Operation) {
+  if (!operation.walletFunction) return { from: operation.signingIdentity ?? null, method: operation.method };
   const wallet = organization.wallets.find((w) => w.function === operation.walletFunction);
   if (!wallet) throw new Error(`${organization.id} has no ${operation.walletFunction} Wallet`);
   return { from: wallet.signingIdentity, method: operation.method };

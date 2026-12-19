@@ -83,7 +83,7 @@ contract RdCoreHookSecurityTest is RdCoreHookBase {
 
         vm.expectRevert(RdCoreHook.WrongNotoCall.selector);
         vm.prank(notary);
-        hook.onTransfer(bri, bri, mandiri, 1, "", _prepared(NOTO_MINT));
+        hook.onTransfer(bri, bri, mandiri, 100, "", _prepared(NOTO_MINT));
 
         vm.expectRevert(RdCoreHook.WrongNotoCall.selector);
         vm.prank(notary);
@@ -96,10 +96,8 @@ contract RdCoreHookSecurityTest is RdCoreHookBase {
         bytes32 lockId = keccak256("lock");
 
         vm.startPrank(notary);
-        vm.expectRevert(RdCoreHook.Unsupported.selector);
+        vm.expectRevert(RdCoreHook.InvalidAuthorization.selector); // a burn only under a payment authorization
         hook.onBurn(bri, bri, 1, "", p);
-        vm.expectRevert(RdCoreHook.Unsupported.selector);
-        hook.onLock(bri, lockId, bri, 1, "", p);
         vm.expectRevert(RdCoreHook.Unsupported.selector);
         hook.onPrepareMintUnlock(minter, lockId, recipients, "", p);
         vm.expectRevert(RdCoreHook.Unsupported.selector);
@@ -110,14 +108,6 @@ contract RdCoreHookSecurityTest is RdCoreHookBase {
         hook.onCreateTransferLock(bri, lockId, bri, 1, recipients, "", p);
         vm.expectRevert(RdCoreHook.Unsupported.selector);
         hook.onCreateMintLock(minter, lockId, recipients, "", p);
-        vm.expectRevert(RdCoreHook.Unsupported.selector);
-        hook.onCreateBurnLock(bri, lockId, bri, 1, "", p);
-        vm.expectRevert(RdCoreHook.Unsupported.selector);
-        hook.onPrepareUnlock(bri, lockId, recipients, "", p);
-        vm.expectRevert(RdCoreHook.Unsupported.selector);
-        hook.onDelegateLock(bri, lockId, mandiri, p);
-        vm.expectRevert(RdCoreHook.Unsupported.selector);
-        hook.handleDelegateUnlock(bri, lockId, recipients, "");
         vm.stopPrank();
     }
 

@@ -1,3 +1,4 @@
+import type pg from 'pg';
 import { Problem } from './problem.ts';
 
 /** Cursor pagination for every list (spec §7.8): `?limit&cursor` in, `{ items, nextCursor }` out. */
@@ -46,4 +47,21 @@ export function toPage<R, T>(rows: R[], limit: number, item: (row: R) => T, key:
   const items = rows.slice(0, limit);
   const last = items.at(-1);
   return { items: items.map(item), nextCursor: rows.length > limit && last ? encodeCursor(key(last)) : null };
+}
+
+/**
+ * One page of a list sorted by (timestamp, id), the keyset every list but the calendar versions uses. `sql` reads `$1`
+ * as the cursor's timestamp (null on the first page), `$2` as its id, `$3` as the row limit and `$4` on as `params`.
+ */
+export async function keysetPage<R extends pg.QueryResultRow, T = unknown>(
+  pool: pg.Pool,
+  { limit, cursor }: { limit: number; cursor?: string },
+  sql: string,
+  item: (row: R) => T,
+  key: (row: R) => string[],
+  params: unknown[] = [],
+) {
+  const after = cursor ? decodeCursor(cursor, 2) : null;
+  const { rows } = await pool.query<R>(sql, [after?.[0] ?? null, after?.[1] ?? null, limit + 1, ...params]).catch(rethrowInvalidCursor(after));
+  return toPage(rows, limit, item, key);
 }

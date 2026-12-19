@@ -1,0 +1,21 @@
+{
+  "name": "@rd-v2/mock-detp",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.ts",
+    "typecheck": "tsc",
+    "test": "vitest run --dir test"
+  },
+  "dependencies": {
+    "@fastify/swagger": "^9.10.0",
+    "@rd-v2/convention": "workspace:*",
+    "fastify": "^5.12.10",
+    "pg": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "@types/pg": "^8.23.1",
+    "vitest": "^5.1.2"
+  }
+}

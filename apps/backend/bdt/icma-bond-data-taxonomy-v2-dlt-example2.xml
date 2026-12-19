@@ -1,0 +1,196 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 	This xml document was created by the International Capital Market Association (ICMA) Bond Data Taxonomy Working Group. 
+		This document is representative of the final terms of a security offering termsheet but does not represent an actual offering and is not inclusive of all fields required for the isssuance of a new security.-->
+<Document xmlns="urn:icma:xsd:ICMABondDataTaxonomy" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="urn:icma:xsd:ICMABondDataTaxonomy icma-bond-data-taxonomy.xsd">
+	<ICMABondDataTaxonomy>
+		<DocumentInformation>
+			<BDTVersion>2.0.0</BDTVersion>
+			<DocumentVersion>1.0</DocumentVersion>
+			<DocumentDate>2025-08-26</DocumentDate>
+			<DocumentStatus>PENDING</DocumentStatus>
+			<DocumentContacts>
+				<Name/>
+			</DocumentContacts>
+			<Disclaimer/>
+		</DocumentInformation>
+		<IssuanceDataGroup>
+			<PartyGroup>
+				<Party>
+					<PartyName>European Bank</PartyName>
+					<LEIIdentifier>5493006YXS1U5GIHE752</LEIIdentifier>
+					<PartyRole>
+						<PartyRoleType>ISSUER</PartyRoleType>
+					</PartyRole>
+					<PartyRating>
+						<Rating>
+							<RatingAgency>SNPG</RatingAgency>
+							<RatingValue>AAA</RatingValue>
+						</Rating>
+						<Rating>
+							<RatingAgency>MOODYS</RatingAgency>
+							<RatingValue>Aaa</RatingValue>
+						</Rating>
+						<Rating>
+							<RatingAgency>FITCH</RatingAgency>
+							<RatingValue>AAA</RatingValue>
+						</Rating>
+					</PartyRating>
+				</Party>
+				<Party>
+					<PartyName>Bank Europe SE</PartyName>
+					<LEIIdentifier>8IBZUGJ7JPLF368JE346</LEIIdentifier>
+					<PartyRole>
+						<PartyRoleType>CENTRAL_ACCOUNT_KEEPER</PartyRoleType>
+					</PartyRole>
+					<PartyRole>
+						<PartyRoleType>FISCAL_AGENT</PartyRoleType>
+					</PartyRole>
+					<PartyRole>
+						<PartyRoleType>PAYING_AGENT</PartyRoleType>
+					</PartyRole>
+					<PartyRole>
+						<PartyRoleType>PLATFORM_OPERATOR</PartyRoleType>
+					</PartyRole>
+				</Party>
+				<Party>
+					<PartyName>French Bank</PartyName>
+					<LEIIdentifier>O2RNE8IBXP4R0TD8PU41</LEIIdentifier>
+					<PartyRole/>
+				</Party>
+				<Party>
+					<PartyName>Banco Santander, S.A.</PartyName>
+					<LEIIdentifier>7245000NZIQTPK869X55</LEIIdentifier>
+					<PartyRole>
+						<PartyRoleType>STABILISATION_MANAGER</PartyRoleType>
+					</PartyRole>
+				</Party>
+				<Party>
+					<PartyName>Law Firm 1</PartyName>
+					<LEIIdentifier>222100XOOHYO4PT4SR90</LEIIdentifier>
+					<PartyRole>
+						<PartyRoleType>LEGAL_ADVISOR</PartyRoleType>
+					</PartyRole>
+				</Party>
+				<Party>
+					<PartyName>Law Firm 2</PartyName>
+					<LEIIdentifier>213800Y1889A3PK3MM84</LEIIdentifier>
+					<PartyRole>
+						<PartyRoleType>LEGAL_ADVISOR</PartyRoleType>
+					</PartyRole>
+				</Party>
+				<Party>
+					<PartyName>Law Firm 3</PartyName>
+					<LEIIdentifier>2138009HQG7PPER2C920</LEIIdentifier>
+					<PartyRole>
+						<PartyRoleType>LEGAL_ADVISOR</PartyRoleType>
+					</PartyRole>
+				</Party>
+			</PartyGroup>
+			<Issuance>
+				<IssuanceType>PROGRAMME</IssuanceType>
+				<SpecifiedDenomination>
+					<Value>100000</Value>
+					<AmountType>NOMINAL</AmountType>
+				</SpecifiedDenomination>
+				<SpecifiedCurrency>EUR</SpecifiedCurrency>
+				<PricingDate>2022-11-29</PricingDate>
+				<IssueDate>2022-11-29</IssueDate>
+				<SettlementDate>2022-11-29</SettlementDate>
+				<IssuePrice>
+					<Value>100.00</Value>
+				</IssuePrice>
+				<Proceeds>
+					<UseOfProceeds>
+						<UseOfProceedsDescription>net proceeds of the issue of the Notes will be used
+						 in the general operations of the bank.</UseOfProceedsDescription>
+					</UseOfProceeds>
+				</Proceeds>
+				<Listing>
+					<Listed>true</Listed>
+					<ListingVenue>
+						<MIC>XLUX</MIC><Market>LUXEMBOURG_STOCK_EXCHANGE</Market><MarketType>RMKT</MarketType>
+					</ListingVenue>
+				</Listing>
+				<DLTPlatform>
+					<Type>Hyperledger Besu</Type>
+					<Accessibility>PERMISSIONED</Accessibility>
+					<Role>Registration, Clearing and Settlement</Role>
+					<Operator>
+						<Operator>
+							<PartyName>Bank Europe SE</PartyName>
+							<LEIIdentifier>8IBZUGJ7ZPLH368JE344</LEIIdentifier>
+							<PartyRole><PartyRoleType>PLATFORM_OPERATOR</PartyRoleType>
+							</PartyRole>
+						</Operator>
+					</Operator>
+				</DLTPlatform>
+				<GoverningLaw>
+					<CountryCode>FR</CountryCode>
+				</GoverningLaw>
+				<SellingRestrictions>
+					<REGS>
+						<RegSCode>REGS_CAT2</RegSCode>
+					</REGS>
+					<AdditionalSellingRestrictions>The Notes may not be legally or beneficially owned
+					 at any time by any U.S. Person (as defined in Regulation S) and accordingly are 
+					 being offered and sold outside the United States to persons that are not U.S. 
+					 Persons in reliance on Regulation S.
+					</AdditionalSellingRestrictions>
+				</SellingRestrictions>
+				<TargetMarket>
+					<ManufacturerTargetMarketType>UK_MIFIR_PROF_AND_ECPS</ManufacturerTargetMarketType>
+				</TargetMarket>
+				<NegativePledge>NOT_APPLICABLE</NegativePledge>
+				<GrossUp>NOT_APPLICABLE</GrossUp>
+				<CrossDefault>NOT_APPLICABLE</CrossDefault>
+				<SubstitutionOrVariation>NOT_APPLICABLE</SubstitutionOrVariation>
+			</Issuance>
+			<Product>
+				<SecurityIdentifierList>
+					<SecurityIdentifier>
+						<ISIN>LU2542747121</ISIN>
+					</SecurityIdentifier>
+				</SecurityIdentifierList>
+				<InitialFormOfNote>
+					<PhysicalFormOfNote>DEMATERIALISED</PhysicalFormOfNote>
+				</InitialFormOfNote>
+				<StatusOfNote>
+					<Seniority>SENIOR</Seniority>
+				</StatusOfNote>
+				<AggregateNominalAmount>
+					<Value>10000000</Value>
+					<AmountType>NOMINAL</AmountType>
+				</AggregateNominalAmount>
+				<Maturity>
+					<MaturityDate>2024-11-29</MaturityDate>
+				</Maturity>
+				<InterestPayment>
+					<InterestType>FIXED</InterestType>
+					<FixedRatePayment>
+						<InterestRate>2.507</InterestRate>
+						<InterestPayments>
+							<InterestPaymentFrequency>ANNUALLY</InterestPaymentFrequency>
+							<PayableDate>
+								<Day>29</Day>
+								<Month>11</Month>
+							</PayableDate>
+							<FirstPayment>
+								<PaymentDate>2021-11-29</PaymentDate>
+							</FirstPayment>
+						</InterestPayments>
+						<InterestCommencementDate>2022-11-29</InterestCommencementDate>
+					</FixedRatePayment>
+				</InterestPayment>
+				<DayCountFraction>ICMA_ACT/ACT</DayCountFraction>
+				<BusinessDayConvention>
+					<BusinessDayAdjustment>MODIFIED_FOLLOWING</BusinessDayAdjustment>
+				</BusinessDayConvention>
+				<BusinessDayCenter>
+					<SettlementSystemCalendar>
+						<Code>T2</Code>
+					</SettlementSystemCalendar>
+				</BusinessDayCenter>
+			</Product>
+		</IssuanceDataGroup>
+	</ICMABondDataTaxonomy>
+</Document>

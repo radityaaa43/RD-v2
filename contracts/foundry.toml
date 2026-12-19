@@ -6,9 +6,11 @@ libs = ["lib"]
 solc_version = "0.8.28"
 # Pente's private EVM runs shanghai, as upstream's solidity/hardhat.config.ts; a newer target emits opcodes it rejects.
 evm_version = "shanghai"
+optimizer = true
+optimizer_runs = 200
 remappings = [
   "forge-std/=lib/forge-std/src/",
-  "paladin/=vendor/paladin-v1.0.0/",
+  "paladin/=vendor/paladin-v1.0.1-rc.2/",
 ]
 
 [fuzz]

@@ -5,3 +5,7 @@
 .agents
 .serena
 docs
+infra/local/peers
+# S3 and S4 test evidence: written by every run, never part of an image
+**/s3/evidence
+**/s4/evidence

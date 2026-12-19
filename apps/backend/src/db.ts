@@ -34,3 +34,34 @@ export async function migrate(pool: pg.Pool): Promise<void> {
     client.release();
   }
 }
+
+/** Runs `work` in one transaction: committed when it returns, rolled back when it throws. */
+export async function transaction<T>(pool: pg.Pool, work: (db: pg.PoolClient) => Promise<T>): Promise<T> {
+  const db = await pool.connect();
+  try {
+    await db.query('BEGIN');
+    const result = await work(db);
+    await db.query('COMMIT');
+    return result;
+  } catch (err) {
+    await db.query('ROLLBACK');
+    throw err;
+  } finally {
+    db.release();
+  }
+}
+
+/** Runs `work` holding the advisory lock `key`, one holder across every replica; `onBusy` answers when another holds it. */
+export async function tryLocked<T>(pool: pg.Pool, key: string, work: (db: pg.PoolClient) => Promise<T>, onBusy: () => T): Promise<T> {
+  const db = await pool.connect();
+  try {
+    if (!(await db.query<{ ok: boolean }>('SELECT pg_try_advisory_lock(hashtext($1)) AS ok', [key])).rows[0]!.ok) return onBusy();
+    try {
+      return await work(db);
+    } finally {
+      await db.query('SELECT pg_advisory_unlock(hashtext($1))', [key]);
+    }
+  } finally {
+    db.release();
+  }
+}

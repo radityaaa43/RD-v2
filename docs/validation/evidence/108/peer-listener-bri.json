@@ -1,0 +1,29 @@
+{
+  "listener": "https://backend.rd-v2-bri.svc.cluster.local:8443",
+  "from": [
+    {
+      "backend": "rd-v2-bi",
+      "answer": {
+        "ok": true,
+        "status": 404,
+        "body": "{\"type\":\"urn:rd-v2:problem:message-not-found\",\"title\":\"Message not found\",\"status\":404,\"correlationId\":\"6853fbf9-2443-4592-bb21-b2a45b77f33a\"}"
+      }
+    },
+    {
+      "backend": "rd-v2-mandiri",
+      "answer": {
+        "ok": true,
+        "status": 404,
+        "body": "{\"type\":\"urn:rd-v2:problem:message-not-found\",\"title\":\"Message not found\",\"status\":404,\"correlationId\":\"507c3267-9288-4e89-b829-025e004acc52\"}"
+      }
+    },
+    {
+      "backend": "rd-v2-bca",
+      "answer": {
+        "ok": true,
+        "status": 404,
+        "body": "{\"type\":\"urn:rd-v2:problem:message-not-found\",\"title\":\"Message not found\",\"status\":404,\"correlationId\":\"46f1b8ed-43e4-424d-a405-3bc4173120ad\"}"
+      }
+    }
+  ]
+}

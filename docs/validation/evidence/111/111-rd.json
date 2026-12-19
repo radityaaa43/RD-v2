@@ -1,0 +1,346 @@
+{
+  "ticket": 111,
+  "runId": "s4mxtwex18",
+  "rd": {
+    "id": "58e95951-ca91-424b-a1eb-0d289fcae640",
+    "instanceId": "0x3b5bf20a362df0bfda416239d9eec807a4315f84a48ea86ce14d5de74b18a5a2",
+    "noto": "0xd021c895bae857800b0544dbda0b97973471184c",
+    "hook": "0x8b9dedb4e3b85ace4b9cdb2be85712640f87033b",
+    "group": "0x7f33991483ab0626fdb1b7519afb769c397b04d2"
+  },
+  "issuance": {
+    "useCase": "RD Issuance",
+    "blocks": [
+      7949,
+      7953
+    ],
+    "transactions": [
+      "0x39c2f07167705c2b49c2037bbf37bc9957b66897102b93b9898ac02181c23a35",
+      "0x5040bd235d9733130a7bf01ab1abdc4fbd1afe2db6ff32efc4b91a8ff071263f"
+    ],
+    "states": {
+      "0x70bd23f797b3d9bce56f83f9cdc3455486d094e5b7f5ac60ac046927f20b3cfb": {
+        "owner": "bri.rd.settlement",
+        "amount": "76543210000"
+      },
+      "0x32e02ff3e93a777d11327af04aeb739db04b436ff63306c3fd6f8cd13d5a2bae": {
+        "owner": "mandiri.rd.settlement",
+        "amount": "34567890000"
+      }
+    },
+    "heldBy": {
+      "bi": [
+        "0x70bd23f797b3d9bce56f83f9cdc3455486d094e5b7f5ac60ac046927f20b3cfb",
+        "0x32e02ff3e93a777d11327af04aeb739db04b436ff63306c3fd6f8cd13d5a2bae"
+      ],
+      "bri": [
+        "0x70bd23f797b3d9bce56f83f9cdc3455486d094e5b7f5ac60ac046927f20b3cfb"
+      ],
+      "mandiri": [
+        "0x32e02ff3e93a777d11327af04aeb739db04b436ff63306c3fd6f8cd13d5a2bae"
+      ],
+      "bca": []
+    },
+    "besuObserver": {
+      "node": "bca",
+      "checked": 2,
+      "leaks": []
+    },
+    "nonPartyReads": [
+      {
+        "path": "/v1/rd/transfers?limit=100",
+        "status": 200
+      },
+      {
+        "path": "/v1/conversions?limit=100",
+        "status": 200
+      },
+      {
+        "path": "/v1/rd/balance",
+        "status": 200
+      }
+    ]
+  },
+  "limits": {
+    "limits": {
+      "daily": {
+        "limit": "100000000000000",
+        "used": "0"
+      },
+      "counterparties": [
+        {
+          "organizationId": "mandiri",
+          "limit": "50000000000000",
+          "used": "0"
+        },
+        {
+          "organizationId": "bca",
+          "limit": "50000000000000",
+          "used": "0"
+        }
+      ]
+    },
+    "refused": {
+      "type": "urn:rd-v2:problem:counterparty-limit-exceeded",
+      "title": "Above what this bank’s daily limit for this counterparty leaves today",
+      "status": 409,
+      "correlationId": "8c1aa738-73a2-48e1-b4e3-64a6352b0c0b"
+    },
+    "fromBlock": 7954
+  },
+  "transfer": {
+    "settled": {
+      "id": "db8882ab-e343-4bfe-b1a1-2a8939b39644",
+      "direction": "OUTGOING",
+      "counterparty": "mandiri",
+      "wallet": "bri.rd.settlement",
+      "counterpartyWallet": "mandiri.rd.settlement",
+      "amount": "12345670000",
+      "commitment": "0x5996f16f7f2113ec63b52624020012670226e3ab18734bcfc65fe73520e406c5",
+      "status": "SETTLED",
+      "failure": null,
+      "ledger": {
+        "transactionHash": "0xa9ff1ddba5647cd3163a74a472fecd9e0e9eacf3b111bca51ed8f1436c1b522b",
+        "blockNumber": 7955
+      },
+      "attempt": {
+        "status": "SETTLED",
+        "idempotencyKeys": {
+          "transfer": "rd-transfer/db8882ab-e343-4bfe-b1a1-2a8939b39644"
+        }
+      },
+      "createdAt": "2026-12-19T04:10:16.571Z",
+      "updatedAt": "2026-12-19T04:10:20.583Z"
+    },
+    "incoming": {
+      "id": "374c98b7-46de-4e46-8013-6157b1f80750",
+      "direction": "INCOMING",
+      "counterparty": null,
+      "wallet": "mandiri.rd.settlement",
+      "counterpartyWallet": null,
+      "amount": "12345670000",
+      "commitment": null,
+      "status": "SETTLED",
+      "failure": null,
+      "ledger": {
+        "transactionHash": "0xa9ff1ddba5647cd3163a74a472fecd9e0e9eacf3b111bca51ed8f1436c1b522b",
+        "blockNumber": 7955
+      },
+      "attempt": null,
+      "createdAt": "2026-12-19T04:10:20.821Z",
+      "updatedAt": "2026-12-19T04:10:20.821Z"
+    },
+    "perspectives": {
+      "useCase": "RD transfer",
+      "blocks": [
+        7954,
+        7955
+      ],
+      "transactions": [
+        "0xa9ff1ddba5647cd3163a74a472fecd9e0e9eacf3b111bca51ed8f1436c1b522b"
+      ],
+      "states": {
+        "0x70bd23f797b3d9bce56f83f9cdc3455486d094e5b7f5ac60ac046927f20b3cfb": {
+          "owner": "bri.rd.settlement",
+          "amount": "76543210000"
+        },
+        "0xf6bd443c807a6b0681eb979d1b66e79a3635bbba36dc99ef8fbee0d5eb5bb4c8": {
+          "owner": "mandiri.rd.settlement",
+          "amount": "12345670000"
+        },
+        "0x0d8b9b4fc736b69c5ff4a6d6e0bdee40c4e030c0414af7ffc4d4e46d6abb7320": {
+          "owner": "bri.rd.settlement",
+          "amount": "64197540000"
+        }
+      },
+      "heldBy": {
+        "bi": [
+          "0x70bd23f797b3d9bce56f83f9cdc3455486d094e5b7f5ac60ac046927f20b3cfb",
+          "0xf6bd443c807a6b0681eb979d1b66e79a3635bbba36dc99ef8fbee0d5eb5bb4c8",
+          "0x0d8b9b4fc736b69c5ff4a6d6e0bdee40c4e030c0414af7ffc4d4e46d6abb7320"
+        ],
+        "bri": [
+          "0x70bd23f797b3d9bce56f83f9cdc3455486d094e5b7f5ac60ac046927f20b3cfb",
+          "0xf6bd443c807a6b0681eb979d1b66e79a3635bbba36dc99ef8fbee0d5eb5bb4c8",
+          "0x0d8b9b4fc736b69c5ff4a6d6e0bdee40c4e030c0414af7ffc4d4e46d6abb7320"
+        ],
+        "mandiri": [
+          "0xf6bd443c807a6b0681eb979d1b66e79a3635bbba36dc99ef8fbee0d5eb5bb4c8"
+        ],
+        "bca": []
+      },
+      "besuObserver": {
+        "node": "bca",
+        "checked": 1,
+        "leaks": []
+      },
+      "nonPartyReads": [
+        {
+          "path": "/v1/rd/transfers?limit=100",
+          "status": 200
+        },
+        {
+          "path": "/v1/conversions?limit=100",
+          "status": 200
+        },
+        {
+          "path": "/v1/rd/balance",
+          "status": 200
+        }
+      ]
+    }
+  },
+  "redemption": {
+    "done": {
+      "id": "47ce737e-878d-4bd7-bd68-5eb1df8237ea",
+      "organizationId": "mandiri",
+      "requestId": "709b2c5c-a527-4819-b16c-e64d4e2cab93",
+      "conversionType": "REDEMPTION",
+      "wallet": "mandiri.rd.settlement",
+      "amount": "2345670000",
+      "conversionReference": "CR-4e825227-5ba2-49e2-a52f-6388cf7fd048",
+      "commitment": "0x5884fabd7ebdd2c960c6772544699c63f4658a2301c1c55f5c16adc7d5a95951",
+      "status": "REDEEMED",
+      "history": [
+        {
+          "status": "REDEMPTION_REQUESTED",
+          "at": "2026-12-19T04:10:30.062074+00:00"
+        },
+        {
+          "status": "LOCKED",
+          "at": "2026-12-19T04:10:36.062715+00:00"
+        },
+        {
+          "status": "DELEGATED",
+          "at": "2026-12-19T04:10:36.102204+00:00"
+        },
+        {
+          "status": "BURNED",
+          "at": "2026-12-19T04:10:38.072364+00:00"
+        },
+        {
+          "status": "CREDIT_PENDING",
+          "at": "2026-12-19T04:10:38.077131+00:00"
+        },
+        {
+          "status": "REDEEMED",
+          "at": "2026-12-19T04:10:38.095824+00:00"
+        }
+      ],
+      "ledger": {
+        "transactionHash": "0xb04c797be0e08ea89f5c8806c36a2ce51e32c306e331c8fb770da3676df1301f",
+        "blockNumber": 7959
+      },
+      "failure": null,
+      "overdueAt": null,
+      "attempt": {
+        "attemptNumber": 1,
+        "parties": [
+          "mandiri",
+          "bi"
+        ],
+        "policy": {
+          "dTradeMs": 900000,
+          "recoveryGracePeriodMs": 300000
+        },
+        "escalatedAt": null,
+        "status": "SETTLED",
+        "deadline": "2026-12-19T04:25:30.062Z",
+        "signingIdentities": [
+          "bi.rd.redemption"
+        ],
+        "idempotencyKeys": {
+          "spend": "redemption/47ce737e-878d-4bd7-bd68-5eb1df8237ea/spend",
+          "rtgsCredit": "CR-4e825227-5ba2-49e2-a52f-6388cf7fd048"
+        },
+        "transactions": {
+          "spend": {
+            "transactionId": "4085b25a-d0f7-4e07-a5a8-e3a518e8a4f2",
+            "transactionHash": "0xb04c797be0e08ea89f5c8806c36a2ce51e32c306e331c8fb770da3676df1301f",
+            "blockNumber": 7959
+          }
+        }
+      },
+      "actions": [],
+      "createdAt": "2026-12-19T04:10:30.062Z",
+      "updatedAt": "2026-12-19T04:10:38.095Z"
+    },
+    "credits": "1",
+    "perspectives": {
+      "useCase": "RD Redemption",
+      "blocks": [
+        7956,
+        7960
+      ],
+      "transactions": [
+        "0x20918e3f454cfb0c677ccc7c1c90195981be8cecb2e59a08d6bfff05f543f549",
+        "0xb04c797be0e08ea89f5c8806c36a2ce51e32c306e331c8fb770da3676df1301f"
+      ],
+      "states": {
+        "0x32e02ff3e93a777d11327af04aeb739db04b436ff63306c3fd6f8cd13d5a2bae": {
+          "owner": "mandiri.rd.settlement",
+          "amount": "34567890000"
+        },
+        "0xf6bd443c807a6b0681eb979d1b66e79a3635bbba36dc99ef8fbee0d5eb5bb4c8": {
+          "owner": "mandiri.rd.settlement",
+          "amount": "12345670000"
+        },
+        "0xdc37f2e13c6bd894c80a9a663e1b9544e503304a6c331564d5bbe71fa45c6fce": {
+          "owner": "mandiri.rd.settlement",
+          "amount": "44567890000"
+        },
+        "0xbcabb6f53c51594b5363d92f0edbb8caf76ab570136075de518da926b86501f7": {
+          "owner": "mandiri.rd.settlement",
+          "amount": "2345670000"
+        }
+      },
+      "heldBy": {
+        "bi": [
+          "0x32e02ff3e93a777d11327af04aeb739db04b436ff63306c3fd6f8cd13d5a2bae",
+          "0xf6bd443c807a6b0681eb979d1b66e79a3635bbba36dc99ef8fbee0d5eb5bb4c8",
+          "0xdc37f2e13c6bd894c80a9a663e1b9544e503304a6c331564d5bbe71fa45c6fce",
+          "0xbcabb6f53c51594b5363d92f0edbb8caf76ab570136075de518da926b86501f7"
+        ],
+        "mandiri": [
+          "0x32e02ff3e93a777d11327af04aeb739db04b436ff63306c3fd6f8cd13d5a2bae",
+          "0xf6bd443c807a6b0681eb979d1b66e79a3635bbba36dc99ef8fbee0d5eb5bb4c8",
+          "0xdc37f2e13c6bd894c80a9a663e1b9544e503304a6c331564d5bbe71fa45c6fce",
+          "0xbcabb6f53c51594b5363d92f0edbb8caf76ab570136075de518da926b86501f7"
+        ],
+        "bca": []
+      },
+      "besuObserver": {
+        "node": "bca",
+        "checked": 2,
+        "leaks": []
+      },
+      "nonPartyReads": [
+        {
+          "path": "/v1/rd/transfers?limit=100",
+          "status": 200
+        },
+        {
+          "path": "/v1/conversions?limit=100",
+          "status": 200
+        },
+        {
+          "path": "/v1/rd/balance",
+          "status": 200
+        }
+      ]
+    }
+  },
+  "reconciliation": {
+    "id": "d232637d-c1f1-4003-b141-a2fbc88dbdd4",
+    "organizationId": "bi",
+    "trigger": "INTERVAL",
+    "checkpointBlock": 7966,
+    "t": "49233765430000",
+    "s": "49233765430000",
+    "iP": "0",
+    "rP": "0",
+    "failure": null,
+    "startedAt": "2026-12-19T04:11:37.305Z",
+    "findings": []
+  }
+}

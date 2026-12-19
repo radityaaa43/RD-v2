@@ -6,17 +6,41 @@ import {RdCoreHook} from "../src/RdCoreHook.sol";
 import {RdCoreHookBase} from "./RdCoreHookBase.sol";
 
 contract RdCoreHookActivationTest is RdCoreHookBase {
-    /// Deployer, notary, minter, conversion registrar and policy admin are five distinct Signing Identities.
+    /// Deployer, notary, minter, conversion registrar, policy admin, redemption delegate, coupon servicer and recovery
+    /// identity are eight distinct Signing Identities; the Treasury Wallet is none of them.
     function test_everySigningIdentityIsDistinct() public {
-        address[5] memory ids = [deployer, notary, minter, conversionRegistrar, policyAdmin];
+        address[9] memory ids = [
+            deployer,
+            notary,
+            minter,
+            conversionRegistrar,
+            policyAdmin,
+            redemptionDelegate,
+            couponServicer,
+            recovery,
+            treasury
+        ];
         for (uint256 i; i < ids.length; i++) {
             for (uint256 j; j < ids.length; j++) {
                 if (i == j) continue;
-                address[5] memory cfg = ids;
+                address[9] memory cfg = ids;
                 cfg[j] = cfg[i];
                 vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
                 vm.prank(cfg[0]);
-                new RdCoreHook(cfg[1], cfg[2], cfg[3], cfg[4], address(registry), RD);
+                new RdCoreHook(
+                    cfg[1],
+                    cfg[2],
+                    cfg[3],
+                    cfg[4],
+                    cfg[5],
+                    cfg[6],
+                    cfg[7],
+                    cfg[8],
+                    address(registry),
+                    address(lease),
+                    RD,
+                    chainId
+                );
             }
         }
     }
@@ -24,13 +48,125 @@ contract RdCoreHookActivationTest is RdCoreHookBase {
     function test_noSigningIdentityIsZero() public {
         vm.startPrank(deployer);
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
-        new RdCoreHook(address(0), minter, conversionRegistrar, policyAdmin, address(registry), RD);
+        new RdCoreHook(
+            address(0),
+            minter,
+            conversionRegistrar,
+            policyAdmin,
+            redemptionDelegate,
+            couponServicer,
+            recovery,
+            treasury,
+            address(registry),
+            address(lease),
+            RD,
+            chainId
+        );
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
-        new RdCoreHook(notary, address(0), conversionRegistrar, policyAdmin, address(registry), RD);
+        new RdCoreHook(
+            notary,
+            address(0),
+            conversionRegistrar,
+            policyAdmin,
+            redemptionDelegate,
+            couponServicer,
+            recovery,
+            treasury,
+            address(registry),
+            address(lease),
+            RD,
+            chainId
+        );
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
-        new RdCoreHook(notary, minter, address(0), policyAdmin, address(registry), RD);
+        new RdCoreHook(
+            notary,
+            minter,
+            address(0),
+            policyAdmin,
+            redemptionDelegate,
+            couponServicer,
+            recovery,
+            treasury,
+            address(registry),
+            address(lease),
+            RD,
+            chainId
+        );
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
-        new RdCoreHook(notary, minter, conversionRegistrar, address(0), address(registry), RD);
+        new RdCoreHook(
+            notary,
+            minter,
+            conversionRegistrar,
+            address(0),
+            redemptionDelegate,
+            couponServicer,
+            recovery,
+            treasury,
+            address(registry),
+            address(lease),
+            RD,
+            chainId
+        );
+        vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
+        new RdCoreHook(
+            notary,
+            minter,
+            conversionRegistrar,
+            policyAdmin,
+            address(0),
+            couponServicer,
+            recovery,
+            treasury,
+            address(registry),
+            address(lease),
+            RD,
+            chainId
+        );
+        vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
+        new RdCoreHook(
+            notary,
+            minter,
+            conversionRegistrar,
+            policyAdmin,
+            redemptionDelegate,
+            address(0),
+            recovery,
+            treasury,
+            address(registry),
+            address(lease),
+            RD,
+            chainId
+        );
+        vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
+        new RdCoreHook(
+            notary,
+            minter,
+            conversionRegistrar,
+            policyAdmin,
+            redemptionDelegate,
+            couponServicer,
+            address(0),
+            treasury,
+            address(registry),
+            address(lease),
+            RD,
+            chainId
+        );
+        vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
+        new RdCoreHook(
+            notary,
+            minter,
+            conversionRegistrar,
+            policyAdmin,
+            redemptionDelegate,
+            couponServicer,
+            recovery,
+            treasury,
+            address(registry),
+            address(0),
+            RD,
+            chainId
+        );
         vm.stopPrank();
     }
 
@@ -51,21 +187,21 @@ contract RdCoreHookActivationTest is RdCoreHookBase {
         for (uint256 i; i < others.length; i++) {
             vm.expectRevert(RdCoreHook.Unauthorized.selector);
             vm.prank(others[i]);
-            hook.initializePolicy(1);
+            hook.initializePolicy(1, _defaultLimits());
         }
     }
 
     function test_policyIsInitializedOnceWithANonZeroVersion() public {
         vm.expectRevert(RdCoreHook.InvalidConfiguration.selector);
         vm.prank(policyAdmin);
-        hook.initializePolicy(0);
+        hook.initializePolicy(0, _defaultLimits());
 
         _initializePolicy();
         assertEq(hook.policyVersion(), 1);
 
         vm.expectRevert(RdCoreHook.AlreadyInitialized.selector);
         vm.prank(policyAdmin);
-        hook.initializePolicy(2);
+        hook.initializePolicy(2, _defaultLimits());
     }
 
     function test_notoIsBoundOnce() public {

@@ -54,3 +54,34 @@ describe('Bank Viewer/Auditor', () => {
     }
   });
 });
+
+describe('Issuer Representative', () => {
+  let stack: Awaited<ReturnType<typeof startStack>>;
+  beforeAll(async () => {
+    stack = await startStack('bi');
+  });
+  afterAll(() => stack.stop());
+
+  // Spec §6.5: issuer approvals only; it never prepares or changes terms, and moves no asset.
+  const issuerDecisions = new Set([
+    'POST /v1/session',
+    'DELETE /v1/session',
+    'POST /v1/series/{id}/issuer-approve',
+    'POST /v1/series/{id}/reject',
+    'POST /v1/redemption-events/{id}/issuer-approve',
+    'POST /v1/redemption-events/{id}/reject',
+    'POST /v1/retirements/{id}/issuer-approve',
+    'POST /v1/retirements/{id}/reject',
+  ]);
+
+  it('is refused on every write endpoint but its own sign-in and sign-out and the issuer decisions on terms', async () => {
+    const issuer = await stack.signIn('bi.issuer-rep');
+    const writes = (await documentedRoutes(stack)).filter((r) => r.method !== 'GET' && !issuerDecisions.has(r.route));
+
+    expect(writes.some((r) => r.route === 'POST /v1/series/{id}/terms')).toBe(true);
+    for (const { route, method, url } of writes) {
+      const res = await stack.app.inject({ method, url, ...issuer, payload: {} });
+      expect(`${route} ${res.statusCode}`).toBe(`${route} 403`);
+    }
+  });
+});

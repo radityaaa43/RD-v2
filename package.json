@@ -11,11 +11,14 @@
     "lint:tokens": "! grep -nE '#[0-9a-fA-F]{3,8}' apps/frontend/src/styles.css | grep -vE '^[0-9]+:\\s+--' | sed 's/$/  <- colour outside the token block: add a DESIGN.md token, use var(--name)/' | grep .",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm -r test",
-    "stack:up": "docker compose -f infra/local/compose.yaml up --build --detach",
+    "stack:up": "node infra/local/generate-peers.ts && docker compose -f infra/local/compose.yaml up --build --detach",
     "stack:down": "docker compose -f infra/local/compose.yaml down",
     "devnet:up": "infra/devnet/devnet.sh up",
     "devnet:down": "infra/devnet/devnet.sh down",
-    "devnet:smoke": "infra/devnet/devnet.sh smoke"
+    "devnet:smoke": "infra/devnet/devnet.sh smoke",
+    "s4:up": "infra/s4/s4.sh up",
+    "s4:smoke": "infra/s4/s4.sh smoke",
+    "check:artifacts": "cd contracts && forge build --force && ./export-artifacts.sh && git diff --exit-code ../apps/backend/contracts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

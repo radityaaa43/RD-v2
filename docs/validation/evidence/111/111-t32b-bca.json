@@ -1,0 +1,8 @@
+{
+  "org": "bca",
+  "prepared": [],
+  "transactions": 1,
+  "byFunction": {
+    "public:setIdentityProperty(bytes32,string,string)": 1
+  }
+}

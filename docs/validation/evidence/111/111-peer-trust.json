@@ -1,0 +1,166 @@
+{
+  "ticket": 111,
+  "runId": "s4mxtw7d79",
+  "revocation": {
+    "keyAudit": [
+      {
+        "action": "reload-peers",
+        "outcome": "allowed",
+        "target": "peer directory"
+      },
+      {
+        "action": "revoke-peer-signing-key",
+        "outcome": "allowed",
+        "target": "peer bca key bca.message.1"
+      }
+    ],
+    "certAudit": [
+      {
+        "action": "reload-peers",
+        "outcome": "allowed",
+        "target": "peer directory"
+      },
+      {
+        "action": "revoke-peer-certificate",
+        "outcome": "allowed",
+        "target": "peer bca certificate 3E:F5:55:7F:78:39:F2:6C:DD:9D:7C:3A:5A:A5:2E:5F:5D:D2:DC:2B:A2:1E:DE:E0:25:CA:14:D9:9D:DA:7D:63"
+      }
+    ],
+    "refusedKey": {
+      "ok": true,
+      "status": 401,
+      "body": "{\"type\":\"urn:rd-v2:problem:invalid-signature\",\"title\":\"Unknown, inactive or revoked signing key, or a wrong signature\",\"status\":401,\"correlationId\":\"54774a6d-d48b-4cad-bc54-7f46421ab9d4\"}"
+    },
+    "refusedCert": {
+      "ok": false,
+      "error": "Error ECONNRESET"
+    }
+  },
+  "rotation": {
+    "audits": {
+      "bi": [
+        {
+          "action": "reload-peers",
+          "outcome": "allowed",
+          "target": "peer directory"
+        },
+        {
+          "action": "revoke-peer-certificate",
+          "outcome": "allowed",
+          "target": "peer bca certificate 3E:F5:55:7F:78:39:F2:6C:DD:9D:7C:3A:5A:A5:2E:5F:5D:D2:DC:2B:A2:1E:DE:E0:25:CA:14:D9:9D:DA:7D:63"
+        },
+        {
+          "action": "pin-peer-certificate",
+          "outcome": "allowed",
+          "target": "peer bca certificate B7:C8:48:2D:7A:CE:09:D1:2C:28:E2:43:EF:72:87:7B:33:03:2A:1E:D8:4E:DA:20:6F:B1:1E:A9:3B:30:B0:6C"
+        },
+        {
+          "action": "revoke-peer-signing-key",
+          "outcome": "allowed",
+          "target": "peer bca key bca.message.1"
+        },
+        {
+          "action": "add-peer-signing-key",
+          "outcome": "allowed",
+          "target": "peer bca key bca.message.2"
+        }
+      ],
+      "bri": [
+        {
+          "action": "reload-peers",
+          "outcome": "allowed",
+          "target": "peer directory"
+        },
+        {
+          "action": "revoke-peer-certificate",
+          "outcome": "allowed",
+          "target": "peer bca certificate 3E:F5:55:7F:78:39:F2:6C:DD:9D:7C:3A:5A:A5:2E:5F:5D:D2:DC:2B:A2:1E:DE:E0:25:CA:14:D9:9D:DA:7D:63"
+        },
+        {
+          "action": "pin-peer-certificate",
+          "outcome": "allowed",
+          "target": "peer bca certificate B7:C8:48:2D:7A:CE:09:D1:2C:28:E2:43:EF:72:87:7B:33:03:2A:1E:D8:4E:DA:20:6F:B1:1E:A9:3B:30:B0:6C"
+        },
+        {
+          "action": "revoke-peer-signing-key",
+          "outcome": "allowed",
+          "target": "peer bca key bca.message.1"
+        },
+        {
+          "action": "add-peer-signing-key",
+          "outcome": "allowed",
+          "target": "peer bca key bca.message.2"
+        }
+      ],
+      "mandiri": [
+        {
+          "action": "reload-peers",
+          "outcome": "allowed",
+          "target": "peer directory"
+        },
+        {
+          "action": "revoke-peer-certificate",
+          "outcome": "allowed",
+          "target": "peer bca certificate 3E:F5:55:7F:78:39:F2:6C:DD:9D:7C:3A:5A:A5:2E:5F:5D:D2:DC:2B:A2:1E:DE:E0:25:CA:14:D9:9D:DA:7D:63"
+        },
+        {
+          "action": "pin-peer-certificate",
+          "outcome": "allowed",
+          "target": "peer bca certificate B7:C8:48:2D:7A:CE:09:D1:2C:28:E2:43:EF:72:87:7B:33:03:2A:1E:D8:4E:DA:20:6F:B1:1E:A9:3B:30:B0:6C"
+        },
+        {
+          "action": "revoke-peer-signing-key",
+          "outcome": "allowed",
+          "target": "peer bca key bca.message.1"
+        },
+        {
+          "action": "add-peer-signing-key",
+          "outcome": "allowed",
+          "target": "peer bca key bca.message.2"
+        }
+      ]
+    },
+    "answers": {
+      "bi": {
+        "admitted": {
+          "ok": true,
+          "status": 404,
+          "body": "{\"type\":\"urn:rd-v2:problem:message-not-found\",\"title\":\"Message not found\",\"status\":404,\"correlationId\":\"16409f5d-88ad-456b-af8b-410da0826e29\"}"
+        },
+        "newSigned": 400,
+        "oldSigned": 401,
+        "oldCert": {
+          "ok": false,
+          "error": "Error ECONNRESET"
+        }
+      },
+      "bri": {
+        "admitted": {
+          "ok": true,
+          "status": 404,
+          "body": "{\"type\":\"urn:rd-v2:problem:message-not-found\",\"title\":\"Message not found\",\"status\":404,\"correlationId\":\"e362b1d5-d1e4-46ce-9e21-9930f75f6c85\"}"
+        },
+        "newSigned": 400,
+        "oldSigned": 401,
+        "oldCert": {
+          "ok": false,
+          "error": "Error ECONNRESET"
+        }
+      },
+      "mandiri": {
+        "admitted": {
+          "ok": true,
+          "status": 404,
+          "body": "{\"type\":\"urn:rd-v2:problem:message-not-found\",\"title\":\"Message not found\",\"status\":404,\"correlationId\":\"932a7dd1-5040-4850-8541-f5813c797d9c\"}"
+        },
+        "newSigned": 400,
+        "oldSigned": 401,
+        "oldCert": {
+          "ok": false,
+          "error": "Error ECONNRESET"
+        }
+      }
+    },
+    "newCertificate": "B7:C8:48:2D:7A:CE:09:D1:2C:28:E2:43:EF:72:87:7B:33:03:2A:1E:D8:4E:DA:20:6F:B1:1E:A9:3B:30:B0:6C"
+  }
+}

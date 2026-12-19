@@ -1,0 +1,95 @@
+{
+  "seam": "S4",
+  "base": "2c16fc0",
+  "date": "2026-12-19",
+  "redeploy": "synthetic S4 state reset (backend, Mock RTGS and Mock D-ETP databases; ConfigMap ledger-contracts) and pnpm s4:up: fresh AssetRegistry, SettlementDeadlineGuard (with checkMint), RestrictedAtomFactory and LeaseGuard; BI's saga then deployed a fresh RD instance",
+  "ledgerContracts": "evidence/108/ledger-contracts.json",
+  "command": "pnpm s4:smoke under flock -x",
+  "runs": [
+    {
+      "vitest": "first run (every file; the --exclude of operations did not match, fixed after this run)",
+      "testFiles": {
+        "passed": 11,
+        "failed": 0
+      },
+      "tests": {
+        "passed": 91,
+        "failed": 0,
+        "todo": 1
+      },
+      "durationSeconds": 4980,
+      "files": [
+        {
+          "file": "apps/backend/s4/deployment.test.ts",
+          "passed": 33,
+          "todo": 1
+        },
+        {
+          "file": "apps/backend/s4/isolation.test.ts",
+          "passed": 12
+        },
+        {
+          "file": "apps/backend/s4/outage.test.ts",
+          "passed": 1
+        },
+        {
+          "file": "apps/backend/s4/rd.test.ts",
+          "passed": 6
+        },
+        {
+          "file": "apps/backend/s4/primary-award.test.ts",
+          "passed": 4
+        },
+        {
+          "file": "apps/backend/s4/secondary.test.ts",
+          "passed": 4
+        },
+        {
+          "file": "apps/backend/s4/redemption.test.ts",
+          "passed": 4
+        },
+        {
+          "file": "apps/backend/s4/recovery.test.ts",
+          "passed": 3
+        },
+        {
+          "file": "apps/backend/s4/integrity.test.ts",
+          "passed": 1
+        },
+        {
+          "file": "apps/backend/s4/peer-trust.test.ts",
+          "passed": 2
+        },
+        {
+          "file": "apps/backend/s4/operations.test.ts",
+          "passed": 21
+        }
+      ],
+      "countsFrom": "the reporter printed totals only; per-file counts are the test sources (test.each over four Organizations), and they sum to the totals"
+    },
+    {
+      "vitest": "second run, after every other file",
+      "testFiles": {
+        "passed": 1,
+        "failed": 0
+      },
+      "tests": {
+        "passed": 21,
+        "failed": 0
+      },
+      "files": [
+        {
+          "file": "apps/backend/s4/operations.test.ts",
+          "passed": 21
+        }
+      ]
+    }
+  ],
+  "afterRun": {
+    "rdBalance": {
+      "bri": "0",
+      "mandiri": "0",
+      "bca": "0"
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "test": "T34-A",
+  "runId": "s3-mxst44zv",
+  "group": "0xf855f8fdd988ba73c2c5e11d3bbebe3d526abd8f",
+  "caller": "0xc4e6a6777860ee56c88862155683e8adfdf21335",
+  "emitter": "0x39e295e50cafe02d71c3faab77f2e7944ef892d9",
+  "transactionHash": "0x532f89096c3ae6eb607d13c3871c4ceb704b95ed58f70294243a4db65c08bf73",
+  "loggedAddresses": [
+    "0x39e295e50cafe02d71c3faab77f2e7944ef892d9"
+  ]
+}

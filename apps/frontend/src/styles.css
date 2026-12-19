@@ -19,6 +19,13 @@
   --bri: #0f766e; /* Deep Teal */
   --mandiri: #b45309; /* Burnt Amber */
   --bca: #9f1239; /* Crimson */
+  --success-ink: #047857; /* Deep Emerald */
+  --success-tint: #ecfdf5; /* Mint Mist */
+  --pending-ink: #b45309; /* Burnt Amber */
+  --pending-tint: #fffbeb; /* Cream */
+  --neutral-ink: #4b5563; /* Graphite */
+  --neutral-tint: #f3f4f6; /* Cloud Grey */
+  --danger-dot: #dc2626;
   font-family: 'Inter Variable', system-ui, sans-serif;
   font-weight: 400;
   color: var(--ink);
@@ -144,6 +151,9 @@ th {
 }
 
 .page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
   padding-bottom: 16px;
   margin-bottom: 32px;
   border-bottom: 1px solid var(--fog);
@@ -177,6 +187,11 @@ h2 {
   background: var(--surface);
   border-radius: 16px;
   padding: 24px;
+}
+
+/* DESIGN.md §5: 24px between cards. */
+.card + .card {
+  margin-top: 24px;
 }
 
 .facts {
@@ -381,7 +396,8 @@ label {
   color: var(--ink-muted);
 }
 
-input {
+input,
+select {
   height: 40px;
   padding: 0 12px;
   border: 1px solid var(--fog);
@@ -392,7 +408,8 @@ input {
   font-size: 15px;
 }
 
-input:focus-visible {
+input:focus-visible,
+select:focus-visible {
   border-color: var(--indigo);
   outline: 2px solid var(--indigo);
   outline-offset: 0;
@@ -414,4 +431,234 @@ input:focus-visible {
 .primary:disabled {
   opacity: 0.6;
   cursor: default;
+}
+
+/* Status pills (DESIGN.md §4): dot and word, status ink on status tint. */
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentcolor;
+}
+
+.status-success { color: var(--success-ink); background: var(--success-tint); }
+.status-pending { color: var(--pending-ink); background: var(--pending-tint); }
+.status-neutral { color: var(--neutral-ink); background: var(--neutral-tint); }
+.status-danger { color: var(--danger-ink); background: var(--danger-tint); }
+.status-danger::before { background: var(--danger-dot); }
+
+tr.selectable {
+  cursor: pointer;
+}
+
+tr[aria-selected='true'] {
+  background: var(--lavender);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 16px 0;
+}
+
+.actions .quiet {
+  margin-left: 0;
+}
+
+.form {
+  display: grid;
+  gap: 16px;
+  max-width: 480px;
+}
+
+.form h2 {
+  margin-bottom: 0;
+}
+
+/* KPI card (DESIGN.md §4): lavender, no border or shadow, a short label and a large light value. */
+.kpi {
+  max-width: 360px;
+  margin-bottom: 24px;
+  padding: 24px;
+  border-radius: 16px;
+  background: var(--lavender);
+}
+
+.kpi-label {
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+.kpi-value {
+  margin: 0;
+  font-size: 32px;
+  font-weight: 480;
+  font-variant-numeric: tabular-nums;
+}
+
+.request-form {
+  display: grid;
+  gap: 16px;
+  max-width: 420px;
+}
+
+.request-form .primary,
+.request-form .quiet {
+  justify-self: start;
+}
+
+.request-pair {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 24px;
+  align-items: start;
+  margin-bottom: 24px;
+}
+
+.request-pair .request-form {
+  flex: 1 1 320px;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.line {
+  margin: 0;
+}
+
+.freeze-form {
+  margin-top: 16px;
+}
+
+.freeze-form .quiet {
+  justify-self: start;
+  margin-left: 0;
+}
+
+/* Sidebar count badge (DESIGN.md §4): an indigo numeral on a lavender wash, only for things that need action. */
+.nav-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.badge {
+  min-width: 22px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--lavender);
+  color: var(--indigo);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 20px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.nav-row[aria-current='page'] .badge {
+  background: var(--surface);
+}
+
+fieldset {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+legend {
+  margin-bottom: 6px;
+  padding: 0;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+label.check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  color: var(--ink);
+}
+
+label.check input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--indigo);
+}
+
+/* An input inside a table row: rows stay 52px. */
+.cell-input {
+  width: 160px;
+  height: 36px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.page-header .actions {
+  margin: 0;
+}
+
+.award-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 16px;
+  margin-top: 16px;
+}
+
+.award-form .helper {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+/* Bank positions (DESIGN.md §4): one column per bank, hairline dividers, labelled tabular values. */
+.positions {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  margin: 16px 0 24px;
+}
+
+.positions > div {
+  padding: 0 24px;
+}
+
+.positions > div + div {
+  border-left: 1px solid var(--hairline);
+}
+
+.positions .num {
+  margin: 0 0 12px;
+  text-align: left;
+  font-size: 20px;
+  font-weight: 480;
 }

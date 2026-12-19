@@ -1,0 +1,637 @@
+{
+  "seam": "S3",
+  "base": "2c16fc0",
+  "date": "2026-12-19",
+  "command": "infra/devnet/devnet.sh smoke <files> (the script sets DEVNET_NODES)",
+  "lock": {
+    "shared": "every other file, one run, --maxWorkers=4",
+    "exclusive": [
+      "apps/backend/s3/bi-outage.test.ts",
+      "apps/backend/s3/upstream-defects.test.ts"
+    ]
+  },
+  "firstRun": [
+    {
+      "file": "apps/backend/s3/coupon-event.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 21,
+      "tests": [
+        {
+          "name": "a Coupon Event of an SBN Series held by two banks, run from its approved terms on the devnet reconstructs ownership at a past block by replaying canonical Noto history, reconciled with the hook mirror (T18-A)",
+          "status": "passed"
+        },
+        {
+          "name": "a Coupon Event of an SBN Series held by two banks, run from its approved terms on the devnet takes the snapshot, calculates the Entitlements and registers the EntitlementBatch commitment as bi.coupon.servicer with no human step; the custodian's unsold Rp1m earns nothing (T18-B S3 path, AC-10.2)",
+          "status": "passed"
+        },
+        {
+          "name": "a Coupon Event of an SBN Series held by two banks, run from its approved terms on the devnet tells each bank only its own Entitlement's calculation details; Bank BCA sees nothing (AC-10.4 notification part)",
+          "status": "passed"
+        },
+        {
+          "name": "a Coupon Event of an SBN Series held by two banks, run from its approved terms on the devnet funds the event once from the Government account, authorizes the payments in the real RD hook and pays each bank on its own node, since the payment date has come (AC-10.1)",
+          "status": "passed"
+        },
+        {
+          "name": "a Coupon Event of an SBN Series held by two banks, run from its approved terms on the devnet confirms each payment only to its own bank, once final and reconciled",
+          "status": "passed"
+        },
+        {
+          "name": "a Coupon Event of an SBN Series held by two banks, run from its approved terms on the devnet refuses a second Coupon Payment of a paid Entitlement, its authorization used for another beneficiary and a Treasury payment with none, and gives bi.policy.admin no coupon authority in the real hooks",
+          "status": "passed"
+        },
+        {
+          "name": "a Coupon Event of an SBN Series held by two banks, run from its approved terms on the devnet Bank BCA, no holder, holds no state of either Asset Instance and receives no message of the event",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/deployment.test.ts",
+      "status": "passed",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 16,
+      "tests": [
+        {
+          "name": "RD Asset Instance deployment on the devnet an abandoned deployment stays inactive and unregistered (AC-02.4)",
+          "status": "passed"
+        },
+        {
+          "name": "RD Asset Instance deployment on the devnet deploys and activates RD; an interrupted Noto deployment resumes from its last step without a second Noto (AC-02.4)",
+          "status": "passed"
+        },
+        {
+          "name": "RD Asset Instance deployment on the devnet activation and the registry DEPLOYED → ACTIVE change happened in one transition; the CID is the pinned manifest (AC-02.5)",
+          "status": "passed"
+        },
+        {
+          "name": "RD Asset Instance deployment on the devnet a hook refuses activation until bi.policy.admin has initialized policy",
+          "status": "passed"
+        },
+        {
+          "name": "RD Asset Instance deployment on the devnet the deployment gate refuses any deployment into the activated hook group through the backend (T11-B)",
+          "status": "passed"
+        },
+        {
+          "name": "RD Asset Instance deployment on the devnet every unauthorized deployment path tried against the activated group is refused or has no accepted effect (T11-A)",
+          "status": "passed"
+        },
+        {
+          "name": "RD Asset Instance deployment on the devnet a bank backend discovers the instance from AssetRegistry events, with no address entered, and fetches its Terms Manifest by CID (AC-02.6 at S3)",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/devnet.test.ts",
+      "status": "passed",
+      "passed": 14,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 0,
+      "tests": [
+        {
+          "name": "Besu network of the devnet bi Besu runs chain id 1337 with one QBFT validator per Organization",
+          "status": "passed"
+        },
+        {
+          "name": "Besu network of the devnet bri Besu runs chain id 1337 with one QBFT validator per Organization",
+          "status": "passed"
+        },
+        {
+          "name": "Besu network of the devnet mandiri Besu runs chain id 1337 with one QBFT validator per Organization",
+          "status": "passed"
+        },
+        {
+          "name": "Besu network of the devnet bca Besu runs chain id 1337 with one QBFT validator per Organization",
+          "status": "passed"
+        },
+        {
+          "name": "Paladin adapter on the devnet bi node is healthy, names itself and follows the chain",
+          "status": "passed"
+        },
+        {
+          "name": "Paladin adapter on the devnet bri node is healthy, names itself and follows the chain",
+          "status": "passed"
+        },
+        {
+          "name": "Paladin adapter on the devnet mandiri node is healthy, names itself and follows the chain",
+          "status": "passed"
+        },
+        {
+          "name": "Paladin adapter on the devnet bca node is healthy, names itself and follows the chain",
+          "status": "passed"
+        },
+        {
+          "name": "Paladin adapter on the devnet bi resolves each of its Signing Identities to one stable ledger address",
+          "status": "passed"
+        },
+        {
+          "name": "Paladin adapter on the devnet bri resolves each of its Signing Identities to one stable ledger address",
+          "status": "passed"
+        },
+        {
+          "name": "Paladin adapter on the devnet mandiri resolves each of its Signing Identities to one stable ledger address",
+          "status": "passed"
+        },
+        {
+          "name": "Paladin adapter on the devnet bca resolves each of its Signing Identities to one stable ledger address",
+          "status": "passed"
+        },
+        {
+          "name": "Paladin adapter on the devnet each node holds its own keys: the same name resolves to a different address on every node",
+          "status": "passed"
+        },
+        {
+          "name": "Paladin adapter on the devnet an unreachable node reports itself unhealthy instead of throwing",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/integrity.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 17,
+      "tests": [
+        {
+          "name": "implementation integrity monitoring on the devnet every backend baselines the Noto proxy from its initialization at deployment",
+          "status": "passed"
+        },
+        {
+          "name": "implementation integrity monitoring on the devnet a pending atom of the instance, with a lock delegated to it, exists before any change",
+          "status": "passed"
+        },
+        {
+          "name": "implementation integrity monitoring on the devnet a Noto upgrade through the hook group is detected by every backend from the slot and bytecode hash; BI marks the instance COMPROMISED (T12-A, T12-B)",
+          "status": "passed"
+        },
+        {
+          "name": "implementation integrity monitoring on the devnet the public settlement guard refuses the pending atom of the COMPROMISED instance; cancel returns the lock (B-COMP at S3)",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/ipfs.test.ts",
+      "status": "failed",
+      "passed": 1,
+      "failed": 4,
+      "skipped": 0,
+      "durationSeconds": 0,
+      "tests": [
+        {
+          "name": "private IPFS swarm of the devnet bi node has no public bootstrap peers, no gateway, and peers only with the other Organizations",
+          "status": "failed"
+        },
+        {
+          "name": "private IPFS swarm of the devnet bri node has no public bootstrap peers, no gateway, and peers only with the other Organizations",
+          "status": "failed"
+        },
+        {
+          "name": "private IPFS swarm of the devnet mandiri node has no public bootstrap peers, no gateway, and peers only with the other Organizations",
+          "status": "failed"
+        },
+        {
+          "name": "private IPFS swarm of the devnet bca node has no public bootstrap peers, no gateway, and peers only with the other Organizations",
+          "status": "failed"
+        },
+        {
+          "name": "private IPFS swarm of the devnet a document BI pins is fetched, and verified, through every other node",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/issuance.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 13,
+      "tests": [
+        {
+          "name": "RD Issuance between BI and Bank BRI on the devnet a Bank Operator requests, a Bank Approver approves; BI funds, mints through the hook and the notary, and Bank BRI sees its balance on its own node (AC-03.2 at S3)",
+          "status": "passed"
+        },
+        {
+          "name": "RD Issuance between BI and Bank BRI on the devnet the hook refuses a second mint against the used Conversion Reference, even from bi.rd.minter",
+          "status": "passed"
+        },
+        {
+          "name": "RD Issuance between BI and Bank BRI on the devnet void-before-compensate: the void lands in the hook, the held mint then fails on Besu, and only then is the debit reversed (T14-B, AC-03.3 at S3)",
+          "status": "passed"
+        },
+        {
+          "name": "RD Issuance between BI and Bank BRI on the devnet a mint and a void racing on one Conversion Reference: exactly one lands, and the hook records which (T14-A at S3)",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/lock-lifecycle.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 1,
+      "durationSeconds": 70,
+      "tests": [
+        {
+          "name": "Noto lock lifecycle and per-atom Signing Identities between BI and Bank BRI lock → prepareUnlock → delegateLock → spendLock settles both legs; Bank BRI verifies the prepared outputs addressed to it before delegating (T15, T24)",
+          "status": "passed"
+        },
+        {
+          "name": "Noto lock lifecycle and per-atom Signing Identities between BI and Bank BRI with one leg delegated, cancellation releases it, and the owner recovers the prepared, undelegated leg through delegate-to-self then cancelCall (T16-A, T16-A-U)",
+          "status": "passed"
+        },
+        {
+          "name": "Noto lock lifecycle and per-atom Signing Identities between BI and Bank BRI near-simultaneous execute and cancel give exactly one outcome on Besu (T27-A)",
+          "status": "passed"
+        },
+        {
+          "name": "Noto lock lifecycle and per-atom Signing Identities between BI and Bank BRI cancellation and the return of a lock to its owner succeed under freeze, pause, eligibility change and past the deadline (AC-13.3)",
+          "status": "passed"
+        },
+        {
+          "name": "Noto lock lifecycle and per-atom Signing Identities between BI and Bank BRI RPC traces of deployment, the lock lifecycle and cancellation show no ptx_prepareTransaction and no prepare-only external submit (T32-A)",
+          "status": "passed"
+        },
+        {
+          "name": "Noto lock lifecycle and per-atom Signing Identities between BI and Bank BRI T24, account permissioning sub-test: NOT_TESTED, deferred to #124 (validators run without an account allowlist)",
+          "status": "todo"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/maturity-redemption.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 301,
+      "tests": [
+        {
+          "name": "Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank Mandiri on their own devnet nodes funds the Redemption Event once: the Government is debited, BI mints the total to bi.rd.treasury once and reserves it per holder (AC-11.1)",
+          "status": "passed"
+        },
+        {
+          "name": "Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank Mandiri on their own devnet nodes tells each holder only its own Redemption; Bank BCA's node holds none of the Series' or RD's states",
+          "status": "passed"
+        },
+        {
+          "name": "Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank Mandiri on their own devnet nodes T23 and T22: the guard refuses the atom before Maturity; past D_redemption both locks return, then the authorization is RELEASED",
+          "status": "passed"
+        },
+        {
+          "name": "Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank Mandiri on their own devnet nodes T21: from Maturity each holder is paid by one atom: its own holding burns, its RD arrives, the authorization is CONSUMED (AC-11.1)",
+          "status": "passed"
+        },
+        {
+          "name": "Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank Mandiri on their own devnet nodes the registry mirrors MATURED; with nothing left the hook and the registry retire it, both banks discover RETIRED, and it never comes back (#102, AC-12.1)",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/primary-award.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 99,
+      "tests": [
+        {
+          "name": "Primary Award DvP between BI and Bank BRI on the devnet an SRBI Award settles as one atomic DvP: DFABI from bi.custodian to bri.dfabi.holding, RD from bri.rd.settlement to bi.rd.treasury (AC-07.1, AC-07.2 at S3)",
+          "status": "passed"
+        },
+        {
+          "name": "Primary Award DvP between BI and Bank BRI on the devnet an SBN Award (Fixed Coupon Module) settles the same way",
+          "status": "passed"
+        },
+        {
+          "name": "Primary Award DvP between BI and Bank BRI on the devnet T16-B at S3: with only BI's DFABI leg delegated Bank BRI's Operator cancels; the atom is cancelled, each Recovery Engine returns its own lock, and BI burns the unsold inventory by maker-checker (spec §5.6, AC-07.3)",
+          "status": "passed"
+        },
+        {
+          "name": "Primary Award DvP between BI and Bank BRI on the devnet AC-12.2 at S3: per distributed Tranche, the RD its settled Award paid is burned from bi.rd.treasury under ISSUANCE_PROCEEDS_SWEEP to finality, then credited to the issuer (SRBI: BI Monetary Operations, SBN: Government); T = S + I_p + R_p (AC-03.4)",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/provenance.test.ts",
+      "status": "failed",
+      "passed": 1,
+      "failed": 1,
+      "skipped": 0,
+      "durationSeconds": 10,
+      "tests": [
+        {
+          "name": "T35: Noto implementation and proxy against upstream source the implementation matches upstream v1.0.1-rc.2 compiled with upstream settings, and so does a Noto proxy, separately",
+          "status": "passed"
+        },
+        {
+          "name": "AC-N06.1: provenance record on the devnet the record of spec §3.7 is complete for every deployed artifact and matches the pinned baseline",
+          "status": "failed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/rd-policy.test.ts",
+      "status": "passed",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 15,
+      "tests": [
+        {
+          "name": "RD policy administration on the devnet the deployment initializes the §6.2 defaults on the hook: only the circulation cap, Rp10 triliun",
+          "status": "passed"
+        },
+        {
+          "name": "RD policy administration on the devnet the BI Policy Administrator changes policy without redeploy; the hook enforces it on the next mint (AC-13.1)",
+          "status": "passed"
+        },
+        {
+          "name": "RD policy administration on the devnet a Wallet freeze blocks a new mint to Bank BRI only; Bank Mandiri still receives RD on its own node, Bank BCA sees none of it",
+          "status": "passed"
+        },
+        {
+          "name": "RD policy administration on the devnet every other BI Signing Identity is refused a policy change on the hook (T31 subset)",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/rd-transfer.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 10,
+      "tests": [
+        {
+          "name": "RD transfer on the devnet: Bank BRI pays Bank Mandiri, Bank BCA is not a party the RD hook refuses a transfer to an ineligible Wallet: the Noto transfer reverts and nothing moves (AC-04.1, T5)",
+          "status": "passed"
+        },
+        {
+          "name": "RD transfer on the devnet: Bank BRI pays Bank Mandiri, Bank BCA is not a party Bank BRI pays Bank Mandiri; Bank Mandiri sees the incoming RD after finality on its own node; Bank BCA holds none of it",
+          "status": "passed"
+        },
+        {
+          "name": "RD transfer on the devnet: Bank BRI pays Bank Mandiri, Bank BCA is not a party BI's Supervisor sees the transfer's parties and amount as notary and is audited; a BI Operator and Bank BCA see none of it (#107, AC-15.1)",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/reconciliation.test.ts",
+      "status": "passed",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 9,
+      "tests": [
+        {
+          "name": "RD supply reconciliation on the devnet a mint on Noto that bypasses the hook is detected by reconciliation, raises an incident and sets the conversion pause (T7 c)",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/recovery.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 18,
+      "tests": [
+        {
+          "name": "Recovery Engine on the devnet: BI and Bank BRI, Bank Mandiri as the non-party one leg delegated: BI cancels the atom, Bank BRI recovers its prepared, undelegated lock through §9.4; no hung lock",
+          "status": "passed"
+        },
+        {
+          "name": "Recovery Engine on the devnet: BI and Bank BRI, Bank Mandiri as the non-party a lock that was never prepared is recovered through the matching Noto path: prepare back to the owner, then §9.4",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/redemption.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 34,
+      "tests": [
+        {
+          "name": "RD Redemption between BI and Bank BRI on the devnet Bank BRI burn-locks its own RD and delegates it to bi.rd.redemption; BI burns on its node, the mirror drops balance and supply, and one Giro credit follows (T13-A at S3, AC-05.1)",
+          "status": "passed"
+        },
+        {
+          "name": "RD Redemption between BI and Bank BRI on the devnet a final burn whose mirror callback failed is credited once, and reconciliation detects the stale mirror (T13-B at S3)",
+          "status": "passed"
+        },
+        {
+          "name": "RD Redemption between BI and Bank BRI on the devnet after a restart with the database, the mirror and Noto out of sync, projections rebuild from canonical Noto and the barrier waits for a maker-checker mirror correction by the recovery identity (T29 path and AC-14.3 at S3, #105)",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/sbn-series.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 17,
+      "tests": [
+        {
+          "name": "SBN Series with the Fixed Coupon Module on the devnet deploys after the BI Approver and the Issuer Representative, the Fixed Coupon Module bound to its hook (AC-02.2, AC-N01.1)",
+          "status": "passed"
+        },
+        {
+          "name": "SBN Series with the Fixed Coupon Module on the devnet registers a Coupon Event in the Series group as bi.coupon.servicer; refuses bi.policy.admin, an invalid commitment and a duplicate payment registration (T31)",
+          "status": "passed"
+        },
+        {
+          "name": "SBN Series with the Fixed Coupon Module on the devnet Bank BRI's backend discovers the SBN Series and reads its presets from the Terms Manifest and the BDT document",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/secondary-dvp.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 38,
+      "tests": [
+        {
+          "name": "Secondary DvP between Bank Mandiri and Bank BRI on their own devnet nodes BI's Policy Administrator opens the Series' market and makes both banks eligible, each change checked by a BI Approver (#96 gap 1)",
+          "status": "passed"
+        },
+        {
+          "name": "Secondary DvP between Bank Mandiri and Bank BRI on their own devnet nodes a DvP agreed bank to bank settles both legs in one atom: DFABI Mandiri → BRI, RD BRI → Mandiri, the same Settlement Amount on both sides (AC-09.1, AC-09.2)",
+          "status": "passed"
+        },
+        {
+          "name": "Secondary DvP between Bank Mandiri and Bank BRI on their own devnet nodes T20 (atom part): inside a freeze window the guard refuses the delegated atom; the buyer cancels and both locks return",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/secondary-fop.test.ts",
+      "status": "passed",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 12,
+      "tests": [
+        {
+          "name": "Secondary FoP between Bank BRI and Bank Mandiri on their own devnet nodes a FoP trade agreed bank to bank settles in one transfer bri.dfabi.holding → mandiri.dfabi.holding (AC-08.1, AC-09.1 at S3)",
+          "status": "passed"
+        },
+        {
+          "name": "Secondary FoP between Bank BRI and Bank Mandiri on their own devnet nodes T17-B: past the Series tradingCutoff, with the Series still ACTIVE, the DFABI hook and the settlement guard revert the transfer",
+          "status": "passed"
+        },
+        {
+          "name": "Secondary FoP between Bank BRI and Bank Mandiri on their own devnet nodes T20 (FoP part): inside an AssetRegistry freeze window the transfer reverts",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/series-deployment.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 30,
+      "tests": [
+        {
+          "name": "SRBI Series deployment on the devnet deploys an approved Series with the bond steps; a lost module deployment reply resumes without a second module (AC-02.4)",
+          "status": "passed"
+        },
+        {
+          "name": "SRBI Series deployment on the devnet a second SRBI Series deploys from the same Product with no code change, sharing nothing (AC-N01.1 at S3)",
+          "status": "passed"
+        },
+        {
+          "name": "SRBI Series deployment on the devnet the first Tranche's cap is fixed on the Series' hook once a BI Approver approves it",
+          "status": "passed"
+        },
+        {
+          "name": "SRBI Series deployment on the devnet the bri bank backend discovers both Series from AssetRegistry and shows their verified terms (AC-02.6)",
+          "status": "passed"
+        },
+        {
+          "name": "SRBI Series deployment on the devnet the mandiri bank backend discovers both Series from AssetRegistry and shows their verified terms (AC-02.6)",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/series-terms.test.ts",
+      "status": "passed",
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 3,
+      "tests": [
+        {
+          "name": "a Series' terms on the devnet a Bank Viewer/Auditor fetches an approved Series by its registry CID from its own IPFS node and finds it matches (AC-N02.1)",
+          "status": "passed"
+        }
+      ]
+    }
+  ],
+  "rerunAfterHarnessFix": [
+    {
+      "file": "apps/backend/s3/ipfs.test.ts",
+      "status": "passed",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 0,
+      "tests": [
+        {
+          "name": "private IPFS swarm of the devnet bi node has no public bootstrap peers, no gateway, and peers only with the other Organizations",
+          "status": "passed"
+        },
+        {
+          "name": "private IPFS swarm of the devnet bri node has no public bootstrap peers, no gateway, and peers only with the other Organizations",
+          "status": "passed"
+        },
+        {
+          "name": "private IPFS swarm of the devnet mandiri node has no public bootstrap peers, no gateway, and peers only with the other Organizations",
+          "status": "passed"
+        },
+        {
+          "name": "private IPFS swarm of the devnet bca node has no public bootstrap peers, no gateway, and peers only with the other Organizations",
+          "status": "passed"
+        },
+        {
+          "name": "private IPFS swarm of the devnet a document BI pins is fetched, and verified, through every other node",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/provenance.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 13,
+      "tests": [
+        {
+          "name": "T35: Noto implementation and proxy against upstream source the implementation matches upstream v1.0.1-rc.2 compiled with upstream settings, and so does a Noto proxy, separately",
+          "status": "passed"
+        },
+        {
+          "name": "AC-N06.1: provenance record on the devnet the record of spec §3.7 is complete for every deployed artifact and matches the pinned baseline",
+          "status": "passed"
+        }
+      ]
+    }
+  ],
+  "exclusive": [
+    {
+      "file": "apps/backend/s3/bi-outage.test.ts",
+      "status": "passed",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 64,
+      "tests": [
+        {
+          "name": "fail-closed around a BI outage on the devnet: lease guard and startup barrier T17-A: a lease guard revert reached by PenteExternalCall before the Noto transfer reverts the whole transition on Besu",
+          "status": "passed"
+        },
+        {
+          "name": "fail-closed around a BI outage on the devnet: lease guard and startup barrier T26-A and T26-B (S3 path): a node stop while an atom executes and a transfer is queued; on restart with the lease still valid, the barrier holds until the callback backlog and reconciliation are done, and nothing is lost or doubled",
+          "status": "passed"
+        }
+      ]
+    },
+    {
+      "file": "apps/backend/s3/upstream-defects.test.ts",
+      "status": "passed",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0,
+      "durationSeconds": 20
+    }
+  ]
+}

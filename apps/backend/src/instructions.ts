@@ -1,9 +1,12 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
-import { audit } from './audit.ts';
+import { audit, refuse } from './audit.ts';
 import type { OrganizationConfig } from './config.ts';
+import type { IpfsAdapter } from './ipfs.ts';
+import type { PeerDirectory } from './peers.ts';
+import { assertOperable } from './integrity.ts';
 import { operations, resolveSigner, type Operation, type OperationName } from './operations.ts';
-import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 import { auditors, type BusinessRole } from './roles.ts';
 
@@ -60,12 +63,24 @@ const instructionSchema = {
 const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } };
 
 /** Generic maker-checker for every business instruction (spec §6.5). */
-export async function instructionRoutes(app: FastifyInstance, { pool, organization }: { pool: pg.Pool; organization: OrganizationConfig }) {
-  const refuse = async (request: FastifyRequest, action: string, target: string, problem: Problem): Promise<never> => {
-    await audit(pool, request, action, 'refused', target);
-    throw problem;
-  };
+export async function instructionRoutes(
+  app: FastifyInstance,
+  {
+    pool,
+    organization,
+    chainId,
+    peers,
+    ipfs,
+    now = () => new Date(),
+  }: { pool: pg.Pool; organization: OrganizationConfig; chainId: number; peers?: PeerDirectory; ipfs?: IpfsAdapter; now?: () => Date },
+) {
   const holdsOne = (request: FastifyRequest, roles: readonly BusinessRole[]) => roles.some((r) => request.user!.roles.includes(r));
+  /** An Instruction as this reader may see it (spec §8.4): see `Operation.masked`. */
+  const shown = (request: FastifyRequest, r: InstructionRow) => {
+    const { masked, checkers: deciders } = operations[r.operation] as Operation;
+    const whole = !masked || holdsOne(request, auditors) || (r.status === 'pending' && holdsOne(request, deciders));
+    return whole ? toInstruction(r) : { ...toInstruction(r), payload: masked(r.payload) };
+  };
 
   const find = async (id: string) => {
     const { rows } = await pool.query<InstructionRow>(`SELECT ${columns} FROM instruction WHERE id = $1`, [id]);
@@ -96,8 +111,11 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
     async (request, reply) => {
       const { operation, payload } = request.body;
       if (!holdsOne(request, operations[operation].makers)) {
-        await refuse(request, 'submit-instruction', operation, new Problem(403, 'forbidden', 'Not allowed for your Business Roles'));
+        await refuse(pool, request, 'submit-instruction', operation, new Problem(403, 'forbidden', 'Not allowed for your Business Roles'));
       }
+      const op: Operation = operations[operation];
+      if (op.seriesCode) await assertOperable(pool, op.seriesCode).catch((problem: Problem) => refuse(pool, request, 'submit-instruction', operation, problem));
+      await op.check?.(pool, payload, organization, now(), peers, ipfs).catch((err: unknown) => (err instanceof Problem ? refuse(pool, request, 'submit-instruction', operation, err) : Promise.reject(err)));
       const { rows } = await pool.query<InstructionRow>(
         `INSERT INTO instruction (operation, payload, maker_id) VALUES ($1, $2, $3) RETURNING ${columns}`,
         [operation, payload, request.user!.id],
@@ -115,17 +133,15 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
       schema: { summary: 'List business instructions', querystring: pageQuerySchema, response: { 200: pageSchema(instructionSchema), ...errors } },
     },
     async (request) => {
-      const { limit, cursor } = request.query;
-      const after = cursor ? decodeCursor(cursor, 2) : null;
-      const { rows } = await pool
-        .query<InstructionRow>(
-          `SELECT ${columns} FROM instruction
+      return keysetPage<InstructionRow>(
+        pool,
+        request.query,
+        `SELECT ${columns} FROM instruction
             WHERE $1::timestamptz IS NULL OR (created_at, id) > ($1::timestamptz, $2::uuid)
             ORDER BY created_at, id LIMIT $3`,
-          [after?.[0] ?? null, after?.[1] ?? null, limit + 1],
-        )
-        .catch(rethrowInvalidCursor(after));
-      return toPage(rows, limit, toInstruction, (r) => [r.created_at_key, r.id]);
+        (r) => shown(request, r),
+        (r) => [r.created_at_key, r.id],
+      );
     },
   );
 
@@ -135,7 +151,7 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
       config: { access: [...makers, ...checkers, ...auditors] },
       schema: { summary: 'One business instruction', params: idParams, response: { 200: instructionSchema, ...errors } },
     },
-    async (request) => toInstruction(await find(request.params.id)),
+    async (request) => shown(request, await find(request.params.id)),
   );
 
   for (const decision of ['approve', 'reject'] as const) {
@@ -155,25 +171,39 @@ export async function instructionRoutes(app: FastifyInstance, { pool, organizati
         const operation: Operation = operations[instruction.operation];
         const target = `${instruction.operation} ${instruction.id}`;
         if (!holdsOne(request, operation.checkers)) {
-          await refuse(request, action, target, new Problem(403, 'forbidden', 'Not allowed for your Business Roles'));
+          await refuse(pool, request, action, target, new Problem(403, 'forbidden', 'Not allowed for your Business Roles'));
         }
         if (instruction.maker_id === request.user!.id) {
-          await refuse(request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+          await refuse(pool, request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
         }
         if (decision === 'approve' && (await makerRevoked(instruction.maker_id))) {
-          await refuse(request, action, target, new Problem(409, 'maker-revoked', 'The maker of this instruction has been revoked'));
+          await refuse(pool, request, action, target, new Problem(409, 'maker-revoked', 'The maker of this instruction has been revoked'));
+        }
+        if (decision === 'approve' && operation.seriesCode) {
+          await assertOperable(pool, operation.seriesCode).catch((problem: Problem) => refuse(pool, request, action, target, problem));
         }
         const signer = decision === 'approve' ? resolveSigner(organization, operation) : null;
-        const { rows } = await pool.query<InstructionRow>(
-          `UPDATE instruction
-              SET status = $2, checker_id = $3, signing_identity = $4, method = $5, decided_at = now()
-            WHERE id = $1 AND status = 'pending'
-          RETURNING ${columns}`,
-          [instruction.id, decision === 'approve' ? 'approved' : 'rejected', request.user!.id, signer?.from ?? null, signer?.method ?? null],
-        );
-        if (!rows[0]) throw new Problem(409, 'instruction-decided', 'Instruction already decided');
-        await audit(pool, request, action, 'allowed', target);
-        return toInstruction(rows[0]);
+        const client = await pool.connect();
+        try {
+          await client.query('BEGIN');
+          const { rows } = await client.query<InstructionRow>(
+            `UPDATE instruction
+                SET status = $2, checker_id = $3, signing_identity = $4, method = $5, decided_at = now()
+              WHERE id = $1 AND status = 'pending'
+            RETURNING ${columns}`,
+            [instruction.id, decision === 'approve' ? 'approved' : 'rejected', request.user!.id, signer?.from ?? null, signer?.method ?? null],
+          );
+          if (!rows[0]) throw new Problem(409, 'instruction-decided', 'Instruction already decided');
+          if (decision === 'approve') await operation.approved?.(client, { ...rows[0], checker_id: request.user!.id }, organization, chainId, now(), ipfs);
+          await audit(client, request, action, 'allowed', target);
+          await client.query('COMMIT');
+          return toInstruction(rows[0]);
+        } catch (err) {
+          await client.query('ROLLBACK');
+          throw err;
+        } finally {
+          client.release();
+        }
       },
     );
   }

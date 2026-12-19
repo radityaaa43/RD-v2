@@ -153,8 +153,20 @@ contract RdCoreHookMintTest is RdCoreHookBase {
         vm.stopPrank();
     }
 
+    /// Checkpoint 2 (rd C8): sen precision is the hook's rule (spec §6.1 rule 8), at registration and at the mint.
+    function test_aReferenceAndAMintAreWholeSen() public {
+        vm.expectRevert(RdCoreHook.NotWholeSen.selector);
+        vm.prank(conversionRegistrar);
+        hook.registerConversionReference(REF, RdCoreHook.ConversionType.ISSUANCE, bri, RP_1M + 1, keccak256("rtgs"));
+
+        _register(REF, bri, RP_1M);
+        vm.expectRevert(RdCoreHook.NotWholeSen.selector);
+        _mint(minter, bri, RP_1M + 1, REF);
+    }
+
     function testFuzz_aReferenceMintsOnlyItsOwnWalletAndAmount(address to, uint256 amount) public {
         vm.assume(to != bri || amount != RP_1M);
+        vm.assume(amount % 100 == 0);
         _register(REF, bri, RP_1M);
 
         vm.expectRevert(RdCoreHook.ReferenceMismatch.selector);

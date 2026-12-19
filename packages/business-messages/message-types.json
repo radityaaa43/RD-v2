@@ -1,0 +1,679 @@
+{
+  "test.ping": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "test.ping v1: a test message; the receiver answers a ping without replyTo with a ping that names it",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["note"],
+      "properties": {
+        "note": { "type": "string", "maxLength": 200 },
+        "replyTo": { "type": "string", "format": "uuid", "description": "messageId of the ping this one answers" }
+      }
+    }
+  },
+  "calendar.version": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "calendar.version v1: one version of BI's Business Calendar (spec §7.9), BI to every bank; the bank stores it and acknowledges it",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["identifier", "version", "effectiveDate", "timezone", "businessDays", "holidays"],
+      "properties": {
+        "identifier": { "const": "IDJA", "description": "The business day center (spec §2.5)" },
+        "version": { "type": "integer", "minimum": 1 },
+        "effectiveDate": { "type": "string", "format": "date", "description": "First WIB business date the version applies to" },
+        "timezone": { "const": "Asia/Jakarta", "description": "WIB" },
+        "businessDays": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 1, "maximum": 7 },
+          "description": "ISO weekdays that are business days unless a holiday: 1 = Monday, 7 = Sunday"
+        },
+        "holidays": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["date", "name"],
+            "properties": { "date": { "type": "string", "format": "date" }, "name": { "type": "string", "minLength": 1, "maxLength": 200 } }
+          }
+        }
+      }
+    }
+  },
+  "instance.compromised": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "instance.compromised v1: BI found an unauthorized Noto implementation change and marked the Asset Instance COMPROMISED (spec §8.7), BI to every bank",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instanceId", "seriesCode", "reasons", "implementation", "codeHash", "blockNumber"],
+      "properties": {
+        "instanceId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The Asset Instance id on AssetRegistry" },
+        "seriesCode": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "reasons": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["upgraded", "implementation-changed", "bytecode-changed"] }
+        },
+        "implementation": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The address found in the ERC-1967 implementation slot" },
+        "codeHash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "keccak256 of that implementation's runtime bytecode" },
+        "blockNumber": { "type": "integer", "minimum": 0, "description": "The Besu block the check read" }
+      }
+    }
+  },
+  "calendar.acknowledgement": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "calendar.acknowledgement v1: a bank stored a Business Calendar version, bank to BI",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version"],
+      "properties": { "version": { "type": "integer", "minimum": 1 } }
+    }
+  },
+  "conversion.request": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "conversion.request v1: a bank asks BI for an RD conversion after its maker-checker approval (spec §5.2, §5.4), bank to BI",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "conversionType",
+        "wallet",
+        "amount"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "The bank's idempotency key, unique per Organization and operation type"
+        },
+        "conversionType": {
+          "enum": ["ISSUANCE", "REDEMPTION"]
+        },
+        "wallet": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "The RD Settlement Wallet: it receives the RD of an issuance and is the source of a redemption"
+        },
+        "amount": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*00$",
+          "maxLength": 78,
+          "description": "Raw ledger units (scale 4), decimal string, whole sen"
+        }
+      }
+    }
+  },
+  "conversion.result": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "conversion.result v1: the outcome of a conversion.request, BI to the bank; ISSUED only after ledger finality, COMPENSATED only after the void is confirmed on the ledger and Mock RTGS reversed the debit; REDEEMED only after the final burn and the Giro credit; REJECTED when BI's pre-check or the hook refused it before anything was locked; CANCELLED once the burn-lock returned to the bank",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requestId",
+        "conversionType",
+        "wallet",
+        "amount",
+        "status"
+      ],
+      "properties": {
+        "requestId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "conversionType": {
+          "enum": ["ISSUANCE", "REDEMPTION"]
+        },
+        "wallet": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "As the request named it"
+        },
+        "amount": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*00$",
+          "maxLength": 78,
+          "description": "Raw ledger units (scale 4), decimal string, whole sen"
+        },
+        "status": {
+          "enum": [
+            "ISSUED",
+            "REJECTED",
+            "COMPENSATED",
+            "REDEEMED",
+            "CANCELLED"
+          ]
+        },
+        "conversionReference": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Why BI refused, compensated or cancelled the request"
+        },
+        "ledger": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "transactionHash",
+            "blockNumber"
+          ],
+          "properties": {
+            "transactionHash": {
+              "type": "string",
+              "pattern": "^0x[0-9a-f]{64}$"
+            },
+            "blockNumber": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      }
+    }
+  },
+  "conversion.status": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "conversion.status v1: a conversion that is not settled yet changed in a way the bank must see, BI to the bank (spec §5.2, §5.4): OVERDUE, past the conversion settlement time limit and escalated, never a failure; VOIDED, the Conversion Reference is void on the ledger and the debit will be reversed; ACCEPTED, BI created the Conversion Reference of a redemption and the bank may burn-lock; BURNED, the redemption's burn is final and the Giro credit follows",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "conversionType", "wallet", "amount", "conversionReference", "status"],
+      "properties": {
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "conversionType": { "enum": ["ISSUANCE", "REDEMPTION"] },
+        "wallet": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "amount": { "type": "string", "pattern": "^[1-9][0-9]*00$", "maxLength": 78 },
+        "conversionReference": { "type": "string", "maxLength": 100 },
+        "status": { "enum": ["OVERDUE", "VOIDED", "ACCEPTED", "BURNED"] }
+      }
+    }
+  },
+  "conversion.lock": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "conversion.lock v1: the bank burn-locked the RD of its redemption and delegated the lock to bi.rd.redemption (spec §5.4 steps 2 and 3), bank to BI; BI checks the lock on its own node before it burns",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "conversionType", "wallet", "amount", "conversionReference", "lockId", "spendCall", "cancelCall"],
+      "properties": {
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "conversionType": { "const": "REDEMPTION" },
+        "wallet": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "amount": { "type": "string", "pattern": "^[1-9][0-9]*00$", "maxLength": 78 },
+        "conversionReference": { "type": "string", "maxLength": 100 },
+        "lockId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "spendCall": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "Noto spendLock calldata: the prepared burn" },
+        "cancelCall": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "Noto cancelLock calldata: the return of the lock to the bank" }
+      }
+    }
+  },
+  "conversion.cancel": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "conversion.cancel v1: the bank asks BI to cancel its redemption before the burn is final, or tells BI the hook refused its burn-lock (with a reason), bank to BI (spec §5.4)",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requestId", "conversionType", "wallet", "amount", "conversionReference"],
+      "properties": {
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "conversionType": { "const": "REDEMPTION" },
+        "wallet": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "amount": { "type": "string", "pattern": "^[1-9][0-9]*00$", "maxLength": 78 },
+        "conversionReference": { "type": "string", "maxLength": 100 },
+        "reason": { "type": "string", "maxLength": 200, "description": "Why nothing was locked: the hook's refusal of the burn-lock" }
+      }
+    }
+  },
+  "auction.announcement": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "auction.announcement v1: BI tells an eligible bank of a new Auction in Mock D-ETP (spec §5.5 step 1), BI to each eligible bank only",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["auctionId", "seriesCode", "trancheReference", "settlementDate", "calendarVersion", "targetNominal", "denomination", "windowStart", "windowEnd", "method", "quote", "convention"],
+      "properties": {
+        "auctionId": { "type": "string", "format": "uuid" },
+        "seriesCode": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "trancheReference": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "settlementDate": { "type": "string", "format": "date", "description": "The settlement date of its Awards, distinct from the bid window" },
+        "calendarVersion": { "type": "integer", "minimum": 1, "description": "The Business Calendar version in effect on the settlement date (spec §7.6)" },
+        "targetNominal": { "type": "string", "pattern": "^[1-9][0-9]{0,17}$", "description": "Rupiah" },
+        "denomination": { "type": "string", "pattern": "^[1-9][0-9]{0,17}$", "description": "Rupiah; bid Nominals are multiples of it" },
+        "windowStart": { "type": "string", "format": "date-time" },
+        "windowEnd": { "type": "string", "format": "date-time" },
+        "method": { "enum": ["MULTIPLE_PRICE", "UNIFORM_PRICE"] },
+        "quote": { "enum": ["PRICE", "YIELD"], "description": "Whether bids name a price or a yield, in percent" },
+        "convention": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "issueDate", "maturityDate"],
+          "description": "The Series' calculation convention (packages/convention): the bank checks its Award's price and settlement amount against it",
+          "properties": {
+            "type": { "enum": ["true-discount-act-360", "fixed-coupon-act-act-icma"] },
+            "issueDate": { "type": "string", "format": "date" },
+            "maturityDate": { "type": "string", "format": "date" },
+            "couponRate": { "type": "string", "pattern": "^[0-9]{1,3}(\\.[0-9]{1,6})?$" },
+            "firstCouponDate": { "type": "string", "format": "date" }
+          }
+        }
+      }
+    }
+  },
+  "auction.bid": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "auction.bid v1: a bank's competitive bid after its maker-checker approval (spec §5.5 step 2), bank to BI; the bidder is the signing Organization",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bidId", "auctionId", "nominal"],
+      "minProperties": 4,
+      "maxProperties": 4,
+      "$comment": "The three required fields and exactly one of price and yield",
+      "properties": {
+        "bidId": { "type": "string", "format": "uuid", "description": "The bank's idempotency key for this bid" },
+        "auctionId": { "type": "string", "format": "uuid" },
+        "nominal": { "type": "string", "pattern": "^[1-9][0-9]{0,17}$", "description": "Rupiah" },
+        "price": { "type": "string", "pattern": "^[0-9]{1,4}(\\.[0-9]{1,4})?$", "description": "Percent of face" },
+        "yield": { "type": "string", "pattern": "^[0-9]{1,4}(\\.[0-9]{1,4})?$", "description": "Percent per year" }
+      }
+    }
+  },
+  "auction.bid.result": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "auction.bid.result v1: whether Mock D-ETP took a bid, BI to the bidder only",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bidId", "auctionId", "status"],
+      "properties": {
+        "bidId": { "type": "string", "format": "uuid" },
+        "auctionId": { "type": "string", "format": "uuid" },
+        "status": { "enum": ["ACCEPTED", "REFUSED"] },
+        "reason": { "type": "string", "maxLength": 200, "description": "Why Mock D-ETP refused the bid" }
+      }
+    }
+  },
+  "award.notification": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "award.notification v1: an approved Award and BI's prepared DFABI leg (spec §5.6 steps 2 and 3), BI to the winning bank only; the bank verifies the Award commitment and the prepared outputs addressed to it on its own node before it locks its RD",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "awardReference",
+        "auctionId",
+        "bidId",
+        "seriesCode",
+        "seriesInstance",
+        "rdInstance",
+        "trancheReference",
+        "nominal",
+        "price",
+        "settlementAmount",
+        "settlementDate",
+        "calendarVersion",
+        "deadline",
+        "salt",
+        "commitment",
+        "dfabiLock"
+      ],
+      "properties": {
+        "awardReference": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "auctionId": { "type": "string", "format": "uuid" },
+        "bidId": { "type": "string", "format": "uuid", "description": "The bank's own bid (its Instruction id)" },
+        "seriesCode": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "seriesInstance": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "rdInstance": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "trancheReference": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "nominal": { "type": "string", "pattern": "^[1-9][0-9]{0,17}$", "description": "Rupiah" },
+        "price": { "type": "string", "pattern": "^[0-9]{1,4}(\\.[0-9]{1,4})?$", "description": "Percent of face" },
+        "settlementAmount": { "type": "string", "pattern": "^[1-9][0-9]*00$", "maxLength": 78, "description": "RD, raw ledger units (scale 4), whole sen" },
+        "settlementDate": { "type": "string", "format": "date" },
+        "calendarVersion": { "type": "integer", "minimum": 1 },
+        "deadline": { "type": "integer", "minimum": 1, "description": "D_trade, Besu seconds: the atom's deadline" },
+        "salt": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "commitment": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The Award commitment the atom binds" },
+        "dfabiLock": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["lockId", "spendOutputs"],
+          "properties": {
+            "lockId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+            "spendOutputs": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" } }
+          }
+        }
+      }
+    }
+  },
+  "award.prepared": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "award.prepared v1: the prepared settlement reference (spec §5.6 step 5), the winning bank to BI: its RD leg, locked and prepared to BI's Treasury Wallet, and its per-atom Signing Identity",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["awardReference", "lockId", "spendCall", "cancelCall", "spendOutputs", "executor"],
+      "properties": {
+        "awardReference": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "lockId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "spendCall": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "Noto spendLock calldata: the RD leg" },
+        "cancelCall": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "Noto cancelLock calldata: the return of the lock to the bank" },
+        "spendOutputs": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" } },
+        "executor": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The bank's per-atom Signing Identity address: an executor and canceller of the atom" }
+      }
+    }
+  },
+  "award.atom": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "award.atom v1: the atom reference for verification (spec §5.6 steps 6 and 7), BI to the winning bank; the bank verifies the atom on its own node before it delegates",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["awardReference", "atom", "transactionHash"],
+      "properties": {
+        "awardReference": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "atom": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$" },
+        "transactionHash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The transaction whose RestrictedAtomFactory AtomDeployed event names the atom; the recipient checks it before it delegates (spec §5.0)" }
+      }
+    }
+  },
+  "trade.proposal": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "trade.proposal v1: the seller's signed Trade Proposal of one Secondary Settlement, one version (spec §5.8 agreement, §5.7), seller to buyer only; BI never receives it",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tradeId",
+        "version",
+        "seller",
+        "buyer",
+        "seriesCode",
+        "seriesInstance",
+        "rdInstance",
+        "settlementMode",
+        "nominal",
+        "cleanPrice",
+        "accruedInterest",
+        "settlementAmount",
+        "settlementDate",
+        "calendarVersion",
+        "deadline",
+        "salt",
+        "commitment"
+      ],
+      "properties": {
+        "tradeId": { "type": "string", "format": "uuid", "description": "The seller's first Trade Proposal Instruction id" },
+        "version": { "type": "integer", "minimum": 1, "description": "Each change of the terms is a new version" },
+        "seller": { "type": "string", "pattern": "^[a-z0-9-]+$", "maxLength": 50 },
+        "buyer": { "type": "string", "pattern": "^[a-z0-9-]+$", "maxLength": 50 },
+        "seriesCode": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "seriesInstance": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The Asset Instance id of the Series on AssetRegistry" },
+        "rdInstance": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "DvP: the Asset Instance id of RD the RD leg pays in; zero for FoP" },
+        "settlementMode": { "type": "string", "enum": ["FOP", "DVP"] },
+        "nominal": { "type": "string", "pattern": "^[1-9][0-9]{0,17}$", "description": "Rupiah" },
+        "cleanPrice": { "type": "string", "pattern": "^[0-9]{1,3}(\\.[0-9]{1,4})?$", "description": "DvP: the agreed clean price, percent of face; 0 for FoP" },
+        "accruedInterest": { "type": "string", "pattern": "^(0|[1-9][0-9]*00)$", "maxLength": 78, "description": "DvP: RD, raw ledger units (scale 4), whole sen; 0 for FoP and SRBI" },
+        "settlementAmount": { "type": "string", "pattern": "^(0|[1-9][0-9]*00)$", "maxLength": 78, "description": "DvP: RD, raw ledger units, Nominal × clean price / 100 + accrued interest; 0 for FoP" },
+        "settlementDate": { "type": "string", "format": "date" },
+        "calendarVersion": { "type": "integer", "minimum": 1, "description": "The Business Calendar version in effect on the settlement date (spec §7.9)" },
+        "deadline": { "type": "integer", "minimum": 1, "description": "The trade deadline, Unix seconds: FoP, no transfer at or after it; DvP, D_trade, the atom deadline" },
+        "salt": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "commitment": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The TradeProposal commitment of this version" }
+      }
+    }
+  },
+  "trade.acceptance": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "trade.acceptance v1: the buyer's signed agreement to one exact Trade Proposal version and its commitment (spec §5.8), buyer to seller",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tradeId", "version", "commitment"],
+      "properties": {
+        "tradeId": { "type": "string", "format": "uuid" },
+        "version": { "type": "integer", "minimum": 1 },
+        "commitment": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The commitment of the accepted version" }
+      }
+    }
+  },
+  "trade.rejection": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "trade.rejection v1: the buyer refuses one Trade Proposal version (spec §5.8), buyer to seller",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tradeId", "version", "reason"],
+      "properties": {
+        "tradeId": { "type": "string", "format": "uuid" },
+        "version": { "type": "integer", "minimum": 1 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 500 }
+      }
+    }
+  },
+  "trade.transfer": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "trade.transfer v1: the FoP transfer of an accepted trade, in a confirmed block (spec §5.7), seller to buyer; the buyer checks it on its own node",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tradeId", "version", "transactionHash", "blockNumber"],
+      "properties": {
+        "tradeId": { "type": "string", "format": "uuid" },
+        "version": { "type": "integer", "minimum": 1 },
+        "transactionHash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "blockNumber": { "type": "integer", "minimum": 0 }
+      }
+    }
+  },
+  "trade.prepared": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "trade.prepared v1: a DvP leg, locked and prepared to the counterparty, with its owner's per-atom Signing Identity (spec §5.8): the seller's DFABI leg to the buyer, then the buyer's RD leg to the seller",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tradeId", "version", "lockId", "spendCall", "cancelCall", "spendOutputs", "executor"],
+      "properties": {
+        "tradeId": { "type": "string", "format": "uuid" },
+        "version": { "type": "integer", "minimum": 1 },
+        "lockId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "spendCall": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "Noto spendLock calldata: the leg" },
+        "cancelCall": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "Noto cancelLock calldata: the return of the lock to its owner" },
+        "spendOutputs": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" } },
+        "executor": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The sender's per-atom Signing Identity address: an executor and canceller of the atom" }
+      }
+    }
+  },
+  "trade.atom": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "trade.atom v1: the seller's DvP atom for verification (spec §5.8), seller to buyer; the buyer verifies it on its own node before it delegates",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tradeId", "version", "atom", "transactionHash"],
+      "properties": {
+        "tradeId": { "type": "string", "format": "uuid" },
+        "version": { "type": "integer", "minimum": 1 },
+        "atom": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$" },
+        "transactionHash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The transaction whose RestrictedAtomFactory AtomDeployed event names the atom; the recipient checks it before it delegates (spec §5.0)" }
+      }
+    }
+  },
+  "trade.cancellation": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "trade.cancellation v1: a bank cancels a DvP trade before its atom executes (spec §5.8), to its counterparty, which then returns its own lock",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tradeId", "version", "reason"],
+      "properties": {
+        "tradeId": { "type": "string", "format": "uuid" },
+        "version": { "type": "integer", "minimum": 1 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 500 }
+      }
+    }
+  },
+  "award.refused": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "award.refused v1: the winning bank refuses or cancels a Primary Award (spec §5.6, T16-B), bank to BI; BI recovers its DFABI leg at once instead of after D_trade",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["awardReference", "reason"],
+      "properties": {
+        "awardReference": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 500 }
+      }
+    }
+  },
+  "entitlement.notification": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "entitlement.notification v1: an approved Coupon Event (spec §5.9 step 8), BI to each beneficiary bank with only that bank's Entitlement and its calculation details: eligible Nominal, rate, period, amount and Checkpoint. Nothing waits on the bank",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["eventId", "instanceId", "seriesCode", "couponDate", "recordDate", "calendarVersion", "checkpoint", "termsReference", "batchVersion", "commitment", "calculation", "entitlements"],
+      "properties": {
+        "eventId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "instanceId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The Series' Asset Instance id on AssetRegistry" },
+        "seriesCode": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "couponDate": { "type": "string", "format": "date" },
+        "recordDate": { "type": "string", "format": "date" },
+        "calendarVersion": { "type": "integer", "minimum": 1 },
+        "checkpoint": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["blockNumber", "blockHash", "timestamp"],
+          "properties": {
+            "blockNumber": { "type": "integer", "minimum": 0 },
+            "blockHash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+            "timestamp": { "type": "integer", "minimum": 0, "description": "Besu seconds" }
+          }
+        },
+        "termsReference": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "keccak256 of the Terms Manifest CID in force" },
+        "batchVersion": { "type": "integer", "minimum": 1 },
+        "commitment": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The EntitlementBatch commitment of the whole Coupon Event" },
+        "calculation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["couponRate", "periodStart", "periodEnd"],
+          "description": "How the Entitlement was calculated: the annual rate in percent and the coupon period",
+          "properties": {
+            "couponRate": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]{1,6})?$" },
+            "periodStart": { "type": "string", "format": "date" },
+            "periodEnd": { "type": "string", "format": "date" }
+          }
+        },
+        "entitlements": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["entitlementId", "beneficiary", "nominal", "amount"],
+            "properties": {
+              "entitlementId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+              "beneficiary": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The bank's RD Settlement Wallet address" },
+              "nominal": { "type": "string", "pattern": "^[1-9][0-9]*$", "maxLength": 78, "description": "DFABI at the Checkpoint, raw ledger units (scale 4)" },
+              "amount": { "type": "string", "pattern": "^(0|[1-9][0-9]*0000)$", "maxLength": 78, "description": "RD, raw ledger units (scale 4), whole rupiah" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "redemption.notification": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "redemption.notification v1: a funded Redemption Event (spec §5.10), BI to each holder bank with only that bank's Redemption Entitlement: its Payment Authorization is registered and its principal reserved in BI's Treasury Wallet",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entitlementId", "eventId", "reference", "instanceId", "rdInstance", "seriesCode", "beneficiary", "nominal", "amount", "maturityDate", "checkpoint"],
+      "properties": {
+        "entitlementId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The Redemption Entitlement id, also its Payment Authorization id in the RD hook" },
+        "eventId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "reference": { "type": "string", "pattern": "^RED-[0-9a-f]{8}-[a-z0-9-]{1,50}$", "description": "The business reference of the Redemption's Settlement Attempts" },
+        "instanceId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The Series' Asset Instance id on AssetRegistry" },
+        "rdInstance": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "seriesCode": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "beneficiary": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The bank's RD Settlement Wallet address" },
+        "nominal": { "type": "string", "pattern": "^[1-9][0-9]{0,77}$", "description": "DFABI the bank held at the Checkpoint, raw units: what its burn-lock must hold" },
+        "amount": { "type": "string", "pattern": "^[1-9][0-9]{0,77}$", "description": "RD principal, raw units" },
+        "maturityDate": { "type": "integer", "minimum": 1, "description": "Besu seconds: the atom executes from it" },
+        "checkpoint": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["blockNumber", "blockHash", "timestamp"],
+          "properties": {
+            "blockNumber": { "type": "integer", "minimum": 0 },
+            "blockHash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+            "timestamp": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    }
+  },
+  "redemption.prepared": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "redemption.prepared v1: the holder bank's burn-lock of its own DFABI for one Settlement Attempt (spec §5.10), bank to BI, with its per-atom Signing Identity and the attempt's deadline",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entitlementId", "attemptNumber", "deadline", "lockId", "spendCall", "cancelCall", "executor"],
+      "properties": {
+        "entitlementId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "attemptNumber": { "type": "integer", "minimum": 1 },
+        "deadline": { "type": "integer", "minimum": 1, "description": "D_redemption, Unix seconds: the atom's deadline" },
+        "lockId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "spendCall": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "Noto spendLock calldata: the burn" },
+        "cancelCall": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "Noto cancelLock calldata: the return of the holding to the bank" },
+        "executor": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The bank's per-atom Signing Identity address: an executor and canceller of the atom" }
+      }
+    }
+  },
+  "redemption.atom": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "redemption.atom v1: the Redemption atom BI created for the bank's attempt (spec §5.10), BI to the bank, which verifies it on its own node before it delegates",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entitlementId", "attemptNumber", "atom", "transactionHash"],
+      "properties": {
+        "entitlementId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "attemptNumber": { "type": "integer", "minimum": 1 },
+        "atom": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$" },
+        "transactionHash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The transaction whose RestrictedAtomFactory AtomDeployed event names the atom; the bank checks it before it delegates (spec §5.0)" }
+      }
+    }
+  },
+  "entitlement.payment": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "entitlement.payment v1: BI's word that one Entitlement of the recipient bank is paid (spec §5.9 step 8), with the COUPON transfer in a confirmed block, BI to that bank only",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["eventId", "entitlementId", "amount", "transactionHash", "blockNumber"],
+      "properties": {
+        "eventId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "entitlementId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "amount": { "type": "string", "pattern": "^[1-9][0-9]*0000$", "maxLength": 78, "description": "RD, raw ledger units (scale 4), whole rupiah" },
+        "transactionHash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+        "blockNumber": { "type": "integer", "minimum": 0 }
+      }
+    }
+  }
+}

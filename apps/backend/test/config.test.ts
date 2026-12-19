@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { parseOrganizationConfig } from '../src/config.ts';
+import { generateKeyPairSync } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, describe, expect, it } from 'vitest';
+import { loadConfig, parseOrganizationConfig } from '../src/config.ts';
 
 const bri = {
   id: 'bri',
@@ -62,5 +66,63 @@ describe('Organization configuration', () => {
     const wallets = [bri.wallets[0], { id: 'bri.dfabi.holding', function: 'dfabi.holding' }];
 
     expect(() => parseOrganizationConfig({ ...bri, wallets })).toThrow('Wallet bri.dfabi.holding needs a signingIdentity');
+  });
+});
+
+describe('Business Message configuration', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rd-v2-config-'));
+  afterAll(() => rmSync(dir, { recursive: true }));
+  const file = (name: string, content: string) => {
+    writeFileSync(join(dir, name), content);
+    return join(dir, name);
+  };
+  const env = (overrides: Record<string, string> = {}) => ({
+    ORGANIZATION_CONFIG: file('organization.json', JSON.stringify(bri)),
+    DATABASE_URL: 'postgres://unused',
+    PEER_PORT: '3443',
+    PEERS_CONFIG: file('peers.json', '[]'),
+    TLS_KEY_FILE: file('tls.key', 'key'),
+    TLS_CERT_FILE: file('tls.crt', 'cert'),
+    MESSAGE_SIGNING_KEY_FILE: file('signing.pem', generateKeyPairSync('ed25519').privateKey.export({ format: 'pem', type: 'pkcs8' }).toString()),
+    MESSAGE_SIGNING_KEY_ID: 'bri.message.1',
+    CHAIN_ID: '1337',
+    ...overrides,
+  });
+
+  it('loads the peer listener, its TLS pair and the Business Message signing key', () => {
+    const { messaging } = loadConfig(env());
+
+    expect(messaging).toMatchObject({ port: 3443, signingKeyId: 'bri.message.1', tls: { key: 'key', cert: 'cert' } });
+    expect(messaging?.signingKey.asymmetricKeyType).toBe('ed25519');
+  });
+
+  it('takes the EIP-712 chain id from CHAIN_ID, which it requires', () => {
+    expect(loadConfig(env()).chainId).toBe(1337);
+    expect(() => loadConfig(env({ CHAIN_ID: '' }))).toThrow('Missing required configuration CHAIN_ID');
+    expect(() => loadConfig(env({ CHAIN_ID: '0x539' }))).toThrow('CHAIN_ID must be a positive integer');
+  });
+
+  it("refuses to start BI's backend with a Paladin node but no lease guard, unless the lease guard is configured off (§9.6)", () => {
+    const biEnv = (overrides: Record<string, string>) => env({ ORGANIZATION_CONFIG: file('bi.json', JSON.stringify(bi)), PEER_PORT: '', ...overrides });
+    expect(() => loadConfig(biEnv({ PALADIN_URL: 'http://paladin' }))).toThrow('LEASE_GUARD_ADDRESS');
+    expect(loadConfig(biEnv({ PALADIN_URL: 'http://paladin', LEASE_GUARD_ADDRESS: '0x00000000000000000000000000000000000ea5e0' })).leaseGuardAddress).toBe('0x00000000000000000000000000000000000ea5e0');
+    expect(loadConfig(biEnv({ PALADIN_URL: 'http://paladin', LEASE_GUARD: 'off' })).leaseGuardAddress).toBeUndefined();
+    expect(loadConfig(env({ PALADIN_URL: 'http://paladin', PEER_PORT: '' })).leaseGuardAddress).toBeUndefined(); // a bank renews no lease
+  });
+
+  it('runs without a peer listener when PEER_PORT is unset', () => {
+    expect(loadConfig({ ...env(), PEER_PORT: '' }).messaging).toBeUndefined();
+  });
+
+  it('refuses a Business Message signing key that is a ledger Signing Identity', () => {
+    expect(() => loadConfig(env({ MESSAGE_SIGNING_KEY_ID: 'bri.rd.settlement' }))).toThrow(
+      'The Business Message signing key must be separate from every Signing Identity',
+    );
+  });
+
+  it('refuses a signing key that is not Ed25519', () => {
+    const ec = generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey.export({ format: 'pem', type: 'pkcs8' }).toString();
+
+    expect(() => loadConfig(env({ MESSAGE_SIGNING_KEY_FILE: file('ec.pem', ec) }))).toThrow('MESSAGE_SIGNING_KEY_FILE must hold an Ed25519 private key');
   });
 });
