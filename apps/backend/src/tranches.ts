@@ -10,6 +10,7 @@ import { audit, refuse } from './audit.ts';
 import { tryLocked } from './db.ts';
 import { currentLedgerKey, ledgerWrite } from './ledger-writes.ts';
 import { seriesPolicyChange } from './series-policy.ts';
+import { assertMayDecide } from './decisions.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
 import { isLedgerRevert, type PaladinAdapter } from './paladin.ts';
@@ -122,7 +123,7 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
   const decide = async (request: FastifyRequest<{ Params: { id: string } }>, action: string) => {
     const tranche = await find(request.params.id);
     const target = `tranche ${tranche.id}`;
-    if (tranche.maker_id === request.user!.id) await refuse(pool, request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+    await assertMayDecide(pool, request, action, target, { maker: tranche.maker_id, approves: action === 'approve-tranche' });
     if (tranche.status !== 'PENDING_APPROVAL') await refuse(pool, request, action, target, new Problem(409, 'wrong-status', 'The Tranche is not PENDING_APPROVAL'));
     return { tranche, target };
   };
@@ -367,7 +368,7 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
           const action = `${decision}-mint-authorization`;
           const mint = await findMint(request.params.id);
           const target = `mint-authorization ${mint.id}`;
-          if (mint.maker_id === request.user!.id) await refuse(pool, request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+          await assertMayDecide(pool, request, action, target, { maker: mint.maker_id, approves: decision === 'approve' });
           if (mint.status !== 'PENDING_APPROVAL') await refuse(pool, request, action, target, new Problem(409, 'wrong-status', 'The mint authorization is not PENDING_APPROVAL'));
           const sent = await approvalSent(mintKey(mint.id));
           if (sent && decision === 'reject') await refuse(pool, request, action, target, alreadySent());

@@ -10,6 +10,7 @@ import { heldVersions } from './calendar.ts';
 import { bdtFor, type BdtTerms } from './bdt.ts';
 import { versionInEffect, wibDate } from './business-calendar.ts';
 import { pinVerified, type IpfsAdapter } from './ipfs.ts';
+import { assertMayDecide } from './decisions.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 import type { ProductRow } from './products.ts';
@@ -421,7 +422,7 @@ export async function seriesRoutes(
       const loaded = await load(request.params.id);
       const target = `series ${loaded.series.id}`;
       const v = openVersion(loaded.versions, 'PENDING_APPROVAL');
-      if (v.maker_id === request.user!.id) await refuse(pool, request, 'approve-series', target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+      await assertMayDecide(pool, request, 'approve-series', target, { maker: v.maker_id, approves: true });
       await assertTermsMutable(request, 'approve-series', target, loaded.series.series_code);
       if (loaded.product.configuration.issuerApprovalRequired) {
         await transition(loaded.series.id, v.version, v.status, `status = 'PENDING_ISSUER_APPROVAL', checker_id = $4`, [request.user!.id]);
@@ -447,9 +448,7 @@ export async function seriesRoutes(
       const loaded = await load(request.params.id);
       const target = `series ${loaded.series.id}`;
       const v = openVersion(loaded.versions, 'PENDING_ISSUER_APPROVAL');
-      if ([v.maker_id, v.checker_id].includes(request.user!.id)) {
-        await refuse(pool, request, 'issuer-approve-series', target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
-      }
+      await assertMayDecide(pool, request, 'issuer-approve-series', target, { maker: v.maker_id, deciders: [v.checker_id], approves: true });
       await assertTermsMutable(request, 'issuer-approve-series', target, loaded.series.series_code);
       await pinAndApprove(loaded, v, 'issuer_representative_id', request.user!.id);
       await audit(pool, request, 'issuer-approve-series', 'allowed', target);
@@ -475,9 +474,7 @@ export async function seriesRoutes(
             ? 'issuer_representative_id'
             : null;
       if (!decider) throw new Problem(409, 'wrong-status', 'No terms version of this Series awaits your decision');
-      if ([v.maker_id, v.checker_id].includes(request.user!.id)) {
-        await refuse(pool, request, 'reject-series', target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
-      }
+      await assertMayDecide(pool, request, 'reject-series', target, { maker: v.maker_id, deciders: [v.checker_id], approves: false });
       await transition(series.id, v.version, v.status, `status = 'REJECTED', ${decider} = $4`, [request.user!.id]);
       await audit(pool, request, 'reject-series', 'allowed', target);
       return respond(series.id);

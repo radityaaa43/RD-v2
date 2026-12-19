@@ -13,6 +13,7 @@ import { couponDates } from './bdt.ts';
 import { transaction } from './db.ts';
 import { dfabiSigningIdentities } from './instances.ts';
 import { ledgerWrite } from './ledger-writes.ts';
+import { assertMayDecide } from './decisions.ts';
 import type { HookGroup, PaladinAdapter, RegistryStatus } from './paladin.ts';
 import { trancheDistribution } from './tranche-distribution.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
@@ -365,7 +366,7 @@ export async function retirementRoutes(app: FastifyInstance, { pool, paladin, re
     if (decision === 'approve' && r.status !== 'PENDING_APPROVAL') await wrong('PENDING_APPROVAL');
     if (decision === 'issuer-approve' && r.status !== 'PENDING_ISSUER_APPROVAL') await wrong('PENDING_ISSUER_APPROVAL');
     if (decision === 'reject' && (!awaiting || !request.user!.roles.includes(awaiting))) await wrong('awaiting your decision');
-    if ([r.maker_id, r.checker_id].includes(request.user!.id)) await refuse(pool, request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+    await assertMayDecide(pool, request, action, target, { maker: r.maker_id, deciders: [r.checker_id], approves: decision !== 'reject' });
     let to: Status = 'REJECTED';
     if (decision === 'approve') to = (await series(r.asset_instance_id)).configuration.issuerApprovalRequired ? 'PENDING_ISSUER_APPROVAL' : 'APPROVED';
     else if (decision === 'issuer-approve') to = 'APPROVED';

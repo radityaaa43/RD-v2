@@ -443,11 +443,12 @@ a `…Routes` function. The header comment of each file is its detailed descript
 | `users.ts`, `roles.ts`, `auth.ts` | Users, **Business Roles** and their segregation of duties, sessions. Every route declares `access`; `auth.ts` enforces it |
 | `operations.ts` | the operation allowlist: who makes, who checks, which Signing Identity signs, which ledger method |
 | `instructions.ts` | generic maker-checker over that allowlist (§6.5) |
+| `decisions.ts` | the maker-checker rule every decision keeps, whatever its record: not by its maker, and no approval of what a revoked User submitted |
 | `audit.ts` | the audit log: who, what, outcome; never amounts |
 
 Maker-checker has two forms. A new one-shot operation is an entry in `operations.ts` and becomes an **Instruction**. A record
 with its own lifecycle (Series terms, Asset Instance, Tranche, mint authorization, Awards, inventory burn, Proceeds Sweep,
-Redemption Event, Retirement, calendar change) keeps maker and checker on its own routes.
+Redemption Event, Retirement, calendar change) keeps maker and checker on its own routes. Both ask `decisions.ts`.
 
 **Between Organizations**
 

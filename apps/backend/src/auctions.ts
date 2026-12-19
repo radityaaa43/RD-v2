@@ -10,6 +10,7 @@ import type { Envelope } from './business-message.ts';
 import { versionInEffect } from './business-calendar.ts';
 import { checkCalendarVersion, heldVersions } from './calendar.ts';
 import { biOrganizationId, type OrganizationConfig } from './config.ts';
+import { assertMayDecide } from './decisions.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
 import { MockDetpRefusal, type AwardInput, type Convention, type MockDetpAdapter } from './mock-detp.ts';
 import type { PeerDirectory } from './peers.ts';
@@ -322,10 +323,15 @@ export async function auctionRoutes(
           response: { 200: awardsSchema, ...errors, 422: problemResponse, 502: problemResponse },
         },
       },
-      async (request) =>
-        relay(request, `${decision}-awards`, `auction ${request.params.id}`, (d) =>
-          decision === 'approve' ? d.approveAwards(request.params.id, request.user!.id) : d.rejectAwards(request.params.id, request.user!.id),
-        ),
+      async (request) => {
+        const [action, target] = [`${decision}-awards`, `auction ${request.params.id}`];
+        return relay(request, action, target, async (d) => {
+          // Mock D-ETP keeps the Awards and their maker, but does not know who has been revoked here.
+          const { makerId } = await d.awards(request.params.id);
+          await assertMayDecide(pool, request, action, target, { maker: makerId, approves: decision === 'approve' });
+          return decision === 'approve' ? d.approveAwards(request.params.id, request.user!.id) : d.rejectAwards(request.params.id, request.user!.id);
+        });
+      },
     );
   }
 }

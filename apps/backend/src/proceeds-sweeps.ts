@@ -18,6 +18,7 @@ import { rdInstance, rdSigningIdentities } from './instances.ts';
 import { ledgerWrite } from './ledger-writes.ts';
 import { book } from './giro.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
+import { assertMayDecide } from './decisions.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import { biSeriesInstance } from './instances.ts';
 import { trancheDistribution } from './tranche-distribution.ts';
@@ -259,7 +260,7 @@ export async function proceedsSweepRoutes(
         const action = `${decision}-proceeds-sweep`;
         const sweep = await find(request.params.id);
         const target = `proceeds-sweep ${sweep.id}`;
-        if (sweep.maker_id === request.user!.id) await refuse(pool, request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+        await assertMayDecide(pool, request, action, target, { maker: sweep.maker_id, approves: decision === 'approve' });
         // The decision and its audit record commit together; a refusal is audited on its own connection, so it stays.
         await transaction(pool, async (db) => {
           const { rowCount } = await db.query(`UPDATE proceeds_sweep SET status = $2, checker_id = $3, decided_at = now() WHERE id = $1 AND status = 'PENDING_APPROVAL'`, [

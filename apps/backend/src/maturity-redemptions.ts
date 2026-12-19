@@ -34,6 +34,7 @@ import { biOrganizationId, type OrganizationConfig } from './config.ts';
 import { transaction } from './db.ts';
 import { dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './instances.ts';
 import { ledgerWrite, unlessPending } from './ledger-writes.ts';
+import { assertMayDecide } from './decisions.ts';
 import { enqueueMessage } from './messaging.ts';
 import { reserveMint } from './mint-room.ts';
 import { book } from './giro.ts';
@@ -905,7 +906,7 @@ export async function maturityRedemptionRoutes(app: FastifyInstance, { pool, org
     if (decision === 'approve' && e.status !== 'PENDING_APPROVAL') await refuse(pool, request, action, target, new Problem(409, 'wrong-status', 'The Redemption Event is not PENDING_APPROVAL'));
     if (decision === 'issuer-approve' && e.status !== 'PENDING_ISSUER_APPROVAL') await refuse(pool, request, action, target, new Problem(409, 'wrong-status', 'The Redemption Event is not PENDING_ISSUER_APPROVAL'));
     if (decision === 'reject' && (!awaiting || !roles.includes(awaiting))) await refuse(pool, request, action, target, new Problem(409, 'wrong-status', 'The Redemption Event does not await your decision'));
-    if ([e.maker_id, e.checker_id].includes(request.user!.id)) await refuse(pool, request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+    await assertMayDecide(pool, request, action, target, { maker: e.maker_id, deciders: [e.checker_id], approves: decision !== 'reject' });
     let to: EventStatus = 'REJECTED';
     if (decision === 'approve') {
       const s = await biSeries(pool, { instanceId: e.instance_id });

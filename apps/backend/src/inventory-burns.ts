@@ -9,6 +9,7 @@ import { ledgerUnitsPerRupiah } from './config.ts';
 import { audit, refuse } from './audit.ts';
 import { transaction, tryLocked } from './db.ts';
 import { currentLedgerKey, ledgerWrite } from './ledger-writes.ts';
+import { assertMayDecide } from './decisions.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import { biSeriesInstance } from './instances.ts';
 import { trancheDistribution } from './tranche-distribution.ts';
@@ -209,7 +210,7 @@ export async function inventoryBurnRoutes(app: FastifyInstance, { pool, paladin,
         const action = `${decision}-inventory-burn`;
         const burn = await find(request.params.id);
         const target = `inventory-burn ${burn.id}`;
-        if (burn.maker_id === request.user!.id) await refuse(pool, request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+        await assertMayDecide(pool, request, action, target, { maker: burn.maker_id, approves: decision === 'approve' });
         const { rowCount } = await pool.query(`UPDATE inventory_burn SET status = $2, checker_id = $3, decided_at = now() WHERE id = $1 AND status = 'PENDING_APPROVAL'`, [
           burn.id,
           decision === 'approve' ? 'APPROVED' : 'REJECTED',

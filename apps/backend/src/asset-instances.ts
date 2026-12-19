@@ -4,6 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { audit, refuse } from './audit.ts';
 import { stepNames, stoppedAt, type Deployments } from './deployments.ts';
+import { assertMayDecide } from './decisions.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 
@@ -263,9 +264,7 @@ export async function assetInstanceRoutes(app: FastifyInstance, { pool, deployme
     async (request) => {
       const instance = await find(request.params.id);
       const target = `asset-instance ${instance.id}`;
-      if (instance.maker_id === request.user!.id) {
-        await refuse(pool, request, 'approve-asset-instance', target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
-      }
+      await assertMayDecide(pool, request, 'approve-asset-instance', target, { maker: instance.maker_id, approves: true });
       const approved = await transition(instance.id, 'PENDING_APPROVAL', 'APPROVED', request.user!.id);
       await audit(pool, request, 'approve-asset-instance', 'allowed', target);
       deployments.start(instance.id);
@@ -282,9 +281,7 @@ export async function assetInstanceRoutes(app: FastifyInstance, { pool, deployme
     async (request) => {
       const instance = await find(request.params.id);
       const target = `asset-instance ${instance.id}`;
-      if (instance.maker_id === request.user!.id) {
-        await refuse(pool, request, 'reject-asset-instance', target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
-      }
+      await assertMayDecide(pool, request, 'reject-asset-instance', target, { maker: instance.maker_id, approves: false });
       const rejected = await transition(instance.id, 'PENDING_APPROVAL', 'DRAFT');
       await audit(pool, request, 'reject-asset-instance', 'allowed', target);
       return toInstance(rejected);
