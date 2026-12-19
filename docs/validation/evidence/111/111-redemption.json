@@ -1,0 +1,661 @@
+{
+  "ticket": 111,
+  "runId": "s4mxtmgjjb",
+  "funded": {
+    "id": "0edeb3a6-9134-4265-9212-e93b4c435461",
+    "eventId": "0x6328335ba7e3c611128ce00fde982d42da12068b2efcaa596715a9979f689d73",
+    "instanceId": "0xb88a64d2ea5eb58a0aee5254ea41f7246e5325f37e105dbd7140b90fb5ca4332",
+    "seriesCode": "SRBI-024",
+    "status": "FUNDED",
+    "issuerAccount": "bi.monetary-operations",
+    "tradingCutoff": "2026-12-18T23:34:05.000Z",
+    "maturityDate": "2026-12-19T02:34:00.000Z",
+    "createdAt": "2026-12-18T23:34:14.008Z",
+    "checkpoint": {
+      "blockNumber": 4843,
+      "blockHash": "0xa10506ab6497877a18f3987a9240cda57df6ed9ec2eef9deff129d7d46622524",
+      "timestamp": 1797636843
+    },
+    "holdings": [
+      {
+        "organizationId": "bri",
+        "owner": "0x6c69928fe077934821f5b80c724d4e173f950497",
+        "unlocked": "10000000000000",
+        "locked": "0"
+      },
+      {
+        "organizationId": "mandiri",
+        "owner": "0xb557a2a2c140aa2f42ffe263f1597135145c43f5",
+        "unlocked": "10000000000000",
+        "locked": "0"
+      }
+    ],
+    "total": "20000000000000",
+    "conversionReference": "RED-0edeb3a6-9134-4265-9212-e93b4c435461",
+    "funding": {
+      "mint": {
+        "blockNumber": 4846,
+        "transactionHash": "0xe022947ce35695537592116d285642c9ee3e441ef8024f792e4d782fca1128bf"
+      },
+      "rtgs": {
+        "type": "debit",
+        "amount": "20000000000000",
+        "account": "bi.monetary-operations",
+        "reference": "RED-0edeb3a6-9134-4265-9212-e93b4c435461",
+        "confirmedAt": "2026-12-18T23:34:15.682Z",
+        "confirmationId": "ec587830-81a8-4525-b746-3cef019a2c79"
+      }
+    },
+    "failure": null,
+    "makerId": "37e7b7c4-7a21-4809-8a8e-47d001ba8335",
+    "checkerId": "f1b3191f-1e04-4aa0-bcdf-8a4f9775c607",
+    "issuerRepresentativeId": null,
+    "decidedAt": "2026-12-18T23:34:14.158Z"
+  },
+  "t22": {
+    "held": {
+      "entitlementId": "0x0a404145e785d6863ad64506d0b705d182b77d2a97ef4eb321a4e54efebc4144",
+      "eventId": "0x6328335ba7e3c611128ce00fde982d42da12068b2efcaa596715a9979f689d73",
+      "reference": "RED-b88a64d2-bri",
+      "seriesCode": "SRBI-024",
+      "organizationId": "bri",
+      "nominal": "10000000000000",
+      "amount": "10000000000000",
+      "maturityDate": "2026-12-19T02:34:00.000Z",
+      "status": "DELEGATED",
+      "history": [
+        {
+          "status": "OPEN",
+          "at": "2026-12-18T23:34:21.648914+00:00"
+        },
+        {
+          "status": "PREPARING",
+          "at": "2026-12-18T23:34:31.668553+00:00"
+        },
+        {
+          "status": "PREPARED",
+          "at": "2026-12-18T23:34:34.168361+00:00"
+        },
+        {
+          "status": "DELEGATING",
+          "at": "2026-12-18T23:34:35.255844+00:00"
+        },
+        {
+          "status": "DELEGATED",
+          "at": "2026-12-18T23:34:39.673801+00:00"
+        }
+      ],
+      "authorizationStatus": "RESERVED",
+      "attemptNumber": 1,
+      "deadline": "2026-12-19T00:04:26.000Z",
+      "atom": "0x162fd717a3b805d0ed5bab534f83563e963f4c31",
+      "failure": "DELEGATED: waits for the maturity date",
+      "finality": null
+    },
+    "recovered": {
+      "entitlementId": "0x0a404145e785d6863ad64506d0b705d182b77d2a97ef4eb321a4e54efebc4144",
+      "eventId": "0x6328335ba7e3c611128ce00fde982d42da12068b2efcaa596715a9979f689d73",
+      "reference": "RED-b88a64d2-bri",
+      "seriesCode": "SRBI-024",
+      "organizationId": "bri",
+      "nominal": "10000000000000",
+      "amount": "10000000000000",
+      "maturityDate": "2026-12-19T02:34:00.000Z",
+      "status": "OPEN",
+      "history": [
+        {
+          "status": "OPEN",
+          "at": "2026-12-18T23:34:21.648914+00:00"
+        },
+        {
+          "status": "PREPARING",
+          "at": "2026-12-18T23:34:31.668553+00:00"
+        },
+        {
+          "status": "PREPARED",
+          "at": "2026-12-18T23:34:34.168361+00:00"
+        },
+        {
+          "status": "DELEGATING",
+          "at": "2026-12-18T23:34:35.255844+00:00"
+        },
+        {
+          "status": "DELEGATED",
+          "at": "2026-12-18T23:34:39.673801+00:00"
+        },
+        {
+          "status": "RECOVERY_PENDING",
+          "at": "2026-12-19T00:09:26.249005+00:00"
+        },
+        {
+          "status": "OPEN",
+          "at": "2026-12-19T00:09:27.34108+00:00"
+        }
+      ],
+      "authorizationStatus": "RELEASED",
+      "attemptNumber": 1,
+      "deadline": "2026-12-19T00:04:26.000Z",
+      "atom": null,
+      "failure": "Attempt 1 was not settled by D_redemption: recovery returned every lock; the Redemption stays open",
+      "finality": null
+    }
+  },
+  "t21": {
+    "settled": {
+      "bi": [
+        {
+          "entitlementId": "0x0a404145e785d6863ad64506d0b705d182b77d2a97ef4eb321a4e54efebc4144",
+          "eventId": "0x6328335ba7e3c611128ce00fde982d42da12068b2efcaa596715a9979f689d73",
+          "reference": "RED-b88a64d2-bri",
+          "seriesCode": "SRBI-024",
+          "organizationId": "bri",
+          "nominal": "10000000000000",
+          "amount": "10000000000000",
+          "maturityDate": "2026-12-19T02:34:00.000Z",
+          "status": "SETTLED",
+          "history": [
+            {
+              "status": "OPEN",
+              "at": "2026-12-18T23:34:21.648914+00:00"
+            },
+            {
+              "status": "PREPARING",
+              "at": "2026-12-18T23:34:31.668553+00:00"
+            },
+            {
+              "status": "PREPARED",
+              "at": "2026-12-18T23:34:34.168361+00:00"
+            },
+            {
+              "status": "DELEGATING",
+              "at": "2026-12-18T23:34:35.255844+00:00"
+            },
+            {
+              "status": "DELEGATED",
+              "at": "2026-12-18T23:34:39.673801+00:00"
+            },
+            {
+              "status": "RECOVERY_PENDING",
+              "at": "2026-12-19T00:09:26.249005+00:00"
+            },
+            {
+              "status": "OPEN",
+              "at": "2026-12-19T00:09:27.34108+00:00"
+            },
+            {
+              "status": "PREPARING",
+              "at": "2026-12-19T00:09:40.2856+00:00"
+            },
+            {
+              "status": "PREPARED",
+              "at": "2026-12-19T00:09:42.479891+00:00"
+            },
+            {
+              "status": "DELEGATING",
+              "at": "2026-12-19T00:09:43.549304+00:00"
+            },
+            {
+              "status": "DELEGATED",
+              "at": "2026-12-19T00:09:46.29545+00:00"
+            },
+            {
+              "status": "EXECUTING",
+              "at": "2026-12-19T00:10:58.260872+00:00"
+            },
+            {
+              "status": "LEDGER_SETTLED",
+              "at": "2026-12-19T00:10:59.321865+00:00"
+            },
+            {
+              "status": "SETTLED",
+              "at": "2026-12-19T00:11:02.313201+00:00"
+            }
+          ],
+          "authorizationStatus": "CONSUMED",
+          "attemptNumber": 2,
+          "deadline": "2026-12-19T00:39:32.000Z",
+          "atom": "0xfae71c5bf0a6e2da420500fe60a86599ead21ad1",
+          "failure": null,
+          "finality": {
+            "atom": "0xfae71c5bf0a6e2da420500fe60a86599ead21ad1",
+            "blockNumber": 5091,
+            "transactionHash": "0x60006b2d39f247647650f64de67760fd912a5a27cd31e8648f73f98279dd825c"
+          }
+        },
+        {
+          "entitlementId": "0xc204f04d01e8789ba910bc5f22b4b24d5c7bd82ddcd1b709134b51c909015753",
+          "eventId": "0x6328335ba7e3c611128ce00fde982d42da12068b2efcaa596715a9979f689d73",
+          "reference": "RED-b88a64d2-mandiri",
+          "seriesCode": "SRBI-024",
+          "organizationId": "mandiri",
+          "nominal": "10000000000000",
+          "amount": "10000000000000",
+          "maturityDate": "2026-12-19T02:34:00.000Z",
+          "status": "SETTLED",
+          "history": [
+            {
+              "status": "OPEN",
+              "at": "2026-12-18T23:34:21.648914+00:00"
+            },
+            {
+              "status": "PREPARING",
+              "at": "2026-12-19T00:09:36.259484+00:00"
+            },
+            {
+              "status": "PREPARED",
+              "at": "2026-12-19T00:09:38.042155+00:00"
+            },
+            {
+              "status": "DELEGATING",
+              "at": "2026-12-19T00:09:39.111669+00:00"
+            },
+            {
+              "status": "DELEGATED",
+              "at": "2026-12-19T00:09:46.262125+00:00"
+            },
+            {
+              "status": "EXECUTING",
+              "at": "2026-12-19T00:10:59.370907+00:00"
+            },
+            {
+              "status": "LEDGER_SETTLED",
+              "at": "2026-12-19T00:11:00.444494+00:00"
+            },
+            {
+              "status": "SETTLED",
+              "at": "2026-12-19T00:11:02.342592+00:00"
+            }
+          ],
+          "authorizationStatus": "CONSUMED",
+          "attemptNumber": 1,
+          "deadline": "2026-12-19T00:39:33.000Z",
+          "atom": "0x2085e8efb2d43c8466d1df6c5c15415c38082440",
+          "failure": null,
+          "finality": {
+            "atom": "0x2085e8efb2d43c8466d1df6c5c15415c38082440",
+            "blockNumber": 5092,
+            "transactionHash": "0x397daabbe4b6215ed574139070dc9636dcd8ec04a05c3b7a098205d5bd537614"
+          }
+        }
+      ],
+      "bri": [
+        {
+          "entitlementId": "0x0a404145e785d6863ad64506d0b705d182b77d2a97ef4eb321a4e54efebc4144",
+          "eventId": "0x6328335ba7e3c611128ce00fde982d42da12068b2efcaa596715a9979f689d73",
+          "reference": "RED-b88a64d2-bri",
+          "seriesCode": "SRBI-024",
+          "organizationId": "bri",
+          "nominal": "10000000000000",
+          "amount": "10000000000000",
+          "maturityDate": "2026-12-19T02:34:00.000Z",
+          "status": "SETTLED",
+          "history": [
+            {
+              "status": "OPEN",
+              "at": "2026-12-18T23:34:22.501921+00:00"
+            },
+            {
+              "status": "PREPARING",
+              "at": "2026-12-18T23:34:26.381335+00:00"
+            },
+            {
+              "status": "PREPARED",
+              "at": "2026-12-18T23:34:27.871719+00:00"
+            },
+            {
+              "status": "DELEGATING",
+              "at": "2026-12-18T23:34:38.467676+00:00"
+            },
+            {
+              "status": "DELEGATED",
+              "at": "2026-12-18T23:34:39.512662+00:00"
+            },
+            {
+              "status": "RECOVERY_PENDING",
+              "at": "2026-12-19T00:09:26.930486+00:00"
+            },
+            {
+              "status": "OPEN",
+              "at": "2026-12-19T00:09:28.948595+00:00"
+            },
+            {
+              "status": "PREPARING",
+              "at": "2026-12-19T00:09:31.727368+00:00"
+            },
+            {
+              "status": "PREPARED",
+              "at": "2026-12-19T00:09:33.764365+00:00"
+            },
+            {
+              "status": "DELEGATING",
+              "at": "2026-12-19T00:09:44.965105+00:00"
+            },
+            {
+              "status": "DELEGATED",
+              "at": "2026-12-19T00:09:45.902548+00:00"
+            },
+            {
+              "status": "LEDGER_SETTLED",
+              "at": "2026-12-19T00:11:00.962562+00:00"
+            },
+            {
+              "status": "SETTLED",
+              "at": "2026-12-19T00:11:00.968605+00:00"
+            }
+          ],
+          "authorizationStatus": null,
+          "attemptNumber": 2,
+          "deadline": "2026-12-19T00:39:32.924Z",
+          "atom": "0xfae71c5bf0a6e2da420500fe60a86599ead21ad1",
+          "failure": null,
+          "finality": {
+            "atom": "0xfae71c5bf0a6e2da420500fe60a86599ead21ad1",
+            "blockNumber": null,
+            "transactionHash": null
+          }
+        }
+      ],
+      "mandiri": [
+        {
+          "entitlementId": "0xc204f04d01e8789ba910bc5f22b4b24d5c7bd82ddcd1b709134b51c909015753",
+          "eventId": "0x6328335ba7e3c611128ce00fde982d42da12068b2efcaa596715a9979f689d73",
+          "reference": "RED-b88a64d2-mandiri",
+          "seriesCode": "SRBI-024",
+          "organizationId": "mandiri",
+          "nominal": "10000000000000",
+          "amount": "10000000000000",
+          "maturityDate": "2026-12-19T02:34:00.000Z",
+          "status": "SETTLED",
+          "history": [
+            {
+              "status": "OPEN",
+              "at": "2026-12-18T23:34:22.80506+00:00"
+            },
+            {
+              "status": "PREPARING",
+              "at": "2026-12-19T00:09:31.737165+00:00"
+            },
+            {
+              "status": "PREPARED",
+              "at": "2026-12-19T00:09:33.74516+00:00"
+            },
+            {
+              "status": "DELEGATING",
+              "at": "2026-12-19T00:09:41.258263+00:00"
+            },
+            {
+              "status": "DELEGATED",
+              "at": "2026-12-19T00:09:42.503402+00:00"
+            },
+            {
+              "status": "LEDGER_SETTLED",
+              "at": "2026-12-19T00:11:01.225804+00:00"
+            },
+            {
+              "status": "SETTLED",
+              "at": "2026-12-19T00:11:01.23195+00:00"
+            }
+          ],
+          "authorizationStatus": null,
+          "attemptNumber": 1,
+          "deadline": "2026-12-19T00:39:33.209Z",
+          "atom": "0x2085e8efb2d43c8466d1df6c5c15415c38082440",
+          "failure": null,
+          "finality": {
+            "atom": "0x2085e8efb2d43c8466d1df6c5c15415c38082440",
+            "blockNumber": null,
+            "transactionHash": null
+          }
+        }
+      ]
+    },
+    "event": {
+      "id": "0edeb3a6-9134-4265-9212-e93b4c435461",
+      "eventId": "0x6328335ba7e3c611128ce00fde982d42da12068b2efcaa596715a9979f689d73",
+      "instanceId": "0xb88a64d2ea5eb58a0aee5254ea41f7246e5325f37e105dbd7140b90fb5ca4332",
+      "seriesCode": "SRBI-024",
+      "status": "SETTLED",
+      "issuerAccount": "bi.monetary-operations",
+      "tradingCutoff": "2026-12-18T23:34:05.000Z",
+      "maturityDate": "2026-12-19T00:10:43.000Z",
+      "createdAt": "2026-12-18T23:34:14.008Z",
+      "checkpoint": {
+        "blockNumber": 4843,
+        "blockHash": "0xa10506ab6497877a18f3987a9240cda57df6ed9ec2eef9deff129d7d46622524",
+        "timestamp": 1797636843
+      },
+      "holdings": [
+        {
+          "organizationId": "bri",
+          "owner": "0x6c69928fe077934821f5b80c724d4e173f950497",
+          "unlocked": "10000000000000",
+          "locked": "0"
+        },
+        {
+          "organizationId": "mandiri",
+          "owner": "0xb557a2a2c140aa2f42ffe263f1597135145c43f5",
+          "unlocked": "10000000000000",
+          "locked": "0"
+        }
+      ],
+      "total": "20000000000000",
+      "conversionReference": "RED-0edeb3a6-9134-4265-9212-e93b4c435461",
+      "funding": {
+        "mint": {
+          "blockNumber": 4846,
+          "transactionHash": "0xe022947ce35695537592116d285642c9ee3e441ef8024f792e4d782fca1128bf"
+        },
+        "rtgs": {
+          "type": "debit",
+          "amount": "20000000000000",
+          "account": "bi.monetary-operations",
+          "reference": "RED-0edeb3a6-9134-4265-9212-e93b4c435461",
+          "confirmedAt": "2026-12-18T23:34:15.682Z",
+          "confirmationId": "ec587830-81a8-4525-b746-3cef019a2c79"
+        },
+        "matured": true
+      },
+      "failure": null,
+      "makerId": "37e7b7c4-7a21-4809-8a8e-47d001ba8335",
+      "checkerId": "f1b3191f-1e04-4aa0-bcdf-8a4f9775c607",
+      "issuerRepresentativeId": null,
+      "decidedAt": "2026-12-18T23:34:14.158Z"
+    },
+    "perspectives": {
+      "useCase": "Maturity Redemption",
+      "blocks": [
+        5071,
+        5093
+      ],
+      "transactions": [
+        "0xff1cb14db842f0abaf50d5b107eb71e5e2557542728725a58cc23023b449835f",
+        "0x0ec1d0b03ddc62b258a80a962ff627c2b5c7f32f148c8752e3b4df46c5d369d3",
+        "0x60006b2d39f247647650f64de67760fd912a5a27cd31e8648f73f98279dd825c",
+        "0x397daabbe4b6215ed574139070dc9636dcd8ec04a05c3b7a098205d5bd537614",
+        "0xe77e7c6fc361e4fcab1426024b648453d009753e065d28333544f67a5f60c054",
+        "0xb013364923099957332b85ba64b27102931ac3a8eeedb2f72c4be31002502f93"
+      ],
+      "states": {
+        "0x6e01d894ad5baafbcec05c16abce0beb4a39c65885299c2f393676b77e761ab6": {
+          "owner": "bri.dfabi.holding",
+          "amount": "10000000000000"
+        },
+        "0xc5bece14d5982d955b4d0ae81157e57fe4af47d36ba66662e5c622cf761f54b7": {
+          "owner": "bri.dfabi.holding",
+          "amount": "10000000000000"
+        },
+        "0x0a61ec19e84891b8dc8d679809e30fbcfbfbace6e396fac938d06abae8425128": {
+          "owner": "mandiri.dfabi.holding",
+          "amount": "10000000000000"
+        },
+        "0x03e7e65ec36a7fa6720c60b8e56735ff38b7e2a424f09a84f47a97097b4b13bd": {
+          "owner": "mandiri.dfabi.holding",
+          "amount": "10000000000000"
+        },
+        "0x6cf89692e0392ae356fd9ade4db92df0f6c63e1bb4ab2e5be211ae9ddd419839": {
+          "owner": "bi.rd.treasury",
+          "amount": "246105000000000"
+        },
+        "0xc814c51b1e5bd5fb15bce7f5c619c5a50c58326bd3cc539f4f326cca87d7e7c9": {
+          "owner": "bi.rd.treasury",
+          "amount": "10000000000000"
+        },
+        "0x2db96df40de66ff2e2eba12e9d8f87e7e2d7659207a1c16b0c8e4e09ff875832": {
+          "owner": "bi.rd.treasury",
+          "amount": "246105000000000"
+        },
+        "0xcc901e20ba9734d4ebc7d2d32de6619a0440c96a42f2e170c03727fde3cef6cd": {
+          "owner": "bi.rd.treasury",
+          "amount": "10000000000000"
+        },
+        "0x18d4efe5d01f3bff021be52420987bbbe4e615922936cf87856cbf744f8a3023": {
+          "owner": "bi.rd.treasury",
+          "amount": "236105000000000"
+        },
+        "0x59c68eb0d6e0cc5493c4aeee69cdcac5cb92ac1d624d4846ff85cf8c9a20a56f": {
+          "owner": "bi.rd.treasury",
+          "amount": "10000000000000"
+        },
+        "0xeab38fbb958dba40a91cdf46b1b8925f234c2b1893ff84055ff7f82ba9d78e14": {
+          "owner": "bri.rd.settlement",
+          "amount": "10000000000000"
+        },
+        "0xfc499dc47c2d648f5e11e83c1594cd227fc69d95aa7d2460026558066d7fd90b": {
+          "owner": "mandiri.rd.settlement",
+          "amount": "10000000000000"
+        }
+      },
+      "heldBy": {
+        "bi": [
+          "0x6e01d894ad5baafbcec05c16abce0beb4a39c65885299c2f393676b77e761ab6",
+          "0xc5bece14d5982d955b4d0ae81157e57fe4af47d36ba66662e5c622cf761f54b7",
+          "0x0a61ec19e84891b8dc8d679809e30fbcfbfbace6e396fac938d06abae8425128",
+          "0x03e7e65ec36a7fa6720c60b8e56735ff38b7e2a424f09a84f47a97097b4b13bd",
+          "0x6cf89692e0392ae356fd9ade4db92df0f6c63e1bb4ab2e5be211ae9ddd419839",
+          "0xc814c51b1e5bd5fb15bce7f5c619c5a50c58326bd3cc539f4f326cca87d7e7c9",
+          "0x2db96df40de66ff2e2eba12e9d8f87e7e2d7659207a1c16b0c8e4e09ff875832",
+          "0xcc901e20ba9734d4ebc7d2d32de6619a0440c96a42f2e170c03727fde3cef6cd",
+          "0x18d4efe5d01f3bff021be52420987bbbe4e615922936cf87856cbf744f8a3023",
+          "0x59c68eb0d6e0cc5493c4aeee69cdcac5cb92ac1d624d4846ff85cf8c9a20a56f",
+          "0xeab38fbb958dba40a91cdf46b1b8925f234c2b1893ff84055ff7f82ba9d78e14",
+          "0xfc499dc47c2d648f5e11e83c1594cd227fc69d95aa7d2460026558066d7fd90b"
+        ],
+        "bri": [
+          "0x6e01d894ad5baafbcec05c16abce0beb4a39c65885299c2f393676b77e761ab6",
+          "0xc5bece14d5982d955b4d0ae81157e57fe4af47d36ba66662e5c622cf761f54b7",
+          "0xeab38fbb958dba40a91cdf46b1b8925f234c2b1893ff84055ff7f82ba9d78e14"
+        ],
+        "mandiri": [
+          "0x0a61ec19e84891b8dc8d679809e30fbcfbfbace6e396fac938d06abae8425128",
+          "0x03e7e65ec36a7fa6720c60b8e56735ff38b7e2a424f09a84f47a97097b4b13bd",
+          "0xfc499dc47c2d648f5e11e83c1594cd227fc69d95aa7d2460026558066d7fd90b"
+        ],
+        "bca": []
+      },
+      "besuObserver": {
+        "node": "bca",
+        "checked": 6,
+        "leaks": []
+      },
+      "nonPartyReads": [
+        {
+          "path": "/v1/redemptions",
+          "status": 200
+        },
+        {
+          "path": "/v1/dfabi/balances",
+          "status": 200
+        }
+      ]
+    }
+  },
+  "retirement": {
+    "sweep": {
+      "id": "b92d65da-612d-4134-85ed-6c5b28a485af",
+      "trancheId": "3b250d7e-7650-40be-9711-6a30c9b766f1",
+      "trancheReference": "SRBI-024-T1",
+      "seriesCode": "SRBI-024",
+      "conversionReference": "CR-c59f3af0-b6d7-4c84-a747-522ee064b391",
+      "amount": "19635000000000",
+      "issuerAccount": "bi.monetary-operations",
+      "status": "SWEPT",
+      "makerId": "37e7b7c4-7a21-4809-8a8e-47d001ba8335",
+      "checkerId": "f1b3191f-1e04-4aa0-bcdf-8a4f9775c607",
+      "createdAt": "2026-12-19T00:11:10.512Z",
+      "decidedAt": "2026-12-19T00:11:10.520Z",
+      "authorization": {
+        "transactionHash": "0x293405d12e00c5f7ecc0306b7ce4d0dcd0a0ee9ee82ea06b55e3a9db7bbeaecc",
+        "blockNumber": 5095
+      },
+      "burned": {
+        "transactionHash": "0x5f7689b992e09a619d671dae8dbaee0942d668630aefbc9083eede092e27c83c",
+        "blockNumber": 5096
+      },
+      "credit": {
+        "confirmationId": "2b3bda71-4caa-4f68-824b-de86bbdef5d1",
+        "confirmedAt": "2026-12-19T00:11:14.533Z"
+      },
+      "failure": null
+    },
+    "retirement": {
+      "id": "2a30bd84-04c1-4ec6-ae6e-9d5f5eaf622d",
+      "assetInstanceId": "22c4fafa-c3cc-458d-8bae-e112fb2569b3",
+      "instanceId": "0xb88a64d2ea5eb58a0aee5254ea41f7246e5325f37e105dbd7140b90fb5ca4332",
+      "seriesCode": "SRBI-024",
+      "status": "RETIRED",
+      "conditions": [
+        {
+          "condition": "redemptions-settled",
+          "met": true,
+          "detail": null
+        },
+        {
+          "condition": "supply-zero",
+          "met": true,
+          "detail": null
+        },
+        {
+          "condition": "no-custodian-inventory",
+          "met": true,
+          "detail": null
+        },
+        {
+          "condition": "no-open-lock",
+          "met": true,
+          "detail": null
+        },
+        {
+          "condition": "final-coupon-complete",
+          "met": true,
+          "detail": null
+        },
+        {
+          "condition": "funding-reconciled",
+          "met": true,
+          "detail": null
+        },
+        {
+          "condition": "reconciled",
+          "met": true,
+          "detail": null
+        }
+      ],
+      "makerId": "37e7b7c4-7a21-4809-8a8e-47d001ba8335",
+      "checkerId": "f1b3191f-1e04-4aa0-bcdf-8a4f9775c607",
+      "issuerRepresentativeId": null,
+      "hook": {
+        "transactionHash": "0x1d08dadea49d88406cb2ccc3b86bec3b0a6e8b19a0cf08084afef4ade321c63b",
+        "blockNumber": 5126
+      },
+      "registry": {
+        "transactionHash": "0x668e456b49f0c416de95b78596936c890515aeefc298ced551ae037fd24d145f",
+        "blockNumber": 5127
+      },
+      "failure": null,
+      "createdAt": "2026-12-19T00:16:03.245Z",
+      "decidedAt": "2026-12-19T00:16:03.254Z",
+      "retiredAt": "2026-12-19T00:16:08.377Z",
+      "reconciliationRunId": "71334e45-e4e1-41f9-814d-6104751d7313"
+    }
+  }
+}

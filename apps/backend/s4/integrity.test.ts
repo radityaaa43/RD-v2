@@ -77,7 +77,7 @@ describe.skipIf(!fourOrganizations)('T12-B: every backend detects a Noto impleme
     }
     expect((await u.bi.operator.get(`/v1/asset-instances/${series.instance.id}`)).body.status).toBe('COMPROMISED');
     // BI's notice reaches every bank once the routes reopen; it changes nothing a bank already found.
-    const notices = await psql('bi', `SELECT string_agg(recipient_organization_id, ',' ORDER BY 1) FROM outbox_message WHERE message_type = 'instance.compromised' AND lower(correlation_id) = lower('instance.compromised.${series.instance.instanceId}')`);
+    const notices = await psql('bi', `SELECT string_agg(recipient_organization_id, ',' ORDER BY recipient_organization_id) FROM outbox_message WHERE message_type = 'instance.compromised' AND lower(correlation_id) = lower('instance.compromised.${series.instance.instanceId}')`);
     expect(notices).toBe('bca,bri,mandiri');
     for (const r of reopen) await r();
     await until(() => psql('bi', `SELECT count(*) FROM outbox_message WHERE message_type = 'instance.compromised' AND lower(correlation_id) = lower('instance.compromised.${series.instance.instanceId}') AND delivered_at IS NOT NULL`), (n) => n === '3', minutes(3));

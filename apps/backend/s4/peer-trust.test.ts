@@ -2,7 +2,8 @@
 // Business Message signing key and mTLS certificate are revoked, then rotated, at every other Organization, with no shared CA.
 // Trust changes are approved out of band, so each one here replaces an Organization's peer file (ConfigMap `peers`) and
 // sends SIGHUP to its backend, which audits the reload and each change. Probes run from inside Bank BCA's backend pod, where
-// its own identity lives: a signed probe answers 400 (unknown message type) when the key is trusted and 401 when it is not;
+// its own identity lives: a signed probe with an empty payload answers 400 (invalid payload: past the signature check) when the
+// key is trusted and 401 when it is not;
 // a GET of an unknown message answers 404 once the mTLS handshake is admitted. afterAll restores every peer file, Bank BCA's
 // Secret and its backend, so the deployment ends as it started.
 import { execFileSync } from 'node:child_process';
@@ -112,7 +113,7 @@ describe.skipIf(!fourOrganizations)("AC-N04.1: Bank BCA's Business Message key a
     expect(await handshake('bri')).toMatchObject({ ok: true, status: 404 });
     const trusted = await probe('bri', 'bca.message.1', oldKey);
     expect(trusted.status).toBe(400);
-    expect(problemType(trusted)).toMatch(/unknown-message-type/);
+    expect(problemType(trusted)).toMatch(/invalid-payload/);
 
     const now = () => new Date().toISOString();
     const keyRevoked = original.bri.map((p) => (p.organizationId === 'bca' ? { ...p, signingKeys: p.signingKeys.map((k) => ({ ...k, revokedAt: now() })) } : p));

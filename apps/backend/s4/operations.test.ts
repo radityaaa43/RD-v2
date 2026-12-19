@@ -90,6 +90,9 @@ describe.skipIf(!fourOrganizations)("AC-N04.2: every Organization's operational 
 describe.skipIf(!fourOrganizations)('AC-N02.1, confidentiality part: no confidential data on the private IPFS swarm', () => {
   test.each(orgs)('every document pinned on %s IPFS node is free of amounts the suite moved and of Wallet ids', async (org: Org) => {
     const amounts = suiteAmounts();
+    // The SRBI Denomination (Rp1,000,000,000) is a published term of every SRBI Terms Manifest: a Nominal of exactly one
+    // Denomination cannot be told apart from it.
+    amounts.delete('1000000000');
     const api = `http://${kindNodeIp()}:${31551 + 100 * orgs.indexOf(org)}/api/v0`;
     const pins = (await (await fetch(`${api}/pin/ls?type=recursive`, { method: 'POST' })).json()) as { Keys: Record<string, unknown> };
     const findings = [];
@@ -108,7 +111,7 @@ describe.skipIf(!fourOrganizations)('AC-N06.1, S4 part: every stack runs the ima
   test('each Organization namespace runs the backend and frontend images (BI also Mock RTGS and Mock D-ETP) of this source commit', async () => {
     const root = new URL('../../../', import.meta.url).pathname;
     const built = (name: string, dockerfile: string) => {
-      const id = execFileSync('docker', ['build', '-q', '-f', dockerfile, '.'], { cwd: root, encoding: 'utf8' }).trim();
+      const id = execFileSync('docker', ['build', '-q', '--provenance=false', '-f', dockerfile, '.'], { cwd: root, encoding: 'utf8' }).trim();
       return `${name}:${id.slice(7, 19)}`;
     };
     const expected = {

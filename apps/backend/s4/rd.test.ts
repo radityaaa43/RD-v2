@@ -60,9 +60,14 @@ describe.skipIf(!fourOrganizations)('RD use cases on the four-Organization deplo
     expect(await giro('bri')).toBe(before.bri - issued.bri);
     expect(await giro('mandiri')).toBe(before.mandiri - issued.mandiri);
     expect(await giro('bca')).toBe(before.bca);
-    const conversions = (await u.bi.operator.get('/v1/conversions?limit=100')).body.items as { requestId: string; conversionReference: string; status: string }[];
+    // BI records ISSUED once the mint is final on its node, which can follow the bank's own balance by a poll.
+    const issuedAtBi = (cs: { requestId: string; status: string }[]) => Object.values(requests).map((id) => cs.find((c) => c.requestId === id));
+    const conversions = await until(
+      async () => (await u.bi.operator.get('/v1/conversions?limit=100')).body.items as { requestId: string; conversionReference: string; status: string }[],
+      (cs) => issuedAtBi(cs).every((c) => c?.status === 'ISSUED'),
+      minutes(3),
+    );
     const refs = Object.values(requests).map((id) => conversions.find((c) => c.requestId === id)!);
-    for (const c of refs) expect(c.status).toBe('ISSUED');
     evidence.issuance = await checkFivePerspectives(
       {
         name: 'RD Issuance',

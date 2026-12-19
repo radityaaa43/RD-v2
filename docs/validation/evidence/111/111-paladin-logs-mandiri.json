@@ -1,0 +1,147 @@
+{
+  "org": "mandiri",
+  "lines": 38545,
+  "findings": [
+    {
+      "line": 136,
+      "found": [
+        "Wallet id mandiri.rd.settlement"
+      ],
+      "text": "[2026-12-18T22:37:21.007Z]  INFO handling transaction a49a40e2-9fcf-4bd4-9d0b-b3830973a1d9 from signer mandiri.rd.settlement@mandiri component=sequencer_manager pid=1"
+    },
+    {
+      "line": 215,
+      "found": [
+        "Wallet id mandiri.rd.settlement"
+      ],
+      "text": "[2026-12-18T22:37:21.066Z]  INFO Resolved key (cached): identifier=mandiri.rd.settlement algorithm=ecdsa:secp256k1 verifierType=eth_address keyHandle=m/44'/60'/3'/0/0 verifier=0xe76c407c4c119cdc52d9fa07fabb5c81bae3f407 component=sequencer_manager component=sequencer component=keymanager component=ke"
+    },
+    {
+      "line": 218,
+      "found": [
+        "Wallet id mandiri.rd.settlement"
+      ],
+      "text": "[2026-12-18T22:37:21.067Z]  INFO Wallet 'signer-1' signing 32 bytes with keyIdentifier=mandiri.rd.settlement keyHandle=m/44'/60'/3'/0/0 algorithm=ecdsa:secp256k1 payloadType=opaque:rsv component=sequencer_manager component=sequencer component=keymanager contract=0x4c50de871c563115ec2b07699c237a175e2"
+    },
+    {
+      "line": 6308,
+      "found": [
+        "Wallet id mandiri.rd.settlement"
+      ],
+      "text": "[2026-12-18T22:50:28.498Z]  INFO handling transaction 7fa37afa-5492-4113-a8c0-ce7ab054d3fa from signer mandiri.rd.settlement@mandiri component=sequencer_manager pid=1"
+    },
+    {
+      "line": 6386,
+      "found": [
+        "Wallet id mandiri.rd.settlement"
+      ],
+      "text": "[2026-12-18T22:50:28.559Z]  INFO Resolved key (cached): identifier=mandiri.rd.settlement algorithm=ecdsa:secp256k1 verifierType=eth_address keyHandle=m/44'/60'/3'/0/0 verifier=0xe76c407c4c119cdc52d9fa07fabb5c81bae3f407 component=sequencer_manager component=sequencer component=keymanager component=ke"
+    },
+    {
+      "line": 6388,
+      "found": [
+        "Wallet id mandiri.rd.settlement"
+      ],
+      "text": "[2026-12-18T22:50:28.559Z]  INFO Wallet 'signer-1' signing 32 bytes with keyIdentifier=mandiri.rd.settlement keyHandle=m/44'/60'/3'/0/0 algorithm=ecdsa:secp256k1 payloadType=opaque:rsv component=sequencer_manager component=sequencer component=keymanager contract=0x4c50de871c563115ec2b07699c237a175e2"
+    },
+    {
+      "line": 6517,
+      "found": [
+        "Wallet id mandiri.rd.settlement"
+      ],
+      "text": "[2026-12-18T22:50:29.735Z]  INFO handling transaction 8b4f1606-9545-4ac0-a002-c6c1893ad9a7 from signer mandiri.rd.settlement@mandiri component=sequencer_manager pid=1"
+    },
+    {
+      "line": 6643,
+      "found": [
+        "Wallet id mandiri.rd.settlement"
+      ],
+      "text": "[2026-12-18T22:50:29.800Z]  INFO Resolved key (cached): identifier=mandiri.rd.settlement algorithm=ecdsa:secp256k1 verifierType=eth_address keyHandle=m/44'/60'/3'/0/0 verifier=0xe76c407c4c119cdc52d9fa07fabb5c81bae3f407 component=sequencer_manager component=sequencer component=keymanager component=ke"
+    },
+    {
+      "line": 6645,
+      "found": [
+        "Wallet id mandiri.rd.settlement"
+      ],
+      "text": "[2026-12-18T22:50:29.800Z]  INFO Wallet 'signer-1' signing 32 bytes with keyIdentifier=mandiri.rd.settlement keyHandle=m/44'/60'/3'/0/0 algorithm=ecdsa:secp256k1 payloadType=opaque:rsv component=sequencer_manager component=sequencer component=keymanager contract=0x4c50de871c563115ec2b07699c237a175e2"
+    },
+    {
+      "line": 7028,
+      "found": [
+        "Wallet id mandiri.rd.settlement"
+      ],
+      "text": "[2026-12-18T22:50:38.551Z]  INFO handling transaction b0db85ef-6b43-4282-acd4-63b4a902ee6b from signer mandiri.rd.settlement@mandiri component=sequencer_manager pid=1"
+    },
+    {
+      "line": 7109,
+      "found": [
+        "Wallet id mandiri.rd.settlement"
+      ],
+      "text": "[2026-12-18T22:50:38.613Z]  INFO Resolved key (cached): identifier=mandiri.rd.settlement algorithm=ecdsa:secp256k1 verifierType=eth_address keyHandle=m/44'/60'/3'/0/0 verifier=0xe76c407c4c119cdc52d9fa07fabb5c81bae3f407 component=sequencer_manager component=sequencer component=keymanager component=ke"
+    },
+    {
+      "line": 7110,
+      "found": [
+        "Wallet id mandiri.rd.settlement"
+      ],
+      "text": "[2026-12-18T22:50:38.613Z]  INFO Wallet 'signer-1' signing 32 bytes with keyIdentifier=mandiri.rd.settlement keyHandle=m/44'/60'/3'/0/0 algorithm=ecdsa:secp256k1 payloadType=opaque:rsv component=sequencer_manager component=sequencer component=keymanager contract=0x4c50de871c563115ec2b07699c237a175e2"
+    },
+    {
+      "line": 17787,
+      "found": [
+        "Wallet id mandiri.dfabi.holding"
+      ],
+      "text": "[2026-12-18T23:26:21.043Z]  INFO handling transaction e6bb773e-3fe4-434c-b057-02140f736950 from signer mandiri.dfabi.holding@mandiri component=sequencer_manager pid=1"
+    },
+    {
+      "line": 17902,
+      "found": [
+        "Wallet id mandiri.dfabi.holding"
+      ],
+      "text": "[2026-12-18T23:26:21.127Z]  INFO Resolved key (cached): identifier=mandiri.dfabi.holding algorithm=ecdsa:secp256k1 verifierType=eth_address keyHandle=m/44'/60'/3'/1/0 verifier=0xb557a2a2c140aa2f42ffe263f1597135145c43f5 component=sequencer_manager component=sequencer component=keymanager component=ke"
+    },
+    {
+      "line": 17906,
+      "found": [
+        "Wallet id mandiri.dfabi.holding"
+      ],
+      "text": "[2026-12-18T23:26:21.128Z]  INFO Wallet 'signer-1' signing 32 bytes with keyIdentifier=mandiri.dfabi.holding keyHandle=m/44'/60'/3'/1/0 algorithm=ecdsa:secp256k1 payloadType=opaque:rsv component=sequencer_manager component=sequencer component=keymanager contract=0x8eff8364c441e3de1a181fd7c178a2c0401"
+    },
+    {
+      "line": 18353,
+      "found": [
+        "Wallet id mandiri.dfabi.holding"
+      ],
+      "text": "[2026-12-18T23:26:29.093Z]  INFO handling transaction 992a87d0-774d-450e-9704-21485d9fd7f6 from signer mandiri.dfabi.holding@mandiri component=sequencer_manager pid=1"
+    },
+    {
+      "line": 18432,
+      "found": [
+        "Wallet id mandiri.dfabi.holding"
+      ],
+      "text": "[2026-12-18T23:26:29.153Z]  INFO Resolved key (cached): identifier=mandiri.dfabi.holding algorithm=ecdsa:secp256k1 verifierType=eth_address keyHandle=m/44'/60'/3'/1/0 verifier=0xb557a2a2c140aa2f42ffe263f1597135145c43f5 component=sequencer_manager component=sequencer component=keymanager component=ke"
+    },
+    {
+      "line": 18435,
+      "found": [
+        "Wallet id mandiri.dfabi.holding"
+      ],
+      "text": "[2026-12-18T23:26:29.154Z]  INFO Wallet 'signer-1' signing 32 bytes with keyIdentifier=mandiri.dfabi.holding keyHandle=m/44'/60'/3'/1/0 algorithm=ecdsa:secp256k1 payloadType=opaque:rsv component=sequencer_manager component=sequencer component=keymanager contract=0x8eff8364c441e3de1a181fd7c178a2c0401"
+    },
+    {
+      "line": 22560,
+      "found": [
+        "Wallet id mandiri.rd.settlement"
+      ],
+      "text": "[2026-12-18T23:33:40.814Z]  INFO handling transaction b4a2ed2b-519c-4aef-a8c6-68b96dbc1ba2 from signer mandiri.rd.settlement@mandiri component=sequencer_manager pid=1"
+    },
+    {
+      "line": 22648,
+      "found": [
+        "Wallet id mandiri.rd.settlement"
+      ],
+      "text": "[2026-12-18T23:33:40.875Z]  INFO Resolved key (cached): identifier=mandiri.rd.settlement algorithm=ecdsa:secp256k1 verifierType=eth_address keyHandle=m/44'/60'/3'/0/0 verifier=0xe76c407c4c119cdc52d9fa07fabb5c81bae3f407 component=sequencer_manager component=sequencer component=keymanager component=ke"
+    }
+  ],
+  "total": 33
+}

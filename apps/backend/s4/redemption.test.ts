@@ -34,6 +34,9 @@ describe.skipIf(!fourOrganizations)('Maturity Redemption and Retirement across t
   let series: Series;
   let registry: string;
   let eventId: string;
+  /** bi.rd.treasury also holds other runs' unswept proceeds: this file checks what it adds and pays. */
+  let treasury: bigint;
+  const treasuryNow = async () => BigInt(await bi.notoBalance(rd.noto, 'bi.rd.treasury'));
   const evidence: Record<string, unknown> = { ticket: 111, runId };
   const bi = nodeOf('bi');
 
@@ -42,7 +45,7 @@ describe.skipIf(!fourOrganizations)('Maturity Redemption and Retirement across t
     await setRegistryMetadata(series.instance.instanceId, m);
     if (m.maturityDate) await psql('bi', `UPDATE redemption_event SET maturity_date = ${m.maturityDate} WHERE lower(instance_id) = '${series.instance.instanceId.toLowerCase()}'`);
   };
-  const redemptions = async (user: User) => ((await user.get('/v1/redemptions')).body as Redemption[]).filter((r) => r.reference.startsWith(`RED-${series.instance.instanceId.slice(2, 10)}`));
+  const redemptions = async (user: User) => ((await user.get('/v1/redemptions')).body as Redemption[]).filter((r) => r.reference.toLowerCase().startsWith(`red-${series.instance.instanceId.slice(2, 10).toLowerCase()}`));
   const all = async () => ({ bi: await redemptions(u.bi.operator), bri: await redemptions(u.bri.operator), mandiri: await redemptions(u.mandiri.operator) });
   const of = (rows: Redemption[], org: Holder) => rows.find((r) => r.organizationId === org);
   const redeem = async (org: Holder) => {
@@ -94,11 +97,12 @@ describe.skipIf(!fourOrganizations)('Maturity Redemption and Retirement across t
     eventId = made.body.id;
     expect(made.body).toMatchObject({ status: 'PENDING_APPROVAL', issuerAccount: 'bi.monetary-operations', total: String(2n * HELD) });
     const issuerBefore = BigInt(await psql('bi', "SELECT balance FROM account WHERE id = 'bi.monetary-operations'", 'mock-rtgs-db-0'));
-    expect((await u.bi.approver.post(`/v1/redemption-events/${eventId}/approve`)).body).toMatchObject({ status: 'PENDING_ISSUER_APPROVAL' });
-    expect((await u.bi.issuer.post(`/v1/redemption-events/${eventId}/issuer-approve`)).body).toMatchObject({ status: 'APPROVED' });
+    treasury = await treasuryNow();
+    // BI issues SRBI itself: the BI Approver's approval is the last one (a Government Series also needs the Issuer Representative).
+    expect((await u.bi.approver.post(`/v1/redemption-events/${eventId}/approve`)).body).toMatchObject({ status: 'APPROVED' });
     const funded = await until(async () => ((await u.bi.operator.get('/v1/redemption-events')).body as { id: string; status: string }[]).find((e) => e.id === eventId), (e) => e?.status === 'FUNDED', minutes(10));
     expect(BigInt(await psql('bi', "SELECT balance FROM account WHERE id = 'bi.monetary-operations'", 'mock-rtgs-db-0'))).toBe(issuerBefore - 2n * HELD);
-    expect(await bi.notoBalance(rd.noto, 'bi.rd.treasury')).toBe(String(2n * HELD));
+    expect(await treasuryNow()).toBe(treasury + 2n * HELD);
     expect(await registryStatus()).toBe('TRADING_CLOSED');
     await reflects('TRADING_CLOSED');
     // Each holder bank is told only its own Redemption.
@@ -118,7 +122,7 @@ describe.skipIf(!fourOrganizations)('Maturity Redemption and Retirement across t
     const recovered = await until(all, (x) => of(x.bi, 'bri')?.status === 'OPEN' && of(x.bri, 'bri')?.status === 'OPEN' && of(x.bi, 'bri')?.authorizationStatus === 'RELEASED', minutes(45));
     expect(await bi.atom(atom)).toMatchObject({ status: 'CANCELLED' });
     expect(await nodeOf('bri').notoBalance(series.instance.noto, 'bri.dfabi.holding')).toBe(String(HELD));
-    expect(await bi.notoBalance(rd.noto, 'bi.rd.treasury')).toBe(String(2n * HELD));
+    expect(await treasuryNow()).toBe(treasury + 2n * HELD);
     evidence.t22 = { held: of(held.bi, 'bri'), recovered: of(recovered.bi, 'bri') };
   }, minutes(60));
 
@@ -138,7 +142,7 @@ describe.skipIf(!fourOrganizations)('Maturity Redemption and Retirement across t
       expect(await until(() => rdBalance(u[org].viewer), (v) => v === before[org] + HELD, minutes(3))).toBe(before[org] + HELD);
     }
     expect((await bi.notoSupply(series.instance.noto)).total).toBe('0');
-    expect(await bi.notoBalance(rd.noto, 'bi.rd.treasury')).toBe('0');
+    expect(await treasuryNow()).toBe(treasury); // paid out exactly what the event funded
     const event = await until(async () => ((await u.bi.operator.get('/v1/redemption-events')).body as { id: string; status: string }[]).find((e) => e.id === eventId), (e) => e?.status === 'SETTLED', minutes(3));
     evidence.t21 = {
       settled,
@@ -168,7 +172,23 @@ describe.skipIf(!fourOrganizations)('Maturity Redemption and Retirement across t
   test('the registry mirrors MATURED; the Series retires under maker-checker, every bank discovers RETIRED, and it never comes back (#102, AC-12.1)', async () => {
     await until(registryStatus, (s) => s === 'MATURED', minutes(5));
     await reflects('MATURED');
-    const { conditions } = (await u.bi.operator.get(`/v1/retirements/conditions?assetInstanceId=${series.instance.id}`)).body as { conditions: { condition: string; met: boolean }[] };
+    // The Tranche's Primary Award proceeds are swept under maker-checker first: Retirement needs its funding reconciled.
+    const proposed = await u.bi.operator.post(`/v1/tranches/${series.tranche.id}/proceeds-sweeps`);
+    expect(proposed.status, JSON.stringify(proposed.body)).toBe(201);
+    expect((await u.bi.approver.post(`/v1/proceeds-sweeps/${proposed.body.id}/approve`)).status).toBe(200);
+    const sweep = await until(
+      async () => ((await u.bi.operator.get('/v1/proceeds-sweeps')).body as { id: string; status: string }[]).find((w) => w.id === proposed.body.id),
+      (w) => ['SWEPT', 'FAILED'].includes(w?.status ?? ''),
+      minutes(10),
+    );
+    expect(sweep).toMatchObject({ status: 'SWEPT' });
+    // A run that starts while T21's last unlock is still in flight records it as UNKNOWN: the next run (every 5 min) is clean.
+    const { conditions } = await until(
+      async () => (await u.bi.operator.get(`/v1/retirements/conditions?assetInstanceId=${series.instance.id}`)).body as { conditions: { condition: string; met: boolean }[] },
+      (b) => b.conditions.every((c) => c.met),
+      minutes(11),
+      15_000,
+    );
     expect(conditions.filter((c) => !c.met)).toEqual([]);
     const requested = await u.bi.operator.post('/v1/retirements', { assetInstanceId: series.instance.id });
     expect(requested.status, JSON.stringify(requested.body)).toBe(201);
@@ -182,6 +202,6 @@ describe.skipIf(!fourOrganizations)('Maturity Redemption and Retirement across t
     // Irreversible: a second Retirement is refused; nothing is deleted, the Terms Manifest stays for audit.
     expect((await u.bi.operator.post('/v1/retirements', { assetInstanceId: series.instance.id })).status).toBe(409);
     expect((await bi.registryEntry(registry, series.instance.instanceId)).registration.termsManifestCid).toBeTruthy();
-    evidence.retirement = done;
-  }, minutes(15));
+    evidence.retirement = { sweep, retirement: done };
+  }, minutes(30));
 });

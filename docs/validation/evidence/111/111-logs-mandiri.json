@@ -1,0 +1,10 @@
+{
+  "org": "mandiri",
+  "workloads": [
+    "backend",
+    "frontend"
+  ],
+  "lines": 6147,
+  "amounts": 32,
+  "findings": []
+}
