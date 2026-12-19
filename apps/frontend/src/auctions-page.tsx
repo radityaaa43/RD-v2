@@ -27,7 +27,7 @@ import { Bank, businessTime, Decision, Empty, formatDate, middleTruncate, organi
 const methodNames: Record<Auction['method'], string> = { MULTIPLE_PRICE: 'Multiple price', UNIFORM_PRICE: 'Uniform price' };
 const quoteNames: Record<Auction['quote'], string> = { PRICE: 'Price', YIELD: 'Yield' };
 const rateLabels: Record<Auction['quote'], string> = { PRICE: 'Price (% of face)', YIELD: 'Yield (% per year)' };
-const percentPattern = '[0-9]{1,4}(\\.[0-9]{1,4})?';
+const percentPattern = '[0-9]{1,4}(\\.[0-9]{1,5})?';
 
 /** A `datetime-local` value read as WIB, as an instant. */
 export const wibInstant = (local: string) => new Date(`${local}:00+07:00`).toISOString();

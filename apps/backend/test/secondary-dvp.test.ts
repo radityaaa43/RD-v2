@@ -262,7 +262,7 @@ describe('a DvP trade settles both legs or neither in one atom the seller create
   }, 60_000);
 
   it('AC-09.1: both banks hold exactly the same Settlement Amount, Nominal × clean price / 100 plus accrued interest, and one commitment', () => {
-    for (const t of [settled.bri, settled.mandiri]) expect(t).toMatchObject({ settlementMode: 'DVP', cleanPrice: '99.2500', accruedInterest: ACCRUED, settlementAmount: AMOUNT });
+    for (const t of [settled.bri, settled.mandiri]) expect(t).toMatchObject({ settlementMode: 'DVP', cleanPrice: '99.25000', accruedInterest: ACCRUED, settlementAmount: AMOUNT });
     expect(settled.mandiri.commitment).toBe(settled.bri.commitment);
   });
 
@@ -348,12 +348,23 @@ describe('AC-09.1: the buyer computes the amounts itself', () => {
       salt: hexlify(randomBytes(32)),
       commitment: '',
     };
-    payload.commitment = tradeCommitment(1337, { ...payload, nominal: (NOMINAL * unitsPerRupiah).toString(), cleanPrice: '992500' });
+    payload.commitment = tradeCommitment(1337, { ...payload, nominal: (NOMINAL * unitsPerRupiah).toString(), cleanPrice: '9925000' });
     expect((await call(mandiri.url, s.briCreds, 'POST', '/v1/messages', signed(s.briCreds, 'mandiri', { messageType: 'trade.proposal', payload }))).status).toBe(202);
     await mandiri.process();
     const t = (await tradesAt('mandiri')).find((x) => x.tradeId === tradeId)!;
     expect(t.status).toBe('REJECTED');
     expect(t.failure).toContain(`Settlement Amount ${AMOUNT}`);
+  });
+
+  it('keeps all five decimals of a clean price on both sides, and refuses a sixth', async () => {
+    const six = await post(s.bri, '/v1/instructions', s.briOperator, { operation: 'trade.proposal', payload: terms({ cleanPrice: '93.170115' }) });
+    expect(six.statusCode).toBe(400);
+
+    const tradeId = await propose(terms({ cleanPrice: '93.17011' }));
+    const { bri, mandiri: buyer } = await both(tradeId, (_, b) => !!b);
+
+    // Rp931,701,100 principal plus the same accrued interest, Rp10,593,922.65.
+    for (const t of [bri, buyer]) expect(t).toMatchObject({ status: 'PROPOSED', cleanPrice: '93.17011', settlementAmount: '9422950226500' });
   });
 
   it('the seller cannot propose a clean price whose principal is not whole sen', async () => {

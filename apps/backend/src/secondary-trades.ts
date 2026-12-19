@@ -29,6 +29,7 @@
 //   the atom and returns its own lock. Past D_trade plus the grace period each engine returns what was not settled
 //   (RECOVERY_PENDING → CANCELLED). Nothing locked: EXPIRED past the deadline, FAILED when a check or the hook refuses.
 import { randomBytes } from 'node:crypto';
+import { percentUnits } from '@rd-v2/convention';
 import { hexlify, ZeroHash } from 'ethers';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
@@ -122,11 +123,6 @@ const columns = `*, settlement_date::text AS settlement_date, nominal::text AS n
 const nominalRaw = (nominal: string) => (BigInt(nominal) * ledgerUnitsPerRupiah).toString();
 const seconds = (at: Date) => Math.floor(at.getTime() / 1000);
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-/** A clean price in percent as ten-thousandths of a percent (scale 4), the commitment's integer. */
-const priceUnits = (price: string) => {
-  const [whole, fraction = ''] = price.split('.');
-  return BigInt(whole + fraction.padEnd(4, '0').slice(0, 4)).toString();
-};
 /** One trade version, one atom: the per-atom Signing Identities of both banks and BI are named after it. */
 const atomRef = (t: Pick<TradeRow, 'trade_id' | 'version'>) => `${t.trade_id}-${t.version}`;
 
@@ -144,7 +140,7 @@ const commitmentOf = (
     rdInstance: t.rd_instance ?? ZeroHash,
     settlementMode: t.settlement_mode,
     nominal: nominalRaw(t.nominal),
-    cleanPrice: t.clean_price ? priceUnits(t.clean_price) : '0',
+    cleanPrice: t.clean_price ? percentUnits(t.clean_price).toString() : '0',
     accruedInterest: t.accrued_interest ?? '0',
     settlementAmount: t.settlement_amount ?? '0',
     settlementDate: t.settlement_date,
@@ -234,7 +230,7 @@ export const proposalPayload = {
     seriesCode: { type: 'string', minLength: 1, maxLength: 100 },
     settlementMode: { type: 'string', enum: ['FOP', 'DVP'] },
     nominal: { type: 'string', pattern: '^[1-9][0-9]{0,17}$', description: 'Rupiah' },
-    cleanPrice: { type: 'string', pattern: '^[0-9]{1,3}(\\.[0-9]{1,4})?$', description: 'DvP only: the agreed clean price, percent of face, at most four decimals' },
+    cleanPrice: { type: 'string', pattern: '^[0-9]{1,3}(\\.[0-9]{1,5})?$', description: 'DvP only: the agreed clean price, percent of face, at most five decimals' },
     settlementDate: { type: 'string', format: 'date' },
     deadline: { type: 'string', format: 'date-time', description: 'The trade deadline: no FoP transfer at or after it; for DvP, D_trade, the atom deadline' },
   },

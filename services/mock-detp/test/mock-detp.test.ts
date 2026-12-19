@@ -216,7 +216,7 @@ describe('Mock D-ETP', () => {
     await accepted(id, 'mandiri', '1000000000', { yield: '6.25' });
     closeWindow();
 
-    const skipsLowest = await propose(id, [{ bidId: higher.id, nominal: '1000000000', yield: '6.5', price: '98.401' }]);
+    const skipsLowest = await propose(id, [{ bidId: higher.id, nominal: '1000000000', yield: '6.5', price: '98.40098' }]);
     const none = await propose(id, []);
     const approved = await call('POST', `/v1/auctions/${id}/awards/approve`, { actor: biApprover });
 
@@ -335,16 +335,16 @@ describe('Mock D-ETP', () => {
     const u2 = await accepted(uniform.id, 'mandiri', '1000000000', { yield: '6.5' });
     closeWindow();
 
-    const wrongYield = await propose(multiple.id, [{ bidId: m1.id, nominal: '1000000000', yield: '6.5', price: '98.401' }]);
+    const wrongYield = await propose(multiple.id, [{ bidId: m1.id, nominal: '1000000000', yield: '6.5', price: '98.40098' }]);
     const noPrice = await propose(multiple.id, [{ bidId: m1.id, nominal: '1000000000', yield: '6.25' }]);
-    const ownYield = await propose(multiple.id, [{ bidId: m1.id, nominal: '1000000000', yield: '6.25', price: '98.4615' }]);
+    const ownYield = await propose(multiple.id, [{ bidId: m1.id, nominal: '1000000000', yield: '6.25', price: '98.46154' }]);
     const lowYield = await propose(uniform.id, [
-      { bidId: u1.id, nominal: '1000000000', yield: '6.25', price: '98.4615' },
-      { bidId: u2.id, nominal: '1000000000', yield: '6.25', price: '98.4615' },
+      { bidId: u1.id, nominal: '1000000000', yield: '6.25', price: '98.46154' },
+      { bidId: u2.id, nominal: '1000000000', yield: '6.25', price: '98.46154' },
     ]);
     const stopOut = await propose(uniform.id, [
-      { bidId: u1.id, nominal: '1000000000', yield: '6.5', price: '98.401' },
-      { bidId: u2.id, nominal: '1000000000', yield: '6.5', price: '98.401' },
+      { bidId: u1.id, nominal: '1000000000', yield: '6.5', price: '98.40098' },
+      { bidId: u2.id, nominal: '1000000000', yield: '6.5', price: '98.40098' },
     ]);
 
     expect(wrongYield.json().type).toBe('urn:rd-v2:problem:price-not-method');
@@ -365,18 +365,18 @@ describe('Mock D-ETP', () => {
     }
   });
 
-  it('true discount, ACT/360: a yield Award is priced 100 / (1 + yield × days / 360), to four decimals', async () => {
+  it('true discount, ACT/360: a yield Award is priced 100 / (1 + yield × days / 360), to five decimals', async () => {
     const { id } = await auction({ quote: 'YIELD' });
     const b = await accepted(id, 'bri', '1000000000', { yield: '6.25' });
     closeWindow();
 
     // 90 days at 6.25 %: 100 / 1.015625 = 98.461538…
-    const wrong = await propose(id, [{ bidId: b.id, nominal: '1000000000', yield: '6.25', price: '98.4616' }]);
-    const right = await propose(id, [{ bidId: b.id, nominal: '1000000000', yield: '6.25', price: '98.4615' }]);
+    const wrong = await propose(id, [{ bidId: b.id, nominal: '1000000000', yield: '6.25', price: '98.46155' }]);
+    const right = await propose(id, [{ bidId: b.id, nominal: '1000000000', yield: '6.25', price: '98.46154' }]);
 
     expect(wrong.statusCode).toBe(422);
     expect(wrong.json().type).toBe('urn:rd-v2:problem:price-not-convention');
-    expect(right.json().awards[0]).toMatchObject({ price: '98.4615', yield: '6.25', settlementAmount: '9846150000000' });
+    expect(right.json().awards[0]).toMatchObject({ price: '98.46154', yield: '6.25', settlementAmount: '9846154000000' });
   });
 
   it('fixed coupon, ACT/ACT ICMA: the clean price follows from the yield and the settlement amount adds accrued interest in whole sen', async () => {
@@ -388,14 +388,14 @@ describe('Mock D-ETP', () => {
     closeWindow();
 
     const atPar = await propose(atIssue.id, [{ bidId: par.id, nominal: '1000000000', yield: '6.5', price: '100' }]);
-    const off = await propose(later.id, [{ bidId: b.id, nominal: '1000000000', yield: '7', price: '99.1097' }]);
-    const right = await propose(later.id, [{ bidId: b.id, nominal: '1000000000', yield: '7', price: '99.1096' }]);
+    const off = await propose(later.id, [{ bidId: b.id, nominal: '1000000000', yield: '7', price: '99.10963' }]);
+    const right = await propose(later.id, [{ bidId: b.id, nominal: '1000000000', yield: '7', price: '99.10962' }]);
 
     // At the yield equal to the coupon on the Issue Date the price is par and nothing has accrued.
     expect(atPar.json().awards[0]).toMatchObject({ price: '100', settlementAmount: '10000000000000' });
     expect(off.json().type).toBe('urn:rd-v2:problem:price-not-convention');
-    // 30 of the 181 days of the first period at 6.5 %: Rp991,096,000 + accrued Rp5,386,740.33 (from 5,386,740.3315).
-    expect(right.json().awards[0]).toMatchObject({ price: '99.1096', settlementAmount: '9964827403300' });
+    // 30 of the 181 days of the first period at 6.5 %: Rp991,096,200 + accrued Rp5,386,740.33 (from 5,386,740.3315).
+    expect(right.json().awards[0]).toMatchObject({ price: '99.10962', settlementAmount: '9964829403300' });
   });
 
   it('refuses a price bid whose settlement amount would not be whole sen', async () => {

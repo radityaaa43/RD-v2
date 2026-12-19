@@ -14,11 +14,18 @@ function addMonths(date, months) {
   return first.toISOString().slice(0, 10);
 }
 
-/** A decimal string as an integer of 10^-scale units. */
+/** A decimal string as an integer of 10^-scale units; more decimals than the scale holds are refused, never cut. */
 const units = (value, scale) => {
   const [whole, fraction = ''] = value.split('.');
+  if (fraction.length > scale) throw new RangeError(`${value} has more than ${scale} decimals`);
   return BigInt(whole + fraction.padEnd(scale, '0'));
 };
+
+/** A price or yield in percent as an integer of hundred-thousandths (five decimals), compared and multiplied exactly. */
+export const percentUnits = (value) => units(value, 5);
+
+/** Hundred-thousandths of a percent back to a percent string. */
+export const formatPercent = (value) => `${value / 100_000n}.${(value % 100_000n).toString().padStart(5, '0')}`;
 
 /** n / d rounded half up, for non-negative n and positive d. */
 const roundHalfUp = (n, d) => (2n * n + d) / (2n * d);
@@ -66,15 +73,15 @@ function accrual(dates, start, end) {
 const accruedSince = (c, dates, settlement) =>
   settlement < c.firstCouponDate ? c.issueDate : dates.filter((t) => t >= c.firstCouponDate && t <= settlement).at(-1);
 
-/** The clean price in percent, in ten-thousandths (scale 4, half up), that `yieldValue` gives on `settlement`. */
+/** The clean price in percent, in hundred-thousandths (five decimals, half up), that `yieldValue` gives on `settlement`. */
 export function priceFromYield(c, settlement, yieldValue) {
-  const y = units(yieldValue, 4); // ten-thousandths of a percent
+  const y = percentUnits(yieldValue);
   if (c.type === 'true-discount-act-360') {
-    // P = 100 / (1 + y × d / 360): exact, P × 10^4 = 36 × 10^13 / (36 × 10^7 + y × d).
-    return roundHalfUp(36n * 10n ** 13n, 36n * 10n ** 7n + y * BigInt(days(settlement, c.maturityDate)));
+    // P = 100 / (1 + y × d / 360): exact, P × 10^5 = 36 × 10^15 / (36 × 10^8 + y × d).
+    return roundHalfUp(36n * 10n ** 15n, 36n * 10n ** 8n + y * BigInt(days(settlement, c.maturityDate)));
   }
   // ICMA: the cash flows discounted at y / 2 per quasi-period, the first from the fraction of the period to come.
-  // ponytail: binary floating point for the fractional power, then rounded to scale 4; exact rationals cannot express it.
+  // ponytail: binary floating point for the fractional power, then rounded to five decimals; exact rationals cannot express it.
   const dates = schedule(c);
   const next = dates.findIndex((t) => t > settlement);
   const w = days(settlement, dates[next]) / days(dates[next - 1], dates[next]);
@@ -88,7 +95,7 @@ export function priceFromYield(c, settlement, yieldValue) {
     dirty += (flow + (i === dates.length - 1 ? 100 : 0)) * v ** (w + i - next);
   }
   const accrued = rate * share(accrual(dates, accruedSince(c, dates, settlement), settlement));
-  return BigInt(Math.round((dirty - accrued) * 10_000));
+  return BigInt(Math.round((dirty - accrued) * 100_000));
 }
 
 /**
@@ -96,10 +103,10 @@ export function priceFromYield(c, settlement, yieldValue) {
  * accrued interest to the settlement date rounded half up to whole sen; null when Nominal × price is not whole sen.
  */
 export function settlementAmount(c, settlement, nominal, price) {
-  // Rupiah × ten-thousandths of a percent: whole sen of RD (100 raw units) needs a multiple of 10,000.
-  const product = BigInt(nominal) * units(price, 4);
-  if (product % 10_000n !== 0n) return null;
-  const principal = product / 100n;
+  // Rupiah × hundred-thousandths of a percent: whole sen of RD (100 raw units) needs a multiple of 100,000.
+  const product = BigInt(nominal) * percentUnits(price);
+  if (product % 100_000n !== 0n) return null;
+  const principal = product / 1_000n;
   if (c.type !== 'fixed-coupon-act-act-icma') return principal;
   const dates = schedule(c);
   const { n, d } = accrual(dates, accruedSince(c, dates, settlement), settlement);

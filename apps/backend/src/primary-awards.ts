@@ -34,7 +34,7 @@ import { dfabiSigningIdentities, rdInstance } from './deployments.ts';
 import { ledgerWrite } from './ledger-writes.ts';
 import { seriesPolicyChange } from './series-policy.ts';
 import { enqueueMessage, markSettlementFinalized, type Messaging } from './messaging.ts';
-import { priceFromYield, settlementAmount } from '@rd-v2/convention';
+import { percentUnits, priceFromYield, settlementAmount } from '@rd-v2/convention';
 import type { Convention, MockDetpAdapter, PricingMethod } from './mock-detp.ts';
 import type { BesuAdapter } from './besu.ts';
 import type { HookGroup, PaladinAdapter, PreparedLock } from './paladin.ts';
@@ -79,12 +79,6 @@ interface AuctionAnnouncement {
   method: PricingMethod;
   convention: Convention;
 }
-
-/** A percent (up to four decimals) as an integer of ten-thousandths, as `priceFromYield` returns it. */
-const percentUnits = (value: string) => {
-  const [whole, fraction = ''] = value.split('.');
-  return BigInt(whole! + fraction.padEnd(4, '0'));
-};
 
 interface AwardRow {
   award_reference: string;

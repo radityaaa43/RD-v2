@@ -21,7 +21,7 @@ const module = 'mock-detp';
 const uuid = { type: 'string', format: 'uuid' } as const;
 const idParams = { type: 'object', required: ['id'], properties: { id: uuid } } as const;
 const rupiah = { type: 'string', pattern: '^[1-9][0-9]{0,17}$', description: 'Nominal in rupiah' } as const;
-const percent = { type: 'string', pattern: '^[0-9]{1,4}(\\.[0-9]{1,4})?$' } as const;
+const percent = { type: 'string', pattern: '^[0-9]{1,4}(\\.[0-9]{1,5})?$' } as const;
 const nullable = { type: ['string', 'null'] } as const;
 
 const auctionFields = {

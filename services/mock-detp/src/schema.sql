@@ -2,7 +2,7 @@
 -- so every statement is idempotent.
 -- ponytail: one idempotent schema file, as Mock RTGS; switch to numbered migrations once a deployed schema must change.
 
--- Nominals are rupiah; prices and yields are percent, kept as sent (up to four decimals) and compared exactly.
+-- Nominals are rupiah; prices and yields are percent, kept as sent (up to five decimals) and compared exactly.
 CREATE TABLE IF NOT EXISTS auction (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   series_code text NOT NULL,

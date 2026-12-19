@@ -371,7 +371,7 @@ export interface SecondaryTrade {
   settlementMode: 'FOP' | 'DVP';
   /** Whole rupiah. */
   nominal: string;
-  /** DvP: percent of Nominal, four decimals; accrued interest and Settlement Amount in raw ledger units (spec §5.8). */
+  /** DvP: percent of Nominal, five decimals; accrued interest and Settlement Amount in raw ledger units (spec §5.8). */
   cleanPrice: string | null;
   accruedInterest: string | null;
   settlementAmount: string | null;
