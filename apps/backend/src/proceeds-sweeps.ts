@@ -8,11 +8,12 @@
 // does, retried, never answered by a re-mint). Coupon Event funding in the Treasury Wallet is never touched: the burn is
 // bound to the Tranche's proceeds, and the hook refuses any burn that reaches RD reserved for a Coupon Event.
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { FastifyBaseLogger, FastifyInstance, FastifyRequest } from 'fastify';
+import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
-import { audit } from './audit.ts';
+import { audit, refuse } from './audit.ts';
 import { conversionReferenceCommitment } from './commitments.ts';
 import { withConversionLock } from './conversions.ts';
+import { transaction } from './db.ts';
 import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import type { PaladinAdapter } from './paladin.ts';
@@ -188,10 +189,6 @@ export async function proceedsSweepRoutes(
   app: FastifyInstance,
   { pool, paladin, custodian, treasury, chainId }: { pool: pg.Pool; paladin?: PaladinAdapter; custodian: string; treasury: string; chainId: number },
 ) {
-  const refuse = async (request: FastifyRequest, action: string, target: string, problem: Problem): Promise<never> => {
-    await audit(pool, request, action, 'refused', target);
-    throw problem;
-  };
   const find = async (id: string) => {
     const { rows } = await pool.query<SweepRow>(`SELECT ${sweepColumns} WHERE w.id = $1`, [id]);
     if (!rows[0]) throw new Problem(404, 'proceeds-sweep-not-found', 'Proceeds sweep not found');
@@ -221,9 +218,9 @@ export async function proceedsSweepRoutes(
       if (!tranche) throw new Problem(404, 'tranche-not-found', 'Tranche not found');
       const target = `tranche ${tranche.id}`;
       const live = await pool.query(`SELECT 1 FROM proceeds_sweep WHERE tranche_id = $1 AND status <> 'REJECTED'`, [tranche.id]);
-      if (live.rowCount) await refuse(request, 'propose-proceeds-sweep', target, exists);
+      if (live.rowCount) await refuse(pool, request, 'propose-proceeds-sweep', target, exists);
       const amount = await sweepable(pool, paladin, custodian, tranche);
-      if (amount instanceof Problem) return refuse(request, 'propose-proceeds-sweep', target, amount);
+      if (amount instanceof Problem) return refuse(pool, request, 'propose-proceeds-sweep', target, amount);
       const [reference, salt, wallet] = [`CR-${randomUUID()}`, `0x${randomBytes(32).toString('hex')}`, (await paladin.resolveSigningIdentity(treasury)).toLowerCase()];
       const commitment = conversionReferenceCommitment(chainId, { reference, conversionType: 'ISSUANCE_PROCEEDS_SWEEP', wallet, amount: amount.toString(), salt });
       const inserted = await pool
@@ -233,7 +230,7 @@ export async function proceedsSweepRoutes(
         )
         .catch(async (err: { code?: string }) => {
           if (err.code !== '23505') throw err;
-          return refuse(request, 'propose-proceeds-sweep', target, exists);
+          return refuse(pool, request, 'propose-proceeds-sweep', target, exists);
         });
       await audit(pool, request, 'propose-proceeds-sweep', 'allowed', `proceeds-sweep ${inserted.rows[0]!.id}`);
       return reply.code(201).send(toSweep(await find(inserted.rows[0]!.id)));
@@ -265,14 +262,17 @@ export async function proceedsSweepRoutes(
         const action = `${decision}-proceeds-sweep`;
         const sweep = await find(request.params.id);
         const target = `proceeds-sweep ${sweep.id}`;
-        if (sweep.maker_id === request.user!.id) await refuse(request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
-        const { rowCount } = await pool.query(`UPDATE proceeds_sweep SET status = $2, checker_id = $3, decided_at = now() WHERE id = $1 AND status = 'PENDING_APPROVAL'`, [
-          sweep.id,
-          decision === 'approve' ? 'APPROVED' : 'REJECTED',
-          request.user!.id,
-        ]);
-        if (!rowCount) await refuse(request, action, target, new Problem(409, 'wrong-status', 'The proceeds sweep is not PENDING_APPROVAL'));
-        await audit(pool, request, action, 'allowed', target);
+        if (sweep.maker_id === request.user!.id) await refuse(pool, request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+        // The decision and its audit record commit together; a refusal is audited on its own connection, so it stays.
+        await transaction(pool, async (db) => {
+          const { rowCount } = await db.query(`UPDATE proceeds_sweep SET status = $2, checker_id = $3, decided_at = now() WHERE id = $1 AND status = 'PENDING_APPROVAL'`, [
+            sweep.id,
+            decision === 'approve' ? 'APPROVED' : 'REJECTED',
+            request.user!.id,
+          ]);
+          if (!rowCount) await refuse(pool, request, action, target, new Problem(409, 'wrong-status', 'The proceeds sweep is not PENDING_APPROVAL'));
+          await audit(db, request, action, 'allowed', target);
+        });
         return toSweep(await find(sweep.id));
       },
     );

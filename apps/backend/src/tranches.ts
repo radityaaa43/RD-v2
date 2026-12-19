@@ -5,7 +5,7 @@
 import { id as keccakText } from 'ethers';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
-import { audit } from './audit.ts';
+import { audit, refuse } from './audit.ts';
 import { dfabiSigningIdentities } from './deployments.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
@@ -109,10 +109,6 @@ const idParams = { type: 'object', required: ['id'], properties: { id: { type: '
 const module = 'product-series';
 
 export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockDetp }: { pool: pg.Pool; paladin?: PaladinAdapter; mockDetp?: MockDetpAdapter }) {
-  const refuse = async (request: FastifyRequest, action: string, target: string, problem: Problem): Promise<never> => {
-    await audit(pool, request, action, 'refused', target);
-    throw problem;
-  };
 
   const find = async (id: string) => {
     const { rows } = await pool.query<TrancheRow>(`SELECT ${columns} FROM tranche WHERE id = $1`, [id]);
@@ -124,8 +120,8 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
   const decide = async (request: FastifyRequest<{ Params: { id: string } }>, action: string) => {
     const tranche = await find(request.params.id);
     const target = `tranche ${tranche.id}`;
-    if (tranche.maker_id === request.user!.id) await refuse(request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
-    if (tranche.status !== 'PENDING_APPROVAL') await refuse(request, action, target, new Problem(409, 'wrong-status', 'The Tranche is not PENDING_APPROVAL'));
+    if (tranche.maker_id === request.user!.id) await refuse(pool, request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+    if (tranche.status !== 'PENDING_APPROVAL') await refuse(pool, request, action, target, new Problem(409, 'wrong-status', 'The Tranche is not PENDING_APPROVAL'));
     return { tranche, target };
   };
 
@@ -161,9 +157,9 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
         [request.params.id],
       );
       const instance = rows[0];
-      if (!instance) await refuse(request, 'create-tranche', target, new Problem(409, 'series-not-active', 'Only a Series whose Asset Instance is active takes a Tranche'));
+      if (!instance) await refuse(pool, request, 'create-tranche', target, new Problem(409, 'series-not-active', 'Only a Series whose Asset Instance is active takes a Tranche'));
       if (BigInt(request.body.cap) % BigInt(instance!.denomination) !== 0n) {
-        await refuse(request, 'create-tranche', target, new Problem(422, 'not-denomination-multiple', 'The cap must be a multiple of the Denomination'));
+        await refuse(pool, request, 'create-tranche', target, new Problem(422, 'not-denomination-multiple', 'The cap must be a multiple of the Denomination'));
       }
       const { rows: created } = await pool
         .query<TrancheRow>(
@@ -174,7 +170,7 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
         )
         .catch(async (err: { code?: string }) => {
           if (err.code !== '23505') throw err;
-          return refuse(request, 'create-tranche', target, new Problem(409, 'tranche-exists', 'The Series has its Tranche; a reopening is not supported'));
+          return refuse(pool, request, 'create-tranche', target, new Problem(409, 'tranche-exists', 'The Series has its Tranche; a reopening is not supported'));
         });
       await audit(pool, request, 'create-tranche', 'allowed', `tranche ${created[0]!.id}`);
       return reply.code(201).send(toTranche(created[0]!));
@@ -294,12 +290,12 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
     async (request, reply) => {
       const tranche = await find(request.params.id);
       const target = `tranche ${tranche.id}`;
-      if (tranche.status !== 'APPROVED') await refuse(request, 'propose-mint-authorization', target, new Problem(409, 'tranche-not-approved', 'Only an approved Tranche is minted'));
+      if (tranche.status !== 'APPROVED') await refuse(pool, request, 'propose-mint-authorization', target, new Problem(409, 'tranche-not-approved', 'Only an approved Tranche is minted'));
       const total = await awardedTotal(tranche.tranche_reference);
       if (total === null) {
-        await refuse(request, 'propose-mint-authorization', target, new Problem(409, 'awards-not-final', 'Every Auction of the Tranche needs approved Awards first'));
+        await refuse(pool, request, 'propose-mint-authorization', target, new Problem(409, 'awards-not-final', 'Every Auction of the Tranche needs approved Awards first'));
       }
-      if (total === 0n) await refuse(request, 'propose-mint-authorization', target, new Problem(409, 'nothing-awarded', 'The Tranche has no approved Award to mint for'));
+      if (total === 0n) await refuse(pool, request, 'propose-mint-authorization', target, new Problem(409, 'nothing-awarded', 'The Tranche has no approved Award to mint for'));
       const { rows } = await pool
         .query<MintAuthorizationRow>('INSERT INTO mint_authorization (tranche_id, amount, maker_id) VALUES ($1, $2, $3) RETURNING *, $4::text AS tranche_reference', [
           tranche.id,
@@ -309,7 +305,7 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
         ])
         .catch(async (err: { code?: string }) => {
           if (err.code !== '23505') throw err;
-          return refuse(request, 'propose-mint-authorization', target, new Problem(409, 'mint-authorization-exists', "The Tranche's mint is already authorized or awaiting approval"));
+          return refuse(pool, request, 'propose-mint-authorization', target, new Problem(409, 'mint-authorization-exists', "The Tranche's mint is already authorized or awaiting approval"));
         });
       await audit(pool, request, 'propose-mint-authorization', 'allowed', `mint-authorization ${rows[0]!.id}`);
       return reply.code(201).send(toMintAuthorization(rows[0]!));
@@ -344,15 +340,15 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
         const action = `${decision}-mint-authorization`;
         const mint = await findMint(request.params.id);
         const target = `mint-authorization ${mint.id}`;
-        if (mint.maker_id === request.user!.id) await refuse(request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
-        if (mint.status !== 'PENDING_APPROVAL') await refuse(request, action, target, new Problem(409, 'wrong-status', 'The mint authorization is not PENDING_APPROVAL'));
+        if (mint.maker_id === request.user!.id) await refuse(pool, request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+        if (mint.status !== 'PENDING_APPROVAL') await refuse(pool, request, action, target, new Problem(409, 'wrong-status', 'The mint authorization is not PENDING_APPROVAL'));
         let approval: object | null = null;
         if (decision === 'approve') {
           if (!paladin) throw new Problem(502, 'paladin-unconfigured', 'This Organization has no Paladin node configured');
           const tranche = await find(mint.tranche_id);
           // An Auction created after the proposal (the backend's check is a read before Mock D-ETP's create) changes the total.
           if ((await awardedTotal(tranche.tranche_reference)) !== BigInt(mint.amount)) {
-            await refuse(request, action, target, new Problem(409, 'awarded-total-changed', "The Tranche's awarded total is no longer the proposed amount"));
+            await refuse(pool, request, action, target, new Problem(409, 'awarded-total-changed', "The Tranche's awarded total is no longer the proposed amount"));
           }
           const { group, hook } = await hookOf(tranche.asset_instance_id);
           try {

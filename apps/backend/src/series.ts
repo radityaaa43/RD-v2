@@ -5,7 +5,7 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { toUtf8Bytes } from 'ethers';
-import { audit } from './audit.ts';
+import { audit, refuse } from './audit.ts';
 import { heldVersions } from './calendar.ts';
 import { bdtFor, type BdtTerms } from './bdt.ts';
 import { versionInEffect, wibDate } from './business-calendar.ts';
@@ -196,10 +196,6 @@ export async function seriesRoutes(
   app: FastifyInstance,
   { pool, ipfs, dltPlatformIdentifier }: { pool: pg.Pool; ipfs?: IpfsAdapter; dltPlatformIdentifier: string },
 ) {
-  const refuse = async (request: FastifyRequest, action: string, target: string, problem: Problem): Promise<never> => {
-    await audit(pool, request, action, 'refused', target);
-    throw problem;
-  };
 
   /**
    * Terms are immutable once the Series is registered (spec §2.6, D1): the ledger binds exactly one terms version per Asset
@@ -208,7 +204,7 @@ export async function seriesRoutes(
    */
   const assertTermsMutable = async (request: FastifyRequest, action: string, target: string, seriesCode: string) => {
     const { rowCount } = await pool.query(`SELECT 1 FROM asset_instance WHERE series_code = $1 AND status NOT IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'ABANDONED')`, [seriesCode]);
-    if (rowCount) await refuse(request, action, target, new Problem(409, 'terms-immutable', 'The terms never change once the Series is deployed: a new Series carries new terms'));
+    if (rowCount) await refuse(pool, request, action, target, new Problem(409, 'terms-immutable', 'The terms never change once the Series is deployed: a new Series carries new terms'));
   };
 
   const productOf = async (id: string) => {
@@ -399,7 +395,7 @@ export async function seriesRoutes(
       const { series, versions, product } = await load(request.params.id);
       const target = `series ${series.id}`;
       const v = openVersion(versions, 'DRAFT');
-      if (v.maker_id !== request.user!.id) await refuse(request, 'submit-series', target, new Problem(403, 'not-maker', 'Only the maker submits a draft'));
+      if (v.maker_id !== request.user!.id) await refuse(pool, request, 'submit-series', target, new Problem(403, 'not-maker', 'Only the maker submits a draft'));
       await checked(product, series.series_code, v.version, wibDate(v.created_at), v.terms);
       const { rowCount } = await pool.query(`UPDATE series_terms SET status = 'PENDING_APPROVAL' WHERE series_id = $1 AND version = $2 AND status = 'DRAFT'`, [
         series.id,
@@ -425,7 +421,7 @@ export async function seriesRoutes(
       const loaded = await load(request.params.id);
       const target = `series ${loaded.series.id}`;
       const v = openVersion(loaded.versions, 'PENDING_APPROVAL');
-      if (v.maker_id === request.user!.id) await refuse(request, 'approve-series', target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+      if (v.maker_id === request.user!.id) await refuse(pool, request, 'approve-series', target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
       await assertTermsMutable(request, 'approve-series', target, loaded.series.series_code);
       if (loaded.product.configuration.issuerApprovalRequired) {
         await transition(loaded.series.id, v.version, v.status, `status = 'PENDING_ISSUER_APPROVAL', checker_id = $4`, [request.user!.id]);
@@ -452,7 +448,7 @@ export async function seriesRoutes(
       const target = `series ${loaded.series.id}`;
       const v = openVersion(loaded.versions, 'PENDING_ISSUER_APPROVAL');
       if ([v.maker_id, v.checker_id].includes(request.user!.id)) {
-        await refuse(request, 'issuer-approve-series', target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+        await refuse(pool, request, 'issuer-approve-series', target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
       }
       await assertTermsMutable(request, 'issuer-approve-series', target, loaded.series.series_code);
       await pinAndApprove(loaded, v, 'issuer_representative_id', request.user!.id);
@@ -480,7 +476,7 @@ export async function seriesRoutes(
             : null;
       if (!decider) throw new Problem(409, 'wrong-status', 'No terms version of this Series awaits your decision');
       if ([v.maker_id, v.checker_id].includes(request.user!.id)) {
-        await refuse(request, 'reject-series', target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+        await refuse(pool, request, 'reject-series', target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
       }
       await transition(series.id, v.version, v.status, `status = 'REJECTED', ${decider} = $4`, [request.user!.id]);
       await audit(pool, request, 'reject-series', 'allowed', target);
