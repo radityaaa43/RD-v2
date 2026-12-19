@@ -109,7 +109,8 @@ export async function issueRd(u: Users, org: Exclude<Org, 'bi'>, amount: bigint)
 
 /**
  * Leaves no test RD with the banks (#111): each bank redeems what its own node shows, in whole sen, through RD Redemption
- * under its own maker-checker. Every file that moves RD calls it last; the next file issues what it needs.
+ * under its own maker-checker, until BI has credited its Giro Account. Every file that moves RD calls it last; the next
+ * file issues what it needs.
  */
 export async function redeemAllRd(u: Users) {
   for (const org of ['bri', 'mandiri', 'bca'] as const) {
@@ -117,8 +118,10 @@ export async function redeemAllRd(u: Users) {
     const held = await rdBalance(bank.viewer);
     const amount = held - (held % 100n);
     if (amount === 0n) continue;
-    await instructed(bank.operator, bank.approver, 'rd.redemption', { amount: String(amount) });
-    await until(() => rdBalance(bank.viewer), (b) => b === held - amount, minutes(10));
+    const { id } = await instructed(bank.operator, bank.approver, 'rd.redemption', { amount: String(amount) });
+    // Done once BI has credited the Giro Account, so the next file's Giro snapshot sees no credit still on its way.
+    const atBi = async () => ((await u.bi.operator.get('/v1/conversions?limit=100')).body.items as { requestId: string; status: string }[]).find((c) => c.requestId === id);
+    expect(await until(atBi, (c) => ['REDEEMED', 'REJECTED', 'CANCELLED'].includes(c?.status ?? ''), minutes(10))).toMatchObject({ status: 'REDEEMED' });
   }
 }
 
