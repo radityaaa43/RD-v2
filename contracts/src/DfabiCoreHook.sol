@@ -370,6 +370,7 @@ contract DfabiCoreHook is INotoHooks {
 
         totalSupply += amount;
         balanceOf[to] += amount;
+        emit PenteExternalCall(guard, abi.encodeCall(SettlementDeadlineGuard.checkMint, (instanceId)));
         _submitNew(prepared, NOTO_MINT);
     }
 

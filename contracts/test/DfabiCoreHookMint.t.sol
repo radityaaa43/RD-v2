@@ -6,6 +6,7 @@ import {IPenteExternalCall} from "paladin/domains/interfaces/IPenteExternalCall.
 import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {DfabiCoreHook} from "../src/DfabiCoreHook.sol";
 import {TrancheModule} from "../src/TrancheModule.sol";
+import {SettlementDeadlineGuard} from "../src/SettlementDeadlineGuard.sol";
 import {DfabiCoreHookBase} from "./DfabiCoreHookBase.sol";
 
 /// Discount issuance: mint to `bi.custodian` against an approved Tranche (AC-07.1 at S2, spec §4.3).
@@ -193,6 +194,23 @@ contract DfabiCoreHookMintTest is DfabiCoreHookBase {
         hook.setStatus(AssetRegistry.Status.COMPROMISED);
         vm.stopPrank();
         vm.expectRevert(DfabiCoreHook.StatusForbids.selector);
+        _mint(minter, custodian, AWARDED, TRANCHE);
+    }
+
+    /// Final review (open-gaps): the mint calls the public settlement guard in the same Besu transaction, so a mint
+    /// from the trading cutoff on reverts on Besu time (spec §5.11).
+    function test_aMintFromTheTradingCutoffRevertsOnBesuTime() public {
+        vm.expectEmit(address(hook));
+        emit IPenteExternalCall.PenteExternalCall(
+            address(guard), abi.encodeCall(SettlementDeadlineGuard.checkMint, (SERIES))
+        );
+        _mint(minter, custodian, AWARDED, TRANCHE);
+        assertEq(hook.totalSupply(), AWARDED);
+    }
+
+    function test_noMintFromTheTradingCutoff() public {
+        vm.warp(CUTOFF);
+        vm.expectRevert(SettlementDeadlineGuard.TradingCutoffPassed.selector);
         _mint(minter, custodian, AWARDED, TRANCHE);
     }
 }
