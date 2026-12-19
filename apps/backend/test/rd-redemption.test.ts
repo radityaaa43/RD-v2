@@ -228,6 +228,24 @@ describe('RD Redemption between Bank BRI and BI', { timeout: 60_000 }, () => {
     expect(await env.giro()).toBe(giroBefore + 500000000n);
   });
 
+  it('never pauses conversions for a burn just landed: neither its event is indexed nor its mirror callback applied yet', async () => {
+    Object.assign(env.ledger, { indexing: false, callbacksFail: true });
+    const owner = env.ledger.addressOf('bri', 'bri.rd.settlement');
+    const requestId = await requestRedemption('600000000');
+    try {
+      await atBiUntil(requestId, (c) => c.status === 'DELEGATED' && !!c.attempt?.transactions.spend);
+      const { findings } = await nextRun();
+      expect(findings).toContainEqual(expect.objectContaining({ scope: 'RD_SUPPLY', class: 'UNKNOWN' }));
+      expect(findings).toContainEqual(expect.objectContaining({ scope: 'RD_MIRROR', class: 'UNKNOWN' }));
+    } finally {
+      const balances = env.ledger.hooks.get(env.hook)!.mirror;
+      balances.set(owner, balances.get(owner)! - 600000000n); // the callback lands
+      Object.assign(env.ledger, { indexing: true, callbacksFail: false });
+    }
+    await atBiUntil(requestId, (c) => c.status === 'REDEEMED');
+    invariantHolds(await nextRun());
+  });
+
   it('cancels before the burn is final, by BI as delegate through the cancelCall, returning the RD to the bank; never after', async () => {
     env.ledger.burnsRevert = true; // BI's burn cannot land
     const rdBefore = await rdBalance();
