@@ -280,18 +280,27 @@ contract RdCoreHook is INotoHooks {
     }
 
     modifier onlyConversionRegistrar() {
-        if (msg.sender != conversionRegistrar) revert Unauthorized();
+        _onlyConversionRegistrar();
         _;
+    }
+
+    function _onlyConversionRegistrar() internal view {
+        if (!active) revert NotActive();
+        if (msg.sender != conversionRegistrar) revert Unauthorized();
     }
 
     /// @dev A policy change: by `bi.policy.admin` only, on initialized policy, to exactly the next version, audited.
     modifier policyChange(uint256 version) {
+        _policyChange(version);
+        _;
+    }
+
+    function _policyChange(uint256 version) internal {
         if (msg.sender != policyAdmin) revert Unauthorized();
         if (policyVersion == 0) revert PolicyNotInitialized();
         if (version != policyVersion + 1) revert StalePolicyVersion();
         policyVersion = version;
         emit PolicyChanged(version, msg.data);
-        _;
     }
 
     modifier onlyActive() {
@@ -301,10 +310,14 @@ contract RdCoreHook is INotoHooks {
 
     /// @dev Every Noto entry point: from the notary, once active, for the bound Noto only.
     modifier fromNoto(PreparedTransaction calldata prepared) {
+        _fromNoto(prepared.contractAddress);
+        _;
+    }
+
+    function _fromNoto(address target) internal view {
         if (msg.sender != notary) revert Unauthorized();
         if (!active) revert NotActive();
-        if (prepared.contractAddress != noto) revert WrongNoto();
-        _;
+        if (target != noto) revert WrongNoto();
     }
 
     function bindNoto(address noto_) external onlyDeployer {
@@ -402,7 +415,7 @@ contract RdCoreHook is INotoHooks {
         address wallet,
         uint256 amount,
         bytes32 rtgsConfirmation
-    ) external onlyActive onlyConversionRegistrar {
+    ) external onlyConversionRegistrar {
         if (conversionType == ConversionType.COUPON_FUNDING) revert InvalidReference(); // it needs its Coupon Event
         _registerReference(key, conversionType, wallet, amount, rtgsConfirmation);
     }
@@ -415,7 +428,7 @@ contract RdCoreHook is INotoHooks {
         address wallet,
         uint256 amount,
         bytes32 rtgsConfirmation
-    ) external onlyActive onlyConversionRegistrar {
+    ) external onlyConversionRegistrar {
         if (eventId == bytes32(0)) revert InvalidReference();
         if (_couponFundings[eventId].amount != 0) revert AlreadyFunded();
         _registerReference(key, ConversionType.COUPON_FUNDING, wallet, amount, rtgsConfirmation);
@@ -491,7 +504,7 @@ contract RdCoreHook is INotoHooks {
     }
 
     /// @notice Voids an unused reference, so its pending mint fails (void-before-compensate, spec §5.2).
-    function voidConversionReference(bytes32 key) external onlyActive onlyConversionRegistrar {
+    function voidConversionReference(bytes32 key) external onlyConversionRegistrar {
         if (_references[key].status != ReferenceStatus.REGISTERED) revert InvalidReference();
         _references[key].status = ReferenceStatus.VOIDED;
     }
@@ -503,11 +516,7 @@ contract RdCoreHook is INotoHooks {
     /// @notice Authorizes one proceeds sweep: the Treasury Wallet burns exactly `amount`, in whole sen, once per key.
     ///         `bi.rd.conversion.registrar` records it after BI's maker-checker approved the sweep; the Treasury Wallet
     ///         never authorizes itself.
-    function authorizeProceedsSweep(bytes32 key, address wallet, uint256 amount)
-        external
-        onlyActive
-        onlyConversionRegistrar
-    {
+    function authorizeProceedsSweep(bytes32 key, address wallet, uint256 amount) external onlyConversionRegistrar {
         if (wallet != treasury || amount == 0) revert InvalidAuthorization();
         if (amount % SEN != 0) revert NotWholeSen();
         if (_sweeps[key].status != AuthorizationStatus.NONE) revert AlreadyAuthorized();
