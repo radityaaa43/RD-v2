@@ -17,13 +17,12 @@ import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { audit, refuse } from './audit.ts';
 import type { Envelope } from './business-message.ts';
-import { biOrganizationId, type OrganizationConfig } from './config.ts';
+import { biOrganizationId, settlementWallet, type OrganizationConfig } from './config.ts';
 import {
   advance,
   columns,
   defaultConversionTimeLimitMs,
   resultOf,
-  settlementWallet,
   statusOf,
   walletOnLedger,
   withConversionLock,

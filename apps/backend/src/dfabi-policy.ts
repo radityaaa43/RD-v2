@@ -7,7 +7,7 @@ import type pg from 'pg';
 import { biOrganizationId } from './config.ts';
 import { dfabiSigningIdentities } from './deployments.ts';
 import { assertOperable } from './integrity.ts';
-import type { PaladinAdapter } from './paladin.ts';
+import { isLedgerRevert, type PaladinAdapter } from './paladin.ts';
 import { biSeriesInstance } from './primary-awards.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 import type { RecoveryEngine } from './recovery.ts';
@@ -73,7 +73,7 @@ export function dfabiPolicy({ pool, engine, paladin, log }: { pool: pg.Pool; eng
         await pool.query(`UPDATE dfabi_policy_change SET status = CASE WHEN $3 THEN 'FAILED' ELSE status END, failure = $2, updated_at = now() WHERE instruction_id = $1`, [
           r.instruction_id,
           message.slice(0, 500),
-          message.startsWith('reverted'),
+          isLedgerRevert(err),
         ]);
         log.warn({ errorCategory: 'dfabi-policy-change-failed' }, 'DFABI policy change not applied');
       }

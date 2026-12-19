@@ -39,7 +39,7 @@ import type { Envelope } from './business-message.ts';
 import { isBusinessDay, versionInEffect, type CalendarVersion } from './business-calendar.ts';
 import { checkCalendarVersion, heldVersions } from './calendar.ts';
 import { notoDataCommitment, tradeCommitment } from './commitments.ts';
-import { biOrganizationId, type OrganizationConfig } from './config.ts';
+import { biOrganizationId, holdingWallet, ledgerUnitsPerRupiah, settlementWallet, type OrganizationConfig } from './config.ts';
 import { transaction } from './db.ts';
 import { assertOperable } from './integrity.ts';
 import type { IpfsAdapter } from './ipfs.ts';
@@ -78,7 +78,6 @@ const cancellableList = cancellable.map((s) => `'${s}'`).join(', ');
 
 const fopOperation = 'dfabi.secondary-fop';
 const dvpOperation = 'dfabi.secondary-dvp';
-const ledgerUnitsPerRupiah = 10_000n; // ADR-0003
 
 type Leg = Pick<PreparedLock, 'lockId' | 'spendCall' | 'cancelCall' | 'spendOutputs'>;
 
@@ -123,8 +122,6 @@ const columns = `*, settlement_date::text AS settlement_date, nominal::text AS n
 const nominalRaw = (nominal: string) => (BigInt(nominal) * ledgerUnitsPerRupiah).toString();
 const seconds = (at: Date) => Math.floor(at.getTime() / 1000);
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-const holdingOf = (bank: string) => `${bank}.dfabi.holding`;
-const rdWalletOf = (bank: string) => `${bank}.rd.settlement`;
 /** A clean price in percent as ten-thousandths of a percent (scale 4), the commitment's integer. */
 const priceUnits = (price: string) => {
   const [whole, fraction = ''] = price.split('.');
@@ -668,8 +665,8 @@ export function secondaryTrades({ pool, engine, organization, chainId, paladin, 
     const attempt = await openFopAttempt(t);
     if (t.status === 'TRANSFER_PENDING') {
       const raw = nominalRaw(t.nominal);
-      const data = notoDataCommitment(chainId, { operationType: fopOperation, reference: t.trade_id, wallet: holdingOf(t.buyer), amount: raw, salt: t.noto_data_salt! });
-      const sent = await engine.submit(attempt, 'transfer', (key) => paladin.transferNoto(key, series.noto, holding, `${holdingOf(t.buyer)}@${t.buyer}`, raw, data));
+      const data = notoDataCommitment(chainId, { operationType: fopOperation, reference: t.trade_id, wallet: holdingWallet(t.buyer), amount: raw, salt: t.noto_data_salt! });
+      const sent = await engine.submit(attempt, 'transfer', (key) => paladin.transferNoto(key, series.noto, holding, `${holdingWallet(t.buyer)}@${t.buyer}`, raw, data));
       if (sent.status === 'pending') return wait(t, `the transfer's outcome is unknown: ${sent.reason ?? 'submitted, not confirmed'}`);
       if (sent.status === 'failed') return end(t, 'FAILED', `The DFABI core hook or the settlement guard refused the transfer: ${sent.failure}`, attempt);
       await advance(pool, t.trade_id, 'LEDGER_SETTLED', { finality: { transactionHash: sent.receipt.transactionHash, blockNumber: sent.receipt.blockNumber } });
@@ -809,7 +806,7 @@ export function secondaryTrades({ pool, engine, organization, chainId, paladin, 
 
     if (t.status === 'PREPARING' && !t.dfabi_lock) {
       if (!engine.executable(attempt) && !attempt.locks.length) return end(t, 'EXPIRED', 'Past D_trade before anything was locked', attempt, 'Past D_trade before anything was locked');
-      const leg = await prepareLeg(t, attempt, series.noto, holding, nominalRaw(t.nominal), `${holdingOf(t.buyer)}@${t.buyer}`);
+      const leg = await prepareLeg(t, attempt, series.noto, holding, nominalRaw(t.nominal), `${holdingWallet(t.buyer)}@${t.buyer}`);
       if (typeof leg === 'string') return leg === 'ended' ? false : wait(t, leg);
       const executor = (await paladin.resolveSigningIdentity(sellerAtom)).toLowerCase();
       await transaction(pool, async (db) => {
@@ -826,7 +823,7 @@ export function secondaryTrades({ pool, engine, organization, chainId, paladin, 
       const own = await paladin.resolveSigningIdentity(rdSigner);
       const paid = (await paladin.notoStates(rd.noto, t.rd_lock.spendOutputs)).filter((s) => same(s.owner, own)).reduce((sum, s) => sum + BigInt(s.amount), 0n);
       if (paid !== BigInt(t.settlement_amount!)) return wait(t, `the RD leg pays ${paid} to this bank's RD Settlement Wallet, not the Settlement Amount`);
-      await engine.track(attempt, { lock: { noto: rd.noto, lockId: t.rd_lock.lockId, owner: `${rdWalletOf(t.buyer)}@${t.buyer}`, amount: t.settlement_amount!, cancelCall: t.rd_lock.cancelCall } });
+      await engine.track(attempt, { lock: { noto: rd.noto, lockId: t.rd_lock.lockId, owner: `${settlementWallet(t.buyer)}@${t.buyer}`, amount: t.settlement_amount!, cancelCall: t.rd_lock.cancelCall } });
       await advance(pool, t.trade_id, 'PREPARED');
       return true;
     }
@@ -920,8 +917,8 @@ export function secondaryTrades({ pool, engine, organization, chainId, paladin, 
     if (t.status === 'PREPARING') {
       if (!engine.executable(attempt) && !attempt.locks.length) return end(t, 'EXPIRED', 'Past D_trade before this bank locked anything', attempt, 'Past D_trade before the buyer locked anything');
       // The seller's lock, tracked so this bank's engine sees a delegated leg and may cancel the atom (spec §9.3).
-      await engine.track(attempt, { lock: { noto: series.noto, lockId: t.dfabi_lock!.lockId, owner: `${holdingOf(t.seller)}@${t.seller}`, amount: nominalRaw(t.nominal), cancelCall: t.dfabi_lock!.cancelCall } });
-      const leg = await prepareLeg(t, attempt, rd.noto, rdSigner, t.settlement_amount!, `${rdWalletOf(t.seller)}@${t.seller}`);
+      await engine.track(attempt, { lock: { noto: series.noto, lockId: t.dfabi_lock!.lockId, owner: `${holdingWallet(t.seller)}@${t.seller}`, amount: nominalRaw(t.nominal), cancelCall: t.dfabi_lock!.cancelCall } });
+      const leg = await prepareLeg(t, attempt, rd.noto, rdSigner, t.settlement_amount!, `${settlementWallet(t.seller)}@${t.seller}`);
       if (typeof leg === 'string') return leg === 'ended' ? false : wait(t, leg);
       const executor = (await paladin.resolveSigningIdentity(buyerAtom)).toLowerCase();
       await transaction(pool, async (db) => {

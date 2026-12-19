@@ -5,13 +5,13 @@
 import { id as keccakText } from 'ethers';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
+import { ledgerUnitsPerRupiah } from './config.ts';
 import { audit, refuse } from './audit.ts';
 import { transaction, tryLocked } from './db.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import { biSeriesInstance, trancheDistribution } from './primary-awards.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 
-const ledgerUnitsPerRupiah = 10_000n; // ADR-0003
 const module = 'product-series';
 // Keyed by the burn, not the Tranche Reference: another deployment on the same node numbers its Tranches the same way, and
 // the node would answer its old burn. Once per Tranche Reference is the one live burn per Tranche.

@@ -10,6 +10,7 @@
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { audit } from './audit.ts';
+import { ledgerUnitsPerRupiah } from './config.ts';
 import { rdInstance } from './deployments.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
@@ -198,13 +199,14 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
         WHERE c.conversion_type = 'ISSUANCE' AND c.status IN ('FUNDING_PENDING', 'FUNDED', 'MINT_PENDING', 'VOID_PENDING', 'VOIDED', 'REVERSAL_PENDING')
        UNION ALL
        -- A Coupon Event's funding (spec §5.9 step 6): the Government account's debit is in T until its mint is final.
-       SELECT e.funding->>'conversionReference', 'bi', e.total::text, e.payment_status, e.created_at,
+       SELECT e.funding->>'conversionReference', $1::text, e.total::text, e.payment_status, e.created_at,
               EXISTS (SELECT 1 FROM settlement_attempt a JOIN ledger_event l ON l.transaction_hash = a.transactions->'mint'->>'transactionHash'
                        WHERE a.operation_type = 'rd.coupon-funding' AND a.business_reference = e.funding->>'conversionReference'),
               EXISTS (SELECT 1 FROM settlement_attempt a WHERE a.operation_type = 'rd.coupon-funding' AND a.business_reference = e.funding->>'conversionReference' AND a.status = 'FAILED')
          FROM coupon_event e
         WHERE e.payment_status IN ('FUNDING_PENDING', 'FUNDED', 'MINT_PENDING')
         ORDER BY created_at`,
+      [organizationId],
     );
     // Redemption Event funding (spec §5.10): the Issuer's debit whose one mint to the Treasury Wallet is not final.
     const { rows: funding } = await pool.query<(typeof rows)[number]>(
@@ -473,7 +475,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     for (const r of rows) {
       const held = BigInt(Object.entries((await paladin.notoSupply(r.noto_address)).balances).find(([owner]) => owner.toLowerCase() === holder)?.[1] ?? '0');
       const [m, ns, nb] = [BigInt(r.minted), BigInt(r.settled), BigInt(r.burned)];
-      if (m * 10_000n === (ns + nb) * 10_000n + held) continue;
+      if (m * ledgerUnitsPerRupiah === (ns + nb) * ledgerUnitsPerRupiah + held) continue;
       // A burn sent but not yet seen final, or an atom whose finality BI has not read yet: the evidence is not in.
       const explainable = r.executing || (r.burning !== null && held === 0n && m === ns + BigInt(r.burning));
       findings.push({
@@ -481,7 +483,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
         scope: 'DFABI_DISTRIBUTION',
         subject: r.tranche_reference,
         class: explainable ? 'UNKNOWN' : 'MISMATCH',
-        detail: { minted: r.minted, settled: r.settled, burned: r.burned, inventory: (held / 10_000n).toString(), inventoryRaw: held.toString() },
+        detail: { minted: r.minted, settled: r.settled, burned: r.burned, inventory: (held / ledgerUnitsPerRupiah).toString(), inventoryRaw: held.toString() },
         key: held.toString(),
       });
     }

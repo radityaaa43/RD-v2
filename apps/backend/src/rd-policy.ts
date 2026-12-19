@@ -4,9 +4,10 @@
 // `rd.policy.change` Instruction: a BI Policy Administrator makes it, a BI Approver checks it, then it reaches the hook.
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
+import { biOrganizationId } from './config.ts';
 import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
-import type { HookGroup, HookMethod, PaladinAdapter } from './paladin.ts';
+import { isLedgerRevert, type HookGroup, type HookMethod, type PaladinAdapter } from './paladin.ts';
 import type { PeerDirectory } from './peers.ts';
 import { errorResponses, Problem } from './problem.ts';
 
@@ -242,7 +243,7 @@ function conversionRefusal(
 export function couponPaymentRefusal(current: Awaited<ReturnType<typeof currentRdPolicy>>, beneficiary: FrozenWallet, amount: string) {
   if (!current) return 'RD has no recorded policy';
   const { limits, paused, marketOpen, frozenWallets, eligibleWallets } = current.policy;
-  const treasury = { organizationId: 'bi', wallet: 'bi.rd.treasury' };
+  const treasury = { organizationId: biOrganizationId, wallet: 'bi.rd.treasury' };
   if (paused) return 'RD is paused';
   if (!marketOpen) return 'The RD market is closed';
   for (const [w, whose] of [[treasury, "BI's Treasury Wallet"], [beneficiary, "The bank's RD Settlement Wallet"]] as const) {
@@ -293,7 +294,7 @@ async function send(client: pg.PoolClient, paladin: PaladinAdapter, rd: RdHook, 
     );
     return rows[0]!;
   } catch (err) {
-    if (err instanceof Error && err.message.includes('reverted')) {
+    if (isLedgerRevert(err)) {
       await client.query('DELETE FROM rd_policy_version WHERE instance_id = $1 AND version = $2', [rd.instanceId, row.version]);
     }
     throw ledgerFailure();

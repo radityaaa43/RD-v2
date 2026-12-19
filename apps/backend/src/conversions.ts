@@ -19,7 +19,7 @@ import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import type { Envelope } from './business-message.ts';
 import { conversionReferenceCommitment, conversionTypes } from './commitments.ts';
-import type { OrganizationConfig } from './config.ts';
+import { settlementWallet, type OrganizationConfig } from './config.ts';
 import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { ledgerListener, notoTransfersListener } from './ledger-events.ts';
 import { enqueueMessage, markSettlementFinalized, type Messaging } from './messaging.ts';
@@ -92,9 +92,6 @@ export interface ConversionRow {
 }
 
 export const columns = '*, amount::text AS amount, created_at::text AS created_at_key';
-
-/** The RD Settlement Wallet of a bank (spec §2.3): the only destination of its RD Issuance and source of its RD Redemption. */
-export const settlementWallet = (bank: string) => `${bank}.rd.settlement`;
 
 /**
  * The Wallet on the bank's node, as the ledger names an owner there. In this sandbox a Wallet's id is also the name of its

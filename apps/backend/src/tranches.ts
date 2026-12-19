@@ -5,6 +5,7 @@
 import { id as keccakText } from 'ethers';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
+import { ledgerUnitsPerRupiah } from './config.ts';
 import { audit, refuse } from './audit.ts';
 import { dfabiSigningIdentities } from './deployments.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
@@ -12,7 +13,6 @@ import type { MockDetpAdapter } from './mock-detp.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 
-const ledgerUnitsPerRupiah = 10_000n; // ADR-0003
 
 const trancheSchema = {
   type: 'object',

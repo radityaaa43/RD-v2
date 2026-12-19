@@ -90,9 +90,6 @@ export async function userRoutes(app: FastifyInstance, { pool, role }: { pool: p
     throw new Problem(403, 'administrator-protected', 'User Administrators are not administered through the API');
   };
 
-  /** Runs `work` in a transaction; role changes and revocation also end every session of the User. */
-  const inTransaction = <T>(work: (client: pg.PoolClient) => Promise<T>) => transaction(pool, work);
-
   app.get<{ Querystring: { limit: number; cursor?: string } }>(
     '/v1/users',
     {
@@ -137,7 +134,7 @@ export async function userRoutes(app: FastifyInstance, { pool, role }: { pool: p
       await protectAdministrators(request, roles, 'create-user', username);
       await checkSegregation(request, roles, username);
       const passwordHash = await hashPassword(password);
-      const user = await inTransaction(async (client) => {
+      const user = await transaction(pool, async (client) => {
         const { rows } = await client
           .query<{ id: string }>('INSERT INTO app_user (username, display_name, password_hash) VALUES ($1, $2, $3) RETURNING id', [
             username,
@@ -176,7 +173,7 @@ export async function userRoutes(app: FastifyInstance, { pool, role }: { pool: p
       await protectAdministrators(request, [...target.roles, ...roles], 'assign-roles', target.username);
       await checkSegregation(request, roles, target.username);
       return toUser(
-        await inTransaction(async (client) => {
+        await transaction(pool, async (client) => {
           await client.query('DELETE FROM user_role WHERE user_id = $1', [id]);
           await client.query('INSERT INTO user_role (user_id, role) SELECT $1, unnest($2::text[])', [id, roles]);
           await client.query('DELETE FROM user_session WHERE user_id = $1', [id]);
@@ -199,7 +196,7 @@ export async function userRoutes(app: FastifyInstance, { pool, role }: { pool: p
       const target = await findUser(pool, id);
       await protectAdministrators(request, target.roles, 'revoke-user', target.username);
       return toUser(
-        await inTransaction(async (client) => {
+        await transaction(pool, async (client) => {
           await client.query('UPDATE app_user SET revoked_at = coalesce(revoked_at, now()) WHERE id = $1', [id]);
           await client.query('DELETE FROM user_session WHERE user_id = $1', [id]);
           await audit(client, request, 'revoke-user', 'allowed', target.username);

@@ -6,6 +6,13 @@ export type Role = 'bi' | 'bank';
 /** Bank Indonesia's Organization id: the one BI of the sandbox, the source of the Business Calendar. */
 export const biOrganizationId = 'bi';
 
+/** Raw ledger units per rupiah: every Noto keeps ledger scale 4 (ADR-0003). */
+export const ledgerUnitsPerRupiah = 10_000n;
+/** A bank's RD Settlement Wallet (spec §2.3): the only destination of its RD Issuance and source of its RD Redemption. */
+export const settlementWallet = (bank: string) => `${bank}.rd.settlement`;
+/** A bank's DFABI Holding Wallet (spec §2.3). */
+export const holdingWallet = (bank: string) => `${bank}.dfabi.holding`;
+
 /** A ledger account for one business function, bound to the Signing Identity that signs for it (spec §2.3). */
 export interface Wallet {
   id: string;

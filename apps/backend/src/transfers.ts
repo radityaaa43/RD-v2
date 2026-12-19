@@ -13,7 +13,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { notoDataCommitment } from './commitments.ts';
-import type { OrganizationConfig } from './config.ts';
+import { settlementWallet, type OrganizationConfig } from './config.ts';
 import { ledgerListener, notoTransfersListener } from './ledger-events.ts';
 import { pageQuerySchema, pageSchema, keysetPage } from './pagination.ts';
 import type { NotoTransfer, PaladinAdapter } from './paladin.ts';
@@ -50,7 +50,6 @@ interface TransferRow {
   updated_at: Date;
 }
 
-const settlementWallet = (bank: string) => `${bank}.rd.settlement`;
 const walletOf = (organization: OrganizationConfig) => organization.wallets.find((w) => w.function === 'rd.settlement')!;
 const today = `(now() AT TIME ZONE 'Asia/Jakarta')::date`;
 

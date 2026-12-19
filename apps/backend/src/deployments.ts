@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { validateBdt } from './bdt.ts';
 import type { BesuAdapter } from './besu.ts';
 import { addBusinessDays, versionInEffect, type CalendarVersion } from './business-calendar.ts';
-import type { NotoBaseline } from './config.ts';
+import { ledgerUnitsPerRupiah, type NotoBaseline } from './config.ts';
 import { fetchVerified, pinVerified, type IpfsAdapter } from './ipfs.ts';
 import type { HookGroup, HookKind, LedgerReceipt, PaladinAdapter, RegistryMetadata } from './paladin.ts';
 import { Problem } from './problem.ts';
@@ -82,7 +82,6 @@ export const stoppedAt = (failure: string | null) => (failure ? (stepNames[failu
 const firstPolicyVersion = 1;
 
 /** Ledger scale of every Asset Instance (ADR-0003): 1 raw unit = Rp0.0001. */
-const ledgerUnitsPerRupiah = 10_000n;
 
 const wibMidnight = (date: string) => Date.parse(`${date}T00:00:00+07:00`) / 1000;
 
