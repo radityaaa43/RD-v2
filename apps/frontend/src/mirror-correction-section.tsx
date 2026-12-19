@@ -4,7 +4,7 @@
 // identity, then reconciles again. A Series' mirror mismatch pauses that Series' hook; a BI Policy Administrator asks to
 // lift the pause, a BI Approver approves.
 import { useState, type FormEvent } from 'react';
-import { getJson, send, usePoll, type Instruction, type Page, type Problem, type ReconciliationRun, type Session } from './api.ts';
+import { getJson, send, usePoll, type Instruction, type Page, type PauseInForce, type Problem, type ReconciliationRun, type Session } from './api.ts';
 import { formatRupiah } from './format.ts';
 import { walletName } from './supervision.ts';
 import { Bank, businessTime, Decision, Empty, middleTruncate, ProblemNotice, StatusPill, TableFooter, useOrganizationNames } from './ui.tsx';
@@ -233,19 +233,82 @@ export function MirrorCorrectionCard({ session, runs }: { session: Session; runs
   );
 }
 
-/** A Series' hook pause set by an unexplained mirror difference: lifted only by an approved lift naming its incident. */
-export function SeriesPauseCard({ session, runs }: { session: Session; runs: ReconciliationRun[] }) {
+/** The pauses in force, and the form that asks to lift one of them: the others stay in force. */
+export function PausesInForce({ pauses, proposes, onLift }: { pauses: PauseInForce[]; proposes: boolean; onLift: (pause: PauseInForce, reason: string) => void }) {
+  if (pauses.length === 0) return null;
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    const pause = pauses.find((p) => p.id === data.get('pauseId'));
+    if (pause) onLift(pause, String(data.get('reason')).trim());
+  };
+  return (
+    <>
+      <table>
+        <caption>In force</caption>
+        <thead>
+          <tr>
+            <th scope="col" className="num">Since</th>
+            <th scope="col">Asset</th>
+            <th scope="col">Reason</th>
+            <th scope="col">Incident</th>
+            <th scope="col">Ledger</th>
+          </tr>
+        </thead>
+        <tbody>
+          {pauses.map((p) => (
+            <tr key={p.id}>
+              <td className="num">{businessTime.format(new Date(p.changedAt))}</td>
+              <td>{p.seriesCode}</td>
+              <td>{p.reason}</td>
+              <td className="mono" title={p.incidentId ?? undefined}>
+                {p.incidentId ? middleTruncate(p.incidentId) : '—'}
+              </td>
+              <td>
+                {p.appliedOnLedger ? 'Applied' : 'Not yet applied'}
+                {p.failure && <p className="helper">{p.failure}</p>}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {proposes && (
+        <form className="request-form" onSubmit={submit}>
+          <label>
+            Pause to lift
+            <select name="pauseId" required>
+              {pauses.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.seriesCode} · {p.reason}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Reason to lift
+            <input name="reason" autoComplete="off" maxLength={500} required />
+          </label>
+          <button type="submit" className="quiet">
+            Request lift
+          </button>
+          <p className="helper">A BI Approver must approve the lift. Any other pause stays in force.</p>
+        </form>
+      )}
+    </>
+  );
+}
+
+/** The Series' hook pauses, set by an unexplained mirror difference or by a BI Policy Administrator; each lifted on its own. */
+export function SeriesPauseCard({ session }: { session: Session }) {
   const instructions = usePoll<Page<Instruction>>('/v1/instructions?limit=100');
+  const pauses = usePoll<PauseInForce[]>('/v1/dfabi/pauses');
   const [problem, setProblem] = useState<Problem>();
   const lifts = instructions.data?.items.filter((i) => i.operation === 'dfabi.pause.lift' && i.status === 'pending') ?? [];
-  const paused = mirrorMismatches(runs, ['DFABI_MIRROR']);
-  const proposes = session.user.roles.includes('bi.policy-admin');
-  if (paused.length === 0 && lifts.length === 0) return null;
+  const inForce = pauses.data ?? [];
+  if (inForce.length === 0 && lifts.length === 0 && !pauses.problem) return null;
 
-  const ask = async (event: FormEvent<HTMLFormElement>, seriesCode: string, incidentId: string) => {
-    event.preventDefault();
-    const reason = String(new FormData(event.currentTarget).get('reason')).trim();
-    const result = await send('POST', '/v1/instructions', { operation: 'dfabi.pause.lift', payload: { seriesCode, incidentId, reason } }, session.csrfToken);
+  const ask = async ({ id: pauseId, seriesCode }: PauseInForce, reason: string) => {
+    const result = await send('POST', '/v1/instructions', { operation: 'dfabi.pause.lift', payload: { seriesCode, pauseId, reason } }, session.csrfToken);
     setProblem(result.problem);
     instructions.reload();
   };
@@ -253,19 +316,11 @@ export function SeriesPauseCard({ session, runs }: { session: Session; runs: Rec
   return (
     <section className="card" aria-live="polite">
       <h2>Series pauses</h2>
-      <p className="helper">An unexplained mirror difference pauses that Series' DFABI transfers until a lift is approved.</p>
-      {proposes &&
-        paused.map((p) => (
-          <form key={p.subject} className="request-form" onSubmit={(e) => ask(e, p.subject, p.incidentId)}>
-            <label>
-              Reason to lift the {p.subject} pause
-              <input name="reason" autoComplete="off" maxLength={500} required />
-            </label>
-            <button type="submit" className="quiet">
-              Request lift
-            </button>
-          </form>
-        ))}
+      <p className="helper">
+        An unexplained mirror difference or a BI Policy Administrator's approved request pauses a Series' DFABI transfers. The Series opens once every pause of it is
+        lifted.
+      </p>
+      <PausesInForce pauses={inForce} proposes={session.user.roles.includes('bi.policy-admin')} onLift={ask} />
       {lifts.length > 0 && (
         <table>
           <caption>Awaiting approval</caption>
@@ -293,6 +348,7 @@ export function SeriesPauseCard({ session, runs }: { session: Session; runs: Rec
                     onDecided={(next) => {
                       setProblem(next);
                       instructions.reload();
+                      pauses.reload();
                     }}
                   />
                 </td>

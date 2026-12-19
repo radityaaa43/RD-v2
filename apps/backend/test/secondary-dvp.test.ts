@@ -251,6 +251,79 @@ describe("BI's DFABI policy, behind maker-checker: a Series' market status and a
   });
 });
 
+describe('a Series paused and a bank frozen from the app, behind maker-checker', () => {
+  /** Bank BRI sends Rp1 bn of the Series to Bank Mandiri on its own node. */
+  const transfer = () =>
+    scriptedPaladin(s.briScript, s.ledger).transferNoto(`test/transfer-${randomUUID()}`, series.noto, 'bri.dfabi.holding', 'mandiri.dfabi.holding@mandiri', (NOMINAL * unitsPerRupiah).toString(), '0x');
+  const pauses = async () =>
+    (await s.bi.stack.app.inject({ method: 'GET', url: '/v1/dfabi/pauses', cookies: policyAdmin.cookies })).json() as { id: string; seriesCode: string; reason: string; incidentId: string | null; appliedOnLedger: boolean }[];
+  const pauseHeldBy = (reason: string) => until(pauses, (ps) => ps.some((p) => p.reason === reason && p.appliedOnLedger)).then((ps) => ps.find((p) => p.reason === reason)!);
+  const lift = (pauseId: string) => instruct(s.bi, policyAdmin, s.biApprover, 'dfabi.pause.lift', { seriesCode: series.seriesCode, reason: 'Checked', pauseId });
+  const change = async (id: string) => (await s.bi.stack.pool.query<{ status: string }>('SELECT status FROM dfabi_policy_change WHERE instruction_id = $1', [id])).rows[0]!.status;
+
+  it('a frozen bank can neither send nor lock its DFABI, and can again once released', async () => {
+    const freeze = (frozen: boolean) => instruct(s.bi, policyAdmin, s.biApprover, 'dfabi.freeze', { seriesCode: series.seriesCode, organizationId: 'bri', frozen });
+    const { id } = await freeze(true);
+    await until(() => change(id), (status) => status === 'APPLIED');
+    expect(dfabiHook().frozen).toEqual(new Set([holding('bri')]));
+    await expect(transfer()).rejects.toThrow('WalletFrozen');
+
+    const released = await freeze(false);
+    await until(() => change(released.id), (status) => status === 'APPLIED');
+    expect(dfabiHook().frozen).toEqual(new Set());
+    const held = { bri: dfabiHeld('bri'), mandiri: dfabiHeld('mandiri') };
+    await transfer();
+    expect(dfabiHeld('bri')).toBe(held.bri - NOMINAL * unitsPerRupiah);
+    // Back as it was, for the trades that follow.
+    for (const [org, amount] of Object.entries(held)) {
+      s.ledger.balances.get(series.noto)!.set(holding(org), amount);
+      dfabiHook().mirror.set(holding(org), amount);
+    }
+  });
+
+  it('a change still waiting is never applied after a later one of the same kind and bank', async () => {
+    Object.assign(s.biScript, { refuse: /^dfabi-policy\/[^/]+$/, refusal: 'Scripted' });
+    const freeze = await instruct(s.bi, policyAdmin, s.biApprover, 'dfabi.freeze', { seriesCode: series.seriesCode, organizationId: 'bri', frozen: true });
+    await until(async () => (await s.bi.stack.pool.query('SELECT 1 FROM ledger_write WHERE write_key = $1', [`dfabi-policy/${freeze.id}`])).rowCount, (n) => n === 1);
+    Object.assign(s.biScript, { refuse: undefined, refusal: undefined });
+
+    const release = await instruct(s.bi, policyAdmin, s.biApprover, 'dfabi.freeze', { seriesCode: series.seriesCode, organizationId: 'bri', frozen: false });
+    await until(() => change(release.id), (status) => status === 'APPLIED');
+    await s.bi.stack.pool.query('UPDATE ledger_write SET next_attempt_at = now()');
+    await new Promise((r) => setTimeout(r, 200));
+
+    expect(await change(freeze.id)).toBe('FAILED');
+    expect(dfabiHook().frozen).toEqual(new Set());
+  });
+
+  it.each(['first', 'second'])('two pauses for two reasons hold the Series until both are lifted, the %s lifted first', async (order) => {
+    const reason = `Court order ${order}`;
+    await instruct(s.bi, policyAdmin, s.biApprover, 'dfabi.pause', { seriesCode: series.seriesCode, reason });
+    const byAdmin = await pauseHeldBy(reason);
+    expect(byAdmin.incidentId).toBeNull();
+    // As reconciliation sets it, on an incident of its own.
+    const { rows } = await s.bi.stack.pool.query<{ id: string }>(`INSERT INTO incident (kind, key, detail) VALUES ('dfabi-mirror-mismatch', $1, '{}') RETURNING id`, [`test/${order}`]);
+    await s.bi.stack.pool.query('INSERT INTO dfabi_pause (series_code, paused, reason, incident_id) VALUES ($1, true, $2, $3)', [series.seriesCode, `Difference ${order}`, rows[0]!.id]);
+    const byIncident = await pauseHeldBy(`Difference ${order}`);
+    expect(dfabiHook().paused).toBe(true);
+    await expect(transfer()).rejects.toThrow('SeriesPaused');
+    const again = await post(s.bi, '/v1/instructions', policyAdmin, { operation: 'dfabi.pause', payload: { seriesCode: series.seriesCode, reason: 'Again' } });
+    expect(again.json()).toMatchObject({ type: 'urn:rd-v2:problem:already-paused' });
+
+    const [one, other] = order === 'first' ? [byAdmin, byIncident] : [byIncident, byAdmin];
+    expect((await lift(one!.id)).approved.statusCode).toBe(200);
+    await new Promise((r) => setTimeout(r, 300)); // several reconciliation polls
+    expect((await pauses()).map((p) => p.id)).toEqual([other!.id]);
+    expect(dfabiHook().paused).toBe(true);
+    const twice = await post(s.bi, '/v1/instructions', policyAdmin, { operation: 'dfabi.pause.lift', payload: { seriesCode: series.seriesCode, reason: 'Twice', pauseId: one!.id } });
+    expect(twice.json()).toMatchObject({ type: 'urn:rd-v2:problem:not-paused' });
+
+    expect((await lift(other!.id)).approved.statusCode).toBe(200);
+    await until(async () => dfabiHook().paused, (paused) => !paused);
+    expect(await pauses()).toEqual([]);
+  });
+});
+
 describe('a DvP trade settles both legs or neither in one atom the seller creates', () => {
   let settled: Awaited<ReturnType<typeof agree>>;
   const before = { dfabi: { bri: 0n, mandiri: 0n }, rd: { bri: 0n, mandiri: 0n } };

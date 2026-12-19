@@ -302,9 +302,9 @@ describe('RD Redemption between BI and Bank BRI on the devnet', () => {
       // Bank Mandiri's node is no party: it sees nothing of the correction.
       expect(await mandiri.notoSupply(noto)).toEqual({ total: '0', balances: {} });
 
-      // The pause stays until a lift names its incident.
+      // The pause stays until a lift names it.
       expect((await pause(restarted, viewer)).paused).toBe(true);
-      const lift = await restarted.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Mirror corrected', incidentId: paused.incidentId } } });
+      const lift = await restarted.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Mirror corrected', pauseId: paused.id } } });
       expect((await restarted.inject({ method: 'POST', url: `/v1/instructions/${lift.json().id}/approve`, ...approver })).statusCode).toBe(200);
       await until(() => pause(restarted, viewer), (p) => !p.paused && p.appliedOnLedger, minutes(3));
       saveEvidence('105-mirror-correction', { runId: run, noto, hook, plan, applied, rerun, eventsRebuilt: eventsBefore.length });

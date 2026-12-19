@@ -260,11 +260,13 @@ describe('a Primary Award settles as one atomic DvP between BI and Bank BRI', ()
     expect(s.ledger.hooks.get(s.hook)!.conversionPaused).toBe(false);
 
     hook.mirror.set(holding, hook.mirror.get(holding)! - 1n);
+    const [held] = (await s.bi.stack.app.inject({ method: 'GET', url: '/v1/dfabi/pauses', cookies: policyAdmin.cookies })).json() as { id: string; seriesCode: string; incidentId: string | null }[];
+    expect(held).toMatchObject({ seriesCode: mirror.subject, incidentId: mirror.incidentId });
     const lift = await s.bi.stack.app.inject({
       method: 'POST',
       url: '/v1/instructions',
       ...policyAdmin,
-      payload: { operation: 'dfabi.pause.lift', payload: { seriesCode: mirror.subject, reason: 'Checked', incidentId: mirror.incidentId } },
+      payload: { operation: 'dfabi.pause.lift', payload: { seriesCode: mirror.subject, reason: 'Checked', pauseId: held!.id } },
     });
     expect(lift.statusCode).toBe(201);
     expect((await s.bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${lift.json().id}/approve`, ...policyAdmin })).statusCode).toBe(403);

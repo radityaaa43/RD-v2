@@ -606,7 +606,18 @@ export interface ReconciliationRun {
   }[];
 }
 
-/** The RD conversion pause in force. */
+/** A pause in force; a Series, or the RD conversions, open once every pause of it is lifted. */
+export interface PauseInForce {
+  id: string;
+  seriesCode: string;
+  reason: string;
+  incidentId: string | null;
+  changedAt: string;
+  appliedOnLedger: boolean;
+  failure: string | null;
+}
+
+/** The newest RD conversion pause in force, or the latest lift when none is. */
 export interface ConversionPause {
   paused: boolean;
   reason: string | null;
@@ -614,6 +625,7 @@ export interface ConversionPause {
   changedAt: string | null;
   appliedOnLedger: boolean;
   failure: string | null;
+  inForce: PauseInForce[];
 }
 
 export interface Session {

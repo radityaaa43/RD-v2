@@ -1,5 +1,5 @@
-// DFABI policy on Policies & limits (spec §5.8, #97): a Series' market status and which banks' DFABI Holding Wallets may
-// lock for a DvP. A BI Policy Administrator proposes each change, a BI Approver approves it here, then BI's backend applies
+// DFABI policy on Policies & limits (spec §5.8, #97): a Series' market status, which banks' DFABI Holding Wallets may lock
+// for a DvP or are frozen, and pausing a whole Series. A BI Policy Administrator proposes each change, a BI Approver approves it here, then BI's backend applies
 // it to the Series' DFABI core hook. The BI Supervisor and the Policy Administrator read the applied changes.
 import { useState, type FormEvent } from 'react';
 import { send, usePoll, type Instruction, type Page, type Problem, type RegistryInstance, type Session } from './api.ts';
@@ -8,13 +8,13 @@ import { Bank, businessTime, Decision, Empty, ProblemNotice, StatusPill, useOrga
 interface DfabiPolicyChange {
   instructionId: string;
   seriesCode: string;
-  change: { change: 'market'; open: boolean } | { change: 'eligibility'; organizationId: string; eligible: boolean };
+  change: { change: 'market'; open: boolean } | { change: 'eligibility'; organizationId: string; eligible: boolean } | { change: 'freeze'; organizationId: string; frozen: boolean };
   status: 'PENDING' | 'APPLIED' | 'FAILED';
   failure: string | null;
   createdAt: string;
 }
 
-const operations = ['dfabi.market-status', 'dfabi.eligibility'];
+const operations = ['dfabi.market-status', 'dfabi.eligibility', 'dfabi.freeze', 'dfabi.pause'];
 
 export function DfabiPolicySection({ session }: { session: Session }) {
   const roles = session.user.roles;
@@ -42,9 +42,15 @@ export function DfabiPolicySection({ session }: { session: Session }) {
     instructions.reload();
     changes.reload();
   };
-  const describe = (p: Instruction['payload'] & { open?: boolean; organizationId?: string; eligible?: boolean }, operation: string) =>
+  const describe = (p: Instruction['payload'] & { open?: boolean; organizationId?: string; eligible?: boolean; frozen?: boolean }, operation: string) =>
     operation === 'dfabi.market-status' ? (
       `${p.seriesCode} · ${p.open ? 'open the market' : 'close the market'}`
+    ) : operation === 'dfabi.pause' ? (
+      `${p.seriesCode} · pause the Series: ${p.reason}`
+    ) : operation === 'dfabi.freeze' ? (
+      <>
+        {p.seriesCode} · {p.frozen ? 'freeze' : 'release'} <Bank id={p.organizationId ?? ''} names={names} /> DFABI Holding Wallet
+      </>
     ) : (
       <>
         {p.seriesCode} · <Bank id={p.organizationId ?? ''} names={names} /> DFABI Holding Wallet {p.eligible ? 'eligible for DvP' : 'not eligible'}
@@ -54,13 +60,14 @@ export function DfabiPolicySection({ session }: { session: Session }) {
   return (
     <>
       <section className="card" aria-live="polite">
-        <h2>DFABI market and DvP eligibility</h2>
+        <h2>DFABI market, DvP eligibility, freezes and pauses</h2>
         <p className="helper">
-          A closed market refuses new secondary transfers and DvP locks for the Series; Primary Award settlement from the custodian is not affected. Each change
+          A closed market refuses new secondary transfers and DvP locks for the Series; Primary Award settlement from the custodian is not affected. A
+          frozen DFABI Holding Wallet can neither send nor receive the Series; a paused Series moves for nobody until every pause is lifted on Reconciliation. Each change
           needs a BI Approver before BI applies it to the Series on the ledger.
         </p>
         {pending.length === 0 ? (
-          <Empty line="No change awaits approval" helper="Market status and eligibility changes a BI Policy Administrator proposes wait here for a BI Approver." />
+          <Empty line="No change awaits approval" helper="DFABI policy changes a BI Policy Administrator proposes wait here for a BI Approver." />
         ) : (
           <table>
             <thead>
@@ -86,7 +93,7 @@ export function DfabiPolicySection({ session }: { session: Session }) {
           </table>
         )}
         {proposes && (
-          <>
+          <div className="request-pair">
             <form
               className="request-form"
               onSubmit={(event) => propose(event, 'dfabi.market-status', (data) => ({ seriesCode: String(data.get('seriesCode')), open: data.get('open') === 'true' }))}
@@ -149,7 +156,66 @@ export function DfabiPolicySection({ session }: { session: Session }) {
                 Propose eligibility
               </button>
             </form>
-          </>
+            <form
+              className="request-form"
+              onSubmit={(event) =>
+                propose(event, 'dfabi.freeze', (data) => ({ seriesCode: String(data.get('seriesCode')), organizationId: String(data.get('organizationId')), frozen: data.get('frozen') === 'true' }))
+              }
+            >
+              <label>
+                Series
+                <select name="seriesCode" required>
+                  {series.map((i) => (
+                    <option key={i.instanceId} value={i.seriesCode}>
+                      {i.seriesCode}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Bank
+                <select name="organizationId" required>
+                  {banks.map(([id, name]) => (
+                    <option key={id} value={id}>
+                      {name} · DFABI Holding Wallet
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Freeze
+                <select name="frozen" required>
+                  <option value="true">Frozen</option>
+                  <option value="false">Released</option>
+                </select>
+              </label>
+              <button type="submit" className="quiet" disabled={series.length === 0 || banks.length === 0}>
+                Propose freeze
+              </button>
+            </form>
+            <form
+              className="request-form"
+              onSubmit={(event) => propose(event, 'dfabi.pause', (data) => ({ seriesCode: String(data.get('seriesCode')), reason: String(data.get('reason')).trim() }))}
+            >
+              <label>
+                Series
+                <select name="seriesCode" required>
+                  {series.map((i) => (
+                    <option key={i.instanceId} value={i.seriesCode}>
+                      {i.seriesCode}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label>
+                Reason to pause
+                <input name="reason" autoComplete="off" maxLength={500} required />
+              </label>
+              <button type="submit" className="quiet" disabled={series.length === 0}>
+                Propose pause
+              </button>
+            </form>
+          </div>
         )}
         {sent && <p className="helper">Sent for approval by a BI Approver.</p>}
         {(problem ?? registry.problem ?? instructions.problem) && <ProblemNotice problem={(problem ?? registry.problem ?? instructions.problem)!} />}
@@ -183,7 +249,8 @@ export function DfabiPolicySection({ session }: { session: Session }) {
                         `Market ${c.change.open ? 'open' : 'closed'}`
                       ) : (
                         <>
-                          <Bank id={c.change.organizationId} names={names} /> {c.change.eligible ? 'eligible' : 'not eligible'}
+                          <Bank id={c.change.organizationId} names={names} />{' '}
+                          {c.change.change === 'freeze' ? (c.change.frozen ? 'frozen' : 'released') : c.change.eligible ? 'eligible' : 'not eligible'}
                         </>
                       )}
                       {c.failure && <p className="helper">{c.failure}</p>}

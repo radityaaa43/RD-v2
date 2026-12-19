@@ -8,6 +8,7 @@ import { biOrganizationId } from './config.ts';
 import { locked } from './db.ts';
 import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { ledgerWrite } from './ledger-writes.ts';
 import { isLedgerRevert, type HookGroup, type HookMethod, type PaladinAdapter } from './paladin.ts';
 import type { PeerDirectory } from './peers.ts';
 import { errorResponses, Problem } from './problem.ts';
@@ -122,6 +123,7 @@ interface VersionRow {
   changed_by: string | null;
   changed_by_name?: string | null;
   checker_id: string | null;
+  instruction_id: string | null;
   transaction_hash: string | null;
   ledger_key: string;
   created_at: Date;
@@ -269,12 +271,17 @@ const policyLocked = <T>(pool: pg.Pool, rd: RdHook, work: (client: pg.PoolClient
 
 /**
  * Sends a PENDING version to the hook under its own idempotency key, so a lost reply is found, not sent twice: APPLIED once
- * it lands. A change the hook refused is dropped; any other failure keeps it PENDING.
+ * it lands. A change the hook refused is dropped; any other failure keeps it PENDING. An approved pause or freeze is never
+ * dropped: it goes again until it lands.
  */
-async function send(client: pg.PoolClient, paladin: PaladinAdapter, rd: RdHook, row: VersionRow) {
-  const [method, args] = await hookCall(paladin, row.version, row.change as RdPolicyChange);
+// ponytail: that refused pause or freeze holds back every later RD policy change; queue changes if a hook ever refuses one alone.
+async function send(pool: pg.Pool, client: pg.PoolClient, paladin: PaladinAdapter, rd: RdHook, row: VersionRow) {
+  const change = row.change as RdPolicyChange;
+  const [method, args] = await hookCall(paladin, row.version, change);
+  const safety = row.instruction_id !== null && ((change.change === 'pause' && change.paused) || (change.change === 'freeze' && change.frozen));
+  const write = (key: string) => paladin.sendToHook(key, rd.group, rd.hook, rdSigningIdentities.policyAdmin, method, args);
   try {
-    const receipt = await paladin.sendToHook(row.ledger_key, rd.group, rd.hook, rdSigningIdentities.policyAdmin, method, args);
+    const receipt = await (safety ? ledgerWrite(pool, row.ledger_key, write, { safety }) : write(row.ledger_key));
     const { rows } = await client.query<VersionRow>(
       `UPDATE rd_policy_version v SET status = 'APPLIED', transaction_hash = $3 WHERE instance_id = $1 AND version = $2
        RETURNING v.*, (SELECT display_name FROM app_user WHERE id = v.changed_by) AS changed_by_name`,
@@ -282,7 +289,7 @@ async function send(client: pg.PoolClient, paladin: PaladinAdapter, rd: RdHook, 
     );
     return rows[0]!;
   } catch (err) {
-    if (isLedgerRevert(err)) {
+    if (isLedgerRevert(err) && !safety) {
       await client.query('DELETE FROM rd_policy_version WHERE instance_id = $1 AND version = $2', [rd.instanceId, row.version]);
     }
     throw ledgerFailure(err);
@@ -298,7 +305,7 @@ export async function applyRdPolicy(pool: pg.Pool, paladin: PaladinAdapter) {
   if (!rd) return;
   await policyLocked(pool, rd, async (client) => {
     const pending = await pendingOf(client, rd);
-    if (pending) await send(client, paladin, rd, pending);
+    if (pending) await send(pool, client, paladin, rd, pending);
   });
 }
 
@@ -311,14 +318,14 @@ export async function changeRdPolicy(pool: pg.Pool, paladin: PaladinAdapter, cha
   if (!rd) throw new Problem(409, 'rd-not-active', 'RD has no active Asset Instance');
   return policyLocked(pool, rd, async (client) => {
     const pending = await pendingOf(client, rd);
-    if (pending) await send(client, paladin, rd, pending).catch(() => undefined);
+    if (pending) await send(pool, client, paladin, rd, pending).catch(() => undefined);
     const current = await currentRdPolicy(client, rd.instanceId);
     if (!current || current.pending) throw ledgerFailure();
     const { rows } = await client.query<VersionRow>(
       `INSERT INTO rd_policy_version (instance_id, version, status, change, policy, changed_by) VALUES ($1, $2, 'PENDING', $3, $4, $5) RETURNING *`,
       [rd.instanceId, current.policyVersion + 1, change, applyChange(current.policy, change), actorId],
     );
-    return toVersion(await send(client, paladin, rd, rows[0]!));
+    return toVersion(await send(pool, client, paladin, rd, rows[0]!));
   });
 }
 

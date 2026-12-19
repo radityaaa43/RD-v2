@@ -176,9 +176,9 @@ test('either bank cancels a DvP until it settles; a FoP trade has nothing to can
   assert.deepEqual(tradeActions(dvp('BUY', 'PREPARED'), { id: 'viewer', roles: ['bank.viewer'] }, now), []);
 });
 
-test('a BI Approver decides DFABI market status and eligibility changes, never its own', () => {
+test('a BI Approver decides every DFABI policy change, never its own', () => {
   const biApprover = { id: 'bi-approver', roles: ['bi.approver'] };
-  for (const operation of ['dfabi.market-status', 'dfabi.eligibility']) {
+  for (const operation of ['dfabi.market-status', 'dfabi.eligibility', 'dfabi.freeze', 'dfabi.pause']) {
     assert.equal(decidesInstruction({ operation, status: 'pending', makerId: 'policy-admin' }, biApprover), true);
     assert.equal(decidesInstruction({ operation, status: 'pending', makerId: biApprover.id }, biApprover), false);
   }

@@ -1,6 +1,7 @@
 // RD Issuance at S1: BI's and Bank BRI's backends with their peer listeners, the real Mock RTGS, and scripted Paladin nodes
 // on one shared ledger that enforces the RD core hook. RD is deployed and active before any issuance (spec §5.1).
 import type { AddressInfo } from 'node:net';
+import type pg from 'pg';
 import { expect } from 'vitest';
 import type { AppOptions } from '../src/app.ts';
 import type { Config } from '../src/config.ts';
@@ -165,7 +166,12 @@ type IssuanceStacks = Awaited<ReturnType<typeof startIssuanceStacks>>;
  */
 export async function refuseFirstTries(s: Pick<IssuanceStacks, 'bi' | 'biScript'>, writes: string) {
   s.biScript.refuse = new RegExp(`^(${writes})(?<!/retry-\\d+)$`);
-  await s.bi.stack.pool.query(`
+  await retryAtOnce(s.bi.stack.pool);
+}
+
+/** Refused writes go again at the next poll instead of a minute or more later. */
+export async function retryAtOnce(pool: pg.Pool) {
+  await pool.query(`
     CREATE FUNCTION retry_at_once() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.next_attempt_at := now(); RETURN NEW; END $$;
     CREATE TRIGGER retry_at_once BEFORE INSERT OR UPDATE ON ledger_write FOR EACH ROW EXECUTE FUNCTION retry_at_once();`);
 }

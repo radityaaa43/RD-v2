@@ -7,7 +7,7 @@ import { scriptedBesu } from './scripted-besu.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
-import { leaseGuardAddress, startIssuanceStacks } from './issuance-stacks.ts';
+import { leaseGuardAddress, retryAtOnce, startIssuanceStacks } from './issuance-stacks.ts';
 import { wibDate } from '../src/business-calendar.ts';
 
 const rdTerms = {
@@ -261,15 +261,28 @@ describe('the compromise response pauses a DFABI Series on its own hook (§5.11,
       const read = async () => (await s.bi.stack.app.inject({ method: 'GET', url: `/v1/asset-instances/${instance.id}`, cookies: s.biOperator.cookies })).json();
       const active = await until(read, (i) => i.status === 'ACTIVE');
       const rdPolicy = await s.bi.stack.pool.query('SELECT count(*)::int AS n FROM rd_policy_version');
+      // The hook refuses the pause seven times: more than stop any other write.
+      await retryAtOnce(s.bi.stack.pool);
+      s.biScript.refuse = /^integrity-pause\/(?!.*\/retry-7$)/;
 
       s.ledger.proxies.get(active.noto)!.implementation = rogue;
       await until(read, (i) => i.status === 'COMPROMISED');
       const pause = await until(
         async () => (await s.bi.stack.pool.query(`SELECT compromise->>'hookPause' AS outcome FROM registry_instance WHERE instance_id = $1`, [active.instanceId])).rows[0]?.outcome,
-        (outcome) => !!outcome,
+        (outcome) => outcome === 'paused',
       );
 
       expect(pause).toBe('paused');
+      expect((await s.bi.stack.pool.query(`SELECT attempt FROM ledger_write WHERE write_key = $1`, [`integrity-pause/${active.instanceId}`])).rows).toEqual([{ attempt: 7 }]);
+      // Nothing lifts a pause of a COMPROMISED instance.
+      const policyAdmin = await s.bi.stack.signIn('bi.policy-admin');
+      const { rows: held } = await s.bi.stack.pool.query<{ id: string }>(
+        `WITH i AS (INSERT INTO incident (kind, key, detail) VALUES ('dfabi-mirror-mismatch', 'test', '{}') RETURNING id)
+         INSERT INTO dfabi_pause (series_code, paused, reason, incident_id) SELECT $1, true, 'Difference', id FROM i RETURNING id`,
+        [active.seriesCode],
+      );
+      const lift = await post('/v1/instructions', policyAdmin, { operation: 'dfabi.pause.lift', payload: { seriesCode: active.seriesCode, reason: 'Checked', pauseId: held[0]!.id } });
+      expect(lift).toMatchObject({ type: 'urn:rd-v2:problem:instance-compromised' });
       expect(s.ledger.hooks.get(active.hook)!.paused).toBe(true);
       expect((await s.bi.stack.pool.query('SELECT count(*)::int AS n FROM rd_policy_version')).rows[0].n).toBe(rdPolicy.rows[0].n);
     } finally {

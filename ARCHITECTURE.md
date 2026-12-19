@@ -263,7 +263,7 @@ call starts on the bank's node and needs BI's node to finish. A Besu-public call
 | register an instance, set its metadata | Besu, `AssetRegistry` | BI | `bi.asset.registrar` | `deployments.ts`, `coupon-events.ts` (freeze window) |
 | mirror a status in the registry | Besu, `AssetRegistry` | BI | `bi.asset.registrar` | `maturity-redemptions.ts`, `retirements.ts`, `integrity.ts` |
 | change RD policy or the conversion pause | Pente, `RdCoreHook` | BI | `bi.policy.admin` | `rd-policy.ts` |
-| change DFABI eligibility, market status, pause | Pente, `DfabiCoreHook` | BI | `bi.policy.admin` | `dfabi-policy.ts`, `primary-awards.ts`, `reconciliation.ts`, `integrity.ts` |
+| change DFABI eligibility, market status, freeze, pause | Pente, `DfabiCoreHook` | BI | `bi.policy.admin` | `dfabi-policy.ts`, `primary-awards.ts`, `reconciliation.ts`, `integrity.ts` |
 | approve a Tranche, authorize its mint | Pente, `DfabiCoreHook` → module | BI | `bi.policy.admin` | `tranches.ts` |
 | move a Series' status | Pente, `DfabiCoreHook` | BI | `bi.policy.admin` | `maturity-redemptions.ts`, `retirements.ts` |
 | register or void a Conversion Reference | Pente, `RdCoreHook` | BI | `bi.rd.conversion.registrar` | `conversions.ts`, `coupon-payments.ts`, `maturity-redemptions.ts` |
@@ -777,6 +777,9 @@ distribution, Payment Authorization and attempt. Only an unexplained `MISMATCH` 
 | unexplained mirror mismatch of a Series | that Series' hook pause | the same |
 | mirror behind Noto for good | none; new operations stay blocked | Mirror correction, under maker-checker (§9.7) |
 | BI node down or mirror behind | lease lapses; barrier closed; new operations wait | the startup barrier walk reaching `READY` (§9.6) |
+
+Each pause needs a lift of its own: the asset opens once none is left. A BI Policy Administrator may also pause RD conversions,
+and, with a BI Approver, a Series. Setting a pause or a freeze is retried until the hook takes it, however often it refuses.
 
 Cancellation, callbacks and recovery stay open under every pause, freeze, lease lapse and status.
 

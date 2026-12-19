@@ -41,8 +41,8 @@ export async function reserveMint(
   return transaction(pool, async (db) => {
     await db.query(`SELECT pg_advisory_xact_lock(hashtext('rd-mint-room'))`);
     const current = await currentRdPolicy(db);
-    const { rows: pause } = await db.query<{ paused: boolean }>('SELECT paused FROM conversion_pause ORDER BY created_at DESC LIMIT 1');
-    const refusal = pause[0]?.paused ? 'RD conversions are paused' : mintPolicyRefusal(current, mint);
+    const { rowCount: paused } = await db.query('SELECT 1 FROM conversion_pause WHERE paused AND lift_id IS NULL');
+    const refusal = paused ? 'RD conversions are paused' : mintPolicyRefusal(current, mint);
     if (refusal) return refusal;
     const { totalCirculation, maximumBalance } = current!.policy.limits;
     // Before the hook: a mint that lands between the two reads counts twice, which refuses rather than overruns.

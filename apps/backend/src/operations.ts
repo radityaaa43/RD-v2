@@ -5,7 +5,7 @@ import type { IpfsAdapter } from './ipfs.ts';
 import { requestIssuance, startCompensation } from './conversions.ts';
 import { couponEventRetry } from './coupon-payments.ts';
 import { dfabiSigningIdentities, rdSigningIdentities } from './deployments.ts';
-import { approveDfabiPolicyChange, checkDfabiPolicyChange, eligibilityPayload, marketStatusPayload, type DfabiPolicyChange } from './dfabi-policy.ts';
+import { approveDfabiPause, approveDfabiPolicyChange, checkDfabiPause, checkDfabiPolicyChange, eligibilityPayload, freezePayload, marketStatusPayload, pausePayload, type DfabiPolicyChange } from './dfabi-policy.ts';
 import type { PeerDirectory } from './peers.ts';
 import { approveRdPolicyChange, changeSchema, checkRdPolicyChange, type RdPolicyChange } from './rd-policy.ts';
 import { approveCorrection, checkCorrectionRequest, correctionPayload, maskedCorrection, type CorrectionRequest } from './mirror-corrections.ts';
@@ -174,18 +174,30 @@ export const operations = {
     seriesCode: 'RD',
     payload: {
       type: 'object',
-      required: ['reason', 'incidentId'],
+      required: ['reason', 'pauseId'],
       additionalProperties: false,
       properties: {
         reason: { type: 'string', minLength: 1, maxLength: 500 },
-        incidentId: { type: ['string', 'null'], format: 'uuid', description: 'The incident whose pause this lifts; null for a pause set by a BI Policy Administrator' },
+        pauseId: { type: 'string', format: 'uuid', description: 'The one pause this lifts; any other stays in force' },
       },
     },
     check: (db, payload) => checkPauseLift(db, payload as PauseLift),
     approved: (db, instruction) => liftConversionPause(db, instruction as { id: string; payload: PauseLift }),
   },
-  // Lifting a Series' hook pause that reconciliation set on an unexplained mirror difference (spec §9.5): a BI Policy
-  // Administrator makes it, a BI Approver checks it; `bi.policy.admin` then clears the pause on the Series' DFABI core hook.
+  // Pausing a Series: a BI Policy Administrator asks, a BI Approver checks; `bi.policy.admin` then sets it on the Series' DFABI
+  // core hook, as for the pause reconciliation sets.
+  'dfabi.pause': {
+    makers: ['bi.policy-admin'],
+    checkers: ['bi.approver'],
+    signingIdentity: dfabiSigningIdentities.policyAdmin,
+    method: 'setPaused',
+    payload: pausePayload,
+    check: (db, payload) => checkDfabiPause(db, payload as { seriesCode: string }),
+    approved: (db, instruction) => approveDfabiPause(db, instruction),
+  },
+  // Lifting one hook pause of a Series, set by reconciliation on an unexplained mirror difference (spec §9.5) or by a BI Policy
+  // Administrator: a BI Policy Administrator makes it, a BI Approver checks it; once no pause is left, `bi.policy.admin` clears
+  // it on the Series' DFABI core hook.
   'dfabi.pause.lift': {
     makers: ['bi.policy-admin'],
     checkers: ['bi.approver'],
@@ -193,12 +205,12 @@ export const operations = {
     method: 'setPaused',
     payload: {
       type: 'object',
-      required: ['seriesCode', 'reason', 'incidentId'],
+      required: ['seriesCode', 'reason', 'pauseId'],
       additionalProperties: false,
       properties: {
         seriesCode: { type: 'string', minLength: 1, maxLength: 100 },
         reason: { type: 'string', minLength: 1, maxLength: 500 },
-        incidentId: { type: 'string', format: 'uuid', description: 'The incident whose pause this lifts' },
+        pauseId: { type: 'string', format: 'uuid', description: 'The one pause this lifts; any other stays in force' },
       },
     },
     check: (db, payload) => checkDfabiPauseLift(db, payload as DfabiPauseLift),
@@ -248,6 +260,16 @@ export const operations = {
     payload: eligibilityPayload,
     check: (db, payload) => checkDfabiPolicyChange(db, { ...payload, change: 'eligibility' } as DfabiPolicyChange),
     approved: (db, instruction) => approveDfabiPolicyChange(db, instruction, 'eligibility'),
+  },
+  // Freezing a bank's DFABI Holding Wallet in one Series, or releasing it: the hook refuses every transfer and lock of it.
+  'dfabi.freeze': {
+    makers: ['bi.policy-admin'],
+    checkers: ['bi.approver'],
+    signingIdentity: dfabiSigningIdentities.policyAdmin,
+    method: 'setFrozen',
+    payload: freezePayload,
+    check: (db, payload) => checkDfabiPolicyChange(db, { ...payload, change: 'freeze' } as DfabiPolicyChange),
+    approved: (db, instruction) => approveDfabiPolicyChange(db, instruction, 'freeze'),
   },
   // Maturity Redemption (spec §5.10, D5): the bank's DFABI Holding Wallet burn-locks its holding for the Redemption atom.
   // Like rd.redemption, a Bank Approver checks it; nothing is locked before the approval.

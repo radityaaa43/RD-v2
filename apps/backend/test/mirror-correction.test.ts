@@ -216,9 +216,9 @@ describe('mirror correction after a failed callback', { timeout: 30_000 }, () =>
     expect(rerun).toMatchObject({ trigger: 'CORRECTION', failure: null, findings: [] });
     expect((await plan()).json()).toMatchObject({ type: expect.stringContaining('nothing-to-correct') });
 
-    // The pause stays until a lift names its incident.
-    const { incidentId } = await pause();
-    const lift = await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Mirror corrected', incidentId } } });
+    // The pause stays until a lift names it.
+    const { id: pauseId } = await pause();
+    const lift = await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Mirror corrected', pauseId } } });
     expect((await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${lift.json().id}/approve`, ...biApprover })).statusCode).toBe(200);
     expect(await until(pause, (p) => !p.paused && p.appliedOnLedger)).toMatchObject({ paused: false });
   });

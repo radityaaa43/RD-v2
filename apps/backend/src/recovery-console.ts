@@ -9,7 +9,6 @@ import type { OrganizationConfig } from './config.ts';
 import { transaction } from './db.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
-import { currentDfabiPause, currentPause } from './reconciliation.ts';
 import { toAttempt, type AttemptRow, type RecoveryEngine, type RecoveryHandler } from './recovery.ts';
 
 type Db = pg.Pool | pg.PoolClient;
@@ -104,10 +103,12 @@ export async function checkIncidentUpdate(db: Db, update: IncidentUpdate, submit
     if (pending.rowCount) throw new Problem(409, 'incident-update-requested', 'A step of this incident already waits for approval');
   }
   if (update.status !== 'RESOLVED') return;
-  const rdPause = await currentPause(db);
-  const seriesPaused = await db.query<{ series_code: string }>('SELECT DISTINCT series_code FROM dfabi_pause WHERE incident_id = $1', [update.incidentId]);
-  const dfabiPauses = await Promise.all(seriesPaused.rows.map((r) => currentDfabiPause(db, r.series_code)));
-  if ((rdPause?.paused && rdPause.incident_id === update.incidentId) || dfabiPauses.some((p) => p?.paused && p.incident_id === update.incidentId)) {
+  const pauses = await db.query(
+    `SELECT 1 FROM conversion_pause WHERE incident_id = $1 AND paused AND lift_id IS NULL
+      UNION ALL SELECT 1 FROM dfabi_pause WHERE incident_id = $1 AND paused AND lift_id IS NULL`,
+    [update.incidentId],
+  );
+  if (pauses.rowCount) {
     throw new Problem(409, 'pause-in-force', 'The pause this incident raised is still in force', 'Lift it first');
   }
   if (incident.kind === 'settlement-attempt-escalated') {
