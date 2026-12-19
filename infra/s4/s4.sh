@@ -2,7 +2,8 @@
 # Local four-Organization deployment (S4, spec §11.2, ADR-0022) in the kind cluster of the devnet.
 #
 #   s4.sh up      deploy or update every Organization's stack and the NetworkPolicy of every Organization namespace
-#   s4.sh smoke   run the S4 tests against it
+#   s4.sh reset   empty every application database, drop the ledger contracts, then deploy as `up` does: after a contract change
+#   s4.sh smoke [file]  run the S4 tests against it: all of them, or the files named
 #
 # Each Organization runs its frontend, backend and application PostgreSQL in its own namespace (rd-v2-bi, rd-v2-bri,
 # rd-v2-mandiri, rd-v2-bca), next to its Besu, Paladin and IPFS node (pnpm devnet:up); BI's also runs Mock RTGS and Mock
@@ -65,19 +66,31 @@ pin_baseline() {
   fi
 }
 
+# A hash of the contracts an S4 deployment keeps across runs: the public ones and the RD hook. Each run deploys its own Series,
+# so the DFABI hook and the Contract Modules are not in it. solc's metadata hash, which changes with a comment, is left out.
+contracts_sum() {
+  forge build --root contracts >/dev/null
+  jq -r '.bytecode | if type == "object" then .object else . end' \
+    apps/backend/contracts/{AssetRegistry,RestrictedAtomFactory,LeaseGuard,RdCoreHook}.json \
+    contracts/out/SettlementDeadlineGuard.sol/SettlementDeadlineGuard.json |
+    sed -E 's/a2646970667358221220[0-9a-f]{64}64736f6c6343[0-9a-f]{6}0033//g' | md5sum | cut -d' ' -f1
+}
+
 # The public contracts every backend is configured with, deployed once per chain from BI's node (apps/backend/s4/ledger-contracts.ts)
-# and kept in ConfigMap ledger-contracts in BI's namespace: NAME=address lines.
+# and kept in ConfigMap ledger-contracts in BI's namespace: NAME=address lines. Refuses contracts built from other sources than
+# `sum`: deployed code never changes, so the tests would pass against the old code.
 ledger_contracts() {
-  local contracts registry
+  local sum=$1 contracts registry
   contracts=$(k bi get configmap ledger-contracts -o json 2>/dev/null | jq -r '.data | to_entries[] | "\(.key)=\(.value)"' || true)
   if [[ -n $contracts ]]; then
     registry=$(sed -n 's/^ASSET_REGISTRY_ADDRESS=//p' <<<"$contracts")
     [[ $(besu_call eth_getCode "[\"$registry\",\"latest\"]") != 0x ]] \
       || die "the ledger contracts of ConfigMap ledger-contracts are not on this chain: delete ConfigMaps ledger-contracts and noto-baseline in every Organization namespace"
+    [[ $(k bi get configmap ledger-contracts -o jsonpath='{.metadata.annotations.rd-v2/contracts-sum}') == "$sum" ]] \
+      || die "the deployed contracts are not recorded as built from this checkout: run pnpm s4:reset (it empties the S4 application databases)"
     echo "$contracts"
     return
   fi
-  forge build --root contracts >/dev/null
   node apps/backend/s4/ledger-contracts.ts "http://127.0.0.1:$(host_port "$(paladin_port 0)")"
 }
 
@@ -406,16 +419,17 @@ EOF
 
 s4_up() {
   lock x
-  local org i address hash host contracts lines peers
+  local org i address hash host sum contracts lines peers
   for org in "${ORGS[@]}"; do
     k "$org" rollout status "statefulset/paladin-$org" --timeout=5s >/dev/null 2>&1 || die "the devnet has no ready $org node: run pnpm devnet:up"
   done
+  sum=$(contracts_sum)
+  contracts=$(ledger_contracts "$sum")
   BACKEND_IMAGE=$(image rd-v2-backend apps/backend/Dockerfile)
   FRONTEND_IMAGE=$(image rd-v2-frontend apps/frontend/Dockerfile)
   MOCK_RTGS_IMAGE=$(image rd-v2-mock-rtgs services/mock-rtgs/Dockerfile)
   MOCK_DETP_IMAGE=$(image rd-v2-mock-detp services/mock-detp/Dockerfile)
   read -r address hash < <(noto_baseline)
-  contracts=$(ledger_contracts)
   for org in "${ORGS[@]}"; do peer_identity "$org"; done
 
   # The host's address on Docker network kind: what node traffic from the host (S3 tests, port mappings) comes from.
@@ -433,6 +447,7 @@ s4_up() {
       [[ $org == bi ]] || lines=$(grep -v '^LEASE_GUARD_ADDRESS=' <<<"$contracts")
       # shellcheck disable=SC2046 # one --from-literal per NAME=address line
       k "$org" create configmap ledger-contracts $(sed 's/^/--from-literal=/' <<<"$lines") >/dev/null
+      k "$org" annotate configmap ledger-contracts "rd-v2/contracts-sum=$sum" >/dev/null
     fi
     peers=$(peers_json "$org")
     k "$org" create configmap peers --from-literal=peers.json="$peers" --dry-run=client -o yaml | k "$org" apply -f - >/dev/null
@@ -453,13 +468,38 @@ s4_up() {
   for i in "${!ORGS[@]}"; do echo "  ${ORGS[$i]}: frontend http://$(kind_node_ip):$(frontend_port "$i")"; done
 }
 
+# Empties the synthetic S4 state: the application databases and the ledger contracts' addresses. The nodes, the Secrets and the
+# Noto baseline pin stay. If it is interrupted, run it again: `up` alone would pair old state with new.
+s4_reset() {
+  lock x
+  local org db
+  for org in "${ORGS[@]}"; do
+    local apps=(backend) dbs=(postgres)
+    [[ $org == bi ]] && apps+=(mock-rtgs mock-detp) dbs+=(mock-rtgs-db mock-detp-db)
+    k "$org" scale deployment "${apps[@]}" --replicas=0
+    for db in "${dbs[@]}"; do
+      k "$org" exec "$db-0" -- psql -q -U postgres -d template1 -v ON_ERROR_STOP=1 \
+        -c 'DROP DATABASE IF EXISTS postgres WITH (FORCE)' -c 'CREATE DATABASE postgres'
+    done
+    k "$org" delete configmap ledger-contracts --ignore-not-found
+  done
+  s4_up
+}
+
 s4_smoke() {
   lock x
-  pnpm --filter @rd-v2/backend test:s4
+  if [[ $# -eq 0 ]]; then
+    pnpm --filter @rd-v2/backend test:s4
+  else
+    # No --dir s4: vitest would match names below it, and rd.test.ts is also the end of primary-award.test.ts.
+    [[ $1 == s4/* ]] || die "name the S4 test files as s4/<file>"
+    pnpm --filter @rd-v2/backend exec vitest run --no-file-parallelism --test-timeout 60000 "$@"
+  fi
 }
 
 case "${1:-}" in
   up) s4_up ;;
-  smoke) s4_smoke ;;
-  *) die "usage: s4.sh up | smoke" ;;
+  reset) s4_reset ;;
+  smoke) shift; s4_smoke "$@" ;;
+  *) die "usage: s4.sh up | reset | smoke [S4 test file ...]" ;;
 esac

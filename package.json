@@ -17,6 +17,7 @@
     "devnet:down": "infra/devnet/devnet.sh down",
     "devnet:smoke": "infra/devnet/devnet.sh smoke",
     "s4:up": "infra/s4/s4.sh up",
+    "s4:reset": "infra/s4/s4.sh reset",
     "s4:smoke": "infra/s4/s4.sh smoke",
     "check:artifacts": "cd contracts && forge build --force && ./export-artifacts.sh && git diff --exit-code ../apps/backend/contracts"
   },
