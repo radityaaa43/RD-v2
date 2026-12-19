@@ -176,4 +176,20 @@ contract DfabiCoreHookMintTest is DfabiCoreHookBase {
         vm.expectRevert(DfabiCoreHook.InvalidRecipient.selector);
         _transfer(custodian, custodian, minter, DENOMINATION);
     }
+
+    /// Final review N1 (contract half): no mint lands while the Series' hook is paused, BI's containment of a COMPROMISED
+    /// instance (spec §5.11, §8.7, ADR-0021), nor once the Series is COMPROMISED.
+    function test_aMintIsRefusedWhileThePauseIsSetOrTheSeriesIsCompromised() public {
+        vm.prank(policyAdmin);
+        hook.setPaused(true);
+        vm.expectRevert(DfabiCoreHook.SeriesPaused.selector);
+        _mint(minter, custodian, AWARDED, TRANCHE);
+
+        vm.startPrank(policyAdmin);
+        hook.setPaused(false);
+        hook.setStatus(AssetRegistry.Status.COMPROMISED);
+        vm.stopPrank();
+        vm.expectRevert(DfabiCoreHook.StatusForbids.selector);
+        _mint(minter, custodian, AWARDED, TRANCHE);
+    }
 }

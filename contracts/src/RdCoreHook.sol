@@ -448,6 +448,8 @@ contract RdCoreHook is INotoHooks {
         uint256 amount,
         bytes32 rtgsConfirmation
     ) internal {
+        // The hook pause is BI's containment of a COMPROMISED RD (spec §5.11, ADR-0021): no new conversion starts.
+        if (paused) revert TokenPaused();
         if (wallet == address(0) || _isSigningIdentity(wallet) || amount == 0 || rtgsConfirmation == bytes32(0)) {
             revert InvalidReference();
         }

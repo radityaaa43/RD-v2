@@ -335,7 +335,7 @@ contract DfabiCoreHook is INotoHooks {
 
     // ---- Noto entry points ----
 
-    /// @notice Mints only for `bi.dfabi.minter`, only to `bi.custodian`, while `ACTIVE`, consuming the Tranche
+    /// @notice Mints only for `bi.dfabi.minter`, only to `bi.custodian`, while `ACTIVE` and unpaused, consuming the Tranche
     ///         Reference that `data` names for exactly its authorized amount within the caps (the module decides).
     function onMint(
         address sender,
@@ -346,6 +346,7 @@ contract DfabiCoreHook is INotoHooks {
     ) external fromNoto(prepared) {
         if (sender != minter) revert Unauthorized();
         if (status != AssetRegistry.Status.ACTIVE) revert StatusForbids();
+        if (paused) revert SeriesPaused();
         if (to != custodian) revert InvalidRecipient();
         if (data.length != 32) revert InvalidTrancheReference();
         _checkDenomination(amount);
