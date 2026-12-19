@@ -15,6 +15,7 @@ import { conversionReferenceCommitment } from './commitments.ts';
 import { withConversionLock } from './conversions.ts';
 import { transaction } from './db.ts';
 import { rdInstance, rdSigningIdentities } from './deployments.ts';
+import { ledgerWrite } from './ledger-writes.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import { biSeriesInstance, trancheDistribution } from './primary-awards.ts';
@@ -124,7 +125,7 @@ async function sweepable(pool: pg.Pool, paladin: PaladinAdapter, custodian: stri
   return distribution.received;
 }
 
-/** Each approved sweep, step by step under its fixed keys: authorize, burn to finality, then credit the issuer. */
+/** Each approved sweep, step by step, each under its own key: authorize, burn to finality, then credit the issuer. */
 export function proceedsSweeps({ pool, paladin, mockRtgs, treasury, barrier, log }: { pool: pg.Pool; paladin?: PaladinAdapter; mockRtgs?: MockRtgsAdapter; treasury: string; barrier?: { open(): boolean }; log: FastifyBaseLogger }) {
   const wait = (id: string, why: string) => pool.query('UPDATE proceeds_sweep SET failure = $2 WHERE id = $1', [id, why.slice(0, 500)]);
 
@@ -134,14 +135,12 @@ export function proceedsSweeps({ pool, paladin, mockRtgs, treasury, barrier, log
       const rd = await rdInstance(pool);
       if (!rd) return wait(w.id, 'RD is not deployed');
       if (!w.authorization_receipt) {
-        const receipt = await paladin.sendToHook(keyOf(w.reference, 'authorize'), rd.group, rd.hook, rdSigningIdentities.conversionRegistrar, 'authorizeProceedsSweep', [
-          w.commitment,
-          w.wallet,
-          w.amount,
-        ]);
+        const receipt = await ledgerWrite(pool, keyOf(w.reference, 'authorize'), (key) =>
+          paladin.sendToHook(key, rd.group, rd.hook, rdSigningIdentities.conversionRegistrar, 'authorizeProceedsSweep', [w.commitment, w.wallet, w.amount]),
+        );
         await pool.query('UPDATE proceeds_sweep SET authorization_receipt = $2 WHERE id = $1', [w.id, { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber }]);
       }
-      const receipt = await paladin.burnNoto(keyOf(w.reference, 'burn'), rd.noto, treasury, w.amount, w.commitment);
+      const receipt = await ledgerWrite(pool, keyOf(w.reference, 'burn'), (key) => paladin.burnNoto(key, rd.noto, treasury, w.amount, w.commitment));
       const final = (await paladin.notoTransfers(rd.noto, receipt.blockNumber)).find((t) => t.transactionHash === receipt.transactionHash);
       if (!final) return wait(w.id, 'the burn is submitted; waiting for it in a confirmed block');
       await pool.query(`UPDATE proceeds_sweep SET status = 'CREDIT_PENDING', burned = $2, failure = NULL WHERE id = $1`, [

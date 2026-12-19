@@ -12,6 +12,7 @@ import type pg from 'pg';
 import { audit } from './audit.ts';
 import { biOrganizationId, ledgerUnitsPerRupiah, type Role } from './config.ts';
 import { rdInstance } from './deployments.ts';
+import { ledgerWrite } from './ledger-writes.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import { dfabiSigningIdentities } from './deployments.ts';
@@ -629,7 +630,8 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     if (!pause || pause.ledger) return;
     if (!(await rdInstance(pool))) return;
     try {
-      const applied = await changeRdPolicy(pool, paladin, { change: 'conversion-pause', paused: pause.paused }, null);
+      // Each try is a policy version with a key of its own.
+      const applied = await ledgerWrite(pool, `conversion-pause/${pause.id}`, () => changeRdPolicy(pool, paladin, { change: 'conversion-pause', paused: pause.paused }, null), { safety: pause.paused });
       await pool.query('UPDATE conversion_pause SET ledger = $2, failure = NULL WHERE id = $1', [pause.id, { transactionHash: applied.transactionHash, policyVersion: applied.version }]);
     } catch (err) {
       await pool.query('UPDATE conversion_pause SET failure = $2 WHERE id = $1', [pause.id, (err instanceof Error ? err.message : String(err)).slice(0, 500)]);
@@ -644,7 +646,12 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       const instance = (await reconciledInstances(pool)).find((i) => i.seriesCode === p.series_code && !i.compromised);
       if (!instance) continue;
       try {
-        const receipt = await paladin.dfabiPolicyChange(`dfabi-pause/${p.id}`, instance.group, instance.hook, dfabiSigningIdentities.policyAdmin, 'setPaused', [p.paused]);
+        const receipt = await ledgerWrite(
+          pool,
+          `dfabi-pause/${p.id}`,
+          (key) => paladin.dfabiPolicyChange(key, instance.group, instance.hook, dfabiSigningIdentities.policyAdmin, 'setPaused', [p.paused]),
+          { safety: p.paused },
+        );
         await pool.query('UPDATE dfabi_pause SET ledger = $2, failure = NULL WHERE id = $1', [p.id, { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber }]);
       } catch (err) {
         await pool.query('UPDATE dfabi_pause SET failure = $2 WHERE id = $1', [p.id, (err instanceof Error ? err.message : String(err)).slice(0, 500)]);

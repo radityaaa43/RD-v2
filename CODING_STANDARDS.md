@@ -11,6 +11,7 @@ A route that lets one Operator cancel or recover alone meets ADR-0024's five con
 ## Ledger calls and time
 
 - An idempotency key comes from an id that is unique across every deployment, such as a UUID or a ledger id. A business reference, such as a Tranche ref, repeats across fresh databases on the same ledger.
+- A reverted private transaction keeps its idempotency key for good. A write a poll repeats goes through `ledgerWrite` or the Recovery Engine, never to the adapter under a fixed key.
 - One decision reads the clock once and passes that instant down. Two reads in one tick let a deadline fall between them.
 - A test that moves balances takes the same lock as the production code that moves them.
 

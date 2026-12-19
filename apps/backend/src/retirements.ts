@@ -12,6 +12,7 @@ import { audit, auditSystem, refuse } from './audit.ts';
 import { couponDates } from './bdt.ts';
 import { transaction } from './db.ts';
 import { dfabiSigningIdentities } from './deployments.ts';
+import { ledgerWrite } from './ledger-writes.ts';
 import type { HookGroup, PaladinAdapter, RegistryStatus } from './paladin.ts';
 import { trancheDistribution } from './primary-awards.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
@@ -182,12 +183,14 @@ export function retirements({
       if (!runId) return wait(r.id, 'No reconciliation run could be made');
       const after = unmet(await check(pool, paladin, custodian, s, runId));
       if (after.length) return wait(r.id, after.map((c) => c.detail).join('; '));
-      const receipt = await paladin.sendToHook(keyOf(r.id, 'hook'), { id: s.group_id, address: s.group_address }, s.hook_address, dfabiSigningIdentities.policyAdmin, 'setStatus', [retired]);
+      const receipt = await ledgerWrite(pool, keyOf(r.id, 'hook'), (key) =>
+        paladin.sendToHook(key, { id: s.group_id, address: s.group_address }, s.hook_address, dfabiSigningIdentities.policyAdmin, 'setStatus', [retired]),
+      );
       r.hook_receipt = { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber };
       await pool.query('UPDATE retirement SET hook_receipt = $2, reconciliation_run_id = $3 WHERE id = $1', [r.id, r.hook_receipt, runId]);
     }
-    // The registry mirrors the hook (spec §5.11); retried under the same key until it does.
-    const receipt = await paladin.setRegistryStatus(keyOf(r.id, 'registry'), registry, dfabiSigningIdentities.registrar, s.instance_id, 'RETIRED');
+    // The registry mirrors the hook (spec §5.11); retried until it does.
+    const receipt = await ledgerWrite(pool, keyOf(r.id, 'registry'), (key) => paladin.setRegistryStatus(key, registry, dfabiSigningIdentities.registrar, s.instance_id, 'RETIRED'));
     await pool.query(`UPDATE retirement SET status = 'RETIRED', registry_receipt = $2, failure = NULL, retired_at = now() WHERE id = $1`, [
       r.id,
       { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber },

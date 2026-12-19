@@ -184,6 +184,20 @@ describe('implementation integrity monitoring (§8.7)', () => {
     });
   });
 
+  it('marks an Asset Instance on the registry although the ledger keeps refusing the mark of another', async () => {
+    // An instance the registry does not know, read before the real one.
+    await w.bi.stack.pool.query(
+      `INSERT INTO registry_instance (instance_id, series_code, terms_version, terms_manifest_cid, module_version, noto_address, group_address, hook_address, status, integrity_status)
+       SELECT '0x00', '0x00', terms_version, terms_manifest_cid, module_version, noto_address, group_address, hook_address, 'ACTIVE', 'COMPROMISED' FROM registry_instance`,
+    );
+    await until(async () => (await w.bi.stack.pool.query('SELECT 1 FROM ledger_write')).rowCount, (n) => !!n);
+    w.proxy.implementation = rogue;
+
+    await until(w.atBi, (r) => r.integrityStatus === 'COMPROMISED' && r.status === 'COMPROMISED');
+
+    expect((await w.paladin.registryEntry(w.registry, w.active.instanceId)).status).toBe('COMPROMISED');
+  });
+
   it('refuses an instance.compromised that does not come from BI', async () => {
     const mandiri = credentials('mandiri');
     await w.bri.reloadPeers([peerEntry(credentials('bi'), w.bi.url), peerEntry(mandiri, 'https://127.0.0.1:1')]);

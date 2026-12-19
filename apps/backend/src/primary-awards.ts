@@ -31,6 +31,7 @@ import { awardCommitment } from './commitments.ts';
 import { biOrganizationId, ledgerUnitsPerRupiah, type OrganizationConfig } from './config.ts';
 import { transaction } from './db.ts';
 import { dfabiSigningIdentities, rdInstance } from './deployments.ts';
+import { ledgerWrite } from './ledger-writes.ts';
 import { enqueueMessage, markSettlementFinalized, type Messaging } from './messaging.ts';
 import { priceFromYield, settlementAmount } from '@rd-v2/convention';
 import type { Convention, MockDetpAdapter, PricingMethod } from './mock-detp.ts';
@@ -471,24 +472,28 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
         WHERE m.status = 'APPROVED' AND m.minted IS NULL`,
     );
     for (const m of rows) {
-      const series = await biSeriesInstance(pool, m.series_code);
-      if (!series) continue;
-      const custodianAddress = await paladin.resolveSigningIdentity(custodian!);
-      const eligibilityKey = `dfabi-eligibility/${series.instanceId}/custodian`;
-      await paladin.dfabiPolicyChange(eligibilityKey, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setEligible', [custodianAddress, true]);
-      await auditGrant(eligibilityKey, `dfabi-eligibility ${series.instanceId} ${custodian} for Tranche ${m.tranche_reference}`);
-      const receipt = await paladin.mintNoto(
-        `dfabi-mint/${m.id}`,
-        series.noto,
-        dfabiSigningIdentities.minter,
-        custodian!,
-        (BigInt(m.amount) * ledgerUnitsPerRupiah).toString(),
-        keccakText(m.tranche_reference),
-      );
-      // A receipt is progress: the mint is final once its Transfer is in a confirmed block this node indexed (spec §7.4).
-      const final = (await paladin.notoTransfers(series.noto, receipt.blockNumber)).find((t) => t.transactionHash === receipt.transactionHash);
-      if (final) await pool.query('UPDATE mint_authorization SET minted = $2 WHERE id = $1', [m.id, { transactionHash: final.transactionHash, blockNumber: final.blockNumber }]);
+      try {
+        await mintOne(paladin, m);
+      } catch {
+        // One Tranche's refused mint never holds the others, nor the Awards.
+        log.warn({ errorCategory: 'tranche-mint-failed', mintAuthorizationId: m.id }, "A Tranche's mint failed; it is retried");
+      }
     }
+  }
+
+  async function mintOne(paladin: PaladinAdapter, m: { id: string; amount: string; tranche_reference: string; series_code: string }) {
+    const series = await biSeriesInstance(pool, m.series_code);
+    if (!series) return;
+    const custodianAddress = await paladin.resolveSigningIdentity(custodian!);
+    const eligibilityKey = `dfabi-eligibility/${series.instanceId}/custodian`;
+    await ledgerWrite(pool, eligibilityKey, (key) => paladin.dfabiPolicyChange(key, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setEligible', [custodianAddress, true]));
+    await auditGrant(eligibilityKey, `dfabi-eligibility ${series.instanceId} ${custodian} for Tranche ${m.tranche_reference}`);
+    const receipt = await ledgerWrite(pool, `dfabi-mint/${m.id}`, (key) =>
+      paladin.mintNoto(key, series.noto, dfabiSigningIdentities.minter, custodian!, (BigInt(m.amount) * ledgerUnitsPerRupiah).toString(), keccakText(m.tranche_reference)),
+    );
+    // A receipt is progress: the mint is final once its Transfer is in a confirmed block this node indexed (spec §7.4).
+    const final = (await paladin.notoTransfers(series.noto, receipt.blockNumber)).find((t) => t.transactionHash === receipt.transactionHash);
+    if (final) await pool.query('UPDATE mint_authorization SET minted = $2 WHERE id = $1', [m.id, { transactionHash: final.transactionHash, blockNumber: final.blockNumber }]);
   }
 
   /** Takes a minted Tranche's approved Awards from Mock D-ETP, all of them at once, as settlement instructions. */
@@ -578,10 +583,13 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
       }
       if (!w.calendar_version) return wait(w, 'BI holds no Business Calendar version in effect on the settlement date');
       const holdingName = `${w.organization_id}.dfabi.holding@${w.organization_id}`;
-      const eligible = await engine.submit(attempt, 'eligibility', async (key) =>
-        paladin.dfabiPolicyChange(key, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setEligible', [await paladin.resolveSigningIdentity(holdingName), true]),
-      );
-      if (eligible.status !== 'success') return wait(w, `the DFABI Holding Wallet is not eligible yet: ${eligible.status === 'failed' ? eligible.failure : 'submitted, not confirmed'}`);
+      try {
+        await ledgerWrite(pool, keyOf(attempt, 'eligibility'), async (key) =>
+          paladin.dfabiPolicyChange(key, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setEligible', [await paladin.resolveSigningIdentity(holdingName), true]),
+        );
+      } catch (err) {
+        return wait(w, `the DFABI Holding Wallet is not eligible yet: ${(err as Error).message}`);
+      }
       await auditGrant(keyOf(attempt, 'eligibility'), `dfabi-eligibility ${series.instanceId} ${w.organization_id}.dfabi.holding for Award ${w.award_reference}`);
       let locked: { lockId: string } | undefined;
       const lock = await engine.submit(attempt, 'lock', async (key) => (locked = await paladin.lockNoto(key, series.noto, custodian!, nominalRaw(w))).receipt, { newOperation: true });

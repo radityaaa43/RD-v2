@@ -10,6 +10,7 @@ import type { BesuAdapter } from './besu.ts';
 import { addBusinessDays, versionInEffect, type CalendarVersion } from './business-calendar.ts';
 import { ledgerUnitsPerRupiah, type NotoBaseline } from './config.ts';
 import { fetchVerified, pinVerified, type IpfsAdapter } from './ipfs.ts';
+import { currentLedgerKey, ledgerWrite } from './ledger-writes.ts';
 import type { HookGroup, HookKind, LedgerReceipt, PaladinAdapter, RegistryMetadata } from './paladin.ts';
 import { Problem } from './problem.ts';
 import { contractModules, type ProductConfiguration } from './products.ts';
@@ -173,6 +174,8 @@ interface StepRow {
   verification: Record<string, unknown>;
 }
 
+const stepKey = (id: string, step: string) => `asset-instance/${id}/${step}`;
+
 /** What a step hands back: its reference, its ledger receipt if it wrote, what it verified, and the instance columns it fills. */
 interface StepResult {
   reference: string;
@@ -231,7 +234,9 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
     const done = new Map(
       (await db.query<StepRow>('SELECT * FROM deployment_step WHERE asset_instance_id = $1', [id])).rows.map((s) => [s.step, s]),
     );
-    const key = (step: string) => `asset-instance/${instance.id}/${step}`;
+    const keys = new Map<string, string>();
+    /** The idempotency key of a step's current try. */
+    const key = (step: string) => keys.get(step)!;
     const group = (): HookGroup => ({ id: done.get('create-hook-group')!.verification.groupId as string, address: contract('create-hook-group') });
     const contract = (step: string) => done.get(step)!.contract_address!;
 
@@ -489,7 +494,10 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
       if (done.has(step)) continue;
       let result: StepResult;
       try {
-        result = await perform();
+        result = await ledgerWrite(pool, stepKey(instance.id, step), (k) => {
+          keys.set(step, k);
+          return perform();
+        });
       } catch (err) {
         const failure = `${step}: ${err instanceof Error ? err.message : String(err)}`.slice(0, 500);
         await db.query('UPDATE asset_instance SET failure = $2, updated_at = now() WHERE id = $1', [id, failure]);
@@ -555,7 +563,7 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
           const registered =
             paladin && registry
               ? (await paladin.registryEntry(registry, instance.instance_id)).status !== 'NONE' ||
-                ['pending', 'success'].includes((await paladin.transaction(`asset-instance/${instance.id}/register-instance`))?.status ?? '')
+                ['pending', 'success'].includes((await paladin.transaction(await currentLedgerKey(pool, stepKey(instance.id, 'register-instance'))))?.status ?? '')
               : false;
           if (!['APPROVED', 'DEPLOYING'].includes(instance.status) || registered) {
             throw new Problem(409, 'not-abandonable', 'Only a deployment not yet registered can be abandoned');

@@ -465,10 +465,11 @@ const errorNames = new Map(
  * `PD012221: No error ABI available to decode 0x33d29c8c`, which becomes `… 0x33d29c8c (TradingCutoffPassed)`.
  */
 /**
- * Whether a write failed because the ledger reverted it: the adapter's submit throws "<key>: reverted: …" for a
- * failed receipt. Anything else (node down, no receipt yet) is not a revert and is tried again.
+ * Whether a write failed because the ledger refused it: the adapter's submit throws "<key>: reverted: …" for a failed
+ * receipt, and the node's PD012216 or PD012221 for a public transaction whose gas estimate reverts, which it never sends.
+ * Anything else (node down, no receipt yet) is not a refusal and is tried again.
  */
-export const isLedgerRevert = (err: unknown) => err instanceof Error && /(^|: )reverted: /.test(err.message);
+export const isLedgerRevert = (err: unknown): boolean => err instanceof Error && (/(^|: )(reverted: |PD012216|PD012221)/.test(err.message) || isLedgerRevert(err.cause));
 
 export const namedReverts = (failure: string) => failure.replace(/0x[0-9a-fA-F]{8}\b(?! \()/g, (selector) => (errorNames.has(selector.toLowerCase()) ? `${selector} (${errorNames.get(selector.toLowerCase())})` : selector));
 

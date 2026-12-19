@@ -7,6 +7,7 @@ import type pg from 'pg';
 import type { BesuAdapter } from './besu.ts';
 import type { Envelope } from './business-message.ts';
 import { dfabiSigningIdentities, rdSigningIdentities } from './deployments.ts';
+import { ledgerWrite } from './ledger-writes.ts';
 import { enqueueMessage } from './messaging.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import type { NotoBaseline } from './config.ts';
@@ -124,11 +125,17 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi, baseline }: Inte
   async function mirrorOnRegistry() {
     if (!bi) return;
     const { rows } = await pool.query<{ instance_id: string }>(
-      `SELECT instance_id FROM registry_instance WHERE integrity_status = 'COMPROMISED' AND status NOT IN ('COMPROMISED', 'RETIRED')`,
+      `SELECT instance_id FROM registry_instance WHERE integrity_status = 'COMPROMISED' AND status NOT IN ('COMPROMISED', 'RETIRED') ORDER BY instance_id`,
     );
     for (const { instance_id } of rows) {
-      await bi.paladin.setRegistryStatus(`integrity/${instance_id}/compromised`, bi.registry, rdSigningIdentities.registrar, instance_id, 'COMPROMISED');
-      await pool.query(`UPDATE registry_instance SET status = 'COMPROMISED' WHERE instance_id = $1`, [instance_id]);
+      const { paladin, registry } = bi;
+      try {
+        await ledgerWrite(pool, `integrity/${instance_id}/compromised`, (key) => paladin.setRegistryStatus(key, registry, rdSigningIdentities.registrar, instance_id, 'COMPROMISED'), { safety: true });
+        await pool.query(`UPDATE registry_instance SET status = 'COMPROMISED' WHERE instance_id = $1`, [instance_id]);
+      } catch (err) {
+        // One instance's refused mark never holds the others.
+        log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown', instanceId: instance_id }, 'The registry did not take the COMPROMISED mark; it is retried');
+      }
     }
   }
 

@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { couponPaymentKey } from '../src/commitments.ts';
 import { MockRtgsRefusal, type MockRtgsAdapter } from '../src/mock-rtgs.ts';
 import type { NotoCoinEvent } from '../src/paladin.ts';
-import { startIssuanceStacks, until } from './issuance-stacks.ts';
+import { refuseFirstTries, retriedWrites, startIssuanceStacks, until } from './issuance-stacks.ts';
 import { call, clock, signed } from './peer-stack.ts';
 import { scriptedPaladin } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
@@ -57,6 +57,7 @@ const events = async (side: 'bi' | 'bri') =>
 
 beforeAll(async () => {
   s = await startIssuanceStacks(faultyRtgs, {}, { settlementGuardAddress: '0x00000000000000000000000000000000000000a1', reconciliationIntervalMs: 50 });
+  await refuseFirstTries(s, 'coupon-event/.+/register|freeze-window/.+');
   await s.bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   issuer = await s.bi.stack.signIn('bi.issuer-rep');
   const product = (await biPost('/v1/products', s.biOperator, { name: 'SBN freeze', preset: 'SBN', contractModule: 'fixed-coupon-module/1.0.0', recordDateFreezeWindow: true })).json();
@@ -136,6 +137,7 @@ async function distributed(assetInstanceId: string, instanceId: string, minted: 
 
 afterAll(async () => {
   clock.offsetMs = 0;
+  expect(await retriedWrites(s)).toEqual(['coupon-event/register', 'freeze-window']);
   await s.stop();
 });
 

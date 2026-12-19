@@ -33,6 +33,7 @@ import { conversionReferenceCommitment } from './commitments.ts';
 import { biOrganizationId, type OrganizationConfig } from './config.ts';
 import { transaction } from './db.ts';
 import { dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './deployments.ts';
+import { ledgerWrite } from './ledger-writes.ts';
 import { enqueueMessage } from './messaging.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import { paymentTypes, type AuthorizationStatus, type HookGroup, type PaladinAdapter, type PreparedLock } from './paladin.ts';
@@ -378,8 +379,10 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
     if (!e.funding?.matured && seconds(now()) >= Number(e.maturity_date)) {
       const series = await biSeries(pool, { instanceId: e.instance_id });
       if (series) {
-        await paladin.sendToHook(`${fundingOperation}/${e.event_id}/matured`, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setStatus', [dfabiStatus.MATURED]);
-        if (registry) await paladin.setRegistryStatus(`${fundingOperation}/${e.event_id}/registry-matured`, registry, dfabiSigningIdentities.registrar, e.instance_id, 'MATURED');
+        await ledgerWrite(pool, `${fundingOperation}/${e.event_id}/matured`, (key) => paladin.sendToHook(key, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setStatus', [dfabiStatus.MATURED]));
+        if (registry) {
+          await ledgerWrite(pool, `${fundingOperation}/${e.event_id}/registry-matured`, (key) => paladin.setRegistryStatus(key, registry, dfabiSigningIdentities.registrar, e.instance_id, 'MATURED'));
+        }
         await pool.query(`UPDATE redemption_event SET funding = funding || '{"matured": true}' WHERE id = $1`, [e.id]);
       }
     }

@@ -35,6 +35,8 @@ export interface PaladinScript {
   submitted?: string[];
   /** Writes of this method wait in the node's queue, unconfirmed, until `ledger.flush()`; their callers time out. */
   queue?: keyof PaladinAdapter;
+  /** The ledger refuses every write whose key matches. */
+  refuse?: RegExp;
   /** Runs when a backend asks about a key, which it does right before it sends: a change made here lands mid-step. */
   onTransaction?: (key: string) => Promise<unknown>;
 }
@@ -269,6 +271,14 @@ export class ScriptedLedger {
   }
 }
 
+/**
+ * Public transactions (s3/rd-policy.test.ts): the node refuses one whose gas estimate reverts before it takes the key, so the
+ * same key may be sent again. A private one that reverts, or a public one that reverts once sent, keeps its key.
+ */
+const publicWrites = new Set<keyof PaladinAdapter>([
+  'registerInstance', 'updateRegistryMetadata', 'setRegistryStatus', 'renewLease', 'spendLock', 'createAtom', 'executeAtom', 'cancelAtom', 'retryRelease',
+]);
+
 const address = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex').slice(0, 40)}`;
 /** The settlement guard and RestrictedAtomFactory of the scripted ledger: what an S1 stack configures. */
 export const scriptedGuard = '0x00000000000000000000000000000000000000a1';
@@ -328,11 +338,14 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     }
     if (interrupt) script.interrupt = undefined;
     if (interrupt && !interrupt.after) throw new Error(`${method} interrupted (scripted)`);
+    // A key whose transaction reverted stays bound to it: the node answers the same revert and runs nothing again.
+    const failure = ledger.failures.get(key);
+    if (failure) throw new Error(failure);
     const land = () => {
       const receipt: LedgerReceipt = { transactionId: hash(`tx/${key}`).slice(0, 34), transactionHash: hash(key), blockNumber: ++ledger.block };
       try {
+        if (script.refuse?.test(key)) refuse('Scripted');
         ledger.receipts.set(key, apply(receipt));
-        ledger.failures.delete(key);
       } catch (err) {
         ledger.failures.set(key, (err as Error).message);
         throw err;
@@ -346,7 +359,13 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       throw new Error(`${key}: no receipt within 120s (scripted)`);
     }
     if (!ledger.receipts.has(key)) {
-      land();
+      try {
+        land();
+      } catch (err) {
+        if (!publicWrites.has(method)) throw err;
+        ledger.failures.delete(key);
+        throw new Error(`${key}: PD012216: Transaction reverted ${(err as Error).message.replace(/^reverted: /, '')}()`, { cause: err });
+      }
       script.submitted?.push(method);
     }
     if (interrupt) throw new Error(`${method} reply lost (scripted)`);

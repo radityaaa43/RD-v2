@@ -4,7 +4,7 @@
 // deployed; their ownership at the trading cutoff is scripted (Bank BRI holds Rp4 bn of the SBN, the custodian the rest).
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { NotoCoinEvent } from '../src/paladin.ts';
-import { startIssuanceStacks, until } from './issuance-stacks.ts';
+import { refuseFirstTries, retriedWrites, startIssuanceStacks, until } from './issuance-stacks.ts';
 // After the stacks: reconciliation.ts sits in an import cycle that app.ts resolves.
 import { reconciliation } from '../src/reconciliation.ts';
 import { clock } from './peer-stack.ts';
@@ -140,6 +140,7 @@ async function series(preset: 'SBN' | 'SRBI', n: number, holdings: { custodian: 
 beforeAll(async () => {
   const config = { atomDeadlineMs: 30 * minute, recoveryGracePeriodMs: 1000 };
   s = await startIssuanceStacks((a) => a, config, config);
+  await refuseFirstTries(s, '.+/(registry-)?matured');
   await s.bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   issuer = await s.bi.stack.signIn('bi.issuer-rep');
   const policyAdmin = await s.bi.stack.signIn('bi.policy-admin');
@@ -150,7 +151,10 @@ beforeAll(async () => {
   s.ledger.now = () => clock.now().getTime();
 }, 60_000);
 
-afterAll(() => s.stop());
+afterAll(async () => {
+  expect((await retriedWrites(s)).map((w) => w.split('/').at(-1))).toEqual(['matured', 'registry-matured']);
+  await s.stop();
+});
 afterEach(() => {
   clock.offsetMs = 0;
 });

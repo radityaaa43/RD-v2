@@ -156,3 +156,20 @@ export async function startIssuanceStacks(
     },
   };
 }
+
+type IssuanceStacks = Awaited<ReturnType<typeof startIssuanceStacks>>;
+
+/**
+ * Makes BI's ledger refuse the first try of every write whose key matches `writes`, and each retry due at once: the flow must
+ * then finish on its own.
+ */
+export async function refuseFirstTries(s: Pick<IssuanceStacks, 'bi' | 'biScript'>, writes: string) {
+  s.biScript.refuse = new RegExp(`^(${writes})(?<!/retry-\\d+)$`);
+  await s.bi.stack.pool.query(`
+    CREATE FUNCTION retry_at_once() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.next_attempt_at := now(); RETURN NEW; END $$;
+    CREATE TRIGGER retry_at_once BEFORE INSERT OR UPDATE ON ledger_write FOR EACH ROW EXECUTE FUNCTION retry_at_once();`);
+}
+
+/** The kinds of write BI sent again after a refusal: their keys without the ids. */
+export const retriedWrites = async (s: Pick<IssuanceStacks, 'bi'>) =>
+  [...new Set((await s.bi.stack.pool.query<{ write_key: string }>('SELECT write_key FROM ledger_write')).rows.map((r) => r.write_key.split('/').filter((part) => /^[a-z-]+$/.test(part)).join('/')))].sort();

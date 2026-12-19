@@ -122,6 +122,7 @@ interface VersionRow {
   changed_by_name?: string | null;
   checker_id: string | null;
   transaction_hash: string | null;
+  ledger_key: string;
   created_at: Date;
 }
 
@@ -254,7 +255,7 @@ export function couponPaymentRefusal(current: Awaited<ReturnType<typeof currentR
   return null;
 }
 
-const ledgerFailure = () => new Problem(502, 'ledger-write-failed', 'The RD hook did not confirm the policy change');
+const ledgerFailure = (cause?: unknown) => Object.assign(new Problem(502, 'ledger-write-failed', 'The RD hook did not confirm the policy change'), { cause });
 
 /** An RD instance's hook, as the deployment saga recorded it. */
 export interface RdHook {
@@ -286,7 +287,7 @@ async function policyLocked<T>(pool: pg.Pool, rd: RdHook, work: (client: pg.Pool
 async function send(client: pg.PoolClient, paladin: PaladinAdapter, rd: RdHook, row: VersionRow) {
   const [method, args] = await hookCall(paladin, row.version, row.change as RdPolicyChange);
   try {
-    const receipt = await paladin.sendToHook(`rd-policy/${rd.instanceId}/${row.version}`, rd.group, rd.hook, rdSigningIdentities.policyAdmin, method, args);
+    const receipt = await paladin.sendToHook(row.ledger_key, rd.group, rd.hook, rdSigningIdentities.policyAdmin, method, args);
     const { rows } = await client.query<VersionRow>(
       `UPDATE rd_policy_version v SET status = 'APPLIED', transaction_hash = $3 WHERE instance_id = $1 AND version = $2
        RETURNING v.*, (SELECT display_name FROM app_user WHERE id = v.changed_by) AS changed_by_name`,
@@ -297,7 +298,7 @@ async function send(client: pg.PoolClient, paladin: PaladinAdapter, rd: RdHook, 
     if (isLedgerRevert(err)) {
       await client.query('DELETE FROM rd_policy_version WHERE instance_id = $1 AND version = $2', [rd.instanceId, row.version]);
     }
-    throw ledgerFailure();
+    throw ledgerFailure(err);
   }
 }
 

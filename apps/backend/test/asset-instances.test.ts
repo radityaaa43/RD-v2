@@ -282,6 +282,35 @@ describe('an interrupted or abandoned deployment (AC-02.4)', () => {
     expect(env.ledger.notos.size).toBe(1);
   });
 
+  it('sends a step the ledger refused again under a new key, which its step record names', async () => {
+    env.script.refuse = /\/(bind-noto|register-instance)$/;
+    const id = await approve();
+    for (const step of ['bind-noto', 'register-instance']) {
+      expect((await until(env.stack, operator, id, (i) => !!i.failure?.startsWith(step))).failure).toMatch(/Scripted/);
+      await env.stack.pool.query('UPDATE ledger_write SET next_attempt_at = now()');
+      await post(`/v1/asset-instances/${id}/deploy`, operator);
+    }
+
+    const { steps } = await active(id);
+
+    const referenceOf = (step: string) => steps.find((s: { step: string }) => s.step === step).deploymentReference;
+    expect(referenceOf('bind-noto')).toBe(`asset-instance/${id}/bind-noto/retry-1`);
+    expect(referenceOf('register-instance')).toBe(`asset-instance/${id}/register-instance/retry-1`);
+    expect(referenceOf('activate')).toBe(`asset-instance/${id}/activate`);
+  });
+
+  it('cannot be abandoned while a registration sent again after a refusal is still pending on the ledger', async () => {
+    env.script.refuse = /\/register-instance$/;
+    const id = await approve();
+    await stopped(id);
+    await env.stack.pool.query('UPDATE ledger_write SET next_attempt_at = now()');
+    env.script.queue = 'registerInstance';
+    await post(`/v1/asset-instances/${id}/deploy`, operator);
+    await until(env.stack, operator, id, (i) => i.failure !== null && !i.failure.includes('Scripted'));
+
+    expect((await post(`/v1/asset-instances/${id}/abandon`, operator)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:not-abandonable' });
+  });
+
   it('resumes on its own when the backend restarts', async () => {
     env.script.interrupt = { method: 'registerInstance' };
     const id = await approve();
