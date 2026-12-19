@@ -14,9 +14,9 @@
 // registry move to RETIRED; nothing is deleted.
 import { useState, type FormEvent } from 'react';
 import { send, usePoll, type AssetInstance, type CouponEvent, type CouponScheduleEntry, type Instruction, type InventoryBurn, type MintAuthorization, type Page, type PrimaryAward, type Problem, type ProceedsSweep, type Redemption, type RedemptionEvent, type Retirement, type RetirementCheck, type RetirementCondition, type Session } from './api.ts';
-import { canProposeSweep, canRequestCouponOverride, decidesInstruction, decidesSweep, redeems, redemptionEventActions, requestsRetirement, retirementActions } from './dfabi-actions.ts';
+import { canProposeSweep, canRequestCouponOverride, decidesSweep, redeems, redemptionEventActions, requestsRetirement, retirementActions } from './dfabi-actions.ts';
 import { formatNominal, formatRupiah } from './format.ts';
-import { Bank, businessTime, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, useOrganizationNames } from './ui.tsx';
+import { Bank, businessTime, Decision, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, TableFooter, useOrganizationNames } from './ui.tsx';
 
 /** Raw DFABI units as Nominal in rupiah. */
 const nominal = (raw: string) => formatNominal((BigInt(raw) / 10_000n).toString());
@@ -60,37 +60,40 @@ function CouponEvents({ session, isBank, focus }: { session: Session; isBank: bo
             helper={isBank ? 'A Coupon Event appears here once BI approves the Entitlements of a coupon your bank holds.' : 'Take the Record Date snapshot of a coupon once its Checkpoint has passed.'}
           />
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Series</th>
-                <th scope="col" className="num">Coupon date</th>
-                <th scope="col" className="num">Record Date</th>
-                <th scope="col" className="num">{isBank ? 'Your Entitlement' : 'Total'}</th>
-                <th scope="col">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {events.data.map((e) => (
-                <tr
-                  key={e.id}
-                  className="selectable"
-                  aria-selected={selected === e.id}
-                  tabIndex={0}
-                  onClick={() => setSelected(e.id)}
-                  onKeyDown={(event) => (event.key === 'Enter' || event.key === ' ') && setSelected(e.id)}
-                >
-                  <td>{e.seriesCode}</td>
-                  <td className="num">{formatDate(e.couponDate)}</td>
-                  <td className="num">{formatDate(e.recordDate)}</td>
-                  <td className="num">{e.total ? formatRupiah(e.total) : '—'}</td>
-                  <td>
-                    <StatusPill status={e.paymentStatus ?? e.status} />
-                  </td>
+        <>
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Series</th>
+                  <th scope="col" className="num">Coupon date</th>
+                  <th scope="col" className="num">Record Date</th>
+                  <th scope="col" className="num">{isBank ? 'Your Entitlement' : 'Total'}</th>
+                  <th scope="col">Status</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {events.data.map((e) => (
+                  <tr
+                    key={e.id}
+                    className="selectable"
+                    aria-selected={selected === e.id}
+                    tabIndex={0}
+                    onClick={() => setSelected(e.id)}
+                    onKeyDown={(event) => (event.key === 'Enter' || event.key === ' ') && setSelected(e.id)}
+                  >
+                    <td>{e.seriesCode}</td>
+                    <td className="num">{formatDate(e.couponDate)}</td>
+                    <td className="num">{formatDate(e.recordDate)}</td>
+                    <td className="num">{e.total ? formatRupiah(e.total) : '—'}</td>
+                    <td>
+                      <StatusPill status={e.paymentStatus ?? e.status} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <TableFooter shown={events.data.length} />
+          </>
         )}
       </section>
       {chosen && <CouponEventDetail event={chosen} session={session} isBank={isBank} names={names} onDecided={events.reload} />}
@@ -124,28 +127,31 @@ function CouponSchedule() {
       ) : schedule.data.length === 0 ? (
         <Empty line="No fixed coupon Series is active" helper="The coupons of an active SBN Series appear here with their Record Dates." />
       ) : (
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">Series</th>
-              <th scope="col" className="num">Coupon date</th>
-              <th scope="col" className="num">Record Date</th>
-              <th scope="col" className="num">Checkpoint</th>
-              <th scope="col">Coupon Event</th>
-            </tr>
-          </thead>
-          <tbody>
-            {schedule.data.map((entry) => (
-              <tr key={`${entry.assetInstanceId}/${entry.couponDate}`}>
-                <td>{entry.seriesCode}</td>
-                <td className="num">{formatDate(entry.couponDate)}</td>
-                <td className="num">{entry.recordDate ? formatDate(entry.recordDate) : '—'}</td>
-                <td className="num">{entry.checkpointAt ? businessTime.format(new Date(entry.checkpointAt)) : '—'}</td>
-                <td>{entry.couponEvent ? <StatusPill status={entry.couponEvent.status} /> : '—'}</td>
+      <>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Series</th>
+                <th scope="col" className="num">Coupon date</th>
+                <th scope="col" className="num">Record Date</th>
+                <th scope="col" className="num">Checkpoint</th>
+                <th scope="col">Coupon Event</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {schedule.data.map((entry) => (
+                <tr key={`${entry.assetInstanceId}/${entry.couponDate}`}>
+                  <td>{entry.seriesCode}</td>
+                  <td className="num">{formatDate(entry.couponDate)}</td>
+                  <td className="num">{entry.recordDate ? formatDate(entry.recordDate) : '—'}</td>
+                  <td className="num">{entry.checkpointAt ? businessTime.format(new Date(entry.checkpointAt)) : '—'}</td>
+                  <td>{entry.couponEvent ? <StatusPill status={entry.couponEvent.status} /> : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <TableFooter shown={schedule.data.length} />
+        </>
       )}
     </section>
   );
@@ -255,41 +261,44 @@ function CouponEventDetail({ event: e, session, isBank, names, onDecided }: { ev
         )}
       </dl>
       {e.entitlements.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              {!isBank && <th scope="col">Bank</th>}
-              <th scope="col" className="num">Nominal at the Checkpoint</th>
-              <th scope="col" className="num">Entitlement</th>
-              <th scope="col">Status</th>
-              <th scope="col">Coupon Payment</th>
-            </tr>
-          </thead>
-          <tbody>
-            {e.entitlements.map((n) => (
-              <tr key={n.entitlementId} title={n.failure ?? undefined}>
-                {!isBank && (
-                  <td>
-                    <Bank id={n.organizationId} names={names} />
-                  </td>
-                )}
-                <td className="num">{nominal(n.nominal)}</td>
-                <td className="num">{formatRupiah(n.amount)}</td>
-                <td>
-                  <StatusPill status={n.status} />
-                  {n.failure && <p className="helper">{n.failure}</p>}
-                </td>
-                <td className="mono" title={n.payment?.transactionHash}>
-                  {n.payment ? middleTruncate(n.payment.transactionHash) : '—'}
-                </td>
+      <>
+          <table>
+            <thead>
+              <tr>
+                {!isBank && <th scope="col">Bank</th>}
+                <th scope="col" className="num">Nominal at the Checkpoint</th>
+                <th scope="col" className="num">Entitlement</th>
+                <th scope="col">Status</th>
+                <th scope="col">Coupon Payment</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {e.entitlements.map((n) => (
+                <tr key={n.entitlementId} title={n.failure ?? undefined}>
+                  {!isBank && (
+                    <td>
+                      <Bank id={n.organizationId} names={names} />
+                    </td>
+                  )}
+                  <td className="num">{nominal(n.nominal)}</td>
+                  <td className="num">{formatRupiah(n.amount)}</td>
+                  <td>
+                    <StatusPill status={n.status} />
+                    {n.failure && <p className="helper">{n.failure}</p>}
+                  </td>
+                  <td className="mono" title={n.payment?.transactionHash}>
+                    {n.payment ? middleTruncate(n.payment.transactionHash) : '—'}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <TableFooter shown={e.entitlements.length} />
+        </>
       )}
       {!isBank && !pending && canRequestCouponOverride(e, session.user) && (
         <div className="actions">
-          <button type="button" className="primary" disabled={busy} onClick={() => act('POST', '/v1/instructions', { operation: 'coupon-event.retry', payload: { couponEventId: e.id } })}>
+          <button type="button" className="quiet" disabled={busy} onClick={() => act('POST', '/v1/instructions', { operation: 'coupon-event.retry', payload: { couponEventId: e.id } })}>
             Request release
           </button>
           <span className="helper">Held until a BI Approver releases it. Same funding and authorizations, never a second payment</span>
@@ -297,18 +306,17 @@ function CouponEventDetail({ event: e, session, isBank, names, onDecided }: { ev
       )}
       {pending && (
         <div className="actions">
-          {decidesInstruction(pending, session.user) ? (
-            <>
-              <button type="button" className="primary" disabled={busy} onClick={() => act('POST', `/v1/instructions/${pending.id}/approve`)}>
-                Release
-              </button>
-              <button type="button" className="quiet" disabled={busy} onClick={() => act('POST', `/v1/instructions/${pending.id}/reject`)}>
-                Reject
-              </button>
-            </>
-          ) : (
-            <span className="helper">Release requested; awaiting a BI Approver</span>
-          )}
+          <Decision
+            instruction={pending}
+            session={session}
+            awaiting="a BI Approver to release it"
+            approveLabel="Release"
+            onDecided={(next) => {
+              setProblem(next);
+              instructions.reload();
+              onDecided();
+            }}
+          />
         </div>
       )}
       {problem && <ProblemNotice problem={problem} />}
@@ -366,39 +374,42 @@ function RedemptionEvents({ session, focus }: { session: Session; focus?: string
         ) : !events.data ? (
           <div className="skeleton" />
         ) : events.data.length === 0 ? (
-          <Empty line="No Redemption Events yet" helper="Take a Series' Redemption snapshot once its trading cutoff has passed." />
+          <Empty line="No Redemption Events yet" helper="Take a Series' Redemption snapshot once its Trading Cutoff has passed." />
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Series</th>
-                <th scope="col" className="num">Trading cutoff</th>
-                <th scope="col" className="num">Maturity</th>
-                <th scope="col" className="num">Total</th>
-                <th scope="col">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {events.data.map((e) => (
-                <tr
-                  key={e.id}
-                  className="selectable"
-                  aria-selected={selected === e.id}
-                  tabIndex={0}
-                  onClick={() => setSelected(e.id)}
-                  onKeyDown={(event) => (event.key === 'Enter' || event.key === ' ') && setSelected(e.id)}
-                >
-                  <td>{e.seriesCode}</td>
-                  <td className="num">{businessTime.format(new Date(e.tradingCutoff))}</td>
-                  <td className="num">{businessTime.format(new Date(e.maturityDate))}</td>
-                  <td className="num">{e.total ? formatRupiah(e.total) : '—'}</td>
-                  <td>
-                    <StatusPill status={e.status} />
-                  </td>
+        <>
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Series</th>
+                  <th scope="col" className="num">Trading Cutoff</th>
+                  <th scope="col" className="num">Maturity</th>
+                  <th scope="col" className="num">Total</th>
+                  <th scope="col">Status</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {events.data.map((e) => (
+                  <tr
+                    key={e.id}
+                    className="selectable"
+                    aria-selected={selected === e.id}
+                    tabIndex={0}
+                    onClick={() => setSelected(e.id)}
+                    onKeyDown={(event) => (event.key === 'Enter' || event.key === ' ') && setSelected(e.id)}
+                  >
+                    <td>{e.seriesCode}</td>
+                    <td className="num">{businessTime.format(new Date(e.tradingCutoff))}</td>
+                    <td className="num">{businessTime.format(new Date(e.maturityDate))}</td>
+                    <td className="num">{e.total ? formatRupiah(e.total) : '—'}</td>
+                    <td>
+                      <StatusPill status={e.status} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <TableFooter shown={events.data.length} />
+          </>
         )}
       </section>
       {chosen && <RedemptionEventDetail event={chosen} session={session} names={names} onDecided={events.reload} />}
@@ -434,7 +445,7 @@ function RedemptionEventDetail({ event: e, session, names, onDecided }: { event:
         <dd>
           {e.checkpoint ? (
             <>
-              Block {e.checkpoint.blockNumber}, the last before the trading cutoff of {businessTime.format(new Date(e.tradingCutoff))}
+              Block {e.checkpoint.blockNumber}, the last before the Trading Cutoff of {businessTime.format(new Date(e.tradingCutoff))}
             </>
           ) : (
             '—'
@@ -463,35 +474,38 @@ function RedemptionEventDetail({ event: e, session, names, onDecided }: { event:
         )}
       </dl>
       {e.holdings && e.holdings.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">Bank</th>
-              <th scope="col" className="num">Nominal at the Checkpoint</th>
-              <th scope="col" className="num">Principal</th>
-            </tr>
-          </thead>
-          <tbody>
-            {e.holdings.map((h) => {
-              const held = (BigInt(h.unlocked) + BigInt(h.locked)).toString();
-              return (
-                <tr key={h.organizationId}>
-                  <td>
-                    <Bank id={h.organizationId} names={names} />
-                  </td>
-                  <td className="num">{nominal(held)}</td>
-                  <td className="num">{formatRupiah(held)}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+      <>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Bank</th>
+                <th scope="col" className="num">Nominal at the Checkpoint</th>
+                <th scope="col" className="num">Principal</th>
+              </tr>
+            </thead>
+            <tbody>
+              {e.holdings.map((h) => {
+                const held = (BigInt(h.unlocked) + BigInt(h.locked)).toString();
+                return (
+                  <tr key={h.organizationId}>
+                    <td>
+                      <Bank id={h.organizationId} names={names} />
+                    </td>
+                    <td className="num">{nominal(held)}</td>
+                    <td className="num">{formatRupiah(held)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <TableFooter shown={e.holdings.length} />
+        </>
       )}
       {(e.status === 'PENDING_APPROVAL' || e.status === 'PENDING_ISSUER_APPROVAL') && (
         <div className="actions">
           {actions.length > 0 ? (
             actions.map((a) => (
-              <button key={a} type="button" className={a === 'reject' ? 'quiet' : 'primary'} disabled={busy} onClick={() => decide(a)}>
+              <button key={a} type="button" className="quiet" disabled={busy} onClick={() => decide(a)}>
                 {decisionLabels[a]}
               </button>
             ))
@@ -511,32 +525,35 @@ const conditionLabels: Record<RetirementCondition['condition'], string> = {
   'no-custodian-inventory': 'No custodian inventory',
   'no-open-lock': 'No open or unrecovered delegated lock',
   'final-coupon-complete': 'Final Coupon Event complete',
-  'funding-reconciled': 'No unreconciled funding or proceeds sweep',
-  reconciled: 'Noto, mirror and application database reconciled',
+  'funding-reconciled': 'No unreconciled funding or Proceeds Sweep',
+  reconciled: 'Ledger, policy balances and records reconciled',
 };
 
 function Conditions({ conditions }: { conditions: RetirementCondition[] }) {
   return (
-    <table>
-      <thead>
-        <tr>
-          <th scope="col">Condition</th>
-          <th scope="col">Holds</th>
-          <th scope="col">Why not</th>
-        </tr>
-      </thead>
-      <tbody>
-        {conditions.map((c) => (
-          <tr key={c.condition}>
-            <td>{conditionLabels[c.condition]}</td>
-            <td>
-              <span className={`status status-${c.met ? 'success' : 'pending'}`}>{c.met ? 'Yes' : 'No'}</span>
-            </td>
-            <td>{c.detail ?? '—'}</td>
+  <>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Condition</th>
+            <th scope="col">Holds</th>
+            <th scope="col">Why not</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {conditions.map((c) => (
+            <tr key={c.condition}>
+              <td>{conditionLabels[c.condition]}</td>
+              <td>
+                <span className={`status status-${c.met ? 'success' : 'pending'}`}>{c.met ? 'Yes' : 'No'}</span>
+              </td>
+              <td>{c.detail ?? '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <TableFooter shown={conditions.length} />
+    </>
   );
 }
 
@@ -604,35 +621,38 @@ function Retirements({ session, focus }: { session: Session; focus?: string }) {
         ) : retirements.data.length === 0 ? (
           <Empty line="No Retirements yet" helper="Request a Series' Retirement once it has matured and nothing is left open." />
         ) : (
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Series</th>
-                <th scope="col" className="num">Requested</th>
-                <th scope="col" className="num">Retired</th>
-                <th scope="col">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {retirements.data.map((r) => (
-                <tr
-                  key={r.id}
-                  className="selectable"
-                  aria-selected={selected === r.id}
-                  tabIndex={0}
-                  onClick={() => setSelected(r.id)}
-                  onKeyDown={(event) => (event.key === 'Enter' || event.key === ' ') && setSelected(r.id)}
-                >
-                  <td>{r.seriesCode}</td>
-                  <td className="num">{businessTime.format(new Date(r.createdAt))}</td>
-                  <td className="num">{r.retiredAt ? businessTime.format(new Date(r.retiredAt)) : '—'}</td>
-                  <td>
-                    <StatusPill status={r.status} />
-                  </td>
+        <>
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Series</th>
+                  <th scope="col" className="num">Requested</th>
+                  <th scope="col" className="num">Retired</th>
+                  <th scope="col">Status</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {retirements.data.map((r) => (
+                  <tr
+                    key={r.id}
+                    className="selectable"
+                    aria-selected={selected === r.id}
+                    tabIndex={0}
+                    onClick={() => setSelected(r.id)}
+                    onKeyDown={(event) => (event.key === 'Enter' || event.key === ' ') && setSelected(r.id)}
+                  >
+                    <td>{r.seriesCode}</td>
+                    <td className="num">{businessTime.format(new Date(r.createdAt))}</td>
+                    <td className="num">{r.retiredAt ? businessTime.format(new Date(r.retiredAt)) : '—'}</td>
+                    <td>
+                      <StatusPill status={r.status} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <TableFooter shown={retirements.data.length} />
+          </>
         )}
       </section>
       {chosen && <RetirementDetail retirement={chosen} session={session} onDecided={retirements.reload} />}
@@ -680,7 +700,7 @@ function RetirementDetail({ retirement: r, session, onDecided }: { retirement: R
         </dd>
         {r.hook && (
           <>
-            <dt>Hook moved to RETIRED</dt>
+            <dt>Series retired on the ledger</dt>
             <dd>
               <Evidence of={r.hook} />
             </dd>
@@ -706,7 +726,7 @@ function RetirementDetail({ retirement: r, session, onDecided }: { retirement: R
         <div className="actions">
           {actions.length > 0 ? (
             actions.map((a) => (
-              <button key={a} type="button" className={a === 'reject' ? 'quiet' : 'primary'} disabled={busy} onClick={() => decide(a)}>
+              <button key={a} type="button" className="quiet" disabled={busy} onClick={() => decide(a)}>
                 {retirementDecisionLabels[a]}
               </button>
             ))
@@ -749,49 +769,52 @@ function Redemptions({ session, isBank }: { session: Session; isBank: boolean })
           helper={isBank ? 'A Redemption appears here once BI funds the Redemption Event of a Series your bank holds.' : 'Each holder bank appears here once its Redemption Event is funded.'}
         />
       ) : (
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">Series</th>
-              {!isBank && <th scope="col">Bank</th>}
-              <th scope="col" className="num">Nominal</th>
-              <th scope="col" className="num">Principal</th>
-              <th scope="col" className="num">Maturity</th>
-              <th scope="col">Status</th>
-              {!isBank && <th scope="col">Payment Authorization</th>}
-              <th scope="col">
-                <span className="visually-hidden">Action</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {redemptions.data.map((r) => (
-              <tr key={r.entitlementId} title={r.failure ?? undefined}>
-                <td>{r.seriesCode}</td>
-                {!isBank && (
-                  <td>
-                    <Bank id={r.organizationId} names={names} />
-                  </td>
-                )}
-                <td className="num">{nominal(r.nominal)}</td>
-                <td className="num">{formatRupiah(r.amount)}</td>
-                <td className="num">{businessTime.format(new Date(r.maturityDate))}</td>
-                <td>
-                  <StatusPill status={r.status} />
-                  {r.failure && <p className="helper">{r.failure}</p>}
-                </td>
-                {!isBank && <td>{r.authorizationStatus ? <StatusPill status={r.authorizationStatus} /> : '—'}</td>}
-                <td className="num">
-                  {redeems(r, session.user) && (
-                    <button type="button" className="quiet" disabled={busy} onClick={() => redeem(r)}>
-                      Redeem
-                    </button>
-                  )}
-                </td>
+      <>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Series</th>
+                {!isBank && <th scope="col">Bank</th>}
+                <th scope="col" className="num">Nominal</th>
+                <th scope="col" className="num">Principal</th>
+                <th scope="col" className="num">Maturity</th>
+                <th scope="col">Status</th>
+                {!isBank && <th scope="col">Payment Authorization</th>}
+                <th scope="col">
+                  <span className="visually-hidden">Action</span>
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {redemptions.data.map((r) => (
+                <tr key={r.entitlementId} title={r.failure ?? undefined}>
+                  <td>{r.seriesCode}</td>
+                  {!isBank && (
+                    <td>
+                      <Bank id={r.organizationId} names={names} />
+                    </td>
+                  )}
+                  <td className="num">{nominal(r.nominal)}</td>
+                  <td className="num">{formatRupiah(r.amount)}</td>
+                  <td className="num">{businessTime.format(new Date(r.maturityDate))}</td>
+                  <td>
+                    <StatusPill status={r.status} />
+                    {r.failure && <p className="helper">{r.failure}</p>}
+                  </td>
+                  {!isBank && <td>{r.authorizationStatus ? <StatusPill status={r.authorizationStatus} /> : '—'}</td>}
+                  <td className="num">
+                    {redeems(r, session.user) && (
+                      <button type="button" className="quiet" disabled={busy} onClick={() => redeem(r)}>
+                        Redeem
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <TableFooter shown={redemptions.data.length} />
+        </>
       )}
       {problem && <ProblemNotice problem={problem} />}
     </section>
@@ -835,7 +858,7 @@ function ProceedsSweeps({ session }: { session: Session }) {
 
   return (
     <section className="card" aria-live="polite">
-      <h2>Proceeds sweeps</h2>
+      <h2>Proceeds Sweeps</h2>
       {failed ? (
         <ProblemNotice problem={failed} />
       ) : !minted || !awards.data || !burns.data || !sweeps.data ? (
@@ -843,61 +866,64 @@ function ProceedsSweeps({ session }: { session: Session }) {
       ) : minted.length === 0 ? (
         <Empty line="No distributed Tranche yet" helper="Once a Tranche's Awards are terminal and its unsold inventory is burned, a BI Operator proposes sweeping its proceeds to the issuer." />
       ) : (
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">Tranche</th>
-              <th scope="col" className="num">Proceeds</th>
-              <th scope="col">Issuer account</th>
-              <th scope="col">Status</th>
-              <th scope="col">Ledger and Mock RTGS</th>
-              <th scope="col">
-                <span className="visually-hidden">Decision</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {minted.map((m) => {
-              const own = sweeps.data!.filter((w) => w.trancheId === m.trancheId);
-              const latest = own[0]; // newest first, as the backend lists them
-              const tranchesAwards = awards.data!.filter((w) => w.trancheReference === m.trancheReference);
-              return (
-                <tr key={m.id}>
-                  <td>{m.trancheReference}</td>
-                  <td className="num">{latest ? formatRupiah(latest.amount) : '—'}</td>
-                  <td>{latest ? issuers[latest.issuerAccount] : '—'}</td>
-                  <td>{latest ? <StatusPill status={latest.status} /> : '—'}</td>
-                  <td>{sweepState(latest)}</td>
-                  <td className="num">
-                    {canProposeSweep(
-                      m,
-                      tranchesAwards,
-                      burns.data!.filter((b) => b.trancheId === m.trancheId),
-                      own,
-                      session.user,
-                    ) && (
-                      <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/tranches/${m.trancheId}/proceeds-sweeps`)}>
-                        Propose proceeds sweep
-                      </button>
-                    )}
-                    {latest && decidesSweep(latest, session.user) ? (
-                      <>
-                        <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/proceeds-sweeps/${latest.id}/reject`)}>
-                          Reject
+      <>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Tranche</th>
+                <th scope="col" className="num">Proceeds</th>
+                <th scope="col">Issuer account</th>
+                <th scope="col">Status</th>
+                <th scope="col">Ledger and Mock RTGS</th>
+                <th scope="col">
+                  <span className="visually-hidden">Decision</span>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {minted.map((m) => {
+                const own = sweeps.data!.filter((w) => w.trancheId === m.trancheId);
+                const latest = own[0]; // newest first, as the backend lists them
+                const tranchesAwards = awards.data!.filter((w) => w.trancheReference === m.trancheReference);
+                return (
+                  <tr key={m.id}>
+                    <td>{m.trancheReference}</td>
+                    <td className="num">{latest ? formatRupiah(latest.amount) : '—'}</td>
+                    <td>{latest ? issuers[latest.issuerAccount] : '—'}</td>
+                    <td>{latest ? <StatusPill status={latest.status} /> : '—'}</td>
+                    <td>{sweepState(latest)}</td>
+                    <td className="num">
+                      {canProposeSweep(
+                        m,
+                        tranchesAwards,
+                        burns.data!.filter((b) => b.trancheId === m.trancheId),
+                        own,
+                        session.user,
+                      ) && (
+                        <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/tranches/${m.trancheId}/proceeds-sweeps`)}>
+                          Propose Proceeds Sweep
                         </button>
-                        <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/proceeds-sweeps/${latest.id}/approve`)}>
-                          Approve sweep
-                        </button>
-                      </>
-                    ) : (
-                      latest?.status === 'PENDING_APPROVAL' && <span className="helper">Awaiting a BI Approver</span>
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                      )}
+                      {latest && decidesSweep(latest, session.user) ? (
+                        <>
+                          <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/proceeds-sweeps/${latest.id}/reject`)}>
+                            Reject
+                          </button>
+                          <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/proceeds-sweeps/${latest.id}/approve`)}>
+                            Approve sweep
+                          </button>
+                        </>
+                      ) : (
+                        latest?.status === 'PENDING_APPROVAL' && <span className="helper">Awaiting a BI Approver</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          <TableFooter shown={minted.length} />
+        </>
       )}
       {problem && <ProblemNotice problem={problem} />}
     </section>

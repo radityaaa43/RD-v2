@@ -1,7 +1,6 @@
 import { Fragment, useState, type FormEvent, type ReactNode } from 'react';
 import {
   getJson,
-  decideInstruction,
   send,
   usePoll,
   usePollTask,
@@ -29,13 +28,13 @@ import {
 import { DfabiPolicySection } from './dfabi-policy-section.tsx';
 import { ApprovalsPage } from './approvals-page.tsx';
 import { pendingApprovals, type View } from './approvals.ts';
-import { decidesInstruction, operationNames } from './dfabi-actions.ts';
+import { operationNames } from './dfabi-actions.ts';
 import { walletFunctions } from './supervision.ts';
 import { InstanceDetail } from './asset-instance.tsx';
 import { AuctionsPage } from './auctions-page.tsx';
 import { formatRupiah, limitToRaw, rupiahToRaw } from './format.ts';
 import { nextStep } from './conversion-steps.ts';
-import { sidebar } from './navigation.ts';
+import { approvalRoles, sidebar } from './navigation.ts';
 import { ProductsPage } from './products-page.tsx';
 import { SecondaryMarketPage } from './secondary-page.tsx';
 import { SettlementsPage } from './settlements-page.tsx';
@@ -49,6 +48,7 @@ import {
   useOrganizationNames,
   businessDate,
   businessTime,
+  Decision,
   middleTruncate,
   organizationName,
   OrganizationMark,
@@ -59,7 +59,6 @@ import {
 } from './ui.tsx';
 
 /** Business Roles that check a maker's submission somewhere, and so have an Approvals queue. */
-const checkerRoles = ['bi.approver', 'bi.issuer-rep', 'bank.approver'];
 
 export function App() {
   const { data: organization, problem } = usePoll<Organization>('/v1/organization');
@@ -69,7 +68,7 @@ export function App() {
   const [{ view, focus }, setPlace] = useState<{ view: View; focus?: string }>({ view: 'dashboard' });
   const go = (next: View, record?: string) => setPlace({ view: next, focus: record });
   const user = session.data?.user;
-  const approvals = usePollTask(organization && user?.roles.some((r) => checkerRoles.includes(r)) ? `approvals/${user.id}` : null, () =>
+  const approvals = usePollTask(organization && user?.roles.some((r) => [...approvalRoles.bi, ...approvalRoles.bank].includes(r)) ? `approvals/${user.id}` : null, () =>
     pendingApprovals(getJson, organization!, user!),
   );
 
@@ -514,8 +513,8 @@ function PendingInstructionsCard({ session, operation, helper }: { session: Sess
   const showPayee = pending.some((i) => i.payload.recipient);
   const showType = operations.length > 1;
 
-  const decide = async (id: string, decision: 'approve' | 'reject') => {
-    setProblem(await decideInstruction(id, decision, session.csrfToken));
+  const decided = (next?: Problem) => {
+    setProblem(next);
     instructions.reload();
   };
 
@@ -553,18 +552,7 @@ function PendingInstructionsCard({ session, operation, helper }: { session: Sess
                 {showPayee && <td>{i.payload.recipient ? <Bank id={i.payload.recipient} names={names} /> : '—'}</td>}
                 <td className="num">{i.payload.amount ? formatRupiah(i.payload.amount) : '—'}</td>
                 <td className="num">
-                  {decidesInstruction(i, session.user) ? (
-                    <>
-                      <button type="button" className="quiet" onClick={() => decide(i.id, 'reject')}>
-                        Reject
-                      </button>
-                      <button type="button" className="quiet" onClick={() => decide(i.id, 'approve')}>
-                        Approve
-                      </button>
-                    </>
-                  ) : (
-                    <span className="helper">Awaiting a Bank Approver</span>
-                  )}
+                  <Decision instruction={i} session={session} awaiting="a Bank Approver" onDecided={decided} />
                 </td>
               </tr>
             ))}
@@ -758,7 +746,7 @@ const scopeNames: Record<ReconciliationRun['findings'][number]['scope'], string>
   DFABI_DISTRIBUTION: 'Tranche distribution',
   DFABI_MIRROR: 'Series policy balances against the ledger',
   DFABI_SERIES: 'Series supply against Awards and Redemptions',
-  PAYMENT_AUTHORIZATION: 'Payment authorization',
+  PAYMENT_AUTHORIZATION: 'Payment Authorization',
   SETTLEMENT_ATTEMPT: 'Settlement Attempt against its locks and atom',
   TRADE: 'Trade against its atom',
 };
@@ -839,7 +827,7 @@ function ReconciliationPage({ session }: { session: Session }) {
                 <th scope="col">Trigger</th>
                 <th scope="col" className="num">Checkpoint</th>
                 <th scope="col" className="num">Mock RTGS (T)</th>
-                <th scope="col" className="num">Noto supply (S)</th>
+                <th scope="col" className="num">Ledger supply (S)</th>
                 <th scope="col" className="num">Awaiting mint (I_p)</th>
                 <th scope="col" className="num">Awaiting credit (R_p)</th>
                 <th scope="col" className="num">Findings</th>
@@ -855,7 +843,7 @@ function ReconciliationPage({ session }: { session: Session }) {
                   <td className="num">{r.s ? formatRupiah(r.s) : '—'}</td>
                   <td className="num">{r.iP ? formatRupiah(r.iP) : '—'}</td>
                   <td className="num">{r.rP ? formatRupiah(r.rP) : '—'}</td>
-                  <td className="num">{r.failure ? <StatusPill status="UNKNOWN" /> : r.findings.length}</td>
+                  <td className="num" title={r.failure ?? undefined}>{r.failure ? 'Not read' : r.findings.length}</td>
                 </tr>
               ))}
             </tbody>
@@ -892,8 +880,8 @@ function ConversionPauseCard({ session }: { session: Session }) {
     pause.reload();
     instructions.reload();
   };
-  const decide = async (id: string, decision: 'approve' | 'reject') => {
-    setProblem(await decideInstruction(id, decision, session.csrfToken));
+  const decided = (next?: Problem) => {
+    setProblem(next);
     pause.reload();
     instructions.reload();
   };
@@ -930,7 +918,7 @@ function ConversionPauseCard({ session }: { session: Session }) {
           {!pause.data.appliedOnLedger && (
             <>
               <dt>Ledger</dt>
-              <dd>Not yet on the RD core hook{pause.data.failure ? `: ${pause.data.failure}` : ''}</dd>
+              <dd>Not yet applied on the ledger{pause.data.failure ? `: ${pause.data.failure}` : ''}</dd>
             </>
           )}
         </dl>
@@ -964,18 +952,7 @@ function ConversionPauseCard({ session }: { session: Session }) {
                 <td className="num">{businessTime.format(new Date(i.createdAt))}</td>
                 <td>{i.payload.reason}</td>
                 <td className="num">
-                  {decidesInstruction(i, session.user) ? (
-                    <>
-                      <button type="button" className="quiet" onClick={() => decide(i.id, 'reject')}>
-                        Reject
-                      </button>
-                      <button type="button" className="quiet" onClick={() => decide(i.id, 'approve')}>
-                        Approve
-                      </button>
-                    </>
-                  ) : (
-                    <span className="helper">Awaiting a BI Approver</span>
-                  )}
+                  <Decision instruction={i} session={session} awaiting="a BI Approver" onDecided={decided} />
                 </td>
               </tr>
             ))}
@@ -1037,8 +1014,8 @@ function PendingCompensationsCard({ session }: { session: Session }) {
   const [problem, setProblem] = useState<Problem>();
   const pending = instructions.data?.items.filter((i) => compensationOperations.includes(i.operation) && i.status === 'pending') ?? [];
 
-  const decide = async (id: string, decision: 'approve' | 'reject') => {
-    setProblem(await decideInstruction(id, decision, session.csrfToken));
+  const decided = (next?: Problem) => {
+    setProblem(next);
     instructions.reload();
   };
 
@@ -1076,18 +1053,7 @@ function PendingCompensationsCard({ session }: { session: Session }) {
                   {i.payload.conversionId ? middleTruncate(i.payload.conversionId) : '—'}
                 </td>
                 <td className="num">
-                  {decidesInstruction(i, session.user) ? (
-                    <>
-                      <button type="button" className="quiet" onClick={() => decide(i.id, 'reject')}>
-                        Reject
-                      </button>
-                      <button type="button" className="quiet" onClick={() => decide(i.id, 'approve')}>
-                        Approve
-                      </button>
-                    </>
-                  ) : (
-                    <span className="helper">Awaiting a BI Approver</span>
-                  )}
+                  <Decision instruction={i} session={session} awaiting="a BI Approver" onDecided={decided} />
                 </td>
               </tr>
             ))}
@@ -1785,7 +1751,7 @@ function SeriesTermsCard({ row }: { row: InstanceRow }) {
           <dd>{data.termsVersion}</dd>
           {row.tradingCutoff && (
             <>
-              <dt>Trading cutoff</dt>
+              <dt>Trading Cutoff</dt>
               <dd>{businessTime.format(new Date(row.tradingCutoff))}</dd>
             </>
           )}

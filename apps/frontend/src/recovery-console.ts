@@ -28,7 +28,7 @@ export function actionName(action: { kind: string; reason?: string }) {
     'cancel-lock': 'Cancel the lock, returning it to its owner',
     done: 'Nothing left to recover',
   };
-  return action.kind === 'await-party' ? `Waits: ${action.reason}` : (names[action.kind] ?? action.kind);
+  return action.kind === 'await-party' ? `Waits: ${action.reason}` : (names[action.kind] ?? 'Another recovery action');
 }
 
 const kindNames: Record<string, string> = {
@@ -36,7 +36,7 @@ const kindNames: Record<string, string> = {
   'rd-supply-mismatch': 'Unexplained RD supply difference',
   'dfabi-mirror-mismatch': 'Unexplained Series mirror difference',
   'dfabi-series-mismatch': 'Unexplained Series supply difference',
-  'payment-authorization-mismatch': 'Unexplained payment authorization difference',
+  'payment-authorization-mismatch': 'Unexplained Payment Authorization difference',
   'settlement-attempt-mismatch': 'Settlement Attempt differs from the ledger',
   'compromised-instance-evidence': 'Evidence on a COMPROMISED Asset Instance',
 };
@@ -51,7 +51,7 @@ const flowNames: Record<string, string> = {
   'rd.coupon-funding': 'Coupon funding',
   'rd.coupon-payment': 'Coupon Payment',
   'dfabi.primary-award': 'Primary Award',
-  'dfabi.proceeds-sweep': 'Proceeds sweep',
+  'dfabi.proceeds-sweep': 'Proceeds Sweep',
   'dfabi.redemption-funding': 'Redemption funding',
   'dfabi.redemption': 'Redemption payment',
   'dfabi.secondary-fop': 'Secondary Settlement (FoP)',
@@ -61,4 +61,4 @@ const flowNames: Record<string, string> = {
 };
 
 /** A Settlement Attempt's flow as people name it. */
-export const flowName = (operationType: string) => flowNames[operationType] ?? operationType;
+export const flowName = (operationType: string) => flowNames[operationType] ?? 'Other settlement flow';

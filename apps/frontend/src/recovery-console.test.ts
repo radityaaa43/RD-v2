@@ -31,7 +31,8 @@ test('names the action and the incident as people read them', () => {
   assert.equal(incidentKindName('inbox-handler-exhausted'), 'Inbox handler exhausted');
 });
 
-test("names a Settlement Attempt's flow, and keeps an unknown one as the backend names it", () => {
+test("names a Settlement Attempt's flow and the recovery action, and never shows an unknown code", () => {
   assert.equal(flowName('dfabi.secondary-dvp'), 'Secondary Settlement (DvP)');
-  assert.equal(flowName('test.flow'), 'test.flow');
+  assert.equal(flowName('test.flow'), 'Other settlement flow');
+  assert.equal(actionName({ kind: 'new-kind' }), 'Another recovery action');
 });

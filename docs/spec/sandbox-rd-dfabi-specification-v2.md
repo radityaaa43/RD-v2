@@ -1008,7 +1008,7 @@ ADR-0010, [Coupon, record date and entitlement](https://github.com/radityaaa43/R
 
 **Calculation.** Regular period: `C_i = N_i × r / f` (N_i: eligible Nominal; r: annual rate; f: payments per year). Default day count ACT/ACT ICMA. Holdings are aggregated per beneficiary Organization before rounding. Rounding per beneficiary per event to whole rupiah: ≤ Rp0.50 down, > Rp0.50 up. Event total = the sum of the rounded individual amounts.
 
-**Entitlement state machine.** `CALCULATED → APPROVED → AUTHORIZED → PAYMENT_PENDING → PAID` (`APPROVED`: registered under the approved terms); alternatives `DISPUTED`, `PAYMENT_BLOCKED`, `RETRY_PENDING`. None of the alternatives removes the obligation.
+**Entitlement state machine.** `CALCULATED → APPROVED → AUTHORIZED → PAYMENT_PENDING → PAID` (`APPROVED`: registered under the approved terms); alternatives `PAYMENT_BLOCKED`, `RETRY_PENDING`. None of the alternatives removes the obligation. A bank that cannot match its Entitlement's calculation (such as its Business Calendar version) raises a bank-side alert only: nothing waits on a bank, so there is no `DISPUTED` state.
 
 **Exceptions.** An anomaly holds and never pays. A snapshot failure, a commitment mismatch or funding not available on the payment date holds the whole Coupon Event; a blocked beneficiary holds only its own Entitlement, and the others are paid. A held Coupon Event resumes only through the manual payment override, the `coupon-event.retry` instruction a BI Operator makes and a different BI Approver approves; it resumes under the same funding and authorizations, never a second mint or payment. Maker-checker otherwise applies only to issuance and terms approval, coupon parameter changes and Entitlement corrections.
 
@@ -1017,7 +1017,7 @@ ADR-0010, [Coupon, record date and entitlement](https://github.com/radityaaa43/R
 **Rules.**
 
 - Treasury funds are allocated per event and pay nothing else. Primary Award proceeds never fund coupons. There is no extra mint per holder and no re-mint for the same Entitlement.
-- On dispute, freeze or loss of eligibility, that holder's payment is held, other valid holders are paid, and the allocated funds stay reserved. A Coupon Event closes only when every obligation is paid or settled through an approved procedure.
+- On freeze or loss of eligibility, that holder's payment is held, other valid holders are paid, and the allocated funds stay reserved. A Coupon Event closes only when every obligation is paid or settled through an approved procedure.
 - A paid Entitlement cannot be re-registered under a new batch version; corrections never erase payment history.
 - A Record Date freeze window is configurable per Product, default off.
 - **Trust boundary.** Equality of the commitment in the SBN group and the authorization list in the RD group rests on trusted BI orchestration and reconciliation, not on independent cryptographic cross-group verification. The two groups cannot read each other.

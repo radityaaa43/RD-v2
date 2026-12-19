@@ -75,6 +75,12 @@ export async function instructionRoutes(
   }: { pool: pg.Pool; organization: OrganizationConfig; chainId: number; peers?: PeerDirectory; ipfs?: IpfsAdapter; now?: () => Date },
 ) {
   const holdsOne = (request: FastifyRequest, roles: readonly BusinessRole[]) => roles.some((r) => request.user!.roles.includes(r));
+  /** An Instruction as this reader may see it (spec §8.4): see `Operation.masked`. */
+  const shown = (request: FastifyRequest, r: InstructionRow) => {
+    const { masked, checkers: deciders } = operations[r.operation] as Operation;
+    const whole = !masked || holdsOne(request, auditors) || (r.status === 'pending' && holdsOne(request, deciders));
+    return whole ? toInstruction(r) : { ...toInstruction(r), payload: masked(r.payload) };
+  };
 
   const find = async (id: string) => {
     const { rows } = await pool.query<InstructionRow>(`SELECT ${columns} FROM instruction WHERE id = $1`, [id]);
@@ -133,7 +139,7 @@ export async function instructionRoutes(
         `SELECT ${columns} FROM instruction
             WHERE $1::timestamptz IS NULL OR (created_at, id) > ($1::timestamptz, $2::uuid)
             ORDER BY created_at, id LIMIT $3`,
-        toInstruction,
+        (r) => shown(request, r),
         (r) => [r.created_at_key, r.id],
       );
     },
@@ -145,7 +151,7 @@ export async function instructionRoutes(
       config: { access: [...makers, ...checkers, ...auditors] },
       schema: { summary: 'One business instruction', params: idParams, response: { 200: instructionSchema, ...errors } },
     },
-    async (request) => toInstruction(await find(request.params.id)),
+    async (request) => shown(request, await find(request.params.id)),
   );
 
   for (const decision of ['approve', 'reject'] as const) {

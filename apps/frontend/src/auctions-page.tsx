@@ -3,7 +3,6 @@
 import { useState, type FormEvent } from 'react';
 import {
   getJson,
-  decideInstruction,
   send,
   usePoll,
   usePollTask,
@@ -21,9 +20,9 @@ import {
   type Session,
   type Tranche,
 } from './api.ts';
-import { awardsFrom, bidWindow, canProposeInventoryBurn, canProposeMint, canSetAwards, decidesAwards, decidesInstruction, decidesInventoryBurn, decidesMint } from './dfabi-actions.ts';
+import { awardsFrom, bidWindow, canProposeInventoryBurn, canProposeMint, canSetAwards, decidesAwards, decidesInventoryBurn, decidesMint } from './dfabi-actions.ts';
 import { formatNominal, formatRupiah, nominalFromText } from './format.ts';
-import { Bank, businessTime, Empty, formatDate, middleTruncate, organizationName, PageHeader, ProblemNotice, StatusPill, time, useOrganizationNames } from './ui.tsx';
+import { Bank, businessTime, Decision, Empty, formatDate, middleTruncate, organizationName, PageHeader, ProblemNotice, StatusPill, time, useOrganizationNames } from './ui.tsx';
 
 const methodNames: Record<Auction['method'], string> = { MULTIPLE_PRICE: 'Multiple price', UNIFORM_PRICE: 'Uniform price' };
 const quoteNames: Record<Auction['quote'], string> = { PRICE: 'Price', YIELD: 'Yield' };
@@ -629,8 +628,8 @@ function BankAuctions({ session, focus }: { session: Session; focus?: string }) 
   const chosen = auctions.data?.find((a) => a.id === selected);
   const rate = (r: { price?: string | null; yield?: string | null }) => (r.price ? `price ${r.price}%` : `yield ${r.yield}%`);
 
-  const decide = async (id: string, decision: 'approve' | 'reject') => {
-    setProblem(await decideInstruction(id, decision, session.csrfToken));
+  const decided = (next?: Problem) => {
+    setProblem(next);
     instructions.reload();
     bids.reload();
   };
@@ -688,18 +687,7 @@ function BankAuctions({ session, focus }: { session: Session; focus?: string }) 
                   <td className="num">{formatNominal(i.payload.nominal ?? '0')}</td>
                   <td>{rate(i.payload)}</td>
                   <td className="num">
-                    {decidesInstruction(i, session.user) ? (
-                      <>
-                        <button type="button" className="quiet" onClick={() => decide(i.id, 'reject')}>
-                          Reject
-                        </button>
-                        <button type="button" className="quiet" onClick={() => decide(i.id, 'approve')}>
-                          Approve and send to BI
-                        </button>
-                      </>
-                    ) : (
-                      <span className="helper">Awaiting a Bank Approver</span>
-                    )}
+                    <Decision instruction={i} session={session} awaiting="a Bank Approver" approveLabel="Approve and send to BI" onDecided={decided} />
                   </td>
                 </tr>
               ))}

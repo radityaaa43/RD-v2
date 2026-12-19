@@ -13,8 +13,11 @@ import { auditSystem } from './audit.ts';
 import { rdSigningIdentities } from './deployments.ts';
 import { isLedgerRevert, type PaladinAdapter } from './paladin.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
+import type { OrganizationConfig } from './config.ts';
+import type { PeerDirectory } from './peers.ts';
 import { currentDfabiPause, currentPause, reconciledInstances, type Trigger } from './reconciliation.ts';
 import type { RecoveryEngine } from './recovery.ts';
+import { walletsByAddress } from './supervision.ts';
 
 /** What a correction does: the delegated locks it drops, and each Wallet's mirrored holding moved by a raw amount. */
 export interface Correction {
@@ -194,22 +197,67 @@ export function mirrorCorrections({
   };
 }
 
+/**
+ * A correction as a reader without per-owner access sees it (spec §8.4): the ended locks and the Asset Instance totals,
+ * never which Wallet moves by how much.
+ */
+export const maskedCorrection = <T extends Correction>({ adjustments, ...rest }: T) => ({
+  ...rest,
+  adjustments: [],
+  walletsAdjusted: adjustments.length,
+  netAdjustment: adjustments.reduce((sum, a) => sum + BigInt(a.amount), 0n).toString(),
+});
+
+/** Whether this reader sees a correction's per-owner figures: the BI Supervisor, or the BI Approver on a request it decides. */
+export const seesOwners = (roles: readonly string[], pending: boolean) => roles.includes('bi.supervisor') || (pending && roles.includes('bi.approver'));
+
 const correctionSchema = {
   type: 'object',
   required: ['settledLocks', 'adjustments'],
   properties: {
     settledLocks: { type: 'array', items: { type: 'string' } },
-    adjustments: { type: 'array', items: { type: 'object', required: ['wallet', 'amount'], properties: { wallet: { type: 'string' }, amount: { type: 'string' } } } },
+    adjustments: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['wallet', 'amount'],
+        properties: {
+          wallet: { type: 'string' },
+          amount: { type: 'string' },
+          organizationId: { type: ['string', 'null'], description: 'The Organization whose Wallet this is, when known' },
+          walletId: { type: ['string', 'null'], description: 'The Wallet, such as bri.rd.settlement, when known' },
+        },
+      },
+    },
+    walletsAdjusted: { type: 'integer', description: 'Masked view (spec §8.4): how many Wallets move' },
+    netAdjustment: { type: 'string', description: 'Masked view (spec §8.4): raw ledger units the mirrored supply moves by' },
   },
 } as const;
+const planners = ['bi.operator', 'bi.supervisor'] as const;
 const viewers = ['bi.operator', 'bi.approver', 'bi.supervisor'] as const;
 
-/** The correction to ask for now, and BI's mirror corrections with their outcome. BI only. */
-export async function mirrorCorrectionRoutes(app: FastifyInstance, { pool, paladin }: { pool: pg.Pool; paladin?: PaladinAdapter }) {
+/**
+ * The correction to ask for now, and BI's mirror corrections with their outcome. BI only. Per-owner figures (spec §8.4):
+ * the plan goes to the BI Operator who asks for it and to the BI Supervisor; a correction's Wallets to the BI Supervisor
+ * and, while it awaits a decision, to the BI Approver; every other reader sees the Asset Instance totals.
+ */
+export async function mirrorCorrectionRoutes(
+  app: FastifyInstance,
+  { pool, paladin, organization, peers }: { pool: pg.Pool; paladin?: PaladinAdapter; organization: OrganizationConfig; peers?: PeerDirectory },
+) {
+  /** Each adjustment with the Wallet it names, as people name it rather than by address. */
+  const known = async () => (paladin ? walletsByAddress(paladin, organization, peers) : new Map<string, { organizationId: string; wallet: string }>());
+  function named(correction: Correction, wallets: Awaited<ReturnType<typeof known>>) {
+    return {
+      ...correction,
+      adjustments: correction.adjustments.map((a) => ({ ...a, organizationId: wallets.get(a.wallet)?.organizationId ?? null, walletId: wallets.get(a.wallet)?.wallet ?? null })),
+    };
+  }
+
   app.get<{ Querystring: { seriesCode: string } }>(
     '/v1/mirror-corrections/plan',
     {
-      config: { access: viewers },
+      config: { access: planners },
       schema: {
         summary: "The mirror correction that would bring an Asset Instance's hook mirror back to canonical Noto now (spec §9.7)",
         querystring: { type: 'object', required: ['seriesCode'], additionalProperties: false, properties: { seriesCode: { type: 'string', minLength: 1, maxLength: 100 } } },
@@ -218,7 +266,7 @@ export async function mirrorCorrectionRoutes(app: FastifyInstance, { pool, palad
     },
     async (request) => {
       if (!paladin) throw new Problem(503, 'ledger-unavailable', 'This backend has no Paladin node');
-      return planCorrection(pool, paladin, request.query.seriesCode);
+      return named(await planCorrection(pool, paladin, request.query.seriesCode), await known());
     },
   );
 
@@ -227,7 +275,7 @@ export async function mirrorCorrectionRoutes(app: FastifyInstance, { pool, palad
     {
       config: { access: viewers },
       schema: {
-        summary: 'Mirror corrections approved by a BI Approver, newest first, with the hook transaction and the reconciliation run after each',
+        summary: 'Mirror corrections, newest first: requested ones awaiting a BI Approver, then approved ones with the hook transaction and the reconciliation run after each',
         response: {
           200: {
             type: 'array',
@@ -238,12 +286,13 @@ export async function mirrorCorrectionRoutes(app: FastifyInstance, { pool, palad
                 instructionId: { type: 'string', format: 'uuid' },
                 seriesCode: { type: 'string' },
                 correction: correctionSchema,
-                status: { type: 'string', enum: ['PENDING', 'APPLIED', 'FAILED'] },
+                status: { type: 'string', enum: ['REQUESTED', 'PENDING', 'APPLIED', 'FAILED'], description: 'REQUESTED awaits a BI Approver; PENDING is approved, not yet applied' },
                 failure: { type: ['string', 'null'] },
                 ledger: { type: ['object', 'null'], additionalProperties: true, description: 'The hook transaction and the events it emitted, each with its emitting contract' },
                 rerunId: { type: ['string', 'null'], description: 'The reconciliation run after the correction' },
                 makerId: { type: 'string' },
                 checkerId: { type: ['string', 'null'] },
+                reason: { type: 'string' },
                 createdAt: { type: 'string', format: 'date-time' },
               },
             },
@@ -253,21 +302,31 @@ export async function mirrorCorrectionRoutes(app: FastifyInstance, { pool, palad
       },
     },
     // ponytail: unpaged; a mirror correction is an exception, a handful per instance at most.
-    async () => {
-      const { rows } = await pool.query<{ instruction_id: string; series_code: string; correction: Correction; status: string; failure: string | null; ledger: object | null; rerun_id: string | null; maker_id: string; checker_id: string | null; created_at: Date }>(
-        `SELECT c.*, i.maker_id, i.checker_id FROM mirror_correction c JOIN instruction i ON i.id = c.instruction_id ORDER BY c.created_at DESC`,
+    async (request) => {
+      const { rows } = await pool.query<{ instruction_id: string; series_code: string; correction: Correction; status: string; failure: string | null; ledger: object | null; rerun_id: string | null; maker_id: string; checker_id: string | null; reason: string; created_at: Date }>(
+        `SELECT i.id AS instruction_id, i.payload->>'seriesCode' AS series_code,
+                jsonb_build_object('settledLocks', i.payload->'settledLocks', 'adjustments', i.payload->'adjustments') AS correction,
+                'REQUESTED' AS status, NULL AS failure, NULL::jsonb AS ledger, NULL AS rerun_id, i.maker_id, i.checker_id, i.payload->>'reason' AS reason, i.created_at
+           FROM instruction i WHERE i.operation = 'mirror.correction' AND i.status = 'pending'
+         UNION ALL
+         SELECT c.instruction_id, c.series_code, c.correction, c.status, c.failure, c.ledger, c.rerun_id, i.maker_id, i.checker_id, i.payload->>'reason', c.created_at
+           FROM mirror_correction c JOIN instruction i ON i.id = c.instruction_id
+         ORDER BY created_at DESC`,
       );
+      const roles = request.user!.roles;
+      const wallets = rows.some((r) => seesOwners(roles, r.status === 'REQUESTED')) ? await known() : new Map();
       return rows.map((r) => ({
-        instructionId: r.instruction_id,
-        seriesCode: r.series_code,
-        correction: r.correction,
-        status: r.status,
-        failure: r.failure,
-        ledger: r.ledger,
-        rerunId: r.rerun_id,
-        makerId: r.maker_id,
-        checkerId: r.checker_id,
-        createdAt: r.created_at.toISOString(),
+          instructionId: r.instruction_id,
+          seriesCode: r.series_code,
+          correction: seesOwners(roles, r.status === 'REQUESTED') ? named(r.correction, wallets) : maskedCorrection(r.correction),
+          status: r.status,
+          failure: r.failure,
+          ledger: r.ledger,
+          rerunId: r.rerun_id,
+          makerId: r.maker_id,
+          checkerId: r.checker_id,
+          reason: r.reason,
+          createdAt: r.created_at.toISOString(),
       }));
     },
   );

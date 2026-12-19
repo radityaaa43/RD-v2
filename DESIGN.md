@@ -70,18 +70,18 @@ The sandbox uses these real bank names, but their marks are invented and must ne
 ## 4. Component Stylings
 
 * **Top bar:** 56px, Deep Ink-Violet Night, full width. Minimal by rule: on the left the Organization logo mark, the Organization name in Pale Lavender-White (15px) and the amber "SANDBOX" tag; in the centre one search pill (~420px, Raised Night, Fog placeholder "Search references, series, banks…", "⌘K" hint); on the right a bell icon with a small indigo count badge, then the user pill (round initials avatar, name, role caption, chevron). Nothing else: no product wordmark, clock, status pill or help icon. The Organization name is never hidden or truncated, so an operator with several stacks open always knows which one they act in.
-* **Sidebar:** 240px, white, 1px hairline right border, full page height. Rows are 36px with an 18px outlined icon (1.5px stroke) and a 15px label in Deep Plum Ink. Group labels are small uppercase eyebrows in Muted Violet Ink, 20px between groups. The active row is a pill-shaped lavender fill with ink text. Count badges (Approvals, Recovery console) are small pill badges with an indigo numeral on a lavender wash, shown only for things that need action. A quiet "Collapse" row with a chevron sits at the bottom; collapsed, the sidebar becomes a 64px icon rail. Labels must fit one line (use "Conversions", not "Issuance & redemption"). Navigation (decision of 2026-12-18): one console, with the sidebar chosen by Organization (BI or bank) and filtered by Business Role.
+* **Sidebar:** 240px, white, 1px hairline right border, full page height. Rows are 36px with an 18px outlined icon (1.5px stroke) and a 15px label in Deep Plum Ink. Group labels are small uppercase eyebrows in Muted Violet Ink, 20px between groups. The active row is a pill-shaped lavender fill with ink text. Count badges (Approvals, Recovery Console) are small pill badges with an indigo numeral on a lavender wash, shown only for things that need action. A quiet "Collapse" row with a chevron sits at the bottom; collapsed, the sidebar becomes a 64px icon rail. Labels must fit one line (use "Conversions", not "Issuance & redemption"). Navigation (decision of 2026-12-18): one console, with the sidebar chosen by Organization (BI or bank) and filtered by Business Role.
   - BI stack:
     - WORKSPACE: Dashboard, Approvals
     - RUPIAH DIGITAL: Conversions, Transfers, Supply & backing
     - DFABI: Products & series, Auctions, Secondary market, Asset servicing
-    - OPERATIONS: Settlements, Reconciliation, Recovery console
+    - OPERATIONS: Settlements, Reconciliation, Recovery Console
     - GOVERNANCE: Organizations, Policies & limits, Supervision, Administration
   - Bank stack:
     - WORKSPACE: Dashboard, Approvals
     - RUPIAH DIGITAL: RD wallet, Conversions, Transfers
     - DFABI: Portfolio, Auctions, Secondary market, Asset servicing
-    - OPERATIONS: Settlements, Reconciliation, Recovery console
+    - OPERATIONS: Settlements, Reconciliation, Recovery Console
     - GOVERNANCE: Administration
 
   An item appears only when its module exists on that stack and the signed-in role may use it: no placeholder pages, and each ticket adds its item when its feature lands. The backend still refuses on its own. Business messages, Users & roles, Business calendar and Audit log are tabs in Administration, not top-level items; only tabs a spec section or ticket backs. The Treasury Wallet is shown under Asset servicing (BI), not Supply & backing. Ledger components (Paladin, Noto, Pente, RestrictedAtom, IPFS, transactions, events) are never menus: they appear as evidence on the detail page of the business record. No menus for PUAB, LSM, Repo or reopening.

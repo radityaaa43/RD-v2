@@ -15,9 +15,9 @@
 //   single-use authorization in the same transition (AUTHORIZED → PAYMENT_PENDING → PAID). Once final, BI records it in
 //   the Fixed Coupon Module and tells the bank. A freeze or lost eligibility holds it (PAYMENT_BLOCKED) while the others
 //   are paid; a reverted transfer waits for a BI Operator's retry (RETRY_PENDING), under a new Settlement Attempt and
-//   from the same reserve, never a new mint. DISPUTED is held too. None of them removes the obligation.
-// - The Coupon Event closes only when every Entitlement is PAID; only then does the Record Date freeze window move on to
-//   the next coupon (spec §2.6: it ends on the payment date).
+//   from the same reserve, never a new mint. None of them removes the obligation.
+// - The Coupon Event closes only when every Entitlement is PAID. The Record Date freeze window does not wait for it: it
+//   ends on the payment date (spec §2.6), and BI's scheduler then moves it on to the next coupon (coupon-events.ts).
 //
 // ponytail: no escalation past a deadline and no compensation of a funding whose mint cannot land (void-before-compensate,
 // as RD Issuance); add them with the Recovery console (#106).
@@ -25,7 +25,6 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import { auditSystem } from './audit.ts';
-import { couponDates } from './bdt.ts';
 import type { Envelope } from './business-message.ts';
 import { addBusinessDays, isBusinessDay, versionInEffect, wibDate } from './business-calendar.ts';
 import { heldVersions } from './calendar.ts';
@@ -33,13 +32,12 @@ import { conversionReferenceCommitment, couponPaymentKey } from './commitments.t
 import { biOrganizationId } from './config.ts';
 import { confirmationBytes32, withConversionLock } from './conversions.ts';
 import { transaction } from './db.ts';
-import { couponFreezeWindow, dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './deployments.ts';
+import { dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './deployments.ts';
 import { notoTransfersListener } from './ledger-events.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
 import { MockRtgsRefusal, type Confirmation, type MockRtgsAdapter } from './mock-rtgs.ts';
 import type { HookGroup, PaladinAdapter } from './paladin.ts';
 import { Problem } from './problem.ts';
-import type { ProductConfiguration } from './products.ts';
 import { couponPaymentRefusal, currentRdPolicy } from './rd-policy.ts';
 import type { RecoveryEngine } from './recovery.ts';
 
@@ -70,6 +68,8 @@ interface EventRow {
   commitment: string;
   payment_status: PaymentStatus | null;
   funding: Funding | null;
+  /** The authorizeCouponPayments transaction and the commitment the RD hook was read back to hold. */
+  payment_authorization: { transactionHash: string; blockNumber: number; commitment: string } | null;
   released_at: Date | null;
 }
 
@@ -83,15 +83,12 @@ interface EntitlementRow {
   payment: { transactionHash: string; blockNumber: number; notified: boolean } | null;
 }
 
-/** The Series' Pente group, DFABI hook and Product terms, whatever its lifecycle status: a final coupon is paid at Maturity. */
+/** The Series' Pente group and DFABI hook, whatever its lifecycle status: a final coupon is paid at Maturity. */
 const seriesOf = async (pool: pg.Pool, instanceId: string) =>
   (
-    await pool.query<{ group_id: string; group_address: string; hook_address: string; configuration: ProductConfiguration; terms: { firstCouponDate: string; maturityDate: string } }>(
-      `SELECT g.verification->>'groupId' AS group_id, a.group_address, a.hook_address, p.configuration, st.terms
-         FROM asset_instance a
-         JOIN deployment_step g ON g.asset_instance_id = a.id AND g.step = 'create-hook-group'
-         JOIN series_terms st ON st.series_id = a.series_id AND st.version = a.terms_version
-         JOIN series s ON s.id = a.series_id JOIN product p ON p.id = s.product_id
+    await pool.query<{ group_id: string; group_address: string; hook_address: string }>(
+      `SELECT g.verification->>'groupId' AS group_id, a.group_address, a.hook_address
+         FROM asset_instance a JOIN deployment_step g ON g.asset_instance_id = a.id AND g.step = 'create-hook-group'
         WHERE a.instance_id = $1`,
       [instanceId],
     )
@@ -103,14 +100,13 @@ export interface CouponPaymentOptions {
   paladin?: PaladinAdapter;
   mockRtgs?: MockRtgsAdapter;
   chainId: number;
-  registry?: string;
   /** The conversion settlement time limit: the funding attempt's escalation limit. */
   timeLimitMs: number;
   now?: () => Date;
   log: FastifyBaseLogger;
 }
 
-export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, registry, timeLimitMs, now = () => new Date(), log }: CouponPaymentOptions) {
+export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeLimitMs, now = () => new Date(), log }: CouponPaymentOptions) {
   const fundingSpec = (e: EventRow) => ({
     operationType: fundingOperation,
     businessReference: e.funding!.conversionReference,
@@ -187,7 +183,12 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, regis
       try {
         confirmation ??= await mockRtgs.move(request);
       } catch (err) {
-        if (err instanceof MockRtgsRefusal) return waitEvent(e, `Mock RTGS refused the Government account's debit: ${err.problemType}`);
+        if (err instanceof MockRtgsRefusal) {
+          // Funding not available holds the whole Coupon Event until the manual payment override (spec §5.9): never retried by itself.
+          await engine.mark(attempt, 'FAILED');
+          await auditSystem(pool, 'fund-coupon-event', 'refused', target);
+          return waitEvent(e, `Mock RTGS refused the Government account's debit: ${err.problemType}`);
+        }
         throw err;
       }
       if (confirmation.account !== request.account || confirmation.amount !== request.amount || !(await mockRtgs.verify(confirmation))) {
@@ -240,24 +241,34 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, regis
     const entitlements = (await pool.query<EntitlementRow>('SELECT * FROM entitlement WHERE coupon_event_id = $1', [e.id])).rows
       .map((n) => ({ entitlementId: n.entitlement_id, beneficiary: n.beneficiary, amount: String(n.amount) }))
       .sort((a, b) => (BigInt(a.entitlementId) < BigInt(b.entitlementId) ? -1 : 1));
-    const authorized = await engine.submit(attempt, 'authorize', (key) =>
-      paladin.sendToHook(key, rd.group, rd.hook, ids.couponServicer, 'authorizeCouponPayments', [e.event_id, e.salt, e.commitment, entitlements]),
-    );
-    if (authorized.status === 'pending') return waitEvent(e, `the Payment Authorizations are not confirmed: ${authorized.reason ?? 'submitted'}`);
-    if (authorized.status === 'failed') {
-      // A commitment or total mismatch: the whole Coupon Event is held, nothing is authorized or paid.
-      await engine.mark(attempt, 'FAILED');
-      await auditSystem(pool, 'authorize-coupon-payments', 'refused', target);
-      return waitEvent(e, `the RD hook refused the Payment Authorizations: ${authorized.failure}`);
+    // Registered once: after a read-back that disagreed, the override only reads the RD hook back again.
+    let receipt = e.payment_authorization;
+    if (!receipt) {
+      const authorized = await engine.submit(attempt, 'authorize', (key) =>
+        paladin.sendToHook(key, rd.group, rd.hook, ids.couponServicer, 'authorizeCouponPayments', [e.event_id, e.salt, e.commitment, entitlements]),
+      );
+      if (authorized.status === 'pending') return waitEvent(e, `the Payment Authorizations are not confirmed: ${authorized.reason ?? 'submitted'}`);
+      if (authorized.status === 'failed') {
+        // A commitment or total mismatch: the whole Coupon Event is held, nothing is authorized or paid.
+        await engine.mark(attempt, 'FAILED');
+        await auditSystem(pool, 'authorize-coupon-payments', 'refused', target);
+        return waitEvent(e, `the RD hook refused the Payment Authorizations: ${authorized.failure}`);
+      }
+      receipt = { transactionHash: authorized.receipt.transactionHash, blockNumber: authorized.receipt.blockNumber, commitment: e.commitment };
     }
     // AC-10.4: what the RD group holds must be the commitment registered in the Series' group; the groups cannot read each other.
     const held = await paladin.couponFunding(rd.group, rd.hook, e.event_id);
+    const { transactionHash, blockNumber } = receipt;
     if (held.commitment.toLowerCase() !== e.commitment.toLowerCase() || held.amount !== e.total) {
+      // Held like any anomaly: the attempt fails, so only a coupon-event.retry override reads the hook back again.
       log.error({ alert: 'coupon-authorization-mismatch', couponEventId: e.id }, 'The RD hook holds another commitment or total than the Coupon Event');
-      await auditSystem(pool, 'authorize-coupon-payments', 'refused', target);
+      await transaction(pool, async (db) => {
+        await db.query('UPDATE coupon_event SET payment_authorization = $2 WHERE id = $1', [e.id, { transactionHash, blockNumber, commitment: held.commitment }]);
+        await engine.mark(attempt, 'FAILED', null, db);
+        await auditSystem(db, 'authorize-coupon-payments', 'refused', target);
+      });
       return waitEvent(e, 'The RD hook holds another commitment or total than the Coupon Event; nothing is paid');
     }
-    const { transactionHash, blockNumber } = authorized.receipt;
     await transaction(pool, async (db) => {
       await setEvent(db, e, { payment_status: 'SCHEDULED', payment_authorization: { transactionHash, blockNumber, commitment: held.commitment } });
       await db.query(`UPDATE entitlement SET status = 'AUTHORIZED' WHERE coupon_event_id = $1 AND status = 'APPROVED'`, [e.id]);
@@ -280,7 +291,7 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, regis
       await setEntitlement(pool, e, n, 'PAYMENT_PENDING', null);
       n = { ...n, status: 'PAYMENT_PENDING' };
     }
-    if (n.status !== 'PAYMENT_PENDING') return; // PAID, DISPUTED and RETRY_PENDING wait here
+    if (n.status !== 'PAYMENT_PENDING') return; // PAID and RETRY_PENDING wait here
 
     const rd = await rdInstance(pool);
     if (!rd) throw new Error('RD has no active Asset Instance');
@@ -338,17 +349,8 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, regis
     });
   }
 
-  /** Every Entitlement PAID: the Coupon Event closes, and its Record Date freeze window moves on to the next coupon. */
-  async function close(e: EventRow, paladin: PaladinAdapter) {
-    const s = await seriesOf(pool, e.instance_id);
-    if (s.configuration.recordDateFreezeWindow && registry) {
-      const next = couponDates(s.terms.firstCouponDate, s.terms.maturityDate).find((d) => d > e.coupon_date);
-      const window = next ? couponFreezeWindow(s.configuration, next, await heldVersions(pool)) : { freezeWindowStart: 0, freezeWindowEnd: 0 };
-      const { metadata } = await paladin.registryEntry(registry, e.instance_id);
-      if (metadata.freezeWindowStart !== window.freezeWindowStart || metadata.freezeWindowEnd !== window.freezeWindowEnd) {
-        await paladin.updateRegistryMetadata(`coupon-event/${e.id}/freeze-window`, registry, dfabiSigningIdentities.registrar, e.instance_id, { ...metadata, ...window });
-      }
-    }
+  /** Every Entitlement PAID: the Coupon Event closes. */
+  async function close(e: EventRow) {
     await setEvent(pool, e, { payment_status: 'CLOSED' });
     await auditSystem(pool, 'close-coupon-event', 'allowed', `coupon-event ${e.id}`);
   }
@@ -369,7 +371,7 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, regis
             `SELECT count(*)::int AS open FROM entitlement WHERE coupon_event_id = $1 AND (status <> 'PAID' OR NOT (payment->>'notified')::boolean)`,
             [id],
           );
-          if (rows[0]!.open === 0) await close(e, paladin);
+          if (rows[0]!.open === 0) await close(e);
           return;
         } catch (err) {
           await waitEvent(e, `${e.payment_status ?? 'APPROVED'}: ${err instanceof Error ? err.message : String(err)}`);
@@ -397,30 +399,32 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, regis
 }
 
 /**
+ * What of Coupon Event `e` waits for a `coupon-event.retry` override, as SQL columns: a failed snapshot no later one
+ * replaced, a funding Settlement Attempt that failed (a refused or reverted step, or a read-back that disagreed), and
+ * reverted Coupon Payments. Each is held until an override releases it; a blocked beneficiary is not.
+ */
+const holds = `
+  e.status = 'SNAPSHOT_FAILED' AND e.released_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM coupon_event l WHERE l.event_id = e.event_id AND l.status <> 'SNAPSHOT_FAILED') AS snapshot,
+  e.payment_status IN ('FUNDING_PENDING', 'FUNDED', 'MINT_PENDING', 'AUTHORIZATION_PENDING') AND e.released_at IS NULL
+    AND coalesce((SELECT a.status = 'FAILED' FROM settlement_attempt a WHERE a.operation_type = '${fundingOperation}' AND a.business_reference = e.funding->>'conversionReference'
+                   ORDER BY a.attempt_number DESC LIMIT 1), false) AS funding,
+  EXISTS (SELECT 1 FROM entitlement n WHERE n.coupon_event_id = e.id AND n.status = 'RETRY_PENDING') AS payments`;
+/** SQL: whether Coupon Event `e` holds anything a `coupon-event.retry` override releases. */
+export const heldColumn = `(SELECT h.snapshot OR h.funding OR h.payments FROM (SELECT ${holds}) h) AS held`;
+
+/**
  * The `coupon-event.retry` override (spec §5.9, control by exception): a BI Operator makes it and a BI Approver checks it
  * (operations.ts). Approved, it releases the Coupon Event's holds: a failed snapshot is retaken, a refused funding step and
  * each reverted Coupon Payment get a new Settlement Attempt from the same funding and authorization. Never a new mint,
  * never a second payment: the RD hook consumes each authorization once. Refused when nothing is held.
  */
 export async function couponEventRetry(db: pg.Pool | pg.PoolClient, couponEventId: string, release: boolean) {
-  const e = (
-    await db.query<{ status: string; payment_status: string | null; released_at: Date | null; failed_mint: boolean; live: boolean }>(
-      `SELECT e.status, e.payment_status, e.released_at,
-              (SELECT a.status = 'FAILED' FROM settlement_attempt a
-                WHERE a.operation_type = '${fundingOperation}' AND a.business_reference = e.funding->>'conversionReference'
-                ORDER BY a.attempt_number DESC LIMIT 1) AS failed_mint,
-              EXISTS (SELECT 1 FROM coupon_event l WHERE l.event_id = e.event_id AND l.status <> 'SNAPSHOT_FAILED') AS live
-         FROM coupon_event e WHERE e.id = $1`,
-      [couponEventId],
-    )
-  ).rows[0];
+  const e = (await db.query<{ snapshot: boolean; funding: boolean; payments: boolean }>(`SELECT ${holds} FROM coupon_event e WHERE e.id = $1`, [couponEventId])).rows[0];
   if (!e) throw new Problem(404, 'not-found', 'No such Coupon Event');
-  const snapshot = e.status === 'SNAPSHOT_FAILED' && !e.released_at && !e.live;
-  const funding = ['FUNDED', 'MINT_PENDING', 'AUTHORIZATION_PENDING'].includes(e.payment_status ?? '') && !!e.failed_mint && !e.released_at;
-  const { rowCount: payments } = await db.query(`SELECT 1 FROM entitlement WHERE coupon_event_id = $1 AND status = 'RETRY_PENDING'`, [couponEventId]);
-  if (!snapshot && !funding && !payments) throw new Problem(409, 'nothing-to-retry', 'Nothing of this Coupon Event is held');
+  if (!e.snapshot && !e.funding && !e.payments) throw new Problem(409, 'nothing-to-retry', 'Nothing of this Coupon Event is held');
   if (!release) return;
-  if (snapshot || funding) await db.query('UPDATE coupon_event SET released_at = now(), payment_failure = NULL WHERE id = $1', [couponEventId]);
+  if (e.snapshot || e.funding) await db.query('UPDATE coupon_event SET released_at = now(), payment_failure = NULL WHERE id = $1', [couponEventId]);
   await db.query(`UPDATE entitlement SET status = 'AUTHORIZED', failure = NULL WHERE coupon_event_id = $1 AND status = 'RETRY_PENDING'`, [couponEventId]);
 }
 

@@ -64,33 +64,33 @@ const ledgerSchema = {
   },
 } as const;
 
+/** The known Wallets by ledger address: BI's own and each bank's, as `<bank>.<function>@<bank>` on its node. */
+export async function walletsByAddress(paladin: PaladinAdapter, organization: OrganizationConfig, peers?: PeerDirectory) {
+  const named = [
+    ...organization.wallets.map((w) => ({ organizationId: organization.id, wallet: w.id, signingIdentity: w.signingIdentity })),
+    ...(peers?.organizationIds() ?? [])
+      .filter((id) => id !== organization.id)
+      .flatMap((id) => requiredWallets.bank.map((fn) => ({ organizationId: id, wallet: `${id}.${fn}`, signingIdentity: `${id}.${fn}@${id}` }))),
+  ];
+  const resolved = await Promise.all(
+    named.map(async (w) => {
+      try {
+        return [(await paladin.resolveSigningIdentity(w.signingIdentity)).toLowerCase(), w] as const;
+      } catch {
+        // A bank node that cannot be reached leaves its Wallets shown by address: the supervisory view itself still reads.
+        return null;
+      }
+    }),
+  );
+  return new Map(resolved.filter((r) => r !== null));
+}
+
 /** BI only: the BI Supervisor's view of every holding and movement of every Asset Instance. */
 export async function supervisionRoutes(
   app: FastifyInstance,
   { pool, paladin, organization, peers }: { pool: pg.Pool; paladin?: PaladinAdapter; organization: OrganizationConfig; peers?: PeerDirectory },
 ) {
   if (organization.role !== 'bi') return;
-
-  /** The known Wallets by ledger address: BI's own and each bank's, as `<bank>.<function>@<bank>` on its node. */
-  async function walletsByAddress(paladin: PaladinAdapter) {
-    const named = [
-      ...organization.wallets.map((w) => ({ organizationId: organization.id, wallet: w.id, signingIdentity: w.signingIdentity })),
-      ...(peers?.organizationIds() ?? [])
-        .filter((id) => id !== organization.id)
-        .flatMap((id) => requiredWallets.bank.map((fn) => ({ organizationId: id, wallet: `${id}.${fn}`, signingIdentity: `${id}.${fn}@${id}` }))),
-    ];
-    const resolved = await Promise.all(
-      named.map(async (w) => {
-        try {
-          return [(await paladin.resolveSigningIdentity(w.signingIdentity)).toLowerCase(), w] as const;
-        } catch {
-          // A bank node that cannot be reached leaves its Wallets shown by address: the supervisory view itself still reads.
-          return null;
-        }
-      }),
-    );
-    return new Map(resolved.filter((r) => r !== null));
-  }
 
   app.get(
     '/v1/supervision/ledger',
@@ -107,7 +107,7 @@ export async function supervisionRoutes(
       const { rows } = await pool.query<{ instance_id: string; series_code: string; noto_address: string; status: string; registered_block: string | null }>(
         `SELECT instance_id, series_code, noto_address, status, registered_block FROM registry_instance ORDER BY discovered_at, instance_id`,
       );
-      const wallets = await walletsByAddress(paladin);
+      const wallets = await walletsByAddress(paladin, organization, peers);
       const party = (owner: string): Party => {
         const w = wallets.get(owner.toLowerCase());
         return { owner, organizationId: w?.organizationId ?? null, wallet: w?.wallet ?? null };
