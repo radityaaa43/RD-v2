@@ -38,11 +38,14 @@ let policyAdmin: Session;
 let briViewer: Session;
 let seriesNoto: string;
 let creditsFail = false;
+let awardsHidden = false;
 
 beforeAll(async () => {
   detp = await startMockDetp();
   await detp.app.listen({ host: '127.0.0.1', port: 0 });
-  const mockDetp = mockDetpAdapter(`http://127.0.0.1:${(detp.app.server.address() as AddressInfo).port}`, apiToken);
+  const adapter = mockDetpAdapter(`http://127.0.0.1:${(detp.app.server.address() as AddressInfo).port}`, apiToken);
+  // While `awardsHidden` is set, BI cannot read an Auction's bids from Mock D-ETP, so its Awards are not discovered yet.
+  const mockDetp = { ...adapter, bids: (auctionId: string) => (awardsHidden ? Promise.reject(new Error('Mock D-ETP unreachable (scripted)')) : adapter.bids(auctionId)) };
   // While `creditsFail` is set, Mock RTGS cannot be reached for a credit: nothing is booked.
   const rtgs = (a: MockRtgsAdapter): MockRtgsAdapter => ({ ...a, move: (r) => (creditsFail && r.type === 'credit' ? Promise.reject(new Error('Mock RTGS unreachable (scripted)')) : a.move(r)) });
   s = await startIssuanceStacks(rtgs, { atomDeadlineMs: hour }, { atomDeadlineMs: hour, reconciliationIntervalMs: 300 }, { mockDetp });
@@ -545,6 +548,7 @@ describe('Unsold inventory: BI burns it once distribution is terminal (spec §5.
     settled: string;
     status: string;
     burned: { transactionHash: string } | null;
+    failure: string | null;
   }
   interface Finding {
     scope: string;
@@ -647,6 +651,41 @@ describe('Unsold inventory: BI burns it once distribution is terminal (spec §5.
     } finally {
       s.ledger.fund(series.noto, custodian(), -raw('1000000000'));
     }
+  }, 90_000);
+
+  it('refuses a burn proposed before the Awards are discovered, and voids an approved burn that can no longer run', async () => {
+    const series = await deployedSeries(31);
+    const awards = await twoAwards(series.tranche);
+    const [sold, unsold] = [awards.find((w) => w.nominal === '1000000000'), awards.find((w) => w.nominal === '2000000000')];
+    awardsHidden = true;
+    try {
+      await authorizeMint(series.tranche);
+      await until(async () => s.ledger.balances.get(series.noto)?.get(custodian()), (held) => held === raw('3000000000'));
+      expect((await propose(series.tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:awards-not-discovered' });
+    } finally {
+      awardsHidden = false;
+    }
+    const notified = await until(async () => Promise.all([at('bi', sold!.awardReference), at('bi', unsold!.awardReference)]), (ws) => ws.every((w) => w?.status === 'NOTIFIED'));
+    s.ledger.states.get(s.ledger.locks.get(notified[1]!.dfabiLockId!)!.outputs![0]!)!.amount = 1n;
+    for (const ref of [sold!.awardReference, unsold!.awardReference]) await settle(ref, (status) => ended.includes(status));
+
+    // Approved, then the inventory changes before it burns: the burn waits, and a BI Approver voids it.
+    const burn = (await propose(series.tranche)).json() as Burn;
+    s.ledger.fund(series.noto, custodian(), raw('1'));
+    try {
+      expect((await biPost(`/v1/inventory-burns/${burn.id}/approve`, s.biApprover)).statusCode).toBe(200);
+      await until(async () => ((await biGet('/v1/inventory-burns')).json() as Burn[]).find((b) => b.id === burn.id)!, (b) => !!b.failure);
+      expect((await biPost(`/v1/inventory-burns/${burn.id}/void`, s.biOperator)).statusCode).toBe(403);
+      const voided = await biPost(`/v1/inventory-burns/${burn.id}/void`, s.biApprover);
+      expect(voided.statusCode, voided.body).toBe(200);
+      expect(voided.json()).toMatchObject({ status: 'VOIDED', burned: null });
+      expect((await biPost(`/v1/inventory-burns/${burn.id}/void`, s.biApprover)).statusCode).toBe(409);
+    } finally {
+      s.ledger.fund(series.noto, custodian(), -raw('1'));
+    }
+    expect(s.ledger.balances.get(series.noto)?.get(custodian())).toBe(raw(unsold!.nominal)); // nothing burned
+    const again = await propose(series.tranche);
+    expect(again.statusCode, again.body).toBe(201); // a new proposal is open again
   }, 90_000);
 });
 

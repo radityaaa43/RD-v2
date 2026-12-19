@@ -6,6 +6,7 @@ import { id as keccakText } from 'ethers';
 import type { FastifyBaseLogger, FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { audit } from './audit.ts';
+import { tryLocked } from './db.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import { biSeriesInstance, trancheDistribution } from './primary-awards.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
@@ -15,6 +16,8 @@ const module = 'product-series';
 // Keyed by the burn, not the Tranche Reference: another deployment on the same node numbers its Tranches the same way, and
 // the node would answer its old burn. Once per Tranche Reference is the one live burn per Tranche.
 const burnKey = (burnId: string) => `dfabi-inventory-burn/${burnId}`;
+/** One burner or void at a time per burn, across replicas: a void never races a send. */
+const burnLock = (burnId: string) => `inventory-burn:${burnId}`;
 
 interface BurnRow {
   id: string;
@@ -23,7 +26,7 @@ interface BurnRow {
   series_code: string;
   amount: string;
   settled: string;
-  status: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
+  status: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED' | 'VOIDED';
   maker_id: string;
   checker_id: string | null;
   burned: { transactionHash: string; blockNumber: number } | null;
@@ -44,7 +47,7 @@ const burnSchema = {
     trancheReference: { type: 'string' },
     amount: { type: 'string', description: 'N_b, rupiah: the unsold inventory bi.custodian burns' },
     settled: { type: 'string', description: 'N_s, rupiah: the Nominal the Tranche settled' },
-    status: { type: 'string', enum: ['PENDING_APPROVAL', 'APPROVED', 'REJECTED'] },
+    status: { type: 'string', enum: ['PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'VOIDED'] },
     makerId: { type: 'string', format: 'uuid' },
     checkerId: { type: ['string', 'null'] },
     createdAt: { type: 'string', format: 'date-time' },
@@ -74,8 +77,8 @@ const toBurn = (r: BurnRow) => ({
 });
 
 /**
- * What stops a Tranche's inventory burn now, from canonical state: no final mint, an Award not terminal, a lock not
- * released, or a custodian holding other than M − N_s. Otherwise N_s and N_b in rupiah.
+ * What stops a Tranche's inventory burn now, from canonical state: no final mint, an Award not discovered or not
+ * terminal, a lock not released, or a custodian holding other than M − N_s. Otherwise N_s and N_b in rupiah.
  */
 async function burnable(pool: pg.Pool, paladin: PaladinAdapter, custodian: string, trancheReference: string, seriesCode: string) {
   const { rows } = await pool.query<{ amount: string }>(
@@ -85,6 +88,8 @@ async function burnable(pool: pg.Pool, paladin: PaladinAdapter, custodian: strin
   );
   if (!rows[0]) return new Problem(409, 'not-minted', "The Tranche's inventory is not minted yet");
   const distribution = await trancheDistribution(pool, paladin, trancheReference);
+  // M is the total of the Tranche's approved Awards: until BI has discovered them all, a missing Award looks unsold.
+  if (distribution.awarded !== BigInt(rows[0].amount)) return new Problem(409, 'awards-not-discovered', "BI has not discovered every Award of the Tranche yet");
   if (distribution.open) return new Problem(409, 'distribution-not-terminal', 'Every Award of the Tranche must be terminal first');
   if (distribution.locked) return new Problem(409, 'locks-not-recovered', 'A lock of an Award of the Tranche is still active on the ledger');
   const unsold = BigInt(rows[0].amount) - distribution.settled;
@@ -102,16 +107,22 @@ export async function burnInventory({ pool, paladin, custodian, barrier, log }: 
   if (barrier && !barrier.open()) return; // a new operation: held until BI's mirror is reconciled (spec §9.6)
   const { rows } = await pool.query<BurnRow>(`SELECT ${burnColumns} WHERE b.status = 'APPROVED' AND b.burned IS NULL`);
   for (const b of rows) {
+    await tryLocked(pool, burnLock(b.id), () => burnOne(b), () => undefined);
+  }
+
+  async function burnOne(b: BurnRow) {
     const key = burnKey(b.id);
     try {
+      // A void may have landed since the select: it holds the same lock, so this read is final for this run.
+      if (!(await pool.query(`SELECT 1 FROM inventory_burn WHERE id = $1 AND status = 'APPROVED'`, [b.id])).rowCount) return;
       const series = await biSeriesInstance(pool, b.series_code);
-      if (!series) continue;
+      if (!series) return;
       // Checked again before anything is sent; once sent, the node's answer under the key is the burn.
       if (!(await paladin.transaction(key))) {
         const now = await burnable(pool, paladin, custodian, b.tranche_reference, b.series_code);
         if (now instanceof Problem || now.unsold !== BigInt(b.amount)) {
           await pool.query('UPDATE inventory_burn SET failure = $2 WHERE id = $1', [b.id, now instanceof Problem ? now.title : 'The unsold inventory changed since the burn was approved']);
-          continue;
+          return;
         }
       }
       const receipt = await paladin.burnNoto(key, series.noto, custodian, (BigInt(b.amount) * ledgerUnitsPerRupiah).toString(), keccakText(b.tranche_reference));
@@ -156,7 +167,7 @@ export async function inventoryBurnRoutes(app: FastifyInstance, { pool, paladin,
       const tranche = rows[0];
       if (!tranche) throw new Problem(404, 'tranche-not-found', 'Tranche not found');
       const target = `tranche ${tranche.id}`;
-      const live = await pool.query('SELECT 1 FROM inventory_burn WHERE tranche_id = $1 AND status <> $2', [tranche.id, 'REJECTED']);
+      const live = await pool.query(`SELECT 1 FROM inventory_burn WHERE tranche_id = $1 AND status NOT IN ('REJECTED', 'VOIDED')`, [tranche.id]);
       if (live.rowCount) await refuse(request, 'propose-inventory-burn', target, new Problem(409, 'inventory-burn-exists', "The Tranche's burn is already approved or awaiting approval"));
       const found = await burnable(pool, paladin, custodian, tranche.tranche_reference, tranche.series_code);
       if (found instanceof Problem) return refuse(request, 'propose-inventory-burn', target, found);
@@ -213,4 +224,36 @@ export async function inventoryBurnRoutes(app: FastifyInstance, { pool, paladin,
       },
     );
   }
+
+  app.post<{ Params: { id: string } }>(
+    '/v1/inventory-burns/:id/void',
+    {
+      config: { access: ['bi.approver'], module },
+      schema: {
+        summary: 'Void an approved inventory burn that waits and was never sent (BI Approver): the Tranche takes a new proposal',
+        params: idParams,
+        response: { 200: burnSchema, ...errors, 502: problemResponse },
+      },
+    },
+    async (request) => {
+      const action = 'void-inventory-burn';
+      const burn = await find(request.params.id);
+      const target = `inventory-burn ${burn.id}`;
+      if (!paladin) throw new Problem(502, 'paladin-unconfigured', 'This Organization has no Paladin node configured');
+      const refusal = await tryLocked(
+        pool,
+        burnLock(burn.id),
+        async () => {
+          // Only before anything was sent under its key: once sent, the node's answer is the burn.
+          if (await paladin.transaction(burnKey(burn.id))) return new Problem(409, 'burn-sent', 'The burn was sent to the ledger: its outcome decides');
+          const { rowCount } = await pool.query(`UPDATE inventory_burn SET status = 'VOIDED' WHERE id = $1 AND status = 'APPROVED' AND burned IS NULL`, [burn.id]);
+          return rowCount ? undefined : new Problem(409, 'wrong-status', 'Only an approved burn not yet final is voided');
+        },
+        () => new Problem(409, 'burn-running', 'The burn is being sent now; try again'),
+      );
+      if (refusal) await refuse(request, action, target, refusal);
+      await audit(pool, request, action, 'allowed', target);
+      return toBurn(await find(burn.id));
+    },
+  );
 }
