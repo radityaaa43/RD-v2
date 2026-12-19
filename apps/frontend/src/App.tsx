@@ -760,6 +760,7 @@ const scopeNames: Record<ReconciliationRun['findings'][number]['scope'], string>
   DFABI_SERIES: 'Series supply against Awards and Redemptions',
   PAYMENT_AUTHORIZATION: 'Payment authorization',
   SETTLEMENT_ATTEMPT: 'Settlement Attempt against its locks and atom',
+  TRADE: 'Trade against its atom',
 };
 const triggerNames: Record<ReconciliationRun['trigger'], string> = { RESTART: 'Backend start', INTERVAL: 'Interval', CHECKPOINT: 'Before a Checkpoint', CORRECTION: 'After a mirror correction' };
 

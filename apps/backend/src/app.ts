@@ -285,6 +285,20 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     const paying = transfers({ pool, engine, paladin, organization: config.organization, pollMs: config.ledgerPollMs ?? 2000, log: app.log });
     app.addHook('onReady', async () => paying.start());
     app.addHook('onClose', async () => paying.stop());
+    // The bank's own reconciler (D4, spec §9.5 items 3 and 5): its trades and Settlement Attempts against its node.
+    app.register(reconciliationRoutes, { pool, role: 'bank' });
+    const reconciling = reconciliation({
+      pool,
+      paladin,
+      organizationId: config.organization.id,
+      intervalMs: config.reconciliationIntervalMs ?? 5 * 60_000,
+      settlementLimitMs: config.conversionSettlementLimitMs ?? 15 * 60_000,
+      pollMs: config.ledgerPollMs ?? 2000,
+      now,
+      log: app.log,
+    });
+    app.addHook('onReady', async () => reconciling.start());
+    app.addHook('onClose', async () => reconciling.stop());
   }
   app.register(transferRoutes, { pool, organization: config.organization });
   // RD Redemption on both sides (spec §5.4): the bank burn-locks and delegates, BI burns and credits.

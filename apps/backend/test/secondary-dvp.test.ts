@@ -95,7 +95,7 @@ async function instruct(stack: typeof s.bi, maker: Session, checker: Session, op
 }
 
 beforeAll(async () => {
-  s = await startIssuanceStacks(undefined, {}, {}, { ipfs: scriptedIpfs(swarm) }, { ipfs: scriptedIpfs(swarm) });
+  s = await startIssuanceStacks(undefined, { reconciliationIntervalMs: 100 }, {}, { ipfs: scriptedIpfs(swarm) }, { ipfs: scriptedIpfs(swarm) });
   for (const pool of [s.bi.stack.pool, s.bri.stack.pool]) await pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   [mandiri, bca] = await Promise.all([
     startPeerStack('bank', mandiriCreds, { paladin: mandiriPaladin(), besu: scriptedBesu(s.ledger), ipfs: scriptedIpfs(swarm) }, { ...s.polling, organization: bank('mandiri', 'Bank Mandiri') }),
@@ -279,6 +279,27 @@ describe('a DvP trade settles both legs or neither in one atom the seller create
     const again = await post(s.bri, '/v1/instructions', s.briOperator, { operation: 'trade.proposal', payload: terms({ tradeId: settled.tradeId }) });
     expect(again.json()).toMatchObject({ type: 'urn:rd-v2:problem:trade-not-revisable' });
     expect((await post(mandiri, `/v1/secondary-trades/${settled.tradeId}/cancel`, mandiriOperator, { reason: 'too late' })).statusCode).toBe(409);
+  });
+
+  it("D4: the seller's own reconciler checks its trade against the atom on its node; its Recovery Console shows the run (§9.5, §9.8)", async () => {
+    type Run = { organizationId: string; findings: { scope: string; subject: string | null; class: string; detail: { atom?: string } }[] };
+    const runs = async () => (await s.bri.stack.app.inject({ method: 'GET', url: '/v1/reconciliation/runs', cookies: s.briApprover.cookies })).json().items as Run[];
+    // A settled trade whose atom executed: nothing to report.
+    const clean = await until(runs, (items) => items.length > 1);
+    expect(clean[0]).toMatchObject({ organizationId: 'bri' });
+    expect(clean[0]!.findings.filter((f) => f.subject === settled.tradeId)).toEqual([]);
+    // Its own record now disagrees with the executed atom, long enough ago that no step can still be on its way.
+    await s.bri.stack.pool.query(`UPDATE secondary_trade SET status = 'CANCELLED', updated_at = now() - interval '1 hour' WHERE trade_id = $1`, [settled.tradeId]);
+    try {
+      const found = await until(runs, (items) => items[0]!.findings.some((f) => f.subject === settled.tradeId));
+      expect(found[0]!.findings).toContainEqual(expect.objectContaining({ scope: 'TRADE', subject: settled.tradeId, class: 'MISMATCH', detail: expect.objectContaining({ atom: 'EXECUTED' }) }));
+    } finally {
+      await s.bri.stack.pool.query(`UPDATE secondary_trade SET status = 'SETTLED' WHERE trade_id = $1`, [settled.tradeId]);
+    }
+    // A bank's runs are its own: Bank BCA, no party, finds nothing of the trade.
+    const bcaViewer = await bca.stack.signIn('bank.viewer');
+    const bcaRuns = (await bca.stack.app.inject({ method: 'GET', url: '/v1/reconciliation/runs', cookies: bcaViewer.cookies })).json().items as Run[];
+    expect(bcaRuns.flatMap((r) => r.findings)).toEqual([]);
   });
 });
 

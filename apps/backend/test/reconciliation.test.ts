@@ -399,8 +399,10 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     expect(await pause()).toMatchObject({ paused: true, incidentId: newer.incidentId });
   });
 
-  it('is BI-only: a bank serves no reconciliation and no conversion pause', async () => {
-    const res = await bri.stack.app.inject({ method: 'GET', url: '/v1/reconciliation/runs', cookies: briOperator.cookies });
-    expect(res.statusCode).toBe(404);
+  it('a bank serves only its own runs, of its trades and Settlement Attempts (D4), and no conversion pause', async () => {
+    const runs = (await bri.stack.app.inject({ method: 'GET', url: '/v1/reconciliation/runs', cookies: briOperator.cookies })).json().items as Run[];
+    expect(runs.length).toBeGreaterThan(0);
+    expect(runs.every((r) => r.organizationId === 'bri' && r.t === null && r.findings.every((f) => ['TRADE', 'SETTLEMENT_ATTEMPT'].includes(f.scope)))).toBe(true);
+    expect((await bri.stack.app.inject({ method: 'GET', url: '/v1/rd/conversion-pause', cookies: briOperator.cookies })).statusCode).toBe(404);
   });
 });

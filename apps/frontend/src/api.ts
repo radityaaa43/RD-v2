@@ -597,7 +597,7 @@ export interface ReconciliationRun {
   startedAt: string;
   findings: {
     organizationId: string;
-    scope: 'RD_SUPPLY' | 'RD_MIRROR' | 'DFABI_DISTRIBUTION' | 'DFABI_MIRROR' | 'DFABI_SERIES' | 'PAYMENT_AUTHORIZATION' | 'SETTLEMENT_ATTEMPT';
+    scope: 'RD_SUPPLY' | 'RD_MIRROR' | 'DFABI_DISTRIBUTION' | 'DFABI_MIRROR' | 'DFABI_SERIES' | 'PAYMENT_AUTHORIZATION' | 'SETTLEMENT_ATTEMPT' | 'TRADE';
     subject: string | null;
     class: 'EXPECTED' | 'OVERDUE' | 'UNKNOWN' | 'MISMATCH';
     incidentId: string | null;

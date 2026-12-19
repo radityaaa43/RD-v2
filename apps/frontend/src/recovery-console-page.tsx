@@ -2,7 +2,7 @@
 // Settlement Attempts with what canonical state shows of them now, incidents with their lifecycle, and on BI the startup
 // barrier and the latest reconciliation run. Every action here is an Instruction: an Operator asks, a different Approver
 // decides, never on their own request. Pauses and mirror correction stay on Reconciliation, where their findings are.
-import { useState, type FormEvent } from 'react';
+import { Fragment, useState, type FormEvent } from 'react';
 import { decideInstruction, send, usePoll, type Instruction, type Page, type Problem, type ReconciliationRun, type Session } from './api.ts';
 import type { View } from './approvals.ts';
 import { decidesInstruction } from './dfabi-actions.ts';
@@ -52,7 +52,7 @@ export function RecoveryConsolePage({ isBank, session, go }: { isBank: boolean; 
     <>
       <PageHeader crumb="Operations" title="Recovery console" />
       {!isBank && roles.some((r) => ['bi.operator', 'bi.supervisor'].includes(r)) && <BarrierCard />}
-      {!isBank && <ReconciliationCard go={go} />}
+      <ReconciliationCard go={go} isBank={isBank} />
       <AttemptsCard session={session} isBank={isBank} instructions={instructions} />
       <IncidentsCard session={session} isBank={isBank} instructions={instructions} />
     </>
@@ -104,8 +104,11 @@ function BarrierCard() {
   );
 }
 
-/** The latest reconciliation run, by class; its findings, pauses and mirror correction are on Reconciliation. */
-function ReconciliationCard({ go }: { go: (view: View) => void }) {
+/**
+ * The latest reconciliation run, by class. BI's findings, pauses and mirror correction are on Reconciliation; a bank's run
+ * checks only its own trades and Settlement Attempts (D4), so its findings are listed here.
+ */
+function ReconciliationCard({ go, isBank }: { go: (view: View) => void; isBank: boolean }) {
   const runs = usePoll<Page<ReconciliationRun>>('/v1/reconciliation/runs?limit=1');
   const latest = runs.data?.items[0];
   const count = (c: string) => latest?.findings.filter((f) => f.class === c).length ?? 0;
@@ -130,13 +133,26 @@ function ReconciliationCard({ go }: { go: (view: View) => void }) {
               `${count('MISMATCH')} mismatch · ${count('OVERDUE')} overdue · ${count('UNKNOWN')} unknown · ${count('EXPECTED')} expected`
             )}
           </dd>
+          {isBank &&
+            latest.findings
+              .filter((f) => f.class !== 'EXPECTED')
+              .map((f) => (
+                <Fragment key={`${f.scope}-${f.subject}`}>
+                  <dt>{f.scope === 'TRADE' ? 'Trade' : 'Settlement Attempt'}</dt>
+                  <dd>
+                    <code>{f.subject}</code> <StatusPill status={f.class} />
+                  </dd>
+                </Fragment>
+              ))}
         </dl>
       )}
-      <p>
-        <button type="button" className="quiet" onClick={() => go('reconciliation')}>
-          Findings, pauses and mirror correction
-        </button>
-      </p>
+      {!isBank && (
+        <p>
+          <button type="button" className="quiet" onClick={() => go('reconciliation')}>
+            Findings, pauses and mirror correction
+          </button>
+        </p>
+      )}
     </section>
   );
 }
