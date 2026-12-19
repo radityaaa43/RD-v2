@@ -135,12 +135,12 @@ abstract contract DfabiCoreHookBase is Test {
     function _deployTradable(bytes32 ref, uint256 amount) internal {
         _deployActive();
         vm.startPrank(policyAdmin);
-        hook.approveTranche(ref, amount, SERIES_CAP);
-        hook.authorizeMint(ref, amount);
-        hook.setEligible(custodian, true);
-        hook.setEligible(bri, true);
-        hook.setEligible(mandiri, true);
-        hook.setMarketOpen(true);
+        hook.approveTranche(_v(), ref, amount, SERIES_CAP);
+        hook.authorizeMint(_v(), ref, amount);
+        hook.setEligible(_v(), custodian, true);
+        hook.setEligible(_v(), bri, true);
+        hook.setEligible(_v(), mandiri, true);
+        hook.setMarketOpen(_v(), true);
         vm.stopPrank();
     }
 
@@ -183,6 +183,11 @@ abstract contract DfabiCoreHookBase is Test {
         this.transition(
             notary, abi.encodeCall(DfabiCoreHook.onMint, (sender, to, amount, abi.encode(ref), _prepared(NOTO_MINT)))
         );
+    }
+
+    /// The next `policyVersion` (storage slot 1), read without a call so a pending `vm.prank` still reaches the change.
+    function _v() internal view returns (uint256) {
+        return uint256(vm.load(address(hook), bytes32(uint256(1)))) + 1;
     }
 
     address awardAtom = makeAddr("award atom");

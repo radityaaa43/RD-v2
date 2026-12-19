@@ -59,6 +59,7 @@ contract DfabiCoreHook is INotoHooks {
     error SupplyOutstanding();
     error InventoryTransfer();
     error AwardOutstanding();
+    error StalePolicyVersion();
 
     /// @notice The Series configuration, fixed at deployment.
     struct Configuration {
@@ -85,6 +86,8 @@ contract DfabiCoreHook is INotoHooks {
 
     event Activated();
     event PolicyInitialized(uint256 policyVersion);
+    /// @notice The private audit trail (AC-13.1): every policy change with its version and the exact call that made it.
+    event PolicyChanged(uint256 policyVersion, bytes change);
     event StatusChanged(AssetRegistry.Status from, AssetRegistry.Status to);
     event CouponEventRegistered(
         bytes32 indexed eventId, uint32 batchVersion, uint64 checkpoint, bytes32 termsReference, bytes32 commitment
@@ -188,13 +191,19 @@ contract DfabiCoreHook is INotoHooks {
         _;
     }
 
-    /// @dev A policy change applies prospectively under the next `policyVersion`; none before initialization, which
-    ///      would open activation.
-    modifier policyChange() {
+    /// @dev A policy change applies prospectively under exactly the next `policyVersion`, audited, as in the RD core
+    ///      hook; none before initialization, which would open activation.
+    modifier policyChange(uint256 version) {
+        _policyChange(version);
+        _;
+    }
+
+    function _policyChange(uint256 version) internal {
         if (msg.sender != policyAdmin) revert Unauthorized();
         if (policyVersion == 0) revert PolicyNotInitialized();
-        policyVersion++;
-        _;
+        if (version != policyVersion + 1) revert StalePolicyVersion();
+        policyVersion = version;
+        emit PolicyChanged(version, msg.data);
     }
 
     /// @dev Every Noto entry point: from the notary, once activated, for the bound Noto only.
@@ -264,7 +273,10 @@ contract DfabiCoreHook is INotoHooks {
     /// @notice Approves a Tranche under its Tranche Reference with its cap, fixed once approved, within the
     ///         cumulative Series cap. The first approval fixes the cumulative cap; the module refuses any other value
     ///         later, so nothing raises it: reopening is [Extended] (AC-X.1).
-    function approveTranche(bytes32 trancheReference, uint256 cap, uint256 cumulativeCap) external policyChange {
+    function approveTranche(uint256 version, bytes32 trancheReference, uint256 cap, uint256 cumulativeCap)
+        external
+        policyChange(version)
+    {
         _checkDenomination(cap);
         _checkDenomination(cumulativeCap);
         module.approveTranche(trancheReference, cap, cumulativeCap);
@@ -272,28 +284,28 @@ contract DfabiCoreHook is INotoHooks {
     }
 
     /// @notice Authorizes, once, the amount `bi.dfabi.minter` may mint for a Tranche: the total approved Award Nominal.
-    function authorizeMint(bytes32 trancheReference, uint256 amount) external policyChange {
+    function authorizeMint(uint256 version, bytes32 trancheReference, uint256 amount) external policyChange(version) {
         _checkDenomination(amount);
         module.authorizeMint(trancheReference, amount);
         emit MintAuthorized(policyVersion, trancheReference, amount);
     }
 
-    function setEligible(address wallet, bool eligible_) external policyChange {
+    function setEligible(uint256 version, address wallet, bool eligible_) external policyChange(version) {
         emit EligibilityChanged(policyVersion, wallet, eligible[wallet], eligible_);
         eligible[wallet] = eligible_;
     }
 
-    function setFrozen(address wallet, bool frozen_) external policyChange {
+    function setFrozen(uint256 version, address wallet, bool frozen_) external policyChange(version) {
         emit FreezeChanged(policyVersion, wallet, frozen[wallet], frozen_);
         frozen[wallet] = frozen_;
     }
 
-    function setPaused(bool paused_) external policyChange {
+    function setPaused(uint256 version, bool paused_) external policyChange(version) {
         emit PauseChanged(policyVersion, paused, paused_);
         paused = paused_;
     }
 
-    function setMarketOpen(bool open) external policyChange {
+    function setMarketOpen(uint256 version, bool open) external policyChange(version) {
         emit MarketStatusChanged(policyVersion, marketOpen, open);
         marketOpen = open;
     }

@@ -101,7 +101,7 @@ contract DfabiCoreHookMirrorCorrectionTest is DfabiCoreHookBase {
         vm.expectRevert(DfabiCoreHook.NotInReconciliationOrPause.selector);
         this.transition(recovery, _correction(false, custodian, -int256(DENOMINATION)));
         vm.prank(policyAdmin);
-        hook.setPaused(true);
+        hook.setPaused(_v(), true);
         _transition(recovery, _correction(false, custodian, -int256(DENOMINATION)));
         assertEq(hook.balanceOf(custodian), AWARDED - 2 * DENOMINATION);
         assertEq(hook.totalSupply(), AWARDED - DENOMINATION);
@@ -119,7 +119,7 @@ contract DfabiCoreHookMirrorCorrectionTest is DfabiCoreHookBase {
     /// well as in BI's backend.
     function test_aCompromisedSeriesIsNeverCorrected() public {
         vm.startPrank(policyAdmin);
-        hook.setPaused(true);
+        hook.setPaused(_v(), true);
         hook.setStatus(AssetRegistry.Status.COMPROMISED);
         vm.stopPrank();
         vm.expectRevert(DfabiCoreHook.StatusForbids.selector);

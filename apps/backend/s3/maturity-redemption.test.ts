@@ -196,8 +196,8 @@ describe('Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank
     }
     // The Series' primary market, as after its Awards: minted to the custodian, then sold to both banks' holdings.
     const tranche = keccakText(`${run}/redemption/T1`);
-    const policy = (step: string, method: Parameters<typeof biPaladin.sendToHook>[4], args: unknown[]) =>
-      biPaladin.sendToHook(`${run}/redemption/${step}`, sbn.group, sbn.hook, dfabiSigningIdentities.policyAdmin, method, args);
+    const policy = (step: string, method: Parameters<typeof biPaladin.dfabiPolicyChange>[4], args: unknown[]) =>
+      biPaladin.dfabiPolicyChange(`${run}/redemption/${step}`, sbn.group, sbn.hook, dfabiSigningIdentities.policyAdmin, method, args);
     await policy('tranche', 'approveTranche', [tranche, MINTED.toString(), MINTED.toString()]);
     await policy('authorize', 'authorizeMint', [tranche, MINTED.toString()]);
     for (const wallet of ['bi.custodian', 'bri.dfabi.holding@bri', 'mandiri.dfabi.holding@mandiri']) {

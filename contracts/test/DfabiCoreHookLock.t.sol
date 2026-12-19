@@ -52,9 +52,9 @@ contract DfabiCoreHookLockTest is DfabiCoreHookBase {
     /// Freeze the owner, pause the Series and withdraw the owner's eligibility.
     function _restrict(address owner) internal {
         vm.startPrank(policyAdmin);
-        hook.setFrozen(owner, true);
-        hook.setPaused(true);
-        hook.setEligible(owner, false);
+        hook.setFrozen(_v(), owner, true);
+        hook.setPaused(_v(), true);
+        hook.setEligible(_v(), owner, false);
         vm.stopPrank();
     }
 
@@ -111,18 +111,18 @@ contract DfabiCoreHookLockTest is DfabiCoreHookBase {
 
     function test_freezePauseAndIneligibilityRefuseANewLock() public {
         vm.prank(policyAdmin);
-        hook.setPaused(true);
+        hook.setPaused(_v(), true);
         vm.expectRevert(DfabiCoreHook.SeriesPaused.selector);
         _lock(custodian, NOMINAL);
         vm.startPrank(policyAdmin);
-        hook.setPaused(false);
-        hook.setFrozen(custodian, true);
+        hook.setPaused(_v(), false);
+        hook.setFrozen(_v(), custodian, true);
         vm.stopPrank();
         vm.expectRevert(DfabiCoreHook.WalletFrozen.selector);
         _lock(custodian, NOMINAL);
         vm.startPrank(policyAdmin);
-        hook.setFrozen(custodian, false);
-        hook.setEligible(custodian, false);
+        hook.setFrozen(_v(), custodian, false);
+        hook.setEligible(_v(), custodian, false);
         vm.stopPrank();
         vm.expectRevert(DfabiCoreHook.NotEligible.selector);
         _lock(custodian, NOMINAL);
@@ -133,7 +133,7 @@ contract DfabiCoreHookLockTest is DfabiCoreHookBase {
     function test_aClosedMarketRefusesABanksLockButNotTheCustodians() public {
         _distribute(bri, NOMINAL);
         vm.prank(policyAdmin);
-        hook.setMarketOpen(false);
+        hook.setMarketOpen(_v(), false);
         vm.expectRevert(DfabiCoreHook.MarketClosed.selector);
         _lock(bri, NOMINAL);
         _lock(custodian, NOMINAL);
@@ -159,7 +159,7 @@ contract DfabiCoreHookLockTest is DfabiCoreHookBase {
         vm.expectRevert(DfabiCoreHook.NotEligible.selector);
         _prepare(custodian, _to(outsider, NOMINAL));
         vm.prank(policyAdmin);
-        hook.setFrozen(bri, true);
+        hook.setFrozen(_v(), bri, true);
         vm.expectRevert(DfabiCoreHook.WalletFrozen.selector);
         _prepare(custodian, _to(bri, NOMINAL));
         vm.expectRevert(DfabiCoreHook.InvalidRecipient.selector);
@@ -169,14 +169,14 @@ contract DfabiCoreHookLockTest is DfabiCoreHookBase {
     function test_aPausedSeriesRefusesANewSpendAndADelegationToAnAtom() public {
         _lock(custodian, NOMINAL);
         vm.prank(policyAdmin);
-        hook.setPaused(true);
+        hook.setPaused(_v(), true);
         vm.expectRevert(DfabiCoreHook.SeriesPaused.selector);
         _prepare(custodian, _to(bri, NOMINAL));
         vm.prank(policyAdmin);
-        hook.setPaused(false);
+        hook.setPaused(_v(), false);
         _prepare(custodian, _to(bri, NOMINAL));
         vm.prank(policyAdmin);
-        hook.setFrozen(custodian, true);
+        hook.setFrozen(_v(), custodian, true);
         vm.expectRevert(DfabiCoreHook.WalletFrozen.selector);
         _delegate(custodian, atom);
     }

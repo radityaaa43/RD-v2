@@ -165,7 +165,7 @@ describe('Secondary DvP between Bank Mandiri and Bank BRI on their own devnet no
     // Issuer inventory as after a Primary Award: a Tranche minted to bi.custodian, from which Bank Mandiri holds 20 Denominations.
     const tranche = keccakText(`${run}/dvp/T1`);
     const hookCall = (method: 'approveTranche' | 'authorizeMint' | 'setEligible', args: unknown[]) =>
-      biPaladin.sendToHook(`${run}/dvp/${method}/${args.join('/')}`, group, sbn.hook, dfabiSigningIdentities.policyAdmin, method, args);
+      biPaladin.dfabiPolicyChange(`${run}/dvp/${method}/${args.join('/')}`, group, sbn.hook, dfabiSigningIdentities.policyAdmin, method, args);
     await hookCall('approveTranche', [tranche, (20n * DENOMINATION).toString(), (20n * DENOMINATION).toString()]);
     await hookCall('authorizeMint', [tranche, (20n * DENOMINATION).toString()]);
     await hookCall('setEligible', [await biPaladin.resolveSigningIdentity('bi.custodian'), true]);

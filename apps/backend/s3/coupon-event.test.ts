@@ -180,7 +180,7 @@ describe('a Coupon Event of an SBN Series held by two banks, run from its approv
 
     // Ledger set-up straight through the nodes: mint Rp5m to bi.custodian, open the market, make the Wallets eligible.
     const toHook = (key: string, method: 'authorizeMint' | 'setEligible' | 'setMarketOpen', args: unknown[]) =>
-      biPaladin.sendToHook(`${run}/coupon/${key}`, series.group, series.hook, dfabiSigningIdentities.policyAdmin, method, args);
+      biPaladin.dfabiPolicyChange(`${run}/coupon/${key}`, series.group, series.hook, dfabiSigningIdentities.policyAdmin, method, args);
     await toHook('authorize-mint', 'authorizeMint', [keccakText(tranche.trancheReference), raw(5_000_000)]);
     for (const [key, name] of [['custodian', 'bi.custodian'], ['bri', 'bri.dfabi.holding@bri'], ['mandiri', 'mandiri.dfabi.holding@mandiri']]) {
       await toHook(`eligible/${key}`, 'setEligible', [await biPaladin.resolveSigningIdentity(name!), true]);

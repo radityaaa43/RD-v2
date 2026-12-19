@@ -19,8 +19,8 @@ contract DfabiCoreHookMintTest is DfabiCoreHookBase {
         super.setUp();
         _deployActive();
         vm.startPrank(policyAdmin);
-        hook.approveTranche(TRANCHE, CAP, SERIES_CAP);
-        hook.authorizeMint(TRANCHE, AWARDED);
+        hook.approveTranche(_v(), TRANCHE, CAP, SERIES_CAP);
+        hook.authorizeMint(_v(), TRANCHE, AWARDED);
         vm.stopPrank();
     }
 
@@ -71,9 +71,9 @@ contract DfabiCoreHookMintTest is DfabiCoreHookBase {
     function test_aSeriesHoldsOneTranche() public {
         vm.startPrank(policyAdmin);
         vm.expectRevert(TrancheModule.TrancheAlreadyApproved.selector);
-        hook.approveTranche(SECOND_TRANCHE, CAP, SERIES_CAP);
+        hook.approveTranche(_v(), SECOND_TRANCHE, CAP, SERIES_CAP);
         vm.expectRevert(TrancheModule.TrancheAlreadyApproved.selector);
-        hook.approveTranche(SECOND_TRANCHE, DENOMINATION, SERIES_CAP);
+        hook.approveTranche(_v(), SECOND_TRANCHE, DENOMINATION, SERIES_CAP);
         vm.stopPrank();
     }
 
@@ -91,7 +91,7 @@ contract DfabiCoreHookMintTest is DfabiCoreHookBase {
         super.setUp();
         _deployActive();
         vm.prank(policyAdmin);
-        hook.approveTranche(ref, cap, SERIES_CAP);
+        hook.approveTranche(_v(), ref, cap, SERIES_CAP);
     }
 
     function test_modifiedMintDataIsRefused() public {
@@ -109,18 +109,18 @@ contract DfabiCoreHookMintTest is DfabiCoreHookBase {
         _approvedOnly(TRANCHE, CAP);
         vm.prank(policyAdmin);
         vm.expectRevert(TrancheModule.CapExceeded.selector);
-        hook.authorizeMint(TRANCHE, CAP + DENOMINATION);
+        hook.authorizeMint(_v(), TRANCHE, CAP + DENOMINATION);
     }
 
     /// The mint authorization is locked once given: a second one is refused, whatever its amount.
     function test_aTrancheCapIsFixedOnceApprovedAndItsMintAuthorizedOnce() public {
         vm.startPrank(policyAdmin);
         vm.expectRevert(TrancheModule.TrancheAlreadyApproved.selector);
-        hook.approveTranche(TRANCHE, 2 * CAP, SERIES_CAP);
+        hook.approveTranche(_v(), TRANCHE, 2 * CAP, SERIES_CAP);
         vm.expectRevert(TrancheModule.AlreadyAuthorized.selector);
-        hook.authorizeMint(TRANCHE, CAP);
+        hook.authorizeMint(_v(), TRANCHE, CAP);
         vm.expectRevert(TrancheModule.AlreadyAuthorized.selector);
-        hook.authorizeMint(TRANCHE, AWARDED);
+        hook.authorizeMint(_v(), TRANCHE, AWARDED);
         vm.stopPrank();
     }
 
@@ -129,16 +129,16 @@ contract DfabiCoreHookMintTest is DfabiCoreHookBase {
         assertEq(module.cumulativeCap(), SERIES_CAP);
         vm.startPrank(policyAdmin);
         vm.expectRevert(TrancheModule.TrancheAlreadyApproved.selector);
-        hook.approveTranche(keccak256("reopening"), CAP, SERIES_CAP + DENOMINATION);
+        hook.approveTranche(_v(), keccak256("reopening"), CAP, SERIES_CAP + DENOMINATION);
         vm.expectRevert(DfabiCoreHook.NotDenominationMultiple.selector);
-        hook.approveTranche(keccak256("odd cap"), CAP, SERIES_CAP + 1);
+        hook.approveTranche(_v(), keccak256("odd cap"), CAP, SERIES_CAP + 1);
         vm.stopPrank();
 
         super.setUp();
         _deployActive();
         vm.prank(policyAdmin);
         vm.expectRevert(TrancheModule.InvalidTranche.selector);
-        hook.approveTranche(TRANCHE, SERIES_CAP + DENOMINATION, SERIES_CAP);
+        hook.approveTranche(_v(), TRANCHE, SERIES_CAP + DENOMINATION, SERIES_CAP);
     }
 
     function test_onlyThePolicyAdminApprovesAndAuthorizesTranches() public {
@@ -146,9 +146,9 @@ contract DfabiCoreHookMintTest is DfabiCoreHookBase {
         for (uint256 i; i < others.length; i++) {
             vm.startPrank(others[i]);
             vm.expectRevert(DfabiCoreHook.Unauthorized.selector);
-            hook.approveTranche(SECOND_TRANCHE, CAP, SERIES_CAP);
+            hook.approveTranche(_v(), SECOND_TRANCHE, CAP, SERIES_CAP);
             vm.expectRevert(DfabiCoreHook.Unauthorized.selector);
-            hook.authorizeMint(TRANCHE, AWARDED);
+            hook.authorizeMint(_v(), TRANCHE, AWARDED);
             vm.stopPrank();
         }
     }
@@ -168,13 +168,13 @@ contract DfabiCoreHookMintTest is DfabiCoreHookBase {
         _mint(minter, custodian, AWARDED, TRANCHE);
         assertEq(hook.balanceOf(minter), 0);
         vm.prank(policyAdmin);
-        hook.setEligible(minter, true);
+        hook.setEligible(_v(), minter, true);
         vm.prank(policyAdmin);
-        hook.setMarketOpen(true);
+        hook.setMarketOpen(_v(), true);
         vm.prank(policyAdmin);
-        hook.setEligible(custodian, true);
+        hook.setEligible(_v(), custodian, true);
         vm.prank(policyAdmin);
-        hook.setEligible(bri, true);
+        hook.setEligible(_v(), bri, true);
         _distribute(bri, DENOMINATION);
         vm.expectRevert(DfabiCoreHook.InvalidRecipient.selector);
         _transfer(bri, bri, minter, DENOMINATION);
@@ -184,12 +184,12 @@ contract DfabiCoreHookMintTest is DfabiCoreHookBase {
     /// instance (spec §5.11, §8.7, ADR-0021), nor once the Series is COMPROMISED.
     function test_aMintIsRefusedWhileThePauseIsSetOrTheSeriesIsCompromised() public {
         vm.prank(policyAdmin);
-        hook.setPaused(true);
+        hook.setPaused(_v(), true);
         vm.expectRevert(DfabiCoreHook.SeriesPaused.selector);
         _mint(minter, custodian, AWARDED, TRANCHE);
 
         vm.startPrank(policyAdmin);
-        hook.setPaused(false);
+        hook.setPaused(_v(), false);
         hook.setStatus(AssetRegistry.Status.COMPROMISED);
         vm.stopPrank();
         vm.expectRevert(DfabiCoreHook.StatusForbids.selector);

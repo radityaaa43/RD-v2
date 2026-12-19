@@ -99,9 +99,9 @@ contract FixedCouponModuleTest is DfabiCoreHookBase {
     function test_theCouponServicerHasNoOtherAuthority() public {
         vm.startPrank(couponServicer);
         vm.expectRevert(DfabiCoreHook.Unauthorized.selector);
-        hook.approveTranche(TRANCHE, SBN_DENOMINATION, SBN_DENOMINATION);
+        hook.approveTranche(_v(), TRANCHE, SBN_DENOMINATION, SBN_DENOMINATION);
         vm.expectRevert(DfabiCoreHook.Unauthorized.selector);
-        hook.setEligible(bri, true);
+        hook.setEligible(_v(), bri, true);
         vm.expectRevert(DfabiCoreHook.Unauthorized.selector);
         hook.setStatus(AssetRegistry.Status.COMPROMISED);
         vm.stopPrank();
@@ -116,11 +116,11 @@ contract FixedCouponModuleTest is DfabiCoreHookBase {
     function test_issuesByTrancheAndTransfersThroughTheHook() public {
         vm.warp(500_000);
         vm.startPrank(policyAdmin);
-        hook.approveTranche(TRANCHE, 10 * SBN_DENOMINATION, 10 * SBN_DENOMINATION);
-        hook.authorizeMint(TRANCHE, 10 * SBN_DENOMINATION);
-        hook.setEligible(custodian, true);
-        hook.setEligible(bri, true);
-        hook.setMarketOpen(true);
+        hook.approveTranche(_v(), TRANCHE, 10 * SBN_DENOMINATION, 10 * SBN_DENOMINATION);
+        hook.authorizeMint(_v(), TRANCHE, 10 * SBN_DENOMINATION);
+        hook.setEligible(_v(), custodian, true);
+        hook.setEligible(_v(), bri, true);
+        hook.setMarketOpen(_v(), true);
         vm.stopPrank();
 
         _mint(minter, custodian, 10 * SBN_DENOMINATION, TRANCHE);

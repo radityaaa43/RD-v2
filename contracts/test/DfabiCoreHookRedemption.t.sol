@@ -139,14 +139,14 @@ contract DfabiCoreHookRedemptionTest is DfabiCoreHookBase {
         _setStatus(AssetRegistry.Status.MATURED);
         _burnLock(bri, bri, HELD);
         vm.prank(policyAdmin);
-        hook.setFrozen(bri, true);
+        hook.setFrozen(_v(), bri, true);
         vm.expectRevert(DfabiCoreHook.WalletFrozen.selector);
         _delegate(bri, atom);
         vm.prank(policyAdmin);
-        hook.setFrozen(bri, false);
+        hook.setFrozen(_v(), bri, false);
         _delegate(bri, atom);
         vm.prank(policyAdmin);
-        hook.setPaused(true);
+        hook.setPaused(_v(), true);
         _unlocked(atom, _to(bri, HELD));
         vm.expectRevert(DfabiCoreHook.SeriesPaused.selector);
         vm.prank(notary);

@@ -94,10 +94,10 @@ contract DfabiCoreHookSecurityTest is DfabiCoreHookBase {
     /// AC-13.2: no policy function changes the ledger scale or the Denomination.
     function test_noPolicyFunctionChangesTheLedgerScaleOrTheDenomination() public {
         vm.startPrank(policyAdmin);
-        hook.setEligible(bri, false);
-        hook.setFrozen(mandiri, true);
-        hook.setPaused(true);
-        hook.setMarketOpen(false);
+        hook.setEligible(_v(), bri, false);
+        hook.setFrozen(_v(), mandiri, true);
+        hook.setPaused(_v(), true);
+        hook.setMarketOpen(_v(), false);
         hook.setStatus(AssetRegistry.Status.TRADING_CLOSED);
         vm.stopPrank();
 

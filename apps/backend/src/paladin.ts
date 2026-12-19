@@ -95,6 +95,8 @@ export interface NotoInspection {
  * Deployment-time and policy methods of the contracts in a hook group: `bindHook` is the Contract Module's; `setPaused` is
  * the hook pause, versioned on the RD core hook (#83), unversioned on the DFABI core hook.
  */
+export type DfabiPolicyMethod = 'approveTranche' | 'authorizeMint' | 'setEligible' | 'setFrozen' | 'setPaused' | 'setMarketOpen';
+
 export type HookMethod =
   | 'bindNoto'
   | 'initializePolicy'
@@ -317,6 +319,12 @@ export interface PaladinAdapter {
   inspectNoto(noto: string): Promise<NotoInspection>;
   /** One of the hook's deployment-time methods, from a BI Signing Identity. */
   sendToHook(key: string, group: HookGroup, hook: string, from: string, method: HookMethod, args: unknown[]): Promise<LedgerReceipt>;
+  /**
+   * A DFABI core hook policy change (spec §6.2): sent as the hook's next `policyVersion`, read when the change is first
+   * sent; a change made from a version another change already took is refused (`StalePolicyVersion`). `args` follow the
+   * version.
+   */
+  dfabiPolicyChange(key: string, group: HookGroup, hook: string, from: string, method: DfabiPolicyMethod, args: unknown[]): Promise<LedgerReceipt>;
   hookActive(group: HookGroup, hook: string, kind?: HookKind): Promise<boolean>;
   /**
    * The RD core hook's record of a lock (TransferLocks), from the hook group's private state on this node: its owner and
@@ -738,6 +746,14 @@ export function paladinAdapter(url: string): PaladinAdapter {
       const { id, receipt } = await submit(key, () =>
         client.pgroup.sendTransaction({ idempotencyKey: key, domain: 'pente', group: group.id, from, to: hook, function: fn, input: args }),
       );
+      return ledgerReceipt(id, receipt);
+    },
+
+    async dfabiPolicyChange(key, group, hook, from, method, args) {
+      const { id, receipt } = await submit(key, async () => {
+        const version = BigInt(String(firstOutput(await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(dfabiHook.abi, 'policyVersion'), input: [] }))));
+        return client.pgroup.sendTransaction({ idempotencyKey: key, domain: 'pente', group: group.id, from, to: hook, function: fragment(dfabiHook.abi, method), input: [(version + 1n).toString(), ...args] });
+      });
       return ledgerReceipt(id, receipt);
     },
 

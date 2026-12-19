@@ -360,6 +360,35 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     ledger.unlock(lockId, 'cancel');
   };
 
+
+  /** One DfabiCoreHook policy change, its version already checked: `args` follow the version. */
+  function dfabiPolicy(hook: Hook, method: string, args: unknown[]) {
+    if (method === 'approveTranche') {
+      const [reference, cap, cumulativeCap] = [args[0] as string, BigInt(args[1] as string), BigInt(args[2] as string)];
+      const denomination = BigInt(hook.denomination!);
+      if (cap % denomination !== 0n || cumulativeCap % denomination !== 0n) refuse('NotDenominationMultiple');
+      const bound = ledger.modules.get(hook.module!)!;
+      if (BigInt(reference) === 0n || cap === 0n || cap > cumulativeCap || cumulativeCap < bound.cumulativeCap) refuse('InvalidTranche');
+      // Core scope: one Tranche per Series (decisions of 2026-12-18).
+      if (bound.tranches.size) refuse('TrancheAlreadyApproved');
+      bound.tranches.set(reference, cap);
+      bound.cumulativeCap = cumulativeCap;
+    } else if (method === 'authorizeMint') {
+      const [reference, amount] = [args[0] as string, BigInt(args[1] as string)];
+      const bound = ledger.modules.get(hook.module!)!;
+      if (!bound.tranches.has(reference)) refuse('InvalidTranche');
+      if (bound.authorized.has(reference)) refuse('AlreadyAuthorized');
+      if (amount === 0n || amount > bound.tranches.get(reference)! || amount % BigInt(hook.denomination!) !== 0n) refuse('CapExceeded');
+      bound.authorized.set(reference, amount);
+    } else if (method === 'setEligible') {
+      if (args[1]) hook.eligible.add(args[0] as string);
+      else hook.eligible.delete(args[0] as string);
+    } else if (method === 'setFrozen') {
+      if (args[1]) hook.frozen.add(args[0] as string);
+      else hook.frozen.delete(args[0] as string);
+    } else if (method === 'setPaused') hook.paused = args[0] as boolean;
+    else hook.marketOpen = args[0] as boolean;
+  }
   return {
     async health(): Promise<NodeHealth> {
       return script.down ? { ok: false, problem: 'node down (scripted)' } : { ok: true, node: script.node, blockHeight: script.blockHeight };
@@ -497,6 +526,10 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       return { name, symbol, notary };
     },
 
+    dfabiPolicyChange(key, group, hookAddress, from, method, args) {
+      return this.sendToHook(key, group, hookAddress, from, method, [(ledger.hooks.get(hookAddress)?.policyVersion ?? 0) + 1, ...args]);
+    },
+
     sendToHook: (key, group, hookAddress, from, method, args) =>
       write('sendToHook', key, (receipt) => {
         const module = ledger.modules.get(hookAddress);
@@ -559,36 +592,15 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           } else if (args[2]) hook.frozen.add(args[1] as string);
           else hook.frozen.delete(args[1] as string);
           hook.policyVersion = args[0] as number;
-        } else if (hook.kind === 'dfabi' && method === 'setEligible') {
+        } else if (hook.kind === 'dfabi' && ['approveTranche', 'authorizeMint', 'setEligible', 'setFrozen', 'setPaused', 'setMarketOpen'].includes(method)) {
+          // DfabiCoreHook policy changes (spec §6.2): bi.policy.admin, exactly the next policyVersion.
           if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
           if (!hook.policyVersion) refuse('PolicyNotInitialized');
-          if (args[1]) hook.eligible.add(args[0] as string);
-          else hook.eligible.delete(args[0] as string);
-        } else if (hook.kind === 'dfabi' && method === 'setMarketOpen') {
-          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
-          if (!hook.policyVersion) refuse('PolicyNotInitialized');
-          hook.marketOpen = args[0] as boolean;
-        } else if (method === 'approveTranche') {
-          if (hook.kind !== 'dfabi') refuse('no such method');
-          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
-          const [reference, cap, cumulativeCap] = [args[0] as string, BigInt(args[1] as string), BigInt(args[2] as string)];
-          const denomination = BigInt(hook.denomination!);
-          if (cap % denomination !== 0n || cumulativeCap % denomination !== 0n) refuse('NotDenominationMultiple');
-          const bound = ledger.modules.get(hook.module!)!;
-          if (BigInt(reference) === 0n || cap === 0n || cap > cumulativeCap || cumulativeCap < bound.cumulativeCap) refuse('InvalidTranche');
-          // Core scope: one Tranche per Series (decisions of 2026-12-18).
-          if (bound.tranches.size) refuse('TrancheAlreadyApproved');
-          bound.tranches.set(reference, cap);
-          bound.cumulativeCap = cumulativeCap;
-        } else if (method === 'authorizeMint') {
-          if (hook.kind !== 'dfabi') refuse('no such method');
-          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
-          const [reference, amount] = [args[0] as string, BigInt(args[1] as string)];
-          const bound = ledger.modules.get(hook.module!)!;
-          if (!bound.tranches.has(reference)) refuse('InvalidTranche');
-          if (bound.authorized.has(reference)) refuse('AlreadyAuthorized');
-          if (amount === 0n || amount > bound.tranches.get(reference)! || amount % BigInt(hook.denomination!) !== 0n) refuse('CapExceeded');
-          bound.authorized.set(reference, amount);
+          if (args[0] !== hook.policyVersion! + 1) refuse('StalePolicyVersion');
+          dfabiPolicy(hook, method, args.slice(1));
+          hook.policyVersion = args[0] as number;
+        } else if (method === 'approveTranche' || method === 'authorizeMint') {
+          refuse('no such method');
         } else if (method === 'registerCouponEvent') {
           // The Fixed Coupon Module's rules (#98), batch version 1 only: the module recomputes the commitment.
           if (hook.kind !== 'dfabi') refuse('no such method');
@@ -682,9 +694,6 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           const reference = hook.references.get(args[0] as string);
           if (reference?.status !== 'REGISTERED') refuse('InvalidReference');
           reference!.status = 'VOIDED';
-        } else if (method === 'setPaused') {
-          if (resolve(from) !== hook.policyAdmin) refuse('Unauthorized');
-          hook.paused = args[0] as boolean;
         } else if (method === 'activate') {
           if (resolve(from) !== hook.deployer) refuse('Unauthorized');
           if (!hook.noto) refuse('NotoNotBound');
