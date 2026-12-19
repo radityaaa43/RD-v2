@@ -567,6 +567,8 @@ contract DfabiCoreHook is INotoHooks {
     function correctMirror(bytes32[] calldata settledLocks, TransferLocks.Adjustment[] calldata adjustments) external {
         if (msg.sender != recovery) revert Unauthorized();
         if (status == AssetRegistry.Status.DEPLOYED) revert NotActive();
+        // A COMPROMISED Series is reconciled for evidence and never corrected (spec §9.7).
+        if (status == AssetRegistry.Status.COMPROMISED) revert StatusForbids();
         if (settledLocks.length == 0 && !paused) revert NotInReconciliationOrPause();
         for (uint256 i; i < settledLocks.length; i++) {
             delete _burnLocks[settledLocks[i]];

@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
 import {RdCoreHook} from "../src/RdCoreHook.sol";
+import {TransferLocks} from "../src/TransferLocks.sol";
 import {RdCoreHookBase} from "./RdCoreHookBase.sol";
 
 /// The Redemption atom's RD leg (spec §5.10, FR-11, T21 and T22 at S2): the Treasury Wallet's lock pays out only under a
@@ -262,5 +263,53 @@ contract RdCoreHookPaymentAuthorizationTest is RdCoreHookBase {
         _lock(LOCK);
         vm.expectRevert(RdCoreHook.NotFunded.selector);
         _prepare(LOCK, _to(bri, AMOUNT), abi.encode(AUTH));
+    }
+
+    // ---- Final review G1 item 4: a mirror correction records the outcome Noto shows (final-spec-settlement c2) ----
+
+    function _correct(bytes32 lockId, TransferLocks.Adjustment[] memory adjustments) internal {
+        bytes32[] memory locks = new bytes32[](1);
+        locks[0] = lockId;
+        vm.prank(recovery);
+        hook.correctMirror(locks, adjustments);
+    }
+
+    function _credits(address a, address b) internal pure returns (TransferLocks.Adjustment[] memory list) {
+        list = new TransferLocks.Adjustment[](b == address(0) ? 1 : 2);
+        // forge-lint: disable-next-line(unsafe-typecast)
+        list[0] = TransferLocks.Adjustment(a, int256(AMOUNT));
+        // forge-lint: disable-next-line(unsafe-typecast)
+        if (b != address(0)) list[1] = TransferLocks.Adjustment(b, int256(AMOUNT));
+    }
+
+    /// The callback of a Treasury lock that came back failed: the correction credits the Treasury with the whole lock, so
+    /// the authorization is RELEASED for a new attempt and its amount is back in the event's reserve.
+    function test_aCorrectedTreasuryLockThatCameBackReleasesItsAuthorization() public {
+        _authorize(AUTH, RdCoreHook.PaymentType.REDEMPTION, bri, AMOUNT);
+        _reservedLeg(LOCK, atom);
+        _correct(LOCK, _credits(treasury, address(0)));
+        assertEq(uint8(_status(AUTH)), uint8(RdCoreHook.AuthorizationStatus.RELEASED));
+        assertEq(hook.redemptionFunding(EVENT).reserved, 2 * AMOUNT);
+        assertEq(hook.balanceOf(treasury), 2 * AMOUNT);
+    }
+
+    /// The callback of a Treasury lock the atom spent failed: the correction credits the beneficiary, so the authorization
+    /// is CONSUMED and never pays again.
+    function test_aCorrectedTreasuryLockThatPaidConsumesItsAuthorization() public {
+        _authorize(AUTH, RdCoreHook.PaymentType.REDEMPTION, bri, AMOUNT);
+        _reservedLeg(LOCK, atom);
+        _correct(LOCK, _credits(bri, address(0)));
+        assertEq(uint8(_status(AUTH)), uint8(RdCoreHook.AuthorizationStatus.CONSUMED));
+        assertEq(hook.redemptionFunding(EVENT).reserved, AMOUNT);
+        assertEq(hook.balanceOf(bri), AMOUNT);
+    }
+
+    /// A correction that credits the beneficiary as well as the Treasury does not show the lock came back: the
+    /// authorization is taken as paid, so it can never pay twice.
+    function test_anUnclearCorrectionNeverReleasesTheAuthorization() public {
+        _authorize(AUTH, RdCoreHook.PaymentType.REDEMPTION, bri, AMOUNT);
+        _reservedLeg(LOCK, atom);
+        _correct(LOCK, _credits(treasury, bri));
+        assertEq(uint8(_status(AUTH)), uint8(RdCoreHook.AuthorizationStatus.CONSUMED));
     }
 }

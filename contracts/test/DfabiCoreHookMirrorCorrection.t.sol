@@ -8,6 +8,7 @@ import {Vm} from "forge-std/Test.sol";
 import {ILockableCapability} from "paladin/domains/interfaces/ILockableCapability.sol";
 import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
 import {IPenteExternalCall} from "paladin/domains/interfaces/IPenteExternalCall.sol";
+import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {DfabiCoreHook} from "../src/DfabiCoreHook.sol";
 import {LeaseGuard} from "../src/LeaseGuard.sol";
 import {TransferLocks} from "../src/TransferLocks.sol";
@@ -114,5 +115,17 @@ contract DfabiCoreHookMirrorCorrectionTest is DfabiCoreHookBase {
         this.transition(recovery, _correction(true, bri, int256(DENOMINATION)));
         assertEq(hook.delegatedLocks().length, 1);
     }
+
+    /// Final review c4: a COMPROMISED Series is reconciled for evidence and never corrected (spec §9.7, #105), on chain as
+    /// well as in BI's backend.
+    function test_aCompromisedSeriesIsNeverCorrected() public {
+        vm.startPrank(policyAdmin);
+        hook.setPaused(true);
+        hook.setStatus(AssetRegistry.Status.COMPROMISED);
+        vm.stopPrank();
+        vm.expectRevert(DfabiCoreHook.StatusForbids.selector);
+        this.transition(recovery, _correction(false, custodian, -int256(DENOMINATION)));
+    }
 }
+
 // forge-lint: disable-end(unsafe-typecast)

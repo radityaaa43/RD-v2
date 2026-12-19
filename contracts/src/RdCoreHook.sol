@@ -961,24 +961,41 @@ contract RdCoreHook is INotoHooks {
     {
         if (msg.sender != recovery) revert Unauthorized();
         if (settledLocks.length == 0 && !paused && !conversionPaused) revert NotInReconciliationOrPause();
+        uint256 returned = _credit(adjustments, treasury);
         for (uint256 i; i < settledLocks.length; i++) {
             bytes32 lockId = settledLocks[i];
             _releaseIncoming(lockId);
             delete _burnLocks[lockId];
+            uint256 amount = _locks.drop(lockId);
+            totalSupply -= amount;
             bytes32 id = _reservations[lockId];
             if (id != bytes32(0)) {
-                // ponytail: a Treasury lock whose callback failed is taken as paid (fails closed: never paid twice); a
-                // return to the Treasury then needs a new authorization for the beneficiary.
-                _settleAuthorization(id, AuthorizationStatus.CONSUMED);
+                // Noto's outcome as BI read it: the whole lock back in the Treasury and nothing to the beneficiary is a
+                // return, RELEASED for a new attempt (spec §5.10). Anything else is taken as paid: never paid twice.
+                bool back = returned >= amount && _credit(adjustments, _authorizations[id].beneficiary) < amount;
+                if (back) returned -= amount;
+                _settleAuthorization(id, back ? AuthorizationStatus.RELEASED : AuthorizationStatus.CONSUMED);
                 delete _reservations[lockId];
             }
-            totalSupply -= _locks.drop(lockId);
         }
         totalSupply = TransferLocks.adjust(balanceOf, totalSupply, adjustments);
         if (settledLocks.length > 0) {
             emit PenteExternalCall(leaseGuard, abi.encodeCall(LeaseGuard.requireUnlocked, (noto, settledLocks)));
         }
         emit MirrorCorrected(settledLocks, adjustments);
+    }
+
+    /// @dev What a mirror correction adds to `wallet`'s mirrored balance.
+    function _credit(TransferLocks.Adjustment[] calldata adjustments, address wallet)
+        internal
+        pure
+        returns (uint256 c)
+    {
+        for (uint256 i; i < adjustments.length; i++) {
+            // casting to uint256 is safe because the amount is positive
+            // forge-lint: disable-next-line(unsafe-typecast)
+            if (adjustments[i].wallet == wallet && adjustments[i].amount > 0) c += uint256(adjustments[i].amount);
+        }
     }
 
     /// @dev Reserves an `AUTHORIZED` or `RELEASED` `REDEMPTION` authorization for a Treasury lock paying exactly its
