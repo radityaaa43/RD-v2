@@ -1,46 +1,46 @@
 {
   "ticket": 111,
-  "runId": "s4mxthyk0z",
+  "runId": "s4mxttt7i2",
   "fop": {
     "seller": {
-      "tradeId": "32d23c05-2f26-4dc6-9d6e-2de94fe0761c",
+      "tradeId": "3f3babb2-9345-464f-a463-3ba91335831d",
       "version": 1,
       "side": "SELL",
       "seller": "mandiri",
       "buyer": "bri",
-      "seriesCode": "SRBI-012",
+      "seriesCode": "SRBI-001",
       "settlementMode": "FOP",
       "nominal": "1000000000",
       "settlementDate": "2026-12-21",
       "calendarVersion": 1,
-      "deadline": "2026-12-18T21:58:05.692Z",
-      "commitment": "0x1bbb75ee6c323aeb1b152a8d09ecadf1cf690961dc4c78da0243cbc0eda9ee1c",
+      "deadline": "2026-12-19T03:30:32.671Z",
+      "commitment": "0xd0f242714c63d9cf90cfddef431f7865872aa0d83edbebcd273f96c20c6ee2a2",
       "status": "SETTLED",
       "history": [
         {
           "status": "PROPOSED",
           "version": 1,
-          "at": "2026-12-18T21:28:05.705386+00:00"
+          "at": "2026-12-19T03:00:32.685553+00:00"
         },
         {
           "status": "ACCEPTED",
           "version": 1,
-          "at": "2026-12-18T21:28:11.467626+00:00"
+          "at": "2026-12-19T03:00:37.655033+00:00"
         },
         {
           "status": "TRANSFER_PENDING",
           "version": 1,
-          "at": "2026-12-18T21:28:13.441507+00:00"
+          "at": "2026-12-19T03:00:39.660898+00:00"
         },
         {
           "status": "LEDGER_SETTLED",
           "version": 1,
-          "at": "2026-12-18T21:28:14.377006+00:00"
+          "at": "2026-12-19T03:00:40.295114+00:00"
         },
         {
           "status": "SETTLED",
           "version": 1,
-          "at": "2026-12-18T21:28:14.383256+00:00"
+          "at": "2026-12-19T03:00:40.301746+00:00"
         }
       ],
       "cleanPrice": null,
@@ -48,58 +48,58 @@
       "settlementAmount": null,
       "acceptance": {
         "version": 1,
-        "commitment": "0x1bbb75ee6c323aeb1b152a8d09ecadf1cf690961dc4c78da0243cbc0eda9ee1c"
+        "commitment": "0xd0f242714c63d9cf90cfddef431f7865872aa0d83edbebcd273f96c20c6ee2a2"
       },
       "failure": null,
       "ledger": {
-        "transactionHash": "0x3988141d94545d74aee45be0c53637df82f71fa61fc2aaf812c3c56ba464ed8f",
-        "blockNumber": 3597
+        "transactionHash": "0x24f13bec8aa63a475b420461902323d87392d1d233a99145cac2e1a88538afc6",
+        "blockNumber": 7379
       },
       "dfabiLockId": null,
       "rdLockId": null,
       "atom": null,
       "attempt": {
         "status": "SETTLED",
-        "deadline": "2026-12-18T21:58:05.692Z",
+        "deadline": "2026-12-19T03:30:32.671Z",
         "idempotencyKeys": {
-          "transfer": "dfabi.secondary-fop/32d23c05-2f26-4dc6-9d6e-2de94fe0761c/1"
+          "transfer": "dfabi.secondary-fop/3f3babb2-9345-464f-a463-3ba91335831d/1"
         }
       }
     },
     "buyer": {
-      "tradeId": "32d23c05-2f26-4dc6-9d6e-2de94fe0761c",
+      "tradeId": "3f3babb2-9345-464f-a463-3ba91335831d",
       "version": 1,
       "side": "BUY",
       "seller": "mandiri",
       "buyer": "bri",
-      "seriesCode": "SRBI-012",
+      "seriesCode": "SRBI-001",
       "settlementMode": "FOP",
       "nominal": "1000000000",
       "settlementDate": "2026-12-21",
       "calendarVersion": 1,
-      "deadline": "2026-12-18T21:58:05.000Z",
-      "commitment": "0x1bbb75ee6c323aeb1b152a8d09ecadf1cf690961dc4c78da0243cbc0eda9ee1c",
+      "deadline": "2026-12-19T03:30:32.000Z",
+      "commitment": "0xd0f242714c63d9cf90cfddef431f7865872aa0d83edbebcd273f96c20c6ee2a2",
       "status": "SETTLED",
       "history": [
         {
           "status": "PROPOSED",
           "version": 1,
-          "at": "2026-12-18T21:28:08.773403+00:00"
+          "at": "2026-12-19T03:00:35.430176+00:00"
         },
         {
           "status": "ACCEPTED",
           "version": 1,
-          "at": "2026-12-18T21:28:09.778257+00:00"
+          "at": "2026-12-19T03:00:36.729462+00:00"
         },
         {
           "status": "LEDGER_SETTLED",
           "version": 1,
-          "at": "2026-12-18T21:28:16.774642+00:00"
+          "at": "2026-12-19T03:00:43.43085+00:00"
         },
         {
           "status": "SETTLED",
           "version": 1,
-          "at": "2026-12-18T21:28:18.766585+00:00"
+          "at": "2026-12-19T03:00:45.421989+00:00"
         }
       ],
       "cleanPrice": null,
@@ -107,12 +107,12 @@
       "settlementAmount": null,
       "acceptance": {
         "version": 1,
-        "commitment": "0x1bbb75ee6c323aeb1b152a8d09ecadf1cf690961dc4c78da0243cbc0eda9ee1c"
+        "commitment": "0xd0f242714c63d9cf90cfddef431f7865872aa0d83edbebcd273f96c20c6ee2a2"
       },
       "failure": null,
       "ledger": {
-        "transactionHash": "0x3988141d94545d74aee45be0c53637df82f71fa61fc2aaf812c3c56ba464ed8f",
-        "blockNumber": 3597
+        "transactionHash": "0x24f13bec8aa63a475b420461902323d87392d1d233a99145cac2e1a88538afc6",
+        "blockNumber": 7379
       },
       "dfabiLockId": null,
       "rdLockId": null,
@@ -122,39 +122,39 @@
     "perspectives": {
       "useCase": "Secondary FoP",
       "blocks": [
-        3596,
-        3597
+        7378,
+        7379
       ],
       "transactions": [
-        "0x3988141d94545d74aee45be0c53637df82f71fa61fc2aaf812c3c56ba464ed8f"
+        "0x24f13bec8aa63a475b420461902323d87392d1d233a99145cac2e1a88538afc6"
       ],
       "states": {
-        "0x0da371b15015f5499ca1da79c6ca108345be5fcdc250ee36bf61e4865f311a1c": {
+        "0x4d1c59cdce51242bee9d470a81834ce7216ffe0c2ea7f6065da445b5dea70777": {
           "owner": "mandiri.dfabi.holding",
           "amount": "50000000000000"
         },
-        "0x3534fe854935fd8a5074e70cf313dc37ffcbe5935d6f16870181b6a899abe762": {
+        "0x6cbf5493338c81acb64cfb34fbd9219512ff14d77b1f3383b39f92e2c2833868": {
           "owner": "bri.dfabi.holding",
           "amount": "10000000000000"
         },
-        "0x1e131eae781c9321003b6761f49add493829f79f11c43269aaedebfa2a83fb3a": {
+        "0x81b8c77d05a790f9210caba8d12967fcf975cb630733af609710de018630a1c9": {
           "owner": "mandiri.dfabi.holding",
           "amount": "40000000000000"
         }
       },
       "heldBy": {
         "bi": [
-          "0x0da371b15015f5499ca1da79c6ca108345be5fcdc250ee36bf61e4865f311a1c",
-          "0x3534fe854935fd8a5074e70cf313dc37ffcbe5935d6f16870181b6a899abe762",
-          "0x1e131eae781c9321003b6761f49add493829f79f11c43269aaedebfa2a83fb3a"
+          "0x4d1c59cdce51242bee9d470a81834ce7216ffe0c2ea7f6065da445b5dea70777",
+          "0x6cbf5493338c81acb64cfb34fbd9219512ff14d77b1f3383b39f92e2c2833868",
+          "0x81b8c77d05a790f9210caba8d12967fcf975cb630733af609710de018630a1c9"
         ],
         "mandiri": [
-          "0x0da371b15015f5499ca1da79c6ca108345be5fcdc250ee36bf61e4865f311a1c",
-          "0x3534fe854935fd8a5074e70cf313dc37ffcbe5935d6f16870181b6a899abe762",
-          "0x1e131eae781c9321003b6761f49add493829f79f11c43269aaedebfa2a83fb3a"
+          "0x4d1c59cdce51242bee9d470a81834ce7216ffe0c2ea7f6065da445b5dea70777",
+          "0x6cbf5493338c81acb64cfb34fbd9219512ff14d77b1f3383b39f92e2c2833868",
+          "0x81b8c77d05a790f9210caba8d12967fcf975cb630733af609710de018630a1c9"
         ],
         "bri": [
-          "0x3534fe854935fd8a5074e70cf313dc37ffcbe5935d6f16870181b6a899abe762"
+          "0x6cbf5493338c81acb64cfb34fbd9219512ff14d77b1f3383b39f92e2c2833868"
         ],
         "bca": []
       },
@@ -181,64 +181,64 @@
   },
   "dvp": {
     "seller": {
-      "tradeId": "3ebb16b7-5c97-46cf-bf54-febacbb79070",
+      "tradeId": "4a0e8720-5c03-4dba-b056-bed59b782987",
       "version": 1,
       "side": "SELL",
       "seller": "mandiri",
       "buyer": "bri",
-      "seriesCode": "SRBI-012",
+      "seriesCode": "SRBI-001",
       "settlementMode": "DVP",
       "nominal": "1000000000",
       "settlementDate": "2026-12-21",
       "calendarVersion": 1,
-      "deadline": "2026-12-18T21:58:22.163Z",
-      "commitment": "0x8a220c2a3f6e7ebbdc889c7447e740c2dfa8916539aa8368f251181f09475420",
+      "deadline": "2026-12-19T03:30:53.403Z",
+      "commitment": "0xf10f1c70843fb8d6d2c52f20bdec9ad6cb7ca4ba259d2bf9c54381e319463176",
       "status": "SETTLED",
       "history": [
         {
           "status": "PROPOSED",
           "version": 1,
-          "at": "2026-12-18T21:28:22.226442+00:00"
+          "at": "2026-12-19T03:00:53.421424+00:00"
         },
         {
           "status": "ACCEPTED",
           "version": 1,
-          "at": "2026-12-18T21:28:27.467907+00:00"
+          "at": "2026-12-19T03:00:59.658538+00:00"
         },
         {
           "status": "PREPARING",
           "version": 1,
-          "at": "2026-12-18T21:28:29.443612+00:00"
+          "at": "2026-12-19T03:01:01.671983+00:00"
         },
         {
           "status": "PREPARED",
           "version": 1,
-          "at": "2026-12-18T21:28:41.458883+00:00"
+          "at": "2026-12-19T03:01:13.68353+00:00"
         },
         {
           "status": "DELEGATING",
           "version": 1,
-          "at": "2026-12-18T21:28:41.828639+00:00"
+          "at": "2026-12-19T03:01:14.770241+00:00"
         },
         {
           "status": "DELEGATED",
           "version": 1,
-          "at": "2026-12-18T21:28:49.460308+00:00"
+          "at": "2026-12-19T03:01:21.69184+00:00"
         },
         {
           "status": "EXECUTING",
           "version": 1,
-          "at": "2026-12-18T21:28:49.47071+00:00"
+          "at": "2026-12-19T03:01:21.703496+00:00"
         },
         {
           "status": "LEDGER_SETTLED",
           "version": 1,
-          "at": "2026-12-18T21:28:50.227794+00:00"
+          "at": "2026-12-19T03:01:22.15139+00:00"
         },
         {
           "status": "SETTLED",
           "version": 1,
-          "at": "2026-12-18T21:28:50.24143+00:00"
+          "at": "2026-12-19T03:01:23.678141+00:00"
         }
       ],
       "cleanPrice": "99.2500",
@@ -246,82 +246,82 @@
       "settlementAmount": "9925000000000",
       "acceptance": {
         "version": 1,
-        "commitment": "0x8a220c2a3f6e7ebbdc889c7447e740c2dfa8916539aa8368f251181f09475420"
+        "commitment": "0xf10f1c70843fb8d6d2c52f20bdec9ad6cb7ca4ba259d2bf9c54381e319463176"
       },
       "failure": null,
       "ledger": {
-        "transactionHash": "0x25a6e4b23dc2949b93f5357e442872a72e586f8413c6196621fbadbb0cc0369e",
-        "blockNumber": 3606
+        "transactionHash": "0x16d6321f5273d0a0fe32e5c7e346eabb4a0b64b43fe99696b41df4888b59d5d6",
+        "blockNumber": 7389
       },
-      "dfabiLockId": "0xb3ce125c8ac25602f49a5aba6ad9aad61bfa7f5fc2dcd9cb32e51e2296fdb90d",
-      "rdLockId": "0xcdd07b9a6791a49f02577fa400af8eed8d9f4f5fed3e677fef4eb735f42bbb61",
-      "atom": "0x502c27b5861cdfca277189a3e4a4e0c1f0d3a530",
+      "dfabiLockId": "0xcea9f5eb5b5ff99477c4f410170152eeb88a4cc7fcdb040f7db92a6065ec46f2",
+      "rdLockId": "0x89dd2579afde4ff15d81195fa637d9bea00ae7b0c40c2941001cd16a18780d2d",
+      "atom": "0x449d856a9d32456f074e8d0ded6bc24278b619c7",
       "attempt": {
         "status": "SETTLED",
-        "deadline": "2026-12-18T21:58:22.163Z",
+        "deadline": "2026-12-19T03:30:53.403Z",
         "idempotencyKeys": {
-          "atom": "dfabi.secondary-dvp/mandiri/3ebb16b7-5c97-46cf-bf54-febacbb79070/1/atom",
-          "lock": "dfabi.secondary-dvp/mandiri/3ebb16b7-5c97-46cf-bf54-febacbb79070/1/lock",
-          "execute": "dfabi.secondary-dvp/mandiri/3ebb16b7-5c97-46cf-bf54-febacbb79070/1/execute",
-          "prepare": "dfabi.secondary-dvp/mandiri/3ebb16b7-5c97-46cf-bf54-febacbb79070/1/prepare",
-          "delegate": "dfabi.secondary-dvp/mandiri/3ebb16b7-5c97-46cf-bf54-febacbb79070/1/delegate"
+          "atom": "dfabi.secondary-dvp/mandiri/4a0e8720-5c03-4dba-b056-bed59b782987/1/atom",
+          "lock": "dfabi.secondary-dvp/mandiri/4a0e8720-5c03-4dba-b056-bed59b782987/1/lock",
+          "execute": "dfabi.secondary-dvp/mandiri/4a0e8720-5c03-4dba-b056-bed59b782987/1/execute",
+          "prepare": "dfabi.secondary-dvp/mandiri/4a0e8720-5c03-4dba-b056-bed59b782987/1/prepare",
+          "delegate": "dfabi.secondary-dvp/mandiri/4a0e8720-5c03-4dba-b056-bed59b782987/1/delegate"
         }
       }
     },
     "buyer": {
-      "tradeId": "3ebb16b7-5c97-46cf-bf54-febacbb79070",
+      "tradeId": "4a0e8720-5c03-4dba-b056-bed59b782987",
       "version": 1,
       "side": "BUY",
       "seller": "mandiri",
       "buyer": "bri",
-      "seriesCode": "SRBI-012",
+      "seriesCode": "SRBI-001",
       "settlementMode": "DVP",
       "nominal": "1000000000",
       "settlementDate": "2026-12-21",
       "calendarVersion": 1,
-      "deadline": "2026-12-18T21:58:22.000Z",
-      "commitment": "0x8a220c2a3f6e7ebbdc889c7447e740c2dfa8916539aa8368f251181f09475420",
+      "deadline": "2026-12-19T03:30:53.000Z",
+      "commitment": "0xf10f1c70843fb8d6d2c52f20bdec9ad6cb7ca4ba259d2bf9c54381e319463176",
       "status": "SETTLED",
       "history": [
         {
           "status": "PROPOSED",
           "version": 1,
-          "at": "2026-12-18T21:28:24.774944+00:00"
+          "at": "2026-12-19T03:00:55.431475+00:00"
         },
         {
           "status": "ACCEPTED",
           "version": 1,
-          "at": "2026-12-18T21:28:26.277351+00:00"
+          "at": "2026-12-19T03:00:57.460645+00:00"
         },
         {
           "status": "PREPARING",
           "version": 1,
-          "at": "2026-12-18T21:28:36.766466+00:00"
+          "at": "2026-12-19T03:01:07.425375+00:00"
         },
         {
           "status": "PREPARED",
           "version": 1,
-          "at": "2026-12-18T21:28:38.744542+00:00"
+          "at": "2026-12-19T03:01:09.714997+00:00"
         },
         {
           "status": "DELEGATING",
           "version": 1,
-          "at": "2026-12-18T21:28:46.807534+00:00"
+          "at": "2026-12-19T03:01:19.467012+00:00"
         },
         {
           "status": "DELEGATED",
           "version": 1,
-          "at": "2026-12-18T21:28:48.162359+00:00"
+          "at": "2026-12-19T03:01:20.109989+00:00"
         },
         {
           "status": "LEDGER_SETTLED",
           "version": 1,
-          "at": "2026-12-18T21:28:50.769328+00:00"
+          "at": "2026-12-19T03:01:23.426656+00:00"
         },
         {
           "status": "SETTLED",
           "version": 1,
-          "at": "2026-12-18T21:28:50.781008+00:00"
+          "at": "2026-12-19T03:01:23.437444+00:00"
         }
       ],
       "cleanPrice": "99.2500",
@@ -329,124 +329,104 @@
       "settlementAmount": "9925000000000",
       "acceptance": {
         "version": 1,
-        "commitment": "0x8a220c2a3f6e7ebbdc889c7447e740c2dfa8916539aa8368f251181f09475420"
+        "commitment": "0xf10f1c70843fb8d6d2c52f20bdec9ad6cb7ca4ba259d2bf9c54381e319463176"
       },
       "failure": null,
       "ledger": null,
-      "dfabiLockId": "0xb3ce125c8ac25602f49a5aba6ad9aad61bfa7f5fc2dcd9cb32e51e2296fdb90d",
-      "rdLockId": "0xcdd07b9a6791a49f02577fa400af8eed8d9f4f5fed3e677fef4eb735f42bbb61",
-      "atom": "0x502c27b5861cdfca277189a3e4a4e0c1f0d3a530",
+      "dfabiLockId": "0xcea9f5eb5b5ff99477c4f410170152eeb88a4cc7fcdb040f7db92a6065ec46f2",
+      "rdLockId": "0x89dd2579afde4ff15d81195fa637d9bea00ae7b0c40c2941001cd16a18780d2d",
+      "atom": "0x449d856a9d32456f074e8d0ded6bc24278b619c7",
       "attempt": {
         "status": "SETTLED",
-        "deadline": "2026-12-18T21:58:22.000Z",
+        "deadline": "2026-12-19T03:30:53.000Z",
         "idempotencyKeys": {
-          "atom": "dfabi.secondary-dvp/bri/3ebb16b7-5c97-46cf-bf54-febacbb79070/1/atom",
-          "lock": "dfabi.secondary-dvp/bri/3ebb16b7-5c97-46cf-bf54-febacbb79070/1/lock",
-          "execute": "dfabi.secondary-dvp/bri/3ebb16b7-5c97-46cf-bf54-febacbb79070/1/execute",
-          "prepare": "dfabi.secondary-dvp/bri/3ebb16b7-5c97-46cf-bf54-febacbb79070/1/prepare",
-          "delegate": "dfabi.secondary-dvp/bri/3ebb16b7-5c97-46cf-bf54-febacbb79070/1/delegate"
+          "atom": "dfabi.secondary-dvp/bri/4a0e8720-5c03-4dba-b056-bed59b782987/1/atom",
+          "lock": "dfabi.secondary-dvp/bri/4a0e8720-5c03-4dba-b056-bed59b782987/1/lock",
+          "execute": "dfabi.secondary-dvp/bri/4a0e8720-5c03-4dba-b056-bed59b782987/1/execute",
+          "prepare": "dfabi.secondary-dvp/bri/4a0e8720-5c03-4dba-b056-bed59b782987/1/prepare",
+          "delegate": "dfabi.secondary-dvp/bri/4a0e8720-5c03-4dba-b056-bed59b782987/1/delegate"
         }
       }
     },
     "atom": {
-      "address": "0x502c27b5861cdfca277189a3e4a4e0c1f0d3a530",
-      "commitment": "0x3375858e81f16725b82cb1f38311bd4581a24311faa885fb584679dba5631bcf"
+      "address": "0x449d856a9d32456f074e8d0ded6bc24278b619c7",
+      "commitment": "0x4694943e1a0d2f773cf778166acfa7e245fb874d4c56a24a005525c83ca8c367"
     },
     "perspectives": {
       "useCase": "Secondary DvP",
       "blocks": [
-        3597,
-        3607
+        7380,
+        7390
       ],
       "transactions": [
-        "0x3988141d94545d74aee45be0c53637df82f71fa61fc2aaf812c3c56ba464ed8f",
-        "0xdc28028395f1f17cbbad012daaeb0f9bfd716a5dc7c2ad888eaf642dc0ac6c5a",
-        "0x25a6e4b23dc2949b93f5357e442872a72e586f8413c6196621fbadbb0cc0369e",
-        "0x814d124881a41406eb50e46c5c3d19d8da87e90f55870d499a6fce28710f44a6"
+        "0x4e9e529f77c8f90b46f91342c49b379c00b7dbcf6aa6009bf17a48d947fea9e0",
+        "0x16d6321f5273d0a0fe32e5c7e346eabb4a0b64b43fe99696b41df4888b59d5d6",
+        "0xb9c97487559ab78dfebb612b56dd7b3c8766d39fa6db57e1646acd7d5afbb8b8"
       ],
       "states": {
-        "0x0da371b15015f5499ca1da79c6ca108345be5fcdc250ee36bf61e4865f311a1c": {
-          "owner": "mandiri.dfabi.holding",
-          "amount": "50000000000000"
-        },
-        "0x3534fe854935fd8a5074e70cf313dc37ffcbe5935d6f16870181b6a899abe762": {
-          "owner": "bri.dfabi.holding",
-          "amount": "10000000000000"
-        },
-        "0x1e131eae781c9321003b6761f49add493829f79f11c43269aaedebfa2a83fb3a": {
+        "0x81b8c77d05a790f9210caba8d12967fcf975cb630733af609710de018630a1c9": {
           "owner": "mandiri.dfabi.holding",
           "amount": "40000000000000"
         },
-        "0x846037a545189a7dcad2595df76b2b4498764e89bb6964e6ec10fe4ec6a58eca": {
+        "0x46d54bafdf30a0b3ac5d152bfebc02ccf79873beb29e6e182a724dbb054a2cb2": {
           "owner": "mandiri.dfabi.holding",
           "amount": "30000000000000"
         },
-        "0x6f383760f134c8c74268735001d2120706b90327c0c7df9445bed17ff2f36b93": {
+        "0xba5da7a1a724d7d261e752f68fab581adb5597f36346320ca31009deac09df99": {
           "owner": "mandiri.dfabi.holding",
           "amount": "10000000000000"
         },
-        "0xb5134af65c7bba5531d4b9a9f0de758ffe1d340dd86ed1d162a4461f209d6e35": {
+        "0xac4281eafbaab9f5a796ea9acfe57cc928afdb6ff2fb8dfaa78350af7260d372": {
           "owner": "bri.dfabi.holding",
           "amount": "10000000000000"
         },
-        "0x154d1a7f32dce72b3c1cb25d8a06fe42417275222080d1ff2c4eb47f3d3ec6b1": {
+        "0x2526a5bc4a7a267fcc238777ade3d809cde37cb2c77808980230e09614a3df78": {
           "owner": "bri.rd.settlement",
-          "amount": "40174308660000"
+          "amount": "50000000000000"
         },
-        "0xdfff7fe56d9fa7d16fcfeae80346e8b87fe44f35062585298c8878d3b783d3f7": {
-          "owner": "bri.rd.settlement",
-          "amount": "9825691340000"
-        },
-        "0x2185afad7862c3119827de09b848817280534038bd903e1fe5a68a783c4a98b5": {
+        "0x62587659f8457b819274912d6b2b43ca5605e5d11d70767557703d969d17b3e6": {
           "owner": "bri.rd.settlement",
           "amount": "40075000000000"
         },
-        "0xf73e919be666c74eca70f5758013095a60b06ba4c441dd85b7021dd5e84bbd9c": {
+        "0x64754919467bab34d3af826ef1bc138ee5e1714e8ccea8f0a33dbc392706bf63": {
           "owner": "bri.rd.settlement",
           "amount": "9925000000000"
         },
-        "0xe7f1cadc4e2c913749e760e1182c9975aee924ba2c07186278e99e5f2245f44e": {
+        "0x7f94578dcabd82aba5eff2358e113f41e2c8ce34287ac9b4cdebfc173e6cb3a4": {
           "owner": "mandiri.rd.settlement",
           "amount": "9925000000000"
         }
       },
       "heldBy": {
         "bi": [
-          "0x0da371b15015f5499ca1da79c6ca108345be5fcdc250ee36bf61e4865f311a1c",
-          "0x3534fe854935fd8a5074e70cf313dc37ffcbe5935d6f16870181b6a899abe762",
-          "0x1e131eae781c9321003b6761f49add493829f79f11c43269aaedebfa2a83fb3a",
-          "0x846037a545189a7dcad2595df76b2b4498764e89bb6964e6ec10fe4ec6a58eca",
-          "0x6f383760f134c8c74268735001d2120706b90327c0c7df9445bed17ff2f36b93",
-          "0xb5134af65c7bba5531d4b9a9f0de758ffe1d340dd86ed1d162a4461f209d6e35",
-          "0x154d1a7f32dce72b3c1cb25d8a06fe42417275222080d1ff2c4eb47f3d3ec6b1",
-          "0xdfff7fe56d9fa7d16fcfeae80346e8b87fe44f35062585298c8878d3b783d3f7",
-          "0x2185afad7862c3119827de09b848817280534038bd903e1fe5a68a783c4a98b5",
-          "0xf73e919be666c74eca70f5758013095a60b06ba4c441dd85b7021dd5e84bbd9c",
-          "0xe7f1cadc4e2c913749e760e1182c9975aee924ba2c07186278e99e5f2245f44e"
+          "0x81b8c77d05a790f9210caba8d12967fcf975cb630733af609710de018630a1c9",
+          "0x46d54bafdf30a0b3ac5d152bfebc02ccf79873beb29e6e182a724dbb054a2cb2",
+          "0xba5da7a1a724d7d261e752f68fab581adb5597f36346320ca31009deac09df99",
+          "0xac4281eafbaab9f5a796ea9acfe57cc928afdb6ff2fb8dfaa78350af7260d372",
+          "0x2526a5bc4a7a267fcc238777ade3d809cde37cb2c77808980230e09614a3df78",
+          "0x62587659f8457b819274912d6b2b43ca5605e5d11d70767557703d969d17b3e6",
+          "0x64754919467bab34d3af826ef1bc138ee5e1714e8ccea8f0a33dbc392706bf63",
+          "0x7f94578dcabd82aba5eff2358e113f41e2c8ce34287ac9b4cdebfc173e6cb3a4"
         ],
         "mandiri": [
-          "0x0da371b15015f5499ca1da79c6ca108345be5fcdc250ee36bf61e4865f311a1c",
-          "0x3534fe854935fd8a5074e70cf313dc37ffcbe5935d6f16870181b6a899abe762",
-          "0x1e131eae781c9321003b6761f49add493829f79f11c43269aaedebfa2a83fb3a",
-          "0x846037a545189a7dcad2595df76b2b4498764e89bb6964e6ec10fe4ec6a58eca",
-          "0x6f383760f134c8c74268735001d2120706b90327c0c7df9445bed17ff2f36b93",
-          "0xb5134af65c7bba5531d4b9a9f0de758ffe1d340dd86ed1d162a4461f209d6e35",
-          "0xe7f1cadc4e2c913749e760e1182c9975aee924ba2c07186278e99e5f2245f44e"
+          "0x81b8c77d05a790f9210caba8d12967fcf975cb630733af609710de018630a1c9",
+          "0x46d54bafdf30a0b3ac5d152bfebc02ccf79873beb29e6e182a724dbb054a2cb2",
+          "0xba5da7a1a724d7d261e752f68fab581adb5597f36346320ca31009deac09df99",
+          "0xac4281eafbaab9f5a796ea9acfe57cc928afdb6ff2fb8dfaa78350af7260d372",
+          "0x7f94578dcabd82aba5eff2358e113f41e2c8ce34287ac9b4cdebfc173e6cb3a4"
         ],
         "bri": [
-          "0x3534fe854935fd8a5074e70cf313dc37ffcbe5935d6f16870181b6a899abe762",
-          "0xb5134af65c7bba5531d4b9a9f0de758ffe1d340dd86ed1d162a4461f209d6e35",
-          "0x154d1a7f32dce72b3c1cb25d8a06fe42417275222080d1ff2c4eb47f3d3ec6b1",
-          "0xdfff7fe56d9fa7d16fcfeae80346e8b87fe44f35062585298c8878d3b783d3f7",
-          "0x2185afad7862c3119827de09b848817280534038bd903e1fe5a68a783c4a98b5",
-          "0xf73e919be666c74eca70f5758013095a60b06ba4c441dd85b7021dd5e84bbd9c",
-          "0xe7f1cadc4e2c913749e760e1182c9975aee924ba2c07186278e99e5f2245f44e"
+          "0xac4281eafbaab9f5a796ea9acfe57cc928afdb6ff2fb8dfaa78350af7260d372",
+          "0x2526a5bc4a7a267fcc238777ade3d809cde37cb2c77808980230e09614a3df78",
+          "0x62587659f8457b819274912d6b2b43ca5605e5d11d70767557703d969d17b3e6",
+          "0x64754919467bab34d3af826ef1bc138ee5e1714e8ccea8f0a33dbc392706bf63",
+          "0x7f94578dcabd82aba5eff2358e113f41e2c8ce34287ac9b4cdebfc173e6cb3a4"
         ],
         "bca": []
       },
       "besuObserver": {
         "node": "bca",
-        "checked": 4,
+        "checked": 3,
         "leaks": []
       },
       "nonPartyReads": [
@@ -468,7 +448,7 @@
   "ac093": {
     "refusals": [
       {
-        "from": "0xe5195a71ef069f98a07e76690899e8191633bd23",
+        "from": "0x1202163d1a675c09a5c473a821bff3f50865f3c3",
         "error": {
           "code": -32000,
           "message": "Execution reverted",
@@ -476,7 +456,7 @@
         }
       },
       {
-        "from": "0x71e219f933e190e550747bfde3fbb2710bdc3c66",
+        "from": "0x6c175025b975774e91a2f39318a4f32f824e0ad7",
         "error": {
           "code": -32000,
           "message": "Execution reverted",
@@ -484,7 +464,7 @@
         }
       },
       {
-        "from": "0x286f0e855c8bbb789a03dfe6e1b8ff71e0b09aa3",
+        "from": "0x295b3a21aa4db4f1872d7a8687c6d91e1ede5903",
         "error": {
           "code": -32000,
           "message": "Execution reverted",
@@ -493,64 +473,64 @@
       }
     ],
     "seller": {
-      "tradeId": "d43d60a3-6f9f-4a0a-895e-a852f68cabce",
+      "tradeId": "0d64e627-e7ce-4f48-8d1b-67f4a2a9f084",
       "version": 1,
       "side": "SELL",
       "seller": "mandiri",
       "buyer": "bri",
-      "seriesCode": "SRBI-012",
+      "seriesCode": "SRBI-001",
       "settlementMode": "DVP",
       "nominal": "1000000000",
       "settlementDate": "2026-12-21",
       "calendarVersion": 1,
-      "deadline": "2026-12-18T21:31:57.447Z",
-      "commitment": "0x0e2eadae405c32eb5a0ec679cc49f38cf774498b7e8859e24635281c4f7cdb57",
+      "deadline": "2026-12-19T03:04:35.313Z",
+      "commitment": "0x08277db3ddb345379a23ca9d946d7f2530de87c0052172c7bd7766273ae19be1",
       "status": "CANCELLED",
       "history": [
         {
           "status": "PROPOSED",
           "version": 1,
-          "at": "2026-12-18T21:28:57.462405+00:00"
+          "at": "2026-12-19T03:01:35.331304+00:00"
         },
         {
           "status": "ACCEPTED",
           "version": 1,
-          "at": "2026-12-18T21:29:01.471034+00:00"
+          "at": "2026-12-19T03:01:39.661203+00:00"
         },
         {
           "status": "PREPARING",
           "version": 1,
-          "at": "2026-12-18T21:29:03.444871+00:00"
+          "at": "2026-12-19T03:01:41.705814+00:00"
         },
         {
           "status": "PREPARED",
           "version": 1,
-          "at": "2026-12-18T21:29:17.464466+00:00"
+          "at": "2026-12-19T03:01:53.691053+00:00"
         },
         {
           "status": "DELEGATING",
           "version": 1,
-          "at": "2026-12-18T21:29:18.039332+00:00"
+          "at": "2026-12-19T03:01:54.05709+00:00"
         },
         {
           "status": "DELEGATED",
           "version": 1,
-          "at": "2026-12-18T21:29:23.463289+00:00"
+          "at": "2026-12-19T03:02:01.694907+00:00"
         },
         {
           "status": "EXECUTING",
           "version": 1,
-          "at": "2026-12-18T21:29:23.473499+00:00"
+          "at": "2026-12-19T03:02:01.71045+00:00"
         },
         {
           "status": "RECOVERY_PENDING",
           "version": 1,
-          "at": "2026-12-18T21:36:57.567883+00:00"
+          "at": "2026-12-19T03:09:35.810507+00:00"
         },
         {
           "status": "CANCELLED",
           "version": 1,
-          "at": "2026-12-18T21:36:58.333155+00:00"
+          "at": "2026-12-19T03:09:37.827251+00:00"
         }
       ],
       "cleanPrice": "99.2500",
@@ -558,80 +538,80 @@
       "settlementAmount": "9925000000000",
       "acceptance": {
         "version": 1,
-        "commitment": "0x0e2eadae405c32eb5a0ec679cc49f38cf774498b7e8859e24635281c4f7cdb57"
+        "commitment": "0x08277db3ddb345379a23ca9d946d7f2530de87c0052172c7bd7766273ae19be1"
       },
       "failure": "Not settled by D_trade: recovery returned every lock to its owner",
       "ledger": null,
-      "dfabiLockId": "0xb41de19b82bf2993a4b40baa923e0168ff91f1623ee61ad96e13cfb99776ce07",
-      "rdLockId": "0xc136506b71541d6642b0abd1cc81d6cadaff2c38d3d45e190c7610c5269bf079",
-      "atom": "0x97110920f144f1ae17d3774370eb79a5e721d288",
+      "dfabiLockId": "0x68788d734996292ce851cb9173713fd51ea2d256fc67c2c70034e0f2818630fd",
+      "rdLockId": "0x62e926a71626d60a3c70c15bd7da0f89175b8fa22baac41e5caf3f4c15e17660",
+      "atom": "0x2b616275602633c464b98659e178861535ec3abc",
       "attempt": {
         "status": "CANCELLED",
-        "deadline": "2026-12-18T21:31:57.447Z",
+        "deadline": "2026-12-19T03:04:35.313Z",
         "idempotencyKeys": {
-          "atom": "dfabi.secondary-dvp/mandiri/d43d60a3-6f9f-4a0a-895e-a852f68cabce/1/atom",
-          "lock": "dfabi.secondary-dvp/mandiri/d43d60a3-6f9f-4a0a-895e-a852f68cabce/1/lock",
-          "execute": "dfabi.secondary-dvp/mandiri/d43d60a3-6f9f-4a0a-895e-a852f68cabce/1/execute",
-          "prepare": "dfabi.secondary-dvp/mandiri/d43d60a3-6f9f-4a0a-895e-a852f68cabce/1/prepare",
-          "delegate": "dfabi.secondary-dvp/mandiri/d43d60a3-6f9f-4a0a-895e-a852f68cabce/1/delegate",
-          "recover/cancel-atom": "dfabi.secondary-dvp/d43d60a3-6f9f-4a0a-895e-a852f68cabce/1/recover/cancel-atom"
+          "atom": "dfabi.secondary-dvp/mandiri/0d64e627-e7ce-4f48-8d1b-67f4a2a9f084/1/atom",
+          "lock": "dfabi.secondary-dvp/mandiri/0d64e627-e7ce-4f48-8d1b-67f4a2a9f084/1/lock",
+          "execute": "dfabi.secondary-dvp/mandiri/0d64e627-e7ce-4f48-8d1b-67f4a2a9f084/1/execute",
+          "prepare": "dfabi.secondary-dvp/mandiri/0d64e627-e7ce-4f48-8d1b-67f4a2a9f084/1/prepare",
+          "delegate": "dfabi.secondary-dvp/mandiri/0d64e627-e7ce-4f48-8d1b-67f4a2a9f084/1/delegate",
+          "recover/cancel-atom": "dfabi.secondary-dvp/0d64e627-e7ce-4f48-8d1b-67f4a2a9f084/1/recover/cancel-atom"
         }
       }
     },
     "buyer": {
-      "tradeId": "d43d60a3-6f9f-4a0a-895e-a852f68cabce",
+      "tradeId": "0d64e627-e7ce-4f48-8d1b-67f4a2a9f084",
       "version": 1,
       "side": "BUY",
       "seller": "mandiri",
       "buyer": "bri",
-      "seriesCode": "SRBI-012",
+      "seriesCode": "SRBI-001",
       "settlementMode": "DVP",
       "nominal": "1000000000",
       "settlementDate": "2026-12-21",
       "calendarVersion": 1,
-      "deadline": "2026-12-18T21:31:57.000Z",
-      "commitment": "0x0e2eadae405c32eb5a0ec679cc49f38cf774498b7e8859e24635281c4f7cdb57",
+      "deadline": "2026-12-19T03:04:35.000Z",
+      "commitment": "0x08277db3ddb345379a23ca9d946d7f2530de87c0052172c7bd7766273ae19be1",
       "status": "CANCELLED",
       "history": [
         {
           "status": "PROPOSED",
           "version": 1,
-          "at": "2026-12-18T21:28:58.778008+00:00"
+          "at": "2026-12-19T03:01:37.434929+00:00"
         },
         {
           "status": "ACCEPTED",
           "version": 1,
-          "at": "2026-12-18T21:28:59.503756+00:00"
+          "at": "2026-12-19T03:01:39.389041+00:00"
         },
         {
           "status": "PREPARING",
           "version": 1,
-          "at": "2026-12-18T21:29:10.775794+00:00"
+          "at": "2026-12-19T03:01:49.429822+00:00"
         },
         {
           "status": "PREPARED",
           "version": 1,
-          "at": "2026-12-18T21:29:12.954908+00:00"
+          "at": "2026-12-19T03:01:52.009178+00:00"
         },
         {
           "status": "DELEGATING",
           "version": 1,
-          "at": "2026-12-18T21:29:22.805141+00:00"
+          "at": "2026-12-19T03:01:59.467951+00:00"
         },
         {
           "status": "DELEGATED",
           "version": 1,
-          "at": "2026-12-18T21:29:23.343764+00:00"
+          "at": "2026-12-19T03:02:00.315947+00:00"
         },
         {
           "status": "RECOVERY_PENDING",
           "version": 1,
-          "at": "2026-12-18T21:36:58.900984+00:00"
+          "at": "2026-12-19T03:09:35.52833+00:00"
         },
         {
           "status": "CANCELLED",
           "version": 1,
-          "at": "2026-12-18T21:36:58.920042+00:00"
+          "at": "2026-12-19T03:09:36.309696+00:00"
         }
       ],
       "cleanPrice": "99.2500",
@@ -639,80 +619,81 @@
       "settlementAmount": "9925000000000",
       "acceptance": {
         "version": 1,
-        "commitment": "0x0e2eadae405c32eb5a0ec679cc49f38cf774498b7e8859e24635281c4f7cdb57"
+        "commitment": "0x08277db3ddb345379a23ca9d946d7f2530de87c0052172c7bd7766273ae19be1"
       },
       "failure": "Not settled by D_trade: recovery returned every lock to its owner",
       "ledger": null,
-      "dfabiLockId": "0xb41de19b82bf2993a4b40baa923e0168ff91f1623ee61ad96e13cfb99776ce07",
-      "rdLockId": "0xc136506b71541d6642b0abd1cc81d6cadaff2c38d3d45e190c7610c5269bf079",
-      "atom": "0x97110920f144f1ae17d3774370eb79a5e721d288",
+      "dfabiLockId": "0x68788d734996292ce851cb9173713fd51ea2d256fc67c2c70034e0f2818630fd",
+      "rdLockId": "0x62e926a71626d60a3c70c15bd7da0f89175b8fa22baac41e5caf3f4c15e17660",
+      "atom": "0x2b616275602633c464b98659e178861535ec3abc",
       "attempt": {
         "status": "CANCELLED",
-        "deadline": "2026-12-18T21:31:57.000Z",
+        "deadline": "2026-12-19T03:04:35.000Z",
         "idempotencyKeys": {
-          "atom": "dfabi.secondary-dvp/bri/d43d60a3-6f9f-4a0a-895e-a852f68cabce/1/atom",
-          "lock": "dfabi.secondary-dvp/bri/d43d60a3-6f9f-4a0a-895e-a852f68cabce/1/lock",
-          "execute": "dfabi.secondary-dvp/bri/d43d60a3-6f9f-4a0a-895e-a852f68cabce/1/execute",
-          "prepare": "dfabi.secondary-dvp/bri/d43d60a3-6f9f-4a0a-895e-a852f68cabce/1/prepare",
-          "delegate": "dfabi.secondary-dvp/bri/d43d60a3-6f9f-4a0a-895e-a852f68cabce/1/delegate"
+          "atom": "dfabi.secondary-dvp/bri/0d64e627-e7ce-4f48-8d1b-67f4a2a9f084/1/atom",
+          "lock": "dfabi.secondary-dvp/bri/0d64e627-e7ce-4f48-8d1b-67f4a2a9f084/1/lock",
+          "execute": "dfabi.secondary-dvp/bri/0d64e627-e7ce-4f48-8d1b-67f4a2a9f084/1/execute",
+          "prepare": "dfabi.secondary-dvp/bri/0d64e627-e7ce-4f48-8d1b-67f4a2a9f084/1/prepare",
+          "delegate": "dfabi.secondary-dvp/bri/0d64e627-e7ce-4f48-8d1b-67f4a2a9f084/1/delegate",
+          "recover/cancel-atom": "dfabi.secondary-dvp/0d64e627-e7ce-4f48-8d1b-67f4a2a9f084/1/recover/cancel-atom"
         }
       }
     }
   },
   "t27b": {
     "atom": {
-      "address": "0xfb12341dfbc6bae4f425135e397053a0ce65e93a",
+      "address": "0x9a12905506bf34ee31a002847a157d7571c97bd5",
       "status": "CANCELLED"
     },
     "seller": {
-      "tradeId": "285b419e-7d2d-4b2e-b107-25d092225c22",
+      "tradeId": "f31431ea-ec46-42c1-a065-7ed7dd17e282",
       "version": 1,
       "side": "SELL",
       "seller": "mandiri",
       "buyer": "bri",
-      "seriesCode": "SRBI-012",
+      "seriesCode": "SRBI-001",
       "settlementMode": "DVP",
       "nominal": "1000000000",
       "settlementDate": "2026-12-21",
       "calendarVersion": 1,
-      "deadline": "2026-12-18T22:06:59.988Z",
-      "commitment": "0xbfd1b0cd4e9c0666b2c6abb2391402125a2f1873265725a792dc65dfae4d1d42",
+      "deadline": "2026-12-19T03:39:39.643Z",
+      "commitment": "0xe7a41f3521cd401efc2fd6a3383e191dbfbaf745144eec8fc3555e2ff8bd0d9c",
       "status": "CANCELLED",
       "history": [
         {
           "status": "PROPOSED",
           "version": 1,
-          "at": "2026-12-18T21:37:00.014787+00:00"
+          "at": "2026-12-19T03:09:39.682157+00:00"
         },
         {
           "status": "ACCEPTED",
           "version": 1,
-          "at": "2026-12-18T21:37:05.58363+00:00"
+          "at": "2026-12-19T03:09:43.792645+00:00"
         },
         {
           "status": "PREPARING",
           "version": 1,
-          "at": "2026-12-18T21:37:07.563451+00:00"
+          "at": "2026-12-19T03:09:43.801254+00:00"
         },
         {
           "status": "PREPARED",
           "version": 1,
-          "at": "2026-12-18T21:37:19.578232+00:00"
+          "at": "2026-12-19T03:09:51.818516+00:00"
         },
         {
           "status": "DELEGATING",
           "version": 1,
-          "at": "2026-12-18T21:37:20.042276+00:00"
+          "at": "2026-12-19T03:09:53.097928+00:00"
         },
         {
           "status": "CANCELLING",
           "version": 1,
-          "at": "2026-12-18T21:37:25.585073+00:00"
+          "at": "2026-12-19T03:09:57.795822+00:00"
         },
         {
           "status": "CANCELLED",
           "version": 1,
-          "at": "2026-12-18T21:37:27.596585+00:00"
+          "at": "2026-12-19T03:09:58.48324+00:00"
         }
       ],
       "cleanPrice": "99.2500",
@@ -720,79 +701,80 @@
       "settlementAmount": "9925000000000",
       "acceptance": {
         "version": 1,
-        "commitment": "0xbfd1b0cd4e9c0666b2c6abb2391402125a2f1873265725a792dc65dfae4d1d42"
+        "commitment": "0xe7a41f3521cd401efc2fd6a3383e191dbfbaf745144eec8fc3555e2ff8bd0d9c"
       },
       "failure": "Cancelled by bri: T27-B race",
       "ledger": null,
-      "dfabiLockId": "0xffbb1cfcb24dd4c31792b1672639b76c7927c452c479cd17cc7667647d1695da",
-      "rdLockId": "0xbc5af717fa281cc24611620ced864b80a2a6b6cf21e3851865f8107d9e3b19b4",
-      "atom": "0xfb12341dfbc6bae4f425135e397053a0ce65e93a",
+      "dfabiLockId": "0xd3887d98d90a9dd00cd496014cf11a36986ca3669686b0035f77d3c8200e10d8",
+      "rdLockId": "0x074d4947440a6ad08233fa8e1bd81358e5f7a084489d63ab3c0cdf52da36a5a4",
+      "atom": "0x9a12905506bf34ee31a002847a157d7571c97bd5",
       "attempt": {
         "status": "CANCELLED",
-        "deadline": "2026-12-18T22:06:59.988Z",
+        "deadline": "2026-12-19T03:39:39.643Z",
         "idempotencyKeys": {
-          "atom": "dfabi.secondary-dvp/mandiri/285b419e-7d2d-4b2e-b107-25d092225c22/1/atom",
-          "lock": "dfabi.secondary-dvp/mandiri/285b419e-7d2d-4b2e-b107-25d092225c22/1/lock",
-          "execute": "dfabi.secondary-dvp/mandiri/285b419e-7d2d-4b2e-b107-25d092225c22/1/execute",
-          "prepare": "dfabi.secondary-dvp/mandiri/285b419e-7d2d-4b2e-b107-25d092225c22/1/prepare",
-          "delegate": "dfabi.secondary-dvp/mandiri/285b419e-7d2d-4b2e-b107-25d092225c22/1/delegate"
+          "atom": "dfabi.secondary-dvp/mandiri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/atom",
+          "lock": "dfabi.secondary-dvp/mandiri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/lock",
+          "execute": "dfabi.secondary-dvp/mandiri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/execute",
+          "prepare": "dfabi.secondary-dvp/mandiri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/prepare",
+          "delegate": "dfabi.secondary-dvp/mandiri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/delegate",
+          "recover/cancel-atom": "dfabi.secondary-dvp/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/recover/cancel-atom"
         }
       }
     },
     "buyer": {
-      "tradeId": "285b419e-7d2d-4b2e-b107-25d092225c22",
+      "tradeId": "f31431ea-ec46-42c1-a065-7ed7dd17e282",
       "version": 1,
       "side": "BUY",
       "seller": "mandiri",
       "buyer": "bri",
-      "seriesCode": "SRBI-012",
+      "seriesCode": "SRBI-001",
       "settlementMode": "DVP",
       "nominal": "1000000000",
       "settlementDate": "2026-12-21",
       "calendarVersion": 1,
-      "deadline": "2026-12-18T22:06:59.000Z",
-      "commitment": "0xbfd1b0cd4e9c0666b2c6abb2391402125a2f1873265725a792dc65dfae4d1d42",
+      "deadline": "2026-12-19T03:39:39.000Z",
+      "commitment": "0xe7a41f3521cd401efc2fd6a3383e191dbfbaf745144eec8fc3555e2ff8bd0d9c",
       "status": "CANCELLED",
       "history": [
         {
           "status": "PROPOSED",
           "version": 1,
-          "at": "2026-12-18T21:37:02.887207+00:00"
+          "at": "2026-12-19T03:09:41.513865+00:00"
         },
         {
           "status": "ACCEPTED",
           "version": 1,
-          "at": "2026-12-18T21:37:04.072839+00:00"
+          "at": "2026-12-19T03:09:41.728936+00:00"
         },
         {
           "status": "PREPARING",
           "version": 1,
-          "at": "2026-12-18T21:37:12.903533+00:00"
+          "at": "2026-12-19T03:09:47.530407+00:00"
         },
         {
           "status": "PREPARED",
           "version": 1,
-          "at": "2026-12-18T21:37:14.977212+00:00"
+          "at": "2026-12-19T03:09:50.00232+00:00"
         },
         {
           "status": "DELEGATING",
           "version": 1,
-          "at": "2026-12-18T21:37:22.932764+00:00"
+          "at": "2026-12-19T03:09:55.560848+00:00"
         },
         {
           "status": "DELEGATED",
           "version": 1,
-          "at": "2026-12-18T21:37:24.383548+00:00"
+          "at": "2026-12-19T03:09:56.403192+00:00"
         },
         {
           "status": "CANCELLING",
           "version": 1,
-          "at": "2026-12-18T21:37:24.630465+00:00"
+          "at": "2026-12-19T03:09:56.675956+00:00"
         },
         {
           "status": "CANCELLED",
           "version": 1,
-          "at": "2026-12-18T21:37:25.47238+00:00"
+          "at": "2026-12-19T03:09:59.552376+00:00"
         }
       ],
       "cleanPrice": "99.2500",
@@ -800,71 +782,71 @@
       "settlementAmount": "9925000000000",
       "acceptance": {
         "version": 1,
-        "commitment": "0xbfd1b0cd4e9c0666b2c6abb2391402125a2f1873265725a792dc65dfae4d1d42"
+        "commitment": "0xe7a41f3521cd401efc2fd6a3383e191dbfbaf745144eec8fc3555e2ff8bd0d9c"
       },
-      "failure": "Cancelled by this bank: T27-B race",
+      "failure": "CANCELLING: cancellation in progress: recovery waiting",
       "ledger": null,
-      "dfabiLockId": "0xffbb1cfcb24dd4c31792b1672639b76c7927c452c479cd17cc7667647d1695da",
-      "rdLockId": "0xbc5af717fa281cc24611620ced864b80a2a6b6cf21e3851865f8107d9e3b19b4",
-      "atom": "0xfb12341dfbc6bae4f425135e397053a0ce65e93a",
+      "dfabiLockId": "0xd3887d98d90a9dd00cd496014cf11a36986ca3669686b0035f77d3c8200e10d8",
+      "rdLockId": "0x074d4947440a6ad08233fa8e1bd81358e5f7a084489d63ab3c0cdf52da36a5a4",
+      "atom": "0x9a12905506bf34ee31a002847a157d7571c97bd5",
       "attempt": {
         "status": "CANCELLED",
-        "deadline": "2026-12-18T22:06:59.000Z",
+        "deadline": "2026-12-19T03:39:39.000Z",
         "idempotencyKeys": {
-          "atom": "dfabi.secondary-dvp/bri/285b419e-7d2d-4b2e-b107-25d092225c22/1/atom",
-          "lock": "dfabi.secondary-dvp/bri/285b419e-7d2d-4b2e-b107-25d092225c22/1/lock",
-          "execute": "dfabi.secondary-dvp/bri/285b419e-7d2d-4b2e-b107-25d092225c22/1/execute",
-          "prepare": "dfabi.secondary-dvp/bri/285b419e-7d2d-4b2e-b107-25d092225c22/1/prepare",
-          "delegate": "dfabi.secondary-dvp/bri/285b419e-7d2d-4b2e-b107-25d092225c22/1/delegate",
-          "recover/cancel-atom": "dfabi.secondary-dvp/285b419e-7d2d-4b2e-b107-25d092225c22/1/recover/cancel-atom"
+          "atom": "dfabi.secondary-dvp/bri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/atom",
+          "lock": "dfabi.secondary-dvp/bri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/lock",
+          "execute": "dfabi.secondary-dvp/bri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/execute",
+          "prepare": "dfabi.secondary-dvp/bri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/prepare",
+          "delegate": "dfabi.secondary-dvp/bri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/delegate",
+          "recover/cancel-atom": "dfabi.secondary-dvp/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/recover/cancel-atom"
         }
       }
     },
     "held": {
       "buyer": {
-        "tradeId": "285b419e-7d2d-4b2e-b107-25d092225c22",
+        "tradeId": "f31431ea-ec46-42c1-a065-7ed7dd17e282",
         "version": 1,
         "side": "BUY",
         "seller": "mandiri",
         "buyer": "bri",
-        "seriesCode": "SRBI-012",
+        "seriesCode": "SRBI-001",
         "settlementMode": "DVP",
         "nominal": "1000000000",
         "settlementDate": "2026-12-21",
         "calendarVersion": 1,
-        "deadline": "2026-12-18T22:06:59.000Z",
-        "commitment": "0xbfd1b0cd4e9c0666b2c6abb2391402125a2f1873265725a792dc65dfae4d1d42",
+        "deadline": "2026-12-19T03:39:39.000Z",
+        "commitment": "0xe7a41f3521cd401efc2fd6a3383e191dbfbaf745144eec8fc3555e2ff8bd0d9c",
         "status": "DELEGATED",
         "history": [
           {
             "status": "PROPOSED",
             "version": 1,
-            "at": "2026-12-18T21:37:02.887207+00:00"
+            "at": "2026-12-19T03:09:41.513865+00:00"
           },
           {
             "status": "ACCEPTED",
             "version": 1,
-            "at": "2026-12-18T21:37:04.072839+00:00"
+            "at": "2026-12-19T03:09:41.728936+00:00"
           },
           {
             "status": "PREPARING",
             "version": 1,
-            "at": "2026-12-18T21:37:12.903533+00:00"
+            "at": "2026-12-19T03:09:47.530407+00:00"
           },
           {
             "status": "PREPARED",
             "version": 1,
-            "at": "2026-12-18T21:37:14.977212+00:00"
+            "at": "2026-12-19T03:09:50.00232+00:00"
           },
           {
             "status": "DELEGATING",
             "version": 1,
-            "at": "2026-12-18T21:37:22.932764+00:00"
+            "at": "2026-12-19T03:09:55.560848+00:00"
           },
           {
             "status": "DELEGATED",
             "version": 1,
-            "at": "2026-12-18T21:37:24.383548+00:00"
+            "at": "2026-12-19T03:09:56.403192+00:00"
           }
         ],
         "cleanPrice": "99.2500",
@@ -872,64 +854,64 @@
         "settlementAmount": "9925000000000",
         "acceptance": {
           "version": 1,
-          "commitment": "0xbfd1b0cd4e9c0666b2c6abb2391402125a2f1873265725a792dc65dfae4d1d42"
+          "commitment": "0xe7a41f3521cd401efc2fd6a3383e191dbfbaf745144eec8fc3555e2ff8bd0d9c"
         },
         "failure": null,
         "ledger": null,
-        "dfabiLockId": "0xffbb1cfcb24dd4c31792b1672639b76c7927c452c479cd17cc7667647d1695da",
-        "rdLockId": "0xbc5af717fa281cc24611620ced864b80a2a6b6cf21e3851865f8107d9e3b19b4",
-        "atom": "0xfb12341dfbc6bae4f425135e397053a0ce65e93a",
+        "dfabiLockId": "0xd3887d98d90a9dd00cd496014cf11a36986ca3669686b0035f77d3c8200e10d8",
+        "rdLockId": "0x074d4947440a6ad08233fa8e1bd81358e5f7a084489d63ab3c0cdf52da36a5a4",
+        "atom": "0x9a12905506bf34ee31a002847a157d7571c97bd5",
         "attempt": {
           "status": "PENDING",
-          "deadline": "2026-12-18T22:06:59.000Z",
+          "deadline": "2026-12-19T03:39:39.000Z",
           "idempotencyKeys": {
-            "atom": "dfabi.secondary-dvp/bri/285b419e-7d2d-4b2e-b107-25d092225c22/1/atom",
-            "lock": "dfabi.secondary-dvp/bri/285b419e-7d2d-4b2e-b107-25d092225c22/1/lock",
-            "execute": "dfabi.secondary-dvp/bri/285b419e-7d2d-4b2e-b107-25d092225c22/1/execute",
-            "prepare": "dfabi.secondary-dvp/bri/285b419e-7d2d-4b2e-b107-25d092225c22/1/prepare",
-            "delegate": "dfabi.secondary-dvp/bri/285b419e-7d2d-4b2e-b107-25d092225c22/1/delegate"
+            "atom": "dfabi.secondary-dvp/bri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/atom",
+            "lock": "dfabi.secondary-dvp/bri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/lock",
+            "execute": "dfabi.secondary-dvp/bri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/execute",
+            "prepare": "dfabi.secondary-dvp/bri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/prepare",
+            "delegate": "dfabi.secondary-dvp/bri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/delegate"
           }
         }
       },
       "seller": {
-        "tradeId": "285b419e-7d2d-4b2e-b107-25d092225c22",
+        "tradeId": "f31431ea-ec46-42c1-a065-7ed7dd17e282",
         "version": 1,
         "side": "SELL",
         "seller": "mandiri",
         "buyer": "bri",
-        "seriesCode": "SRBI-012",
+        "seriesCode": "SRBI-001",
         "settlementMode": "DVP",
         "nominal": "1000000000",
         "settlementDate": "2026-12-21",
         "calendarVersion": 1,
-        "deadline": "2026-12-18T22:06:59.988Z",
-        "commitment": "0xbfd1b0cd4e9c0666b2c6abb2391402125a2f1873265725a792dc65dfae4d1d42",
+        "deadline": "2026-12-19T03:39:39.643Z",
+        "commitment": "0xe7a41f3521cd401efc2fd6a3383e191dbfbaf745144eec8fc3555e2ff8bd0d9c",
         "status": "DELEGATING",
         "history": [
           {
             "status": "PROPOSED",
             "version": 1,
-            "at": "2026-12-18T21:37:00.014787+00:00"
+            "at": "2026-12-19T03:09:39.682157+00:00"
           },
           {
             "status": "ACCEPTED",
             "version": 1,
-            "at": "2026-12-18T21:37:05.58363+00:00"
+            "at": "2026-12-19T03:09:43.792645+00:00"
           },
           {
             "status": "PREPARING",
             "version": 1,
-            "at": "2026-12-18T21:37:07.563451+00:00"
+            "at": "2026-12-19T03:09:43.801254+00:00"
           },
           {
             "status": "PREPARED",
             "version": 1,
-            "at": "2026-12-18T21:37:19.578232+00:00"
+            "at": "2026-12-19T03:09:51.818516+00:00"
           },
           {
             "status": "DELEGATING",
             "version": 1,
-            "at": "2026-12-18T21:37:20.042276+00:00"
+            "at": "2026-12-19T03:09:53.097928+00:00"
           }
         ],
         "cleanPrice": "99.2500",
@@ -937,22 +919,22 @@
         "settlementAmount": "9925000000000",
         "acceptance": {
           "version": 1,
-          "commitment": "0xbfd1b0cd4e9c0666b2c6abb2391402125a2f1873265725a792dc65dfae4d1d42"
+          "commitment": "0xe7a41f3521cd401efc2fd6a3383e191dbfbaf745144eec8fc3555e2ff8bd0d9c"
         },
         "failure": "DELEGATING: waits for the counterparty's delegation on the ledger",
         "ledger": null,
-        "dfabiLockId": "0xffbb1cfcb24dd4c31792b1672639b76c7927c452c479cd17cc7667647d1695da",
-        "rdLockId": "0xbc5af717fa281cc24611620ced864b80a2a6b6cf21e3851865f8107d9e3b19b4",
-        "atom": "0xfb12341dfbc6bae4f425135e397053a0ce65e93a",
+        "dfabiLockId": "0xd3887d98d90a9dd00cd496014cf11a36986ca3669686b0035f77d3c8200e10d8",
+        "rdLockId": "0x074d4947440a6ad08233fa8e1bd81358e5f7a084489d63ab3c0cdf52da36a5a4",
+        "atom": "0x9a12905506bf34ee31a002847a157d7571c97bd5",
         "attempt": {
           "status": "PENDING",
-          "deadline": "2026-12-18T22:06:59.988Z",
+          "deadline": "2026-12-19T03:39:39.643Z",
           "idempotencyKeys": {
-            "atom": "dfabi.secondary-dvp/mandiri/285b419e-7d2d-4b2e-b107-25d092225c22/1/atom",
-            "lock": "dfabi.secondary-dvp/mandiri/285b419e-7d2d-4b2e-b107-25d092225c22/1/lock",
-            "execute": "dfabi.secondary-dvp/mandiri/285b419e-7d2d-4b2e-b107-25d092225c22/1/execute",
-            "prepare": "dfabi.secondary-dvp/mandiri/285b419e-7d2d-4b2e-b107-25d092225c22/1/prepare",
-            "delegate": "dfabi.secondary-dvp/mandiri/285b419e-7d2d-4b2e-b107-25d092225c22/1/delegate"
+            "atom": "dfabi.secondary-dvp/mandiri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/atom",
+            "lock": "dfabi.secondary-dvp/mandiri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/lock",
+            "execute": "dfabi.secondary-dvp/mandiri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/execute",
+            "prepare": "dfabi.secondary-dvp/mandiri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/prepare",
+            "delegate": "dfabi.secondary-dvp/mandiri/f31431ea-ec46-42c1-a065-7ed7dd17e282/1/delegate"
           }
         }
       },

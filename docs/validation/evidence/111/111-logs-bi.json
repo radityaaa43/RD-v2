@@ -6,7 +6,7 @@
     "mock-rtgs",
     "mock-detp"
   ],
-  "lines": 6407,
-  "amounts": 32,
+  "lines": 3501,
+  "amounts": 26,
   "findings": []
 }

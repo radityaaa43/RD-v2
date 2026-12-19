@@ -1,9 +1,9 @@
 {
   "ticket": 111,
-  "runId": "s4mxtj6up4",
+  "runId": "s4mxtwhyre",
   "t26b": {
-    "killed": "backend-6b7ff7958f-m6lh8",
-    "killedAt": "2026-12-18T21:59:40.396Z",
+    "killed": "backend-86555949f9-l5zsj",
+    "killedAt": "2026-12-19T04:12:21.912Z",
     "barrier": [
       "RECONCILIATION_PENDING",
       "EVENT_CATCH_UP",
@@ -12,40 +12,40 @@
     ],
     "done": {
       "issuance": {
-        "id": "e62e78d4-69ac-449b-8a24-c2669c2d646c",
+        "id": "cd631f3e-0586-4d17-9b09-898f0194d3e3",
         "organizationId": "mandiri",
-        "requestId": "a2b6af40-c0ed-4c18-af39-cfdf6f9c6c87",
+        "requestId": "4982b7bf-3c8c-4073-8295-13fa5dd4f018",
         "conversionType": "ISSUANCE",
         "wallet": "mandiri.rd.settlement",
         "amount": "3456780000",
-        "conversionReference": "CR-df9df744-33df-455a-b694-9e2696840714",
-        "commitment": "0x4dc14643f70300e4e3568ac93c4a424387fb069c1b97e9dcac619823338c0c79",
+        "conversionReference": "CR-7b4d291c-c1f7-4117-bc82-d9996f890ede",
+        "commitment": "0x9a5e83a7c05511aa4b4959d14d11a0b4ba5aa72328fb5b123be9f250b4e40a14",
         "status": "ISSUED",
         "history": [
           {
             "status": "ISSUANCE_REQUESTED",
-            "at": "2026-12-18T21:59:46.171811+00:00"
+            "at": "2026-12-19T04:12:33.581801+00:00"
           },
           {
             "status": "FUNDING_PENDING",
-            "at": "2026-12-18T21:59:48.091887+00:00"
+            "at": "2026-12-19T04:12:35.473851+00:00"
           },
           {
             "status": "FUNDED",
-            "at": "2026-12-18T21:59:48.107058+00:00"
+            "at": "2026-12-19T04:12:35.486271+00:00"
           },
           {
             "status": "MINT_PENDING",
-            "at": "2026-12-18T21:59:49.46547+00:00"
+            "at": "2026-12-19T04:12:36.64096+00:00"
           },
           {
             "status": "ISSUED",
-            "at": "2026-12-18T21:59:54.086383+00:00"
+            "at": "2026-12-19T04:12:41.472481+00:00"
           }
         ],
         "ledger": {
-          "transactionHash": "0x0b7eadd3821cc69053a3d4b876b4a56957975e66ff798042c30b9d3b57c0d4a3",
-          "blockNumber": 4003
+          "transactionHash": "0xcdbf72d831f98ee6374b0c8dcd851b22d14ebdc4612d0cec605b5fb918733a49",
+          "blockNumber": 7980
         },
         "failure": null,
         "overdueAt": null,
@@ -61,74 +61,74 @@
           },
           "escalatedAt": null,
           "status": "SETTLED",
-          "deadline": "2026-12-18T22:14:46.171Z",
+          "deadline": "2026-12-19T04:27:33.581Z",
           "signingIdentities": [
             "bi.rd.conversion.registrar",
             "bi.rd.minter"
           ],
           "idempotencyKeys": {
-            "mint": "conversion/e62e78d4-69ac-449b-8a24-c2669c2d646c/mint",
-            "void": "conversion/e62e78d4-69ac-449b-8a24-c2669c2d646c/void",
-            "register": "conversion/e62e78d4-69ac-449b-8a24-c2669c2d646c/register",
-            "rtgsDebit": "CR-df9df744-33df-455a-b694-9e2696840714",
-            "rtgsReversal": "CR-df9df744-33df-455a-b694-9e2696840714"
+            "mint": "conversion/cd631f3e-0586-4d17-9b09-898f0194d3e3/mint",
+            "void": "conversion/cd631f3e-0586-4d17-9b09-898f0194d3e3/void",
+            "register": "conversion/cd631f3e-0586-4d17-9b09-898f0194d3e3/register",
+            "rtgsDebit": "CR-7b4d291c-c1f7-4117-bc82-d9996f890ede",
+            "rtgsReversal": "CR-7b4d291c-c1f7-4117-bc82-d9996f890ede"
           },
           "transactions": {
             "mint": {
-              "transactionId": "b1a9bb90-4c66-4b32-bc39-7d7c707d561b",
-              "transactionHash": "0x0b7eadd3821cc69053a3d4b876b4a56957975e66ff798042c30b9d3b57c0d4a3",
-              "blockNumber": 4003
+              "transactionId": "3fa9f82f-b392-49e2-bdb5-eaa7648bddf9",
+              "transactionHash": "0xcdbf72d831f98ee6374b0c8dcd851b22d14ebdc4612d0cec605b5fb918733a49",
+              "blockNumber": 7980
             },
             "register": {
-              "transactionId": "b833ed27-7575-400f-8691-88c7328a9178",
-              "transactionHash": "0x5d2b06cd277c89ad8cb0f2524bc6cd4a68897b819481053525bb90ca4ba3ed13",
-              "blockNumber": 4002
+              "transactionId": "f8ca73bd-e1a0-4ed8-ab4c-17d9bdfddcca",
+              "transactionHash": "0x692e16130e6c951f758968fde34d9f92d6b0eb93df2fb1e193befadccfc7762b",
+              "blockNumber": 7979
             }
           }
         },
         "actions": [],
-        "createdAt": "2026-12-18T21:59:46.171Z",
-        "updatedAt": "2026-12-18T21:59:54.086Z"
+        "createdAt": "2026-12-19T04:12:33.581Z",
+        "updatedAt": "2026-12-19T04:12:41.472Z"
       },
       "redemption": {
-        "id": "c01a821b-1526-44cf-a4f5-fc49f2a7c97a",
+        "id": "41d00d3b-cd58-40d4-98d1-0c53accd24a1",
         "organizationId": "bri",
-        "requestId": "bccbb690-a5d6-4e7d-be58-4e8a6e67b4b2",
+        "requestId": "c1c3d25e-98ee-4fb7-8772-49fb23d585f3",
         "conversionType": "REDEMPTION",
         "wallet": "bri.rd.settlement",
         "amount": "456780000",
-        "conversionReference": "CR-c98f7621-dc17-4747-89c7-bb31656eeb42",
-        "commitment": "0x9cc76fffc5fd3a89e1cf6734f1ed9e4ecd40e06843d64b6a04ebf129c40c26a4",
+        "conversionReference": "CR-c1267583-6ea0-46be-9e2b-556b67d61e57",
+        "commitment": "0x966d74363b915e568d3f8a16521cde077d89209eb75e97586b7212465a07955a",
         "status": "REDEEMED",
         "history": [
           {
             "status": "REDEMPTION_REQUESTED",
-            "at": "2026-12-18T21:59:52.172296+00:00"
+            "at": "2026-12-19T04:12:33.575486+00:00"
           },
           {
             "status": "LOCKED",
-            "at": "2026-12-18T22:00:00.173421+00:00"
+            "at": "2026-12-19T04:12:45.575449+00:00"
           },
           {
             "status": "DELEGATED",
-            "at": "2026-12-18T22:00:02.119385+00:00"
+            "at": "2026-12-19T04:12:47.501762+00:00"
           },
           {
             "status": "BURNED",
-            "at": "2026-12-18T22:00:06.09118+00:00"
+            "at": "2026-12-19T04:12:51.479121+00:00"
           },
           {
             "status": "CREDIT_PENDING",
-            "at": "2026-12-18T22:00:06.097958+00:00"
+            "at": "2026-12-19T04:12:51.484839+00:00"
           },
           {
             "status": "REDEEMED",
-            "at": "2026-12-18T22:00:06.123637+00:00"
+            "at": "2026-12-19T04:12:51.506614+00:00"
           }
         ],
         "ledger": {
-          "transactionHash": "0xd118fa63726021da78990d4e5c496711a94ddbf24b1eb35aadcb56399a034550",
-          "blockNumber": 4006
+          "transactionHash": "0xf536df2887798c89009b143a6899292f588b0e09aabc5e6b47949b3b73256ebb",
+          "blockNumber": 7983
         },
         "failure": null,
         "overdueAt": null,
@@ -144,96 +144,96 @@
           },
           "escalatedAt": null,
           "status": "SETTLED",
-          "deadline": "2026-12-18T22:14:52.172Z",
+          "deadline": "2026-12-19T04:27:33.575Z",
           "signingIdentities": [
             "bi.rd.redemption"
           ],
           "idempotencyKeys": {
-            "spend": "redemption/c01a821b-1526-44cf-a4f5-fc49f2a7c97a/spend",
-            "rtgsCredit": "CR-c98f7621-dc17-4747-89c7-bb31656eeb42"
+            "spend": "redemption/41d00d3b-cd58-40d4-98d1-0c53accd24a1/spend",
+            "rtgsCredit": "CR-c1267583-6ea0-46be-9e2b-556b67d61e57"
           },
           "transactions": {
             "spend": {
-              "transactionId": "8e54bc28-a396-402c-9fd3-073de01f098f",
-              "transactionHash": "0xd118fa63726021da78990d4e5c496711a94ddbf24b1eb35aadcb56399a034550",
-              "blockNumber": 4006
+              "transactionId": "4a6b51f2-d536-481e-b91e-13806dcf40e1",
+              "transactionHash": "0xf536df2887798c89009b143a6899292f588b0e09aabc5e6b47949b3b73256ebb",
+              "blockNumber": 7983
             }
           }
         },
         "actions": [],
-        "createdAt": "2026-12-18T21:59:52.172Z",
-        "updatedAt": "2026-12-18T22:00:06.123Z"
+        "createdAt": "2026-12-19T04:12:33.575Z",
+        "updatedAt": "2026-12-19T04:12:51.506Z"
       }
     }
   },
   "t28": {
-    "killed": "backend-7968744c76-dxw58",
+    "killed": "backend-69c6f7bd75-g9jsx",
     "attemptAtKill": "PENDING",
     "submitted": [
       {
-        "id": "6c43e59d-0f7b-4e81-9b37-fb7e8f467318",
-        "created": "2026-12-18T22:00:09.419910748Z",
+        "id": "7f4c0bf1-9726-4d53-9428-a520575ae43a",
+        "created": "2026-12-19T04:12:54.665138244Z",
         "submitMode": "auto",
-        "idempotencyKey": "rd-transfer/127d64e0-3155-44a9-8891-1930ecd0ad27",
+        "idempotencyKey": "rd-transfer/435516e6-df21-427b-a947-1e59e26773c7",
         "type": "private",
         "domain": "noto",
         "function": "transfer(string,uint256,bytes)",
         "abiReference": "0xdea13b3cb99709c23d32816b8d83722ea6742599665a8048fefd4aa5ab916473",
         "from": "bri.rd.settlement@bri",
-        "to": "0x4c50de871c563115ec2b07699c237a175e236f61",
+        "to": "0xd021c895bae857800b0544dbda0b97973471184c",
         "data": {
           "amount": "234560000",
-          "data": "0x1318ab3f3723e62370480ca92e2a806ce80a18d8e74af873cf8ede753bce1bad",
+          "data": "0xa489509333528908eb88af17ba8a54d0e03c0d9d0fea9cf6e90aec8620d8af94",
           "to": "mandiri.rd.settlement@mandiri"
         }
       }
     ],
     "transactions": [
       {
-        "id": "6c43e59d-0f7b-4e81-9b37-fb7e8f467318",
-        "created": "2026-12-18T22:00:09.419910748Z",
+        "id": "7f4c0bf1-9726-4d53-9428-a520575ae43a",
+        "created": "2026-12-19T04:12:54.665138244Z",
         "submitMode": "auto",
-        "idempotencyKey": "rd-transfer/127d64e0-3155-44a9-8891-1930ecd0ad27",
+        "idempotencyKey": "rd-transfer/435516e6-df21-427b-a947-1e59e26773c7",
         "type": "private",
         "domain": "noto",
         "function": "transfer(string,uint256,bytes)",
         "abiReference": "0xdea13b3cb99709c23d32816b8d83722ea6742599665a8048fefd4aa5ab916473",
         "from": "bri.rd.settlement@bri",
-        "to": "0x4c50de871c563115ec2b07699c237a175e236f61",
+        "to": "0xd021c895bae857800b0544dbda0b97973471184c",
         "data": {
           "amount": "234560000",
-          "data": "0x1318ab3f3723e62370480ca92e2a806ce80a18d8e74af873cf8ede753bce1bad",
+          "data": "0xa489509333528908eb88af17ba8a54d0e03c0d9d0fea9cf6e90aec8620d8af94",
           "to": "mandiri.rd.settlement@mandiri"
         }
       }
     ],
     "transfer": {
-      "id": "127d64e0-3155-44a9-8891-1930ecd0ad27",
+      "id": "435516e6-df21-427b-a947-1e59e26773c7",
       "direction": "OUTGOING",
       "counterparty": "mandiri",
       "wallet": "bri.rd.settlement",
       "counterpartyWallet": "mandiri.rd.settlement",
       "amount": "234560000",
-      "commitment": "0x1318ab3f3723e62370480ca92e2a806ce80a18d8e74af873cf8ede753bce1bad",
+      "commitment": "0xa489509333528908eb88af17ba8a54d0e03c0d9d0fea9cf6e90aec8620d8af94",
       "status": "SETTLED",
       "failure": null,
       "ledger": {
-        "transactionHash": "0x9841dc0dca839f4b4154ba3eee12b19f821fccfe18b5984dd53b097ea1699d81",
-        "blockNumber": 4008
+        "transactionHash": "0x32176f34001200d0132b4e03d0cd9d269642a89f17a5483a94fe96336476e6db",
+        "blockNumber": 7985
       },
       "attempt": {
         "status": "SETTLED",
         "idempotencyKeys": {
-          "transfer": "rd-transfer/127d64e0-3155-44a9-8891-1930ecd0ad27"
+          "transfer": "rd-transfer/435516e6-df21-427b-a947-1e59e26773c7"
         }
       },
-      "createdAt": "2026-12-18T22:00:07.813Z",
-      "updatedAt": "2026-12-18T22:00:14.887Z"
+      "createdAt": "2026-12-19T04:12:53.175Z",
+      "updatedAt": "2026-12-19T04:13:00.068Z"
     }
   },
   "t29": {
-    "listener": "noto-transfer:0x4c50de871c563115ec2b07699c237a175e236f61",
-    "events": 23,
+    "listener": "noto-transfer:0xd021c895bae857800b0544dbda0b97973471184c",
+    "events": 15,
     "barrier": [
       "RECONCILIATION_PENDING",
       "EVENT_CATCH_UP",

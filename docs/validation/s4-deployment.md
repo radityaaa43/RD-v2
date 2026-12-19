@@ -6,9 +6,10 @@ of spec §11.7.
 - **Where:** the local four-Organization deployment (`infra/s4`) in the kind cluster `rd-v2-devnet`: one namespace per
   Organization (`rd-v2-bi`, `rd-v2-bri`, `rd-v2-mandiri`, `rd-v2-bca`), each holding that Organization's stack and its own Besu,
   Paladin and IPFS node (ADR-0022), on official Paladin v1.0.1-rc.2.
-- **When:** 2026-12-18.
+- **When:** 2026-12-18. Run again on 2026-12-19 on the integration tip `2c16fc0`, after fresh ledger contracts were deployed
+  ([final-verification.md](final-verification.md)): every file passed.
 - **How to re-run:** `pnpm s4:up`, then `pnpm s4:smoke`, which runs `apps/backend/s4/` and writes fresh evidence to
-  `apps/backend/s4/evidence/`. The evidence of this run is in `evidence/108/`.
+  `apps/backend/s4/evidence/`. The evidence of the latest run is in `evidence/108/`.
 
 | ID | Result | Finding |
 |---|---|---|

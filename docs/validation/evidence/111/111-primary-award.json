@@ -1,42 +1,42 @@
 {
   "ticket": 111,
-  "runId": "s4mxtkfkww",
+  "runId": "s4mxtuak2v",
   "series": {
     "instance": {
-      "id": "484a2fa4-6480-45cd-bea5-df8a1a28e208",
-      "instanceId": "0xc5d31f352057ce57f367293ca12eada14621c8249fe1a4955fef39f27a07b196",
-      "seriesCode": "SRBI-021",
-      "seriesId": "87bb14dd-e8bc-4063-9b5c-2848b2c54a86",
+      "id": "fe0076e1-4cdf-45d0-bf04-1c725a5f3012",
+      "instanceId": "0xe2296107f64fa223330769d469d7dcb56c84b7b11b6041831c92ee26def592f4",
+      "seriesCode": "SRBI-002",
+      "seriesId": "26ef2490-010d-47a7-94a6-2c95bb669fb6",
       "termsVersion": 1,
       "terms": {
-        "name": "SRBI S4 s4mxtkfkww",
+        "name": "SRBI S4 s4mxtuak2v",
         "issueDate": "2026-12-19",
-        "tokenSymbol": "S4ATKFKWW",
+        "tokenSymbol": "S4ATUAK2V",
         "denomination": "1000000000",
         "maturityDate": "2027-07-09"
       },
       "status": "ACTIVE",
-      "makerId": "37e7b7c4-7a21-4809-8a8e-47d001ba8335",
-      "checkerId": "f1b3191f-1e04-4aa0-bcdf-8a4f9775c607",
-      "termsManifestCid": "bafkreieiazcoyjxttiyverfxoavwtsxhnslszz5hih35alkjaqahs52dvq",
-      "group": "0x4a9ab34259addfecd86ee05e5a99fb86fe761e70",
+      "makerId": "d2eb2f53-f058-4560-a67e-5bcc591786ec",
+      "checkerId": "7ad24e8f-3a5d-4a8c-aa9c-45fc5ec15b4c",
+      "termsManifestCid": "bafkreigvkrfql5rgchcv5px6icfuxagywoamf6vfqout6lo64hmfmoggia",
+      "group": "0xe3196d8a19e6c13381887e18a2c0f6620c78b405",
       "module": "0x8b9dedb4e3b85ace4b9cdb2be85712640f87033b",
       "hook": "0x99e774517075c2cc2535bf5f06f68ee7e6a1f613",
-      "noto": "0xcfed08704884eff8633ef65fbe9dd59a1ed78447",
+      "noto": "0xdd316e7f2b3322b172e9e2b0ae62edcfcea351d0",
       "failure": null,
       "stoppedAt": null,
-      "createdAt": "2026-12-18T22:34:43.817Z",
+      "createdAt": "2026-12-19T03:10:43.727Z",
       "steps": [
         {
           "position": 1,
           "step": "verify-terms-documents",
           "name": "Verify the BDT document and Terms Manifest",
-          "deploymentReference": "bafkreieiazcoyjxttiyverfxoavwtsxhnslszz5hih35alkjaqahs52dvq",
+          "deploymentReference": "bafkreigvkrfql5rgchcv5px6icfuxagywoamf6vfqout6lo64hmfmoggia",
           "transactionId": null,
           "receipt": null,
           "contractAddress": null,
           "verification": {
-            "bdtCid": "bafkreieecclsp7y7t5sviquoai2ixbsg2q3mf2squbaurvtyfse3pxxvke",
+            "bdtCid": "bafkreic2zm2dytffbyat57hazvjy2njiubnay5smd7gxgo4i7cnfgy35xu",
             "metadata": {
               "paused": false,
               "maturityDate": 1815066000,
@@ -45,16 +45,16 @@
               "freezeWindowStart": 0
             },
             "calendarVersion": 1,
-            "termsManifestCid": "bafkreieiazcoyjxttiyverfxoavwtsxhnslszz5hih35alkjaqahs52dvq",
+            "termsManifestCid": "bafkreigvkrfql5rgchcv5px6icfuxagywoamf6vfqout6lo64hmfmoggia",
             "verifiedAgainstDocuments": true
           },
-          "completedAt": "2026-12-18T22:34:44.081Z"
+          "completedAt": "2026-12-19T03:10:43.962Z"
         },
         {
           "position": 2,
           "step": "resolve-signing-identities",
           "name": "Resolve Signing Identities",
-          "deploymentReference": "srbi-021.484a2fa4-6480-45cd-bea5-df8a1a28e208.notary",
+          "deploymentReference": "srbi-002.fe0076e1-4cdf-45d0-bf04-1c725a5f3012.notary",
           "transactionId": null,
           "receipt": null,
           "contractAddress": null,
@@ -67,56 +67,56 @@
               "bi.policy.admin": "0xe9737ba5080055ecbd0ecac1b1bd77087771b27c",
               "bi.asset.registrar": "0x317bdadbac26e306811a8df476f54ea72d00f398",
               "bi.coupon.servicer": "0x70882f198ad8824dc6139f035e09d587ea7169d2",
-              "srbi-021.484a2fa4-6480-45cd-bea5-df8a1a28e208.notary": "0xd2595dfc8bdf9903ffa0b4c34dbdb2c1bb30a1cc"
+              "srbi-002.fe0076e1-4cdf-45d0-bf04-1c725a5f3012.notary": "0x9183c480eec8160031d9cd26ed39a77abecea253"
             }
           },
-          "completedAt": "2026-12-18T22:34:44.091Z"
+          "completedAt": "2026-12-19T03:10:43.994Z"
         },
         {
           "position": 3,
           "step": "create-hook-group",
           "name": "Create the hook group",
-          "deploymentReference": "asset-instance/484a2fa4-6480-45cd-bea5-df8a1a28e208/create-hook-group",
-          "transactionId": "71027be2-6b27-43b3-b413-1345add902a6",
+          "deploymentReference": "asset-instance/fe0076e1-4cdf-45d0-bf04-1c725a5f3012/create-hook-group",
+          "transactionId": "433d1096-8af0-4c0b-9a75-bb9d8c91808a",
           "receipt": {
-            "transactionHash": "0x463d50e97136aaf65ac317d947705cd56dd293f0e27e4a56d06470cfd710b29e",
-            "blockNumber": 4351
+            "transactionHash": "0xdc74d4c17cdda9c8adf8fbf947916933107a09d57af61c90cc17e87b7fca83df",
+            "blockNumber": 7470
           },
-          "contractAddress": "0x4a9ab34259addfecd86ee05e5a99fb86fe761e70",
+          "contractAddress": "0xe3196d8a19e6c13381887e18a2c0f6620c78b405",
           "verification": {
-            "groupId": "0x306acd3834f9c82700aa80f99cb10bc6d99351170e655cd41d3253195512b6bc",
+            "groupId": "0x1c6ca54d4886bc9a21e6f3235ac567b08ccecfb8e7af1f68c5bad86fff33716c",
             "members": [
-              "srbi-021.484a2fa4-6480-45cd-bea5-df8a1a28e208.notary"
+              "srbi-002.fe0076e1-4cdf-45d0-bf04-1c725a5f3012.notary"
             ],
             "externalCallsEnabled": true
           },
-          "completedAt": "2026-12-18T22:34:44.919Z"
+          "completedAt": "2026-12-19T03:10:45.130Z"
         },
         {
           "position": 4,
           "step": "deploy-module",
           "name": "Deploy the Contract Module",
-          "deploymentReference": "asset-instance/484a2fa4-6480-45cd-bea5-df8a1a28e208/deploy-module",
-          "transactionId": "b1c07142-c36a-47b4-b3f9-53e6c5376ea7",
+          "deploymentReference": "asset-instance/fe0076e1-4cdf-45d0-bf04-1c725a5f3012/deploy-module",
+          "transactionId": "c59f7bf7-3529-46e8-a774-21eabf97f8b5",
           "receipt": {
-            "transactionHash": "0x1f67e2f4622a69dc2e7152b78d24b8acc84c428f603b0ce968300db5a8f0b167",
-            "blockNumber": 4352
+            "transactionHash": "0x84f1b1435eb3880a26473efd4ebf1a5c6845b682cca6e46472fe120a4bf9b919",
+            "blockNumber": 7471
           },
           "contractAddress": "0x8b9dedb4e3b85ace4b9cdb2be85712640f87033b",
           "verification": {
             "moduleVersion": "discount-module/1.0.0"
           },
-          "completedAt": "2026-12-18T22:34:46.060Z"
+          "completedAt": "2026-12-19T03:10:46.274Z"
         },
         {
           "position": 5,
           "step": "deploy-core-hook",
           "name": "Deploy the core hook",
-          "deploymentReference": "asset-instance/484a2fa4-6480-45cd-bea5-df8a1a28e208/deploy-core-hook",
-          "transactionId": "a2e0c14c-9460-4c75-94af-04781d3b372e",
+          "deploymentReference": "asset-instance/fe0076e1-4cdf-45d0-bf04-1c725a5f3012/deploy-core-hook",
+          "transactionId": "e7d9ca6c-9fee-4362-98ff-608ed54d186d",
           "receipt": {
-            "transactionHash": "0x39694cc6557a559f950a73fad8b509e0bbd7e7087fb0a07649c5a29319ef52c0",
-            "blockNumber": 4353
+            "transactionHash": "0xfa965e09a7b6f8eba450b2a569b9a96d8425294bc4a832b7970abbf8f1f21be9",
+            "blockNumber": 7472
           },
           "contractAddress": "0x99e774517075c2cc2535bf5f06f68ee7e6a1f613",
           "verification": {
@@ -125,114 +125,114 @@
             "moduleCodehash": "0xe8ea100d674b99ccc25d5340fdc467c261e06274b27add07efff031592647541",
             "moduleCodehashVerified": true
           },
-          "completedAt": "2026-12-18T22:34:47.227Z"
+          "completedAt": "2026-12-19T03:10:47.450Z"
         },
         {
           "position": 6,
           "step": "bind-module",
           "name": "Bind the Contract Module to the hook",
-          "deploymentReference": "asset-instance/484a2fa4-6480-45cd-bea5-df8a1a28e208/bind-module",
-          "transactionId": "984f6602-261b-4270-8b00-4ea28236c36c",
+          "deploymentReference": "asset-instance/fe0076e1-4cdf-45d0-bf04-1c725a5f3012/bind-module",
+          "transactionId": "44951a28-5cba-4be0-8a04-29f8b58cf7a4",
           "receipt": {
-            "transactionHash": "0xb91ac78ecedd3611691a563f19bb0a6391bf0916e59a7f9659115e6065118225",
-            "blockNumber": 4354
+            "transactionHash": "0x14be2998289fd92e15c04a1d9538623b444ac8b878f5dcb623cc6c8eb1ae1753",
+            "blockNumber": 7473
           },
           "contractAddress": null,
           "verification": {
             "hook": "0x99e774517075c2cc2535bf5f06f68ee7e6a1f613"
           },
-          "completedAt": "2026-12-18T22:34:48.263Z"
+          "completedAt": "2026-12-19T03:10:48.591Z"
         },
         {
           "position": 7,
           "step": "deploy-noto",
           "name": "Deploy Noto",
-          "deploymentReference": "asset-instance/484a2fa4-6480-45cd-bea5-df8a1a28e208/deploy-noto",
-          "transactionId": "4d652b82-e8af-4196-b940-c58b2519db4a",
+          "deploymentReference": "asset-instance/fe0076e1-4cdf-45d0-bf04-1c725a5f3012/deploy-noto",
+          "transactionId": "fc917ec1-ce66-43ba-9332-0cee4959ef42",
           "receipt": {
-            "transactionHash": "0xe70a5c60da2ed6074a98513fafff20e50d2d55216f82e1b8d6b162e75a88efe3",
-            "blockNumber": 4355
+            "transactionHash": "0xa1b1b51fc81106f5ad7facfeecb27457c4ac922ce216bbaca65726b0fbd917c6",
+            "blockNumber": 7474
           },
-          "contractAddress": "0xcfed08704884eff8633ef65fbe9dd59a1ed78447",
+          "contractAddress": "0xdd316e7f2b3322b172e9e2b0ae62edcfcea351d0",
           "verification": {
             "notaryMode": "hooks"
           },
-          "completedAt": "2026-12-18T22:34:49.389Z"
+          "completedAt": "2026-12-19T03:10:49.618Z"
         },
         {
           "position": 8,
           "step": "verify-noto",
           "name": "Verify Noto",
-          "deploymentReference": "0xcfed08704884eff8633ef65fbe9dd59a1ed78447",
+          "deploymentReference": "0xdd316e7f2b3322b172e9e2b0ae62edcfcea351d0",
           "transactionId": null,
           "receipt": null,
           "contractAddress": null,
           "verification": {
-            "name": "SRBI S4 s4mxtkfkww",
-            "notary": "0x4a9ab34259addfecd86ee05e5a99fb86fe761e70",
-            "symbol": "S4ATKFKWW",
+            "name": "SRBI S4 s4mxtuak2v",
+            "notary": "0xe3196d8a19e6c13381887e18a2c0f6620c78b405",
+            "symbol": "S4ATUAK2V",
             "codeHash": "0x6e5ed2b3b46646436caa2d8b011e6df280bba7fd9c27b8f26ba9ef25abccb1ab",
             "implementation": "0x9e8f3ef9f44ecf13fc3d3cef6bd883f8c0c331c3"
           },
-          "completedAt": "2026-12-18T22:34:49.406Z"
+          "completedAt": "2026-12-19T03:10:49.641Z"
         },
         {
           "position": 9,
           "step": "bind-noto",
           "name": "Bind Noto to the hook",
-          "deploymentReference": "asset-instance/484a2fa4-6480-45cd-bea5-df8a1a28e208/bind-noto",
-          "transactionId": "d22df129-a356-4722-ba58-7c734852c790",
+          "deploymentReference": "asset-instance/fe0076e1-4cdf-45d0-bf04-1c725a5f3012/bind-noto",
+          "transactionId": "99c22578-5648-4f87-9229-eeae3661fa1a",
           "receipt": {
-            "transactionHash": "0x9cd2963377f415eb9b7d967152709a05d5ac371e0f92597f34b9e8cc029f8ebc",
-            "blockNumber": 4356
+            "transactionHash": "0x33050efacb3abf061d70905d0d7f97b41e788c270f1cee04c77c8e2acba08fd0",
+            "blockNumber": 7475
           },
           "contractAddress": null,
           "verification": {
-            "noto": "0xcfed08704884eff8633ef65fbe9dd59a1ed78447"
+            "noto": "0xdd316e7f2b3322b172e9e2b0ae62edcfcea351d0"
           },
-          "completedAt": "2026-12-18T22:34:50.547Z"
+          "completedAt": "2026-12-19T03:10:50.784Z"
         },
         {
           "position": 10,
           "step": "initialize-policy",
           "name": "Initialize policy",
-          "deploymentReference": "asset-instance/484a2fa4-6480-45cd-bea5-df8a1a28e208/initialize-policy",
-          "transactionId": "1f2ab901-5db2-43e3-9f69-727f53b8e0af",
+          "deploymentReference": "asset-instance/fe0076e1-4cdf-45d0-bf04-1c725a5f3012/initialize-policy",
+          "transactionId": "76e88244-2d82-4cef-b2a7-f12556525a3f",
           "receipt": {
-            "transactionHash": "0x4e8fa81c3c4de02f94a4382e26d9af9eb737a34846066c608fe8b2dee62c8886",
-            "blockNumber": 4357
+            "transactionHash": "0x01071f86b3572bb8e138318ce5fb2b1d97bd68207cbc520ad0024b9baff2330a",
+            "blockNumber": 7476
           },
           "contractAddress": null,
           "verification": {
             "policyVersion": 1
           },
-          "completedAt": "2026-12-18T22:34:51.693Z"
+          "completedAt": "2026-12-19T03:10:51.926Z"
         },
         {
           "position": 11,
           "step": "register-instance",
           "name": "Register in AssetRegistry",
-          "deploymentReference": "asset-instance/484a2fa4-6480-45cd-bea5-df8a1a28e208/register-instance",
-          "transactionId": "19cd10a6-79b0-494d-b3dc-10a722fa9d65",
+          "deploymentReference": "asset-instance/fe0076e1-4cdf-45d0-bf04-1c725a5f3012/register-instance",
+          "transactionId": "c5ee3c05-f901-4f31-81d8-41cb2d04c5b0",
           "receipt": {
-            "transactionHash": "0x1906ee9d4b70c46e8b7771758a9d924dd8ef10c11f902aab69ef3647be8a316c",
-            "blockNumber": 4358
+            "transactionHash": "0xc02fc0de72cb1cc086408ea054b1a24c1ca1f4ceffbf82d422e141a6572dc27d",
+            "blockNumber": 7477
           },
           "contractAddress": null,
           "verification": {
             "registryStatus": "DEPLOYED"
           },
-          "completedAt": "2026-12-18T22:34:52.733Z"
+          "completedAt": "2026-12-19T03:10:52.960Z"
         },
         {
           "position": 12,
           "step": "set-registry-metadata",
           "name": "Set the registry metadata",
-          "deploymentReference": "asset-instance/484a2fa4-6480-45cd-bea5-df8a1a28e208/set-registry-metadata",
-          "transactionId": "620b9b78-f394-4d1b-ab9f-09783a1f5998",
+          "deploymentReference": "asset-instance/fe0076e1-4cdf-45d0-bf04-1c725a5f3012/set-registry-metadata",
+          "transactionId": "0aa6b9f6-94bf-4a70-ba40-a78a75d2c599",
           "receipt": {
-            "transactionHash": "0x093c64fed85572900af1aa9fe96357ff1c41341950ff2ce7ebef3b9ace5ccb2f",
-            "blockNumber": 4359
+            "transactionHash": "0x81c388d21a9dc28cf3c517dfd83dab367189c1471086d3462677d271f54ddc28",
+            "blockNumber": 7478
           },
           "contractAddress": null,
           "verification": {
@@ -244,72 +244,73 @@
               "freezeWindowStart": 0
             }
           },
-          "completedAt": "2026-12-18T22:34:53.765Z"
+          "completedAt": "2026-12-19T03:10:53.991Z"
         },
         {
           "position": 13,
           "step": "activate",
           "name": "Activate",
-          "deploymentReference": "asset-instance/484a2fa4-6480-45cd-bea5-df8a1a28e208/activate",
-          "transactionId": "cce5ed05-1d12-4a41-86eb-128b199f277e",
+          "deploymentReference": "asset-instance/fe0076e1-4cdf-45d0-bf04-1c725a5f3012/activate",
+          "transactionId": "5ae03eda-58b5-4632-903c-527d4aef831f",
           "receipt": {
-            "transactionHash": "0x97869db3326e9dc16321180abb6f3c683e2a6770a8773dda0451922f48cc315a",
-            "blockNumber": 4360
+            "transactionHash": "0x33085793140422907cb45c6af92525163a826c25a3cd1fc87b23aaab92494ca1",
+            "blockNumber": 7479
           },
           "contractAddress": null,
           "verification": {
             "hookActive": true,
             "registryStatus": "ACTIVE"
           },
-          "completedAt": "2026-12-18T22:34:55.025Z"
+          "completedAt": "2026-12-19T03:10:55.251Z"
         }
       ]
     },
     "tranche": {
-      "id": "a92665a1-2e52-4d0e-a5aa-a92b65067fb6",
-      "assetInstanceId": "484a2fa4-6480-45cd-bea5-df8a1a28e208",
-      "trancheReference": "SRBI-021-T1",
+      "id": "07f85165-6423-4601-adce-6aaa68122ea3",
+      "assetInstanceId": "fe0076e1-4cdf-45d0-bf04-1c725a5f3012",
+      "trancheReference": "SRBI-002-T1",
       "cap": "50000000000",
       "status": "APPROVED",
-      "makerId": "37e7b7c4-7a21-4809-8a8e-47d001ba8335",
-      "checkerId": "f1b3191f-1e04-4aa0-bcdf-8a4f9775c607",
-      "createdAt": "2026-12-18T22:34:55.868Z",
-      "decidedAt": "2026-12-18T22:34:57.120Z"
+      "makerId": "d2eb2f53-f058-4560-a67e-5bcc591786ec",
+      "checkerId": "7ad24e8f-3a5d-4a8c-aa9c-45fc5ec15b4c",
+      "createdAt": "2026-12-19T03:10:55.780Z",
+      "decidedAt": "2026-12-19T03:10:56.333Z"
     },
     "checks": [
       {
         "bank": "bri",
         "terms": {
-          "instanceId": "0xc5d31f352057ce57f367293ca12eada14621c8249fe1a4955fef39f27a07b196",
-          "seriesCode": "SRBI-021",
+          "instanceId": "0xe2296107f64fa223330769d469d7dcb56c84b7b11b6041831c92ee26def592f4",
+          "seriesCode": "SRBI-002",
           "termsVersion": "1",
-          "termsManifestCid": "bafkreieiazcoyjxttiyverfxoavwtsxhnslszz5hih35alkjaqahs52dvq",
+          "termsManifestCid": "bafkreigvkrfql5rgchcv5px6icfuxagywoamf6vfqout6lo64hmfmoggia",
           "manifest": {
             "manifestVersion": "1",
             "product": {
-              "id": "9cd39aba-ddea-4f12-afdf-bd7b0e53cfef",
-              "name": "SRBI S4 s4mxtkfkww"
+              "id": "eae092c7-416d-43e4-ba64-1e1f496a055d",
+              "name": "SRBI S4 s4mxtuak2v"
             },
-            "seriesCode": "SRBI-021",
+            "seriesCode": "SRBI-002",
             "termsVersion": "1",
-            "bdtCid": "bafkreieecclsp7y7t5sviquoai2ixbsg2q3mf2squbaurvtyfse3pxxvke",
+            "bdtCid": "bafkreic2zm2dytffbyat57hazvjy2njiubnay5smd7gxgo4i7cnfgy35xu",
             "extensionTerms": {
               "discountConvention": "true-discount-act-360",
               "couponRounding": null,
               "recordDateOffsetBusinessDays": 1,
               "exCouponConvention": null,
               "ledgerScale": 4,
-              "tokenSymbol": "S4ATKFKWW"
+              "tokenSymbol": "S4ATUAK2V"
             },
             "businessCalendar": "IDJA",
+            "businessCalendarVersion": 1,
             "configuration": {
               "assetTemplate": "fixed-income-bond",
               "contractModule": "discount-module/1.0.0",
               "preset": "SRBI"
             }
           },
-          "bdtCid": "bafkreieecclsp7y7t5sviquoai2ixbsg2q3mf2squbaurvtyfse3pxxvke",
-          "bdt": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Document xmlns=\"urn:icma:xsd:ICMABondDataTaxonomy\"><ICMABondDataTaxonomy><DocumentInformation><BDTVersion>2.1.0</BDTVersion><DocumentId>SRBI-021/terms-1</DocumentId><DocumentVersion>1</DocumentVersion><DocumentDate>2026-12-19</DocumentDate><DocumentStatus>PENDING</DocumentStatus><DocumentContacts><Name>Bank Indonesia</Name></DocumentContacts><Disclaimer>RD &amp; DFABI sandbox: simulated issuance, not an offer of securities.</Disclaimer></DocumentInformation><IssuanceDataGroup><PartyGroup><Party><PartyName>Bank Indonesia</PartyName><PartyRole><PartyRoleType>ISSUER</PartyRoleType></PartyRole><PartyRole><PartyRoleType>TOKENISATION_MANAGER</PartyRoleType></PartyRole><PartyRole><PartyRoleType>PLATFORM_OPERATOR</PartyRoleType></PartyRole><PartyType>FINANCIAL_INSTITUTION</PartyType></Party></PartyGroup><Issuance><SpecifiedDenomination><Value>1000000000</Value><AmountType>NOMINAL</AmountType><Currency>IDR</Currency></SpecifiedDenomination><SpecifiedCurrency>IDR</SpecifiedCurrency><IssueDate>2026-12-19</IssueDate><DLTPlatform><Type>Hyperledger Besu</Type><Accessibility>PERMISSIONED</Accessibility><Role>Registration, Clearing and Settlement</Role><Operator><Operator><PartyName>Bank Indonesia</PartyName><PartyRole><PartyRoleType>PLATFORM_OPERATOR</PartyRoleType></PartyRole></Operator></Operator><Identifier><Custom>besu-qbft:1337</Custom></Identifier></DLTPlatform><Redemption><RedemptionType>MATURITY</RedemptionType><FinalRedemptionPercentage>100</FinalRedemptionPercentage><RedemptionPaymentBasis><RedemptionPaymentBasisType>PAR</RedemptionPaymentBasisType></RedemptionPaymentBasis></Redemption></Issuance><Product><SecurityShortName>SRBI-021</SecurityShortName><SecurityLongName>SRBI S4 s4mxtkfkww</SecurityLongName><SecurityIdentifierList><SecurityIdentifier><OtherIdentifier><Identifier>SRBI-021</Identifier><OtherIdentifierSchema>BI SRBI series code</OtherIdentifierSchema></OtherIdentifier></SecurityIdentifier></SecurityIdentifierList><Maturity><MaturityType>FIXED</MaturityType><MaturityDate>2027-07-09</MaturityDate></Maturity><InterestPayment><InterestType>ZERO_COUPON</InterestType></InterestPayment><BusinessDayCenter><CityCalendar>IDJA</CityCalendar></BusinessDayCenter><DLTBondIndicator>true</DLTBondIndicator></Product></IssuanceDataGroup></ICMABondDataTaxonomy></Document>\n",
+          "bdtCid": "bafkreic2zm2dytffbyat57hazvjy2njiubnay5smd7gxgo4i7cnfgy35xu",
+          "bdt": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Document xmlns=\"urn:icma:xsd:ICMABondDataTaxonomy\"><ICMABondDataTaxonomy><DocumentInformation><BDTVersion>2.1.0</BDTVersion><DocumentId>SRBI-002/terms-1</DocumentId><DocumentVersion>1</DocumentVersion><DocumentDate>2026-12-19</DocumentDate><DocumentStatus>PENDING</DocumentStatus><DocumentContacts><Name>Bank Indonesia</Name></DocumentContacts><Disclaimer>RD &amp; DFABI sandbox: simulated issuance, not an offer of securities.</Disclaimer></DocumentInformation><IssuanceDataGroup><PartyGroup><Party><PartyName>Bank Indonesia</PartyName><PartyRole><PartyRoleType>ISSUER</PartyRoleType></PartyRole><PartyRole><PartyRoleType>TOKENISATION_MANAGER</PartyRoleType></PartyRole><PartyRole><PartyRoleType>PLATFORM_OPERATOR</PartyRoleType></PartyRole><PartyType>FINANCIAL_INSTITUTION</PartyType></Party></PartyGroup><Issuance><SpecifiedDenomination><Value>1000000000</Value><AmountType>NOMINAL</AmountType><Currency>IDR</Currency></SpecifiedDenomination><SpecifiedCurrency>IDR</SpecifiedCurrency><IssueDate>2026-12-19</IssueDate><DLTPlatform><Type>Hyperledger Besu</Type><Accessibility>PERMISSIONED</Accessibility><Role>Registration, Clearing and Settlement</Role><Operator><Operator><PartyName>Bank Indonesia</PartyName><PartyRole><PartyRoleType>PLATFORM_OPERATOR</PartyRoleType></PartyRole></Operator></Operator><Identifier><Custom>besu-qbft:1337</Custom></Identifier></DLTPlatform><Redemption><RedemptionType>MATURITY</RedemptionType><FinalRedemptionPercentage>100</FinalRedemptionPercentage><RedemptionPaymentBasis><RedemptionPaymentBasisType>PAR</RedemptionPaymentBasisType></RedemptionPaymentBasis></Redemption></Issuance><Product><SecurityShortName>SRBI-002</SecurityShortName><SecurityLongName>SRBI S4 s4mxtuak2v</SecurityLongName><SecurityIdentifierList><SecurityIdentifier><OtherIdentifier><Identifier>SRBI-002</Identifier><OtherIdentifierSchema>BI SRBI series code</OtherIdentifierSchema></OtherIdentifier></SecurityIdentifier></SecurityIdentifierList><Maturity><MaturityType>FIXED</MaturityType><MaturityDate>2027-07-09</MaturityDate></Maturity><InterestPayment><InterestType>ZERO_COUPON</InterestType></InterestPayment><BusinessDayCenter><CityCalendar>IDJA</CityCalendar></BusinessDayCenter><DLTBondIndicator>true</DLTBondIndicator></Product></IssuanceDataGroup></ICMABondDataTaxonomy></Document>\n",
           "verified": true,
           "problems": []
         }
@@ -317,36 +318,37 @@
       {
         "bank": "mandiri",
         "terms": {
-          "instanceId": "0xc5d31f352057ce57f367293ca12eada14621c8249fe1a4955fef39f27a07b196",
-          "seriesCode": "SRBI-021",
+          "instanceId": "0xe2296107f64fa223330769d469d7dcb56c84b7b11b6041831c92ee26def592f4",
+          "seriesCode": "SRBI-002",
           "termsVersion": "1",
-          "termsManifestCid": "bafkreieiazcoyjxttiyverfxoavwtsxhnslszz5hih35alkjaqahs52dvq",
+          "termsManifestCid": "bafkreigvkrfql5rgchcv5px6icfuxagywoamf6vfqout6lo64hmfmoggia",
           "manifest": {
             "manifestVersion": "1",
             "product": {
-              "id": "9cd39aba-ddea-4f12-afdf-bd7b0e53cfef",
-              "name": "SRBI S4 s4mxtkfkww"
+              "id": "eae092c7-416d-43e4-ba64-1e1f496a055d",
+              "name": "SRBI S4 s4mxtuak2v"
             },
-            "seriesCode": "SRBI-021",
+            "seriesCode": "SRBI-002",
             "termsVersion": "1",
-            "bdtCid": "bafkreieecclsp7y7t5sviquoai2ixbsg2q3mf2squbaurvtyfse3pxxvke",
+            "bdtCid": "bafkreic2zm2dytffbyat57hazvjy2njiubnay5smd7gxgo4i7cnfgy35xu",
             "extensionTerms": {
               "discountConvention": "true-discount-act-360",
               "couponRounding": null,
               "recordDateOffsetBusinessDays": 1,
               "exCouponConvention": null,
               "ledgerScale": 4,
-              "tokenSymbol": "S4ATKFKWW"
+              "tokenSymbol": "S4ATUAK2V"
             },
             "businessCalendar": "IDJA",
+            "businessCalendarVersion": 1,
             "configuration": {
               "assetTemplate": "fixed-income-bond",
               "contractModule": "discount-module/1.0.0",
               "preset": "SRBI"
             }
           },
-          "bdtCid": "bafkreieecclsp7y7t5sviquoai2ixbsg2q3mf2squbaurvtyfse3pxxvke",
-          "bdt": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Document xmlns=\"urn:icma:xsd:ICMABondDataTaxonomy\"><ICMABondDataTaxonomy><DocumentInformation><BDTVersion>2.1.0</BDTVersion><DocumentId>SRBI-021/terms-1</DocumentId><DocumentVersion>1</DocumentVersion><DocumentDate>2026-12-19</DocumentDate><DocumentStatus>PENDING</DocumentStatus><DocumentContacts><Name>Bank Indonesia</Name></DocumentContacts><Disclaimer>RD &amp; DFABI sandbox: simulated issuance, not an offer of securities.</Disclaimer></DocumentInformation><IssuanceDataGroup><PartyGroup><Party><PartyName>Bank Indonesia</PartyName><PartyRole><PartyRoleType>ISSUER</PartyRoleType></PartyRole><PartyRole><PartyRoleType>TOKENISATION_MANAGER</PartyRoleType></PartyRole><PartyRole><PartyRoleType>PLATFORM_OPERATOR</PartyRoleType></PartyRole><PartyType>FINANCIAL_INSTITUTION</PartyType></Party></PartyGroup><Issuance><SpecifiedDenomination><Value>1000000000</Value><AmountType>NOMINAL</AmountType><Currency>IDR</Currency></SpecifiedDenomination><SpecifiedCurrency>IDR</SpecifiedCurrency><IssueDate>2026-12-19</IssueDate><DLTPlatform><Type>Hyperledger Besu</Type><Accessibility>PERMISSIONED</Accessibility><Role>Registration, Clearing and Settlement</Role><Operator><Operator><PartyName>Bank Indonesia</PartyName><PartyRole><PartyRoleType>PLATFORM_OPERATOR</PartyRoleType></PartyRole></Operator></Operator><Identifier><Custom>besu-qbft:1337</Custom></Identifier></DLTPlatform><Redemption><RedemptionType>MATURITY</RedemptionType><FinalRedemptionPercentage>100</FinalRedemptionPercentage><RedemptionPaymentBasis><RedemptionPaymentBasisType>PAR</RedemptionPaymentBasisType></RedemptionPaymentBasis></Redemption></Issuance><Product><SecurityShortName>SRBI-021</SecurityShortName><SecurityLongName>SRBI S4 s4mxtkfkww</SecurityLongName><SecurityIdentifierList><SecurityIdentifier><OtherIdentifier><Identifier>SRBI-021</Identifier><OtherIdentifierSchema>BI SRBI series code</OtherIdentifierSchema></OtherIdentifier></SecurityIdentifier></SecurityIdentifierList><Maturity><MaturityType>FIXED</MaturityType><MaturityDate>2027-07-09</MaturityDate></Maturity><InterestPayment><InterestType>ZERO_COUPON</InterestType></InterestPayment><BusinessDayCenter><CityCalendar>IDJA</CityCalendar></BusinessDayCenter><DLTBondIndicator>true</DLTBondIndicator></Product></IssuanceDataGroup></ICMABondDataTaxonomy></Document>\n",
+          "bdtCid": "bafkreic2zm2dytffbyat57hazvjy2njiubnay5smd7gxgo4i7cnfgy35xu",
+          "bdt": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Document xmlns=\"urn:icma:xsd:ICMABondDataTaxonomy\"><ICMABondDataTaxonomy><DocumentInformation><BDTVersion>2.1.0</BDTVersion><DocumentId>SRBI-002/terms-1</DocumentId><DocumentVersion>1</DocumentVersion><DocumentDate>2026-12-19</DocumentDate><DocumentStatus>PENDING</DocumentStatus><DocumentContacts><Name>Bank Indonesia</Name></DocumentContacts><Disclaimer>RD &amp; DFABI sandbox: simulated issuance, not an offer of securities.</Disclaimer></DocumentInformation><IssuanceDataGroup><PartyGroup><Party><PartyName>Bank Indonesia</PartyName><PartyRole><PartyRoleType>ISSUER</PartyRoleType></PartyRole><PartyRole><PartyRoleType>TOKENISATION_MANAGER</PartyRoleType></PartyRole><PartyRole><PartyRoleType>PLATFORM_OPERATOR</PartyRoleType></PartyRole><PartyType>FINANCIAL_INSTITUTION</PartyType></Party></PartyGroup><Issuance><SpecifiedDenomination><Value>1000000000</Value><AmountType>NOMINAL</AmountType><Currency>IDR</Currency></SpecifiedDenomination><SpecifiedCurrency>IDR</SpecifiedCurrency><IssueDate>2026-12-19</IssueDate><DLTPlatform><Type>Hyperledger Besu</Type><Accessibility>PERMISSIONED</Accessibility><Role>Registration, Clearing and Settlement</Role><Operator><Operator><PartyName>Bank Indonesia</PartyName><PartyRole><PartyRoleType>PLATFORM_OPERATOR</PartyRoleType></PartyRole></Operator></Operator><Identifier><Custom>besu-qbft:1337</Custom></Identifier></DLTPlatform><Redemption><RedemptionType>MATURITY</RedemptionType><FinalRedemptionPercentage>100</FinalRedemptionPercentage><RedemptionPaymentBasis><RedemptionPaymentBasisType>PAR</RedemptionPaymentBasisType></RedemptionPaymentBasis></Redemption></Issuance><Product><SecurityShortName>SRBI-002</SecurityShortName><SecurityLongName>SRBI S4 s4mxtuak2v</SecurityLongName><SecurityIdentifierList><SecurityIdentifier><OtherIdentifier><Identifier>SRBI-002</Identifier><OtherIdentifierSchema>BI SRBI series code</OtherIdentifierSchema></OtherIdentifier></SecurityIdentifier></SecurityIdentifierList><Maturity><MaturityType>FIXED</MaturityType><MaturityDate>2027-07-09</MaturityDate></Maturity><InterestPayment><InterestType>ZERO_COUPON</InterestType></InterestPayment><BusinessDayCenter><CityCalendar>IDJA</CityCalendar></BusinessDayCenter><DLTBondIndicator>true</DLTBondIndicator></Product></IssuanceDataGroup></ICMABondDataTaxonomy></Document>\n",
           "verified": true,
           "problems": []
         }
@@ -354,36 +356,37 @@
       {
         "bank": "bca",
         "terms": {
-          "instanceId": "0xc5d31f352057ce57f367293ca12eada14621c8249fe1a4955fef39f27a07b196",
-          "seriesCode": "SRBI-021",
+          "instanceId": "0xe2296107f64fa223330769d469d7dcb56c84b7b11b6041831c92ee26def592f4",
+          "seriesCode": "SRBI-002",
           "termsVersion": "1",
-          "termsManifestCid": "bafkreieiazcoyjxttiyverfxoavwtsxhnslszz5hih35alkjaqahs52dvq",
+          "termsManifestCid": "bafkreigvkrfql5rgchcv5px6icfuxagywoamf6vfqout6lo64hmfmoggia",
           "manifest": {
             "manifestVersion": "1",
             "product": {
-              "id": "9cd39aba-ddea-4f12-afdf-bd7b0e53cfef",
-              "name": "SRBI S4 s4mxtkfkww"
+              "id": "eae092c7-416d-43e4-ba64-1e1f496a055d",
+              "name": "SRBI S4 s4mxtuak2v"
             },
-            "seriesCode": "SRBI-021",
+            "seriesCode": "SRBI-002",
             "termsVersion": "1",
-            "bdtCid": "bafkreieecclsp7y7t5sviquoai2ixbsg2q3mf2squbaurvtyfse3pxxvke",
+            "bdtCid": "bafkreic2zm2dytffbyat57hazvjy2njiubnay5smd7gxgo4i7cnfgy35xu",
             "extensionTerms": {
               "discountConvention": "true-discount-act-360",
               "couponRounding": null,
               "recordDateOffsetBusinessDays": 1,
               "exCouponConvention": null,
               "ledgerScale": 4,
-              "tokenSymbol": "S4ATKFKWW"
+              "tokenSymbol": "S4ATUAK2V"
             },
             "businessCalendar": "IDJA",
+            "businessCalendarVersion": 1,
             "configuration": {
               "assetTemplate": "fixed-income-bond",
               "contractModule": "discount-module/1.0.0",
               "preset": "SRBI"
             }
           },
-          "bdtCid": "bafkreieecclsp7y7t5sviquoai2ixbsg2q3mf2squbaurvtyfse3pxxvke",
-          "bdt": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Document xmlns=\"urn:icma:xsd:ICMABondDataTaxonomy\"><ICMABondDataTaxonomy><DocumentInformation><BDTVersion>2.1.0</BDTVersion><DocumentId>SRBI-021/terms-1</DocumentId><DocumentVersion>1</DocumentVersion><DocumentDate>2026-12-19</DocumentDate><DocumentStatus>PENDING</DocumentStatus><DocumentContacts><Name>Bank Indonesia</Name></DocumentContacts><Disclaimer>RD &amp; DFABI sandbox: simulated issuance, not an offer of securities.</Disclaimer></DocumentInformation><IssuanceDataGroup><PartyGroup><Party><PartyName>Bank Indonesia</PartyName><PartyRole><PartyRoleType>ISSUER</PartyRoleType></PartyRole><PartyRole><PartyRoleType>TOKENISATION_MANAGER</PartyRoleType></PartyRole><PartyRole><PartyRoleType>PLATFORM_OPERATOR</PartyRoleType></PartyRole><PartyType>FINANCIAL_INSTITUTION</PartyType></Party></PartyGroup><Issuance><SpecifiedDenomination><Value>1000000000</Value><AmountType>NOMINAL</AmountType><Currency>IDR</Currency></SpecifiedDenomination><SpecifiedCurrency>IDR</SpecifiedCurrency><IssueDate>2026-12-19</IssueDate><DLTPlatform><Type>Hyperledger Besu</Type><Accessibility>PERMISSIONED</Accessibility><Role>Registration, Clearing and Settlement</Role><Operator><Operator><PartyName>Bank Indonesia</PartyName><PartyRole><PartyRoleType>PLATFORM_OPERATOR</PartyRoleType></PartyRole></Operator></Operator><Identifier><Custom>besu-qbft:1337</Custom></Identifier></DLTPlatform><Redemption><RedemptionType>MATURITY</RedemptionType><FinalRedemptionPercentage>100</FinalRedemptionPercentage><RedemptionPaymentBasis><RedemptionPaymentBasisType>PAR</RedemptionPaymentBasisType></RedemptionPaymentBasis></Redemption></Issuance><Product><SecurityShortName>SRBI-021</SecurityShortName><SecurityLongName>SRBI S4 s4mxtkfkww</SecurityLongName><SecurityIdentifierList><SecurityIdentifier><OtherIdentifier><Identifier>SRBI-021</Identifier><OtherIdentifierSchema>BI SRBI series code</OtherIdentifierSchema></OtherIdentifier></SecurityIdentifier></SecurityIdentifierList><Maturity><MaturityType>FIXED</MaturityType><MaturityDate>2027-07-09</MaturityDate></Maturity><InterestPayment><InterestType>ZERO_COUPON</InterestType></InterestPayment><BusinessDayCenter><CityCalendar>IDJA</CityCalendar></BusinessDayCenter><DLTBondIndicator>true</DLTBondIndicator></Product></IssuanceDataGroup></ICMABondDataTaxonomy></Document>\n",
+          "bdtCid": "bafkreic2zm2dytffbyat57hazvjy2njiubnay5smd7gxgo4i7cnfgy35xu",
+          "bdt": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Document xmlns=\"urn:icma:xsd:ICMABondDataTaxonomy\"><ICMABondDataTaxonomy><DocumentInformation><BDTVersion>2.1.0</BDTVersion><DocumentId>SRBI-002/terms-1</DocumentId><DocumentVersion>1</DocumentVersion><DocumentDate>2026-12-19</DocumentDate><DocumentStatus>PENDING</DocumentStatus><DocumentContacts><Name>Bank Indonesia</Name></DocumentContacts><Disclaimer>RD &amp; DFABI sandbox: simulated issuance, not an offer of securities.</Disclaimer></DocumentInformation><IssuanceDataGroup><PartyGroup><Party><PartyName>Bank Indonesia</PartyName><PartyRole><PartyRoleType>ISSUER</PartyRoleType></PartyRole><PartyRole><PartyRoleType>TOKENISATION_MANAGER</PartyRoleType></PartyRole><PartyRole><PartyRoleType>PLATFORM_OPERATOR</PartyRoleType></PartyRole><PartyType>FINANCIAL_INSTITUTION</PartyType></Party></PartyGroup><Issuance><SpecifiedDenomination><Value>1000000000</Value><AmountType>NOMINAL</AmountType><Currency>IDR</Currency></SpecifiedDenomination><SpecifiedCurrency>IDR</SpecifiedCurrency><IssueDate>2026-12-19</IssueDate><DLTPlatform><Type>Hyperledger Besu</Type><Accessibility>PERMISSIONED</Accessibility><Role>Registration, Clearing and Settlement</Role><Operator><Operator><PartyName>Bank Indonesia</PartyName><PartyRole><PartyRoleType>PLATFORM_OPERATOR</PartyRoleType></PartyRole></Operator></Operator><Identifier><Custom>besu-qbft:1337</Custom></Identifier></DLTPlatform><Redemption><RedemptionType>MATURITY</RedemptionType><FinalRedemptionPercentage>100</FinalRedemptionPercentage><RedemptionPaymentBasis><RedemptionPaymentBasisType>PAR</RedemptionPaymentBasisType></RedemptionPaymentBasis></Redemption></Issuance><Product><SecurityShortName>SRBI-002</SecurityShortName><SecurityLongName>SRBI S4 s4mxtuak2v</SecurityLongName><SecurityIdentifierList><SecurityIdentifier><OtherIdentifier><Identifier>SRBI-002</Identifier><OtherIdentifierSchema>BI SRBI series code</OtherIdentifierSchema></OtherIdentifier></SecurityIdentifier></SecurityIdentifierList><Maturity><MaturityType>FIXED</MaturityType><MaturityDate>2027-07-09</MaturityDate></Maturity><InterestPayment><InterestType>ZERO_COUPON</InterestType></InterestPayment><BusinessDayCenter><CityCalendar>IDJA</CityCalendar></BusinessDayCenter><DLTBondIndicator>true</DLTBondIndicator></Product></IssuanceDataGroup></ICMABondDataTaxonomy></Document>\n",
           "verified": true,
           "problems": []
         }
@@ -392,169 +395,65 @@
   },
   "settlement": {
     "auction": {
-      "auctionId": "adab44f9-f97a-4291-bb51-fe0348d9c5d6",
+      "auctionId": "ade62ddc-84de-4b9d-9754-97008d105bfe",
       "placed": [
         {
-          "id": "eaaebecd-81b9-4206-9f32-d0c0f8f5525f",
+          "id": "307254fd-4f10-45ad-9e30-9dae36b36676",
           "bidder": "bri",
           "nominal": "1000000000",
           "price": "98.25",
           "yield": null,
-          "receivedAt": "2026-12-18T22:35:07.883Z",
+          "receivedAt": "2026-12-19T03:11:07.599Z",
           "rank": 1
         },
         {
-          "id": "dad8e5e2-c872-454f-a296-64f6e0116332",
+          "id": "c5aa2285-b7e0-4ee7-bea6-62f1384342d3",
           "bidder": "mandiri",
           "nominal": "2000000000",
           "price": "98.1",
           "yield": null,
-          "receivedAt": "2026-12-18T22:35:07.890Z",
+          "receivedAt": "2026-12-19T03:11:07.593Z",
           "rank": 2
         }
       ],
       "instructions": {
-        "bri": "975355f6-ef2e-41a8-b890-c417c1a43a5c",
-        "mandiri": "9e06f11f-e470-4625-8da9-f53008e1be0c"
+        "bri": "ac947512-d020-4259-8cd2-bee02fea0788",
+        "mandiri": "a6bed592-0fba-4caf-9316-96215936db5a"
       },
       "awards": [
         {
-          "awardReference": "AW-41f4148d-15f2-4a12-a18f-dcfd1a05058f",
-          "bidId": "dad8e5e2-c872-454f-a296-64f6e0116332",
-          "bidder": "mandiri",
-          "seriesCode": "SRBI-021",
-          "trancheReference": "SRBI-021-T1",
-          "nominal": "2000000000",
-          "price": "98.1",
-          "yield": null,
-          "settlementAmount": "19620000000000",
-          "settlementDate": "2026-12-19"
-        },
-        {
-          "awardReference": "AW-9629c037-39f1-47d4-95eb-ddbd63b4673f",
-          "bidId": "eaaebecd-81b9-4206-9f32-d0c0f8f5525f",
+          "awardReference": "AW-d93992ff-84bc-4657-ac31-aa5842eed24d",
+          "bidId": "307254fd-4f10-45ad-9e30-9dae36b36676",
           "bidder": "bri",
-          "seriesCode": "SRBI-021",
-          "trancheReference": "SRBI-021-T1",
+          "seriesCode": "SRBI-002",
+          "trancheReference": "SRBI-002-T1",
           "nominal": "1000000000",
           "price": "98.25",
           "yield": null,
           "settlementAmount": "9825000000000",
           "settlementDate": "2026-12-19"
+        },
+        {
+          "awardReference": "AW-d9add787-f5cc-43d0-82f6-299b5d38109a",
+          "bidId": "c5aa2285-b7e0-4ee7-bea6-62f1384342d3",
+          "bidder": "mandiri",
+          "seriesCode": "SRBI-002",
+          "trancheReference": "SRBI-002-T1",
+          "nominal": "2000000000",
+          "price": "98.1",
+          "yield": null,
+          "settlementAmount": "19620000000000",
+          "settlementDate": "2026-12-19"
         }
       ]
     },
     "awards": {
-      "mandiri": {
-        "awardReference": "AW-41f4148d-15f2-4a12-a18f-dcfd1a05058f",
-        "organizationId": "mandiri",
-        "auctionId": "adab44f9-f97a-4291-bb51-fe0348d9c5d6",
-        "seriesCode": "SRBI-021",
-        "trancheReference": "SRBI-021-T1",
-        "nominal": "2000000000",
-        "price": "98.1",
-        "settlementAmount": "19620000000000",
-        "settlementDate": "2026-12-19",
-        "status": "SETTLED",
-        "history": [
-          {
-            "status": "AWARDED",
-            "at": "2026-12-18T22:37:07.672861+00:00"
-          },
-          {
-            "status": "NOTIFIED",
-            "at": "2026-12-18T22:37:10.991786+00:00"
-          },
-          {
-            "status": "PREPARING",
-            "at": "2026-12-18T22:37:17.922915+00:00"
-          },
-          {
-            "status": "PREPARED",
-            "at": "2026-12-18T22:37:17.944756+00:00"
-          },
-          {
-            "status": "DELEGATING",
-            "at": "2026-12-18T22:37:18.607456+00:00"
-          },
-          {
-            "status": "DELEGATED",
-            "at": "2026-12-18T22:37:21.954924+00:00"
-          },
-          {
-            "status": "EXECUTING",
-            "at": "2026-12-18T22:37:21.966675+00:00"
-          },
-          {
-            "status": "LEDGER_SETTLED",
-            "at": "2026-12-18T22:37:23.126655+00:00"
-          },
-          {
-            "status": "SETTLED",
-            "at": "2026-12-18T22:37:25.459763+00:00"
-          }
-        ],
-        "deadline": "2026-12-18T23:07:07.679Z",
-        "dfabiLockId": "0xb6c84a0a94c44d1e7cf7a8102b50525ef529878b5eb9561317b83b3616fbc321",
-        "rdLockId": "0xa2749f9a61b75f6b5a14fdbd497ab84ed5a1a4411838a20b57bd4238f6155109",
-        "atom": "0x6a0f0944c388285392dad87f0e7c5f7aa3ad6903",
-        "failure": null,
-        "finality": {
-          "atom": "0x6a0f0944c388285392dad87f0e7c5f7aa3ad6903",
-          "transactionHash": "0xda3a630fc151f9f396052fed79dd4f0dfd60cbc63317e4dc3554f0045e9b1427",
-          "blockNumber": 4389
-        },
-        "attempt": {
-          "attemptNumber": 1,
-          "status": "SETTLED",
-          "deadline": "2026-12-18T23:07:07.679Z",
-          "escalatedAt": null,
-          "locks": [
-            {
-              "noto": "0xcfed08704884eff8633ef65fbe9dd59a1ed78447",
-              "lockId": "0xb6c84a0a94c44d1e7cf7a8102b50525ef529878b5eb9561317b83b3616fbc321",
-              "amount": "20000000000000"
-            },
-            {
-              "noto": "0x4c50de871c563115ec2b07699c237a175e236f61",
-              "lockId": "0xa2749f9a61b75f6b5a14fdbd497ab84ed5a1a4411838a20b57bd4238f6155109",
-              "amount": "19620000000000"
-            }
-          ],
-          "transactions": {
-            "atom": {
-              "transactionHash": "0x3494691cd493f84c3644409b0d074e64a0c9716f52f4bf387e32d157cbb4bab9",
-              "blockNumber": 4385
-            },
-            "lock": {
-              "transactionHash": "0xc9c315ae977fd94bf3ff32674ca4391c6bc70eb3617bf272eb63c6f44f817e21",
-              "blockNumber": 4378
-            },
-            "execute": {
-              "transactionHash": "0xda3a630fc151f9f396052fed79dd4f0dfd60cbc63317e4dc3554f0045e9b1427",
-              "blockNumber": 4389
-            },
-            "prepare": {
-              "transactionHash": "0x48a9ad9a1dcde83880d5bb289a9790088defadbb5f5773615567d6822d40cdb0",
-              "blockNumber": 4379
-            },
-            "delegate": {
-              "transactionHash": "0x7d76e89855a718356f824946ddc1d7566600ff82a7f02120a81c0f30f62cd98c",
-              "blockNumber": 4386
-            },
-            "eligibility": {
-              "transactionHash": "0x532fd37e1c1da5baba55398f0dfb73c98ccb05c0b7ad4657855ddba67ad2734f",
-              "blockNumber": 4377
-            }
-          }
-        }
-      },
       "bri": {
-        "awardReference": "AW-9629c037-39f1-47d4-95eb-ddbd63b4673f",
+        "awardReference": "AW-d93992ff-84bc-4657-ac31-aa5842eed24d",
         "organizationId": "bri",
-        "auctionId": "adab44f9-f97a-4291-bb51-fe0348d9c5d6",
-        "seriesCode": "SRBI-021",
-        "trancheReference": "SRBI-021-T1",
+        "auctionId": "ade62ddc-84de-4b9d-9754-97008d105bfe",
+        "seriesCode": "SRBI-002",
+        "trancheReference": "SRBI-002-T1",
         "nominal": "1000000000",
         "price": "98.25",
         "settlementAmount": "9825000000000",
@@ -563,92 +462,196 @@
         "history": [
           {
             "status": "AWARDED",
-            "at": "2026-12-18T22:37:07.672861+00:00"
+            "at": "2026-12-19T03:13:07.635251+00:00"
           },
           {
             "status": "NOTIFIED",
-            "at": "2026-12-18T22:37:14.302597+00:00"
+            "at": "2026-12-19T03:13:10.983062+00:00"
           },
           {
             "status": "PREPARING",
-            "at": "2026-12-18T22:37:23.923291+00:00"
+            "at": "2026-12-19T03:13:17.627434+00:00"
           },
           {
             "status": "PREPARED",
-            "at": "2026-12-18T22:37:23.942609+00:00"
+            "at": "2026-12-19T03:13:17.659285+00:00"
           },
           {
             "status": "DELEGATING",
-            "at": "2026-12-18T22:37:24.304283+00:00"
+            "at": "2026-12-19T03:13:18.642442+00:00"
           },
           {
             "status": "DELEGATED",
-            "at": "2026-12-18T22:37:29.947634+00:00"
+            "at": "2026-12-19T03:13:24.118059+00:00"
           },
           {
             "status": "EXECUTING",
-            "at": "2026-12-18T22:37:29.958336+00:00"
+            "at": "2026-12-19T03:13:24.130394+00:00"
           },
           {
             "status": "LEDGER_SETTLED",
-            "at": "2026-12-18T22:37:30.606565+00:00"
+            "at": "2026-12-19T03:13:25.187162+00:00"
           },
           {
             "status": "SETTLED",
-            "at": "2026-12-18T22:37:31.938351+00:00"
+            "at": "2026-12-19T03:13:26.363879+00:00"
           }
         ],
-        "deadline": "2026-12-18T23:07:10.996Z",
-        "dfabiLockId": "0x1b236181e7d777acaa272243a9a28c7ddb88baa6f05c4dbdfe15687726400925",
-        "rdLockId": "0xb1b30e93c91a3252c7dd83a291c01290c3740bf05625d34e770f91a094dee664",
-        "atom": "0x996efc7bd2722f8fd6dd36470591ea61cb5f6dd5",
+        "deadline": "2026-12-19T03:43:07.644Z",
+        "dfabiLockId": "0xfbe56f9cb635a177bf98165880c1a2e3ead60952917115ba031630db844f71e8",
+        "rdLockId": "0xeb286e7d4161219bd6dbec49b9d70b88decaf621a61030c55a7aee6d0111aec5",
+        "atom": "0xffcd26ab74268ccaa0571da5861a2589b769b3ea",
         "failure": null,
         "finality": {
-          "atom": "0x996efc7bd2722f8fd6dd36470591ea61cb5f6dd5",
-          "transactionHash": "0x9c5b10affdbe0ae7154eac90bfb4cc1f43bfa9507f74f3313f9cb4da9a1756d3",
-          "blockNumber": 4393
+          "atom": "0xffcd26ab74268ccaa0571da5861a2589b769b3ea",
+          "transactionHash": "0xe6bfa1cd5ac37bd61d37813a638895d93ae8df587d300f844bbf74fa3101e4e9",
+          "blockNumber": 7509
         },
         "attempt": {
           "attemptNumber": 1,
           "status": "SETTLED",
-          "deadline": "2026-12-18T23:07:10.996Z",
+          "deadline": "2026-12-19T03:43:07.644Z",
           "escalatedAt": null,
           "locks": [
             {
-              "noto": "0xcfed08704884eff8633ef65fbe9dd59a1ed78447",
-              "lockId": "0x1b236181e7d777acaa272243a9a28c7ddb88baa6f05c4dbdfe15687726400925",
+              "noto": "0xdd316e7f2b3322b172e9e2b0ae62edcfcea351d0",
+              "lockId": "0xfbe56f9cb635a177bf98165880c1a2e3ead60952917115ba031630db844f71e8",
               "amount": "10000000000000"
             },
             {
-              "noto": "0x4c50de871c563115ec2b07699c237a175e236f61",
-              "lockId": "0xb1b30e93c91a3252c7dd83a291c01290c3740bf05625d34e770f91a094dee664",
+              "noto": "0xd021c895bae857800b0544dbda0b97973471184c",
+              "lockId": "0xeb286e7d4161219bd6dbec49b9d70b88decaf621a61030c55a7aee6d0111aec5",
               "amount": "9825000000000"
             }
           ],
           "transactions": {
             "atom": {
-              "transactionHash": "0x95803cc4d4802169cd08a644f824490cee49a5e9cb4ec200f5ca26b249e9c3f1",
-              "blockNumber": 4390
+              "transactionHash": "0x3f7be9a8b90855a8e83601407ec518485239ac80212750e3889537db71dbacb3",
+              "blockNumber": 7505
             },
             "lock": {
-              "transactionHash": "0xb1d3db76a9d3605e6bae1056b8a595b56dcc46ff9c2e08145dab3d3ae1da1230",
-              "blockNumber": 4381
+              "transactionHash": "0x65aa1776ffa03875c5d9d7ac71d8a23e189774580888af0ba347a1ded14da69b",
+              "blockNumber": 7498
             },
             "execute": {
-              "transactionHash": "0x9c5b10affdbe0ae7154eac90bfb4cc1f43bfa9507f74f3313f9cb4da9a1756d3",
-              "blockNumber": 4393
+              "transactionHash": "0xe6bfa1cd5ac37bd61d37813a638895d93ae8df587d300f844bbf74fa3101e4e9",
+              "blockNumber": 7509
             },
             "prepare": {
-              "transactionHash": "0xe7e490c257adfefa3dfc6a5e5c153b8fa00727930ee0fa207e14c56473199e8d",
-              "blockNumber": 4382
+              "transactionHash": "0xd63f3940f96ae2220ec0d970fc209750dfd29c199bf50b334d0bfcdef51a2886",
+              "blockNumber": 7499
             },
             "delegate": {
-              "transactionHash": "0x2e6a7f72ab9d082bfc533737d8186cba4fa109920985cea0ee7c835361556bfd",
-              "blockNumber": 4391
+              "transactionHash": "0x02d6ccfa34aa444d2906bea581a3e011b31dd045faaf1239d2361c4e14a32876",
+              "blockNumber": 7506
             },
             "eligibility": {
-              "transactionHash": "0xc0dd1d701c2720822e08fe1e60cce2801f04251d1e0dbda165705b2e5b2f1ce1",
-              "blockNumber": 4380
+              "transactionHash": "0x61cf11d15fb661b88f73135b688defba3cdaaab99cd8a6cbae39305fe095b441",
+              "blockNumber": 7497
+            }
+          }
+        }
+      },
+      "mandiri": {
+        "awardReference": "AW-d9add787-f5cc-43d0-82f6-299b5d38109a",
+        "organizationId": "mandiri",
+        "auctionId": "ade62ddc-84de-4b9d-9754-97008d105bfe",
+        "seriesCode": "SRBI-002",
+        "trancheReference": "SRBI-002-T1",
+        "nominal": "2000000000",
+        "price": "98.1",
+        "settlementAmount": "19620000000000",
+        "settlementDate": "2026-12-19",
+        "status": "SETTLED",
+        "history": [
+          {
+            "status": "AWARDED",
+            "at": "2026-12-19T03:13:07.635251+00:00"
+          },
+          {
+            "status": "NOTIFIED",
+            "at": "2026-12-19T03:13:14.312758+00:00"
+          },
+          {
+            "status": "PREPARING",
+            "at": "2026-12-19T03:13:21.626846+00:00"
+          },
+          {
+            "status": "PREPARED",
+            "at": "2026-12-19T03:13:21.659474+00:00"
+          },
+          {
+            "status": "DELEGATING",
+            "at": "2026-12-19T03:13:22.946441+00:00"
+          },
+          {
+            "status": "DELEGATED",
+            "at": "2026-12-19T03:13:25.671914+00:00"
+          },
+          {
+            "status": "EXECUTING",
+            "at": "2026-12-19T03:13:25.686413+00:00"
+          },
+          {
+            "status": "LEDGER_SETTLED",
+            "at": "2026-12-19T03:13:26.343833+00:00"
+          },
+          {
+            "status": "SETTLED",
+            "at": "2026-12-19T03:13:26.354731+00:00"
+          }
+        ],
+        "deadline": "2026-12-19T03:43:10.987Z",
+        "dfabiLockId": "0xab29d180296ada922e4b3d58b3c8a4207512eeb3e5a21a8f6914816cad7e5c4a",
+        "rdLockId": "0xebbdc2160d8d02e8f861de8ade2bf0c1b9cacf43a725d5c75d0eee4b53ef2240",
+        "atom": "0xdf46648101fcada1e21208e506792e650b1f264b",
+        "failure": null,
+        "finality": {
+          "atom": "0xdf46648101fcada1e21208e506792e650b1f264b",
+          "transactionHash": "0x69396edf2745a3dc82c34586687e5311ba7a6cf157932017f6597a4c293fd26c",
+          "blockNumber": 7510
+        },
+        "attempt": {
+          "attemptNumber": 1,
+          "status": "SETTLED",
+          "deadline": "2026-12-19T03:43:10.987Z",
+          "escalatedAt": null,
+          "locks": [
+            {
+              "noto": "0xdd316e7f2b3322b172e9e2b0ae62edcfcea351d0",
+              "lockId": "0xab29d180296ada922e4b3d58b3c8a4207512eeb3e5a21a8f6914816cad7e5c4a",
+              "amount": "20000000000000"
+            },
+            {
+              "noto": "0xd021c895bae857800b0544dbda0b97973471184c",
+              "lockId": "0xebbdc2160d8d02e8f861de8ade2bf0c1b9cacf43a725d5c75d0eee4b53ef2240",
+              "amount": "19620000000000"
+            }
+          ],
+          "transactions": {
+            "atom": {
+              "transactionHash": "0xee9208859423001ca3b7a6f766b765308c69f25f839f97b023c2ccba53e888a9",
+              "blockNumber": 7507
+            },
+            "lock": {
+              "transactionHash": "0xe9578a9b630280b7f786048ee7c1498f2169e0dc2748bb17da93ab4d0c8a6809",
+              "blockNumber": 7501
+            },
+            "execute": {
+              "transactionHash": "0x69396edf2745a3dc82c34586687e5311ba7a6cf157932017f6597a4c293fd26c",
+              "blockNumber": 7510
+            },
+            "prepare": {
+              "transactionHash": "0x748f100c886104bfceff9fb4fdea3cc28df8ac8ec062a83cbe2cb91867b92186",
+              "blockNumber": 7502
+            },
+            "delegate": {
+              "transactionHash": "0x5565d0729b5c455d1f03ad1c019276cf033ab88359da54e4300ff6ce4fe54b54",
+              "blockNumber": 7508
+            },
+            "eligibility": {
+              "transactionHash": "0x41bc5d86af571cf3ca52db4fccad7f917e4f85a49718b51d2dadc8d0a665fddb",
+              "blockNumber": 7500
             }
           }
         }
@@ -657,126 +660,114 @@
     "perspectives": {
       "useCase": "Primary Award DvPs",
       "blocks": [
-        4361,
-        4394
+        7480,
+        7511
       ],
       "transactions": [
-        "0xd13927fca5139b7b6ff7a3fabf38223bd9feea8d9e3a510de600560e38351ffa",
-        "0xc9c315ae977fd94bf3ff32674ca4391c6bc70eb3617bf272eb63c6f44f817e21",
-        "0xb1d3db76a9d3605e6bae1056b8a595b56dcc46ff9c2e08145dab3d3ae1da1230",
-        "0xda3a630fc151f9f396052fed79dd4f0dfd60cbc63317e4dc3554f0045e9b1427",
-        "0x9c5b10affdbe0ae7154eac90bfb4cc1f43bfa9507f74f3313f9cb4da9a1756d3",
-        "0xfe31d3db2ae05c52b31a701a80c493e9c1c53bb7f86d36f9fa905cfc89c2ecc1",
-        "0xa9e15d5131baa485bd6411355e6025c0cbc7cba9bbeb37b3154dc6b4ca707532",
-        "0x3494691cd493f84c3644409b0d074e64a0c9716f52f4bf387e32d157cbb4bab9",
-        "0x48a9ad9a1dcde83880d5bb289a9790088defadbb5f5773615567d6822d40cdb0",
-        "0x7d76e89855a718356f824946ddc1d7566600ff82a7f02120a81c0f30f62cd98c",
-        "0x532fd37e1c1da5baba55398f0dfb73c98ccb05c0b7ad4657855ddba67ad2734f",
-        "0x95803cc4d4802169cd08a644f824490cee49a5e9cb4ec200f5ca26b249e9c3f1",
-        "0xe7e490c257adfefa3dfc6a5e5c153b8fa00727930ee0fa207e14c56473199e8d",
-        "0x2e6a7f72ab9d082bfc533737d8186cba4fa109920985cea0ee7c835361556bfd",
-        "0xc0dd1d701c2720822e08fe1e60cce2801f04251d1e0dbda165705b2e5b2f1ce1"
+        "0x334ce3e9f2bd0d28ed0b0cbf343c7cb1605a31f3dff00f3635778966668fddc0",
+        "0x65aa1776ffa03875c5d9d7ac71d8a23e189774580888af0ba347a1ded14da69b",
+        "0xe9578a9b630280b7f786048ee7c1498f2169e0dc2748bb17da93ab4d0c8a6809",
+        "0xe6bfa1cd5ac37bd61d37813a638895d93ae8df587d300f844bbf74fa3101e4e9",
+        "0x69396edf2745a3dc82c34586687e5311ba7a6cf157932017f6597a4c293fd26c",
+        "0x4729dd8226e7cfa0c37d362d41ea8f9e9e5fa6c38382a84e7e31a3c2ec599031",
+        "0x37e541865c001e8343c90c14ee4c05fc13944dba116cf57587c4385a84db95bb",
+        "0x3f7be9a8b90855a8e83601407ec518485239ac80212750e3889537db71dbacb3",
+        "0xd63f3940f96ae2220ec0d970fc209750dfd29c199bf50b334d0bfcdef51a2886",
+        "0x02d6ccfa34aa444d2906bea581a3e011b31dd045faaf1239d2361c4e14a32876",
+        "0x61cf11d15fb661b88f73135b688defba3cdaaab99cd8a6cbae39305fe095b441",
+        "0xee9208859423001ca3b7a6f766b765308c69f25f839f97b023c2ccba53e888a9",
+        "0x748f100c886104bfceff9fb4fdea3cc28df8ac8ec062a83cbe2cb91867b92186",
+        "0x5565d0729b5c455d1f03ad1c019276cf033ab88359da54e4300ff6ce4fe54b54",
+        "0x41bc5d86af571cf3ca52db4fccad7f917e4f85a49718b51d2dadc8d0a665fddb"
       ],
       "states": {
-        "0xe2059cb3f332d122fffdc6c1be2fe81af7fbcac305e97fd275d97d54afa21bbb": {
+        "0x9c43af48a08a06bef788989f8726c426ef2c959387f3624176b85c5e693b67dc": {
           "owner": "bi.custodian",
           "amount": "30000000000000"
         },
-        "0xf9036f85816d4ae0310474555a6c59ed6fb5ca8353362204be842dde29151091": {
-          "owner": "bi.custodian",
-          "amount": "10000000000000"
-        },
-        "0x1a8c5187373fdfb7b4e9fa7a655450cf71a745efce37a79c79c6d2256b6d6a31": {
+        "0xe94ecbe1997f535a40bd8f340b382e7aa597bdadd5904b11c601926ff428fbc2": {
           "owner": "bi.custodian",
           "amount": "20000000000000"
         },
-        "0xd4d0b9b567669f7e366d2dc54ef08f7f1d3068bdbf3e1bbb5d99fbc4da446df3": {
+        "0xd9ec1fc4a95bb09ce7c6cac16f3ce5d1ec43fbe005efd3a468db798dbf943605": {
           "owner": "bi.custodian",
           "amount": "10000000000000"
         },
-        "0x31c44e022ef76fc3a7bdc26c81f03fa4f17bb47f084f7159b34a15d2c2875963": {
-          "owner": "mandiri.dfabi.holding",
+        "0xfdbfbf15154c06b4ffd46f47f13dea86d3a7dd3d62be02493e49fa330c97f780": {
+          "owner": "bi.custodian",
           "amount": "20000000000000"
         },
-        "0x8b7f41bdbccd56b116923bc4a5bfffaaab7f5987a1bf48aaf30a8fe974934d31": {
+        "0x339b712958e3040239d37208b0deb0a543f84e31677f0f6853ec85209b0e17a7": {
           "owner": "bri.dfabi.holding",
           "amount": "10000000000000"
         },
-        "0xf498b6f96e866319a5ef102f2c31adf17814d43dadbef39a64b370903d94b628": {
-          "owner": "mandiri.rd.settlement",
-          "amount": "20614567890000"
+        "0xfb431899493a7da341bff3a264151d844fa4483a51f93795e920eeb57d81c898": {
+          "owner": "mandiri.dfabi.holding",
+          "amount": "20000000000000"
         },
-        "0x3600d665f82e430877612ab846e2ac79a98a8a93ccd8588de37e8a57ca5ad65b": {
-          "owner": "mandiri.rd.settlement",
-          "amount": "19385432110000"
-        },
-        "0x19c10076ec51cfa884f91fa3f089afe7cf1dc111056f7d290ea9256e48568529": {
-          "owner": "mandiri.rd.settlement",
-          "amount": "20380000000000"
-        },
-        "0x7cc7d5ee194feeead4db95083361d5ff0cb0aa3d4ca8be44be3d06534696e005": {
-          "owner": "mandiri.rd.settlement",
-          "amount": "19620000000000"
-        },
-        "0x65ea95b37dbbf1f51551f4494e4041376a0cbc1178229952e4c4e752e0fb3fe3": {
+        "0x3b94bc6ca65951574029105d70eddd271f0afec46c2b90f01be091859fe5c11b": {
           "owner": "bri.rd.settlement",
-          "amount": "10902703740000"
+          "amount": "20000000000000"
         },
-        "0x6ceb2c078c917ab7222bddc52665f0269a951b656a8a897df463c775442fb7d9": {
-          "owner": "bri.rd.settlement",
-          "amount": "9097296260000"
-        },
-        "0xf08369aa2145de05d4dcf3ba864aab681e9019c6a4e154a803ffcd53df274643": {
+        "0xe5c208e2ef825970819a27d2ba4ae6586ede3e7eaeb37c0e09c8e3e3110201e6": {
           "owner": "bri.rd.settlement",
           "amount": "10175000000000"
         },
-        "0x4760457cdf67f37d598616ba26a16c5779653666c3eef4dd946724ebb6ad0646": {
+        "0xb764ccf1ae53450a19490e3e3b5ec5edfe186451c9d75eed77052dff3588efe5": {
           "owner": "bri.rd.settlement",
           "amount": "9825000000000"
         },
-        "0xef2e6f0fde59a17489992ee6e5b14461d2d7093326cb17b292478b4ab2e36a17": {
-          "owner": "bi.rd.treasury",
+        "0xd343c88ade96f96272cc54af0623336a54ddcf6db920f74f753dca344e5be64e": {
+          "owner": "mandiri.rd.settlement",
+          "amount": "40000000000000"
+        },
+        "0xbeaed9cbc44f607661304eb05800adadc643ddfa7df958e9a97696646f8e876b": {
+          "owner": "mandiri.rd.settlement",
+          "amount": "20380000000000"
+        },
+        "0xe431e440c1e1ea1d9f5b32760f0ced0b59df7c6ca819bba0593701655b1286fc": {
+          "owner": "mandiri.rd.settlement",
           "amount": "19620000000000"
         },
-        "0x14cf84302f9155d09b4167275352913f8dd1a64378d835a0836b980c2002f8b8": {
+        "0xb19a90199bf0538771c176798c821148878e9382fe412208dbf4444059760219": {
           "owner": "bi.rd.treasury",
           "amount": "9825000000000"
+        },
+        "0xe419be65db056ef447fe72215d9efd6be0e7074c640529338dc5ecbdda70a98a": {
+          "owner": "bi.rd.treasury",
+          "amount": "19620000000000"
         }
       },
       "heldBy": {
         "bi": [
-          "0xe2059cb3f332d122fffdc6c1be2fe81af7fbcac305e97fd275d97d54afa21bbb",
-          "0xf9036f85816d4ae0310474555a6c59ed6fb5ca8353362204be842dde29151091",
-          "0x1a8c5187373fdfb7b4e9fa7a655450cf71a745efce37a79c79c6d2256b6d6a31",
-          "0xd4d0b9b567669f7e366d2dc54ef08f7f1d3068bdbf3e1bbb5d99fbc4da446df3",
-          "0x31c44e022ef76fc3a7bdc26c81f03fa4f17bb47f084f7159b34a15d2c2875963",
-          "0x8b7f41bdbccd56b116923bc4a5bfffaaab7f5987a1bf48aaf30a8fe974934d31",
-          "0xf498b6f96e866319a5ef102f2c31adf17814d43dadbef39a64b370903d94b628",
-          "0x3600d665f82e430877612ab846e2ac79a98a8a93ccd8588de37e8a57ca5ad65b",
-          "0x19c10076ec51cfa884f91fa3f089afe7cf1dc111056f7d290ea9256e48568529",
-          "0x7cc7d5ee194feeead4db95083361d5ff0cb0aa3d4ca8be44be3d06534696e005",
-          "0x65ea95b37dbbf1f51551f4494e4041376a0cbc1178229952e4c4e752e0fb3fe3",
-          "0x6ceb2c078c917ab7222bddc52665f0269a951b656a8a897df463c775442fb7d9",
-          "0xf08369aa2145de05d4dcf3ba864aab681e9019c6a4e154a803ffcd53df274643",
-          "0x4760457cdf67f37d598616ba26a16c5779653666c3eef4dd946724ebb6ad0646",
-          "0xef2e6f0fde59a17489992ee6e5b14461d2d7093326cb17b292478b4ab2e36a17",
-          "0x14cf84302f9155d09b4167275352913f8dd1a64378d835a0836b980c2002f8b8"
+          "0x9c43af48a08a06bef788989f8726c426ef2c959387f3624176b85c5e693b67dc",
+          "0xe94ecbe1997f535a40bd8f340b382e7aa597bdadd5904b11c601926ff428fbc2",
+          "0xd9ec1fc4a95bb09ce7c6cac16f3ce5d1ec43fbe005efd3a468db798dbf943605",
+          "0xfdbfbf15154c06b4ffd46f47f13dea86d3a7dd3d62be02493e49fa330c97f780",
+          "0x339b712958e3040239d37208b0deb0a543f84e31677f0f6853ec85209b0e17a7",
+          "0xfb431899493a7da341bff3a264151d844fa4483a51f93795e920eeb57d81c898",
+          "0x3b94bc6ca65951574029105d70eddd271f0afec46c2b90f01be091859fe5c11b",
+          "0xe5c208e2ef825970819a27d2ba4ae6586ede3e7eaeb37c0e09c8e3e3110201e6",
+          "0xb764ccf1ae53450a19490e3e3b5ec5edfe186451c9d75eed77052dff3588efe5",
+          "0xd343c88ade96f96272cc54af0623336a54ddcf6db920f74f753dca344e5be64e",
+          "0xbeaed9cbc44f607661304eb05800adadc643ddfa7df958e9a97696646f8e876b",
+          "0xe431e440c1e1ea1d9f5b32760f0ced0b59df7c6ca819bba0593701655b1286fc",
+          "0xb19a90199bf0538771c176798c821148878e9382fe412208dbf4444059760219",
+          "0xe419be65db056ef447fe72215d9efd6be0e7074c640529338dc5ecbdda70a98a"
         ],
         "bri": [
-          "0x8b7f41bdbccd56b116923bc4a5bfffaaab7f5987a1bf48aaf30a8fe974934d31",
-          "0x65ea95b37dbbf1f51551f4494e4041376a0cbc1178229952e4c4e752e0fb3fe3",
-          "0x6ceb2c078c917ab7222bddc52665f0269a951b656a8a897df463c775442fb7d9",
-          "0xf08369aa2145de05d4dcf3ba864aab681e9019c6a4e154a803ffcd53df274643",
-          "0x4760457cdf67f37d598616ba26a16c5779653666c3eef4dd946724ebb6ad0646",
-          "0x14cf84302f9155d09b4167275352913f8dd1a64378d835a0836b980c2002f8b8"
+          "0x339b712958e3040239d37208b0deb0a543f84e31677f0f6853ec85209b0e17a7",
+          "0x3b94bc6ca65951574029105d70eddd271f0afec46c2b90f01be091859fe5c11b",
+          "0xe5c208e2ef825970819a27d2ba4ae6586ede3e7eaeb37c0e09c8e3e3110201e6",
+          "0xb764ccf1ae53450a19490e3e3b5ec5edfe186451c9d75eed77052dff3588efe5",
+          "0xb19a90199bf0538771c176798c821148878e9382fe412208dbf4444059760219"
         ],
         "mandiri": [
-          "0x31c44e022ef76fc3a7bdc26c81f03fa4f17bb47f084f7159b34a15d2c2875963",
-          "0xf498b6f96e866319a5ef102f2c31adf17814d43dadbef39a64b370903d94b628",
-          "0x3600d665f82e430877612ab846e2ac79a98a8a93ccd8588de37e8a57ca5ad65b",
-          "0x19c10076ec51cfa884f91fa3f089afe7cf1dc111056f7d290ea9256e48568529",
-          "0x7cc7d5ee194feeead4db95083361d5ff0cb0aa3d4ca8be44be3d06534696e005",
-          "0xef2e6f0fde59a17489992ee6e5b14461d2d7093326cb17b292478b4ab2e36a17"
+          "0xfb431899493a7da341bff3a264151d844fa4483a51f93795e920eeb57d81c898",
+          "0xd343c88ade96f96272cc54af0623336a54ddcf6db920f74f753dca344e5be64e",
+          "0xbeaed9cbc44f607661304eb05800adadc643ddfa7df958e9a97696646f8e876b",
+          "0xe431e440c1e1ea1d9f5b32760f0ced0b59df7c6ca819bba0593701655b1286fc",
+          "0xe419be65db056ef447fe72215d9efd6be0e7074c640529338dc5ecbdda70a98a"
         ],
         "bca": []
       },
@@ -807,11 +798,11 @@
   },
   "t16b": {
     "award": {
-      "awardReference": "AW-57d593eb-0695-426b-a126-0c3cc39203d3",
-      "bidId": "bcea79f6-17d8-4b3e-9071-529bd48cc26e",
+      "awardReference": "AW-968e5319-7589-4be4-87c1-dbc98051fb1d",
+      "bidId": "e3456df6-cf2b-4a5a-9427-2382b0009809",
       "bidder": "bri",
-      "seriesCode": "SRBI-022",
-      "trancheReference": "SRBI-022-T1",
+      "seriesCode": "SRBI-003",
+      "trancheReference": "SRBI-003-T1",
       "nominal": "1000000000",
       "price": "98.25",
       "yield": null,
@@ -819,11 +810,11 @@
       "settlementDate": "2026-12-19"
     },
     "held": {
-      "awardReference": "AW-57d593eb-0695-426b-a126-0c3cc39203d3",
+      "awardReference": "AW-968e5319-7589-4be4-87c1-dbc98051fb1d",
       "organizationId": "bri",
-      "auctionId": "d3bd7235-7a89-42d3-8b9e-bd252c840466",
-      "seriesCode": "SRBI-022",
-      "trancheReference": "SRBI-022-T1",
+      "auctionId": "25b04072-87c9-4274-bc77-ce4bcb1ccacb",
+      "seriesCode": "SRBI-003",
+      "trancheReference": "SRBI-003-T1",
       "nominal": "1000000000",
       "price": "98.25",
       "settlementAmount": "9825000000000",
@@ -832,78 +823,78 @@
       "history": [
         {
           "status": "AWARDED",
-          "at": "2026-12-18T22:40:01.662761+00:00"
+          "at": "2026-12-19T03:15:59.672542+00:00"
         },
         {
           "status": "NOTIFIED",
-          "at": "2026-12-18T22:40:04.980145+00:00"
+          "at": "2026-12-19T03:16:03.012106+00:00"
         },
         {
           "status": "PREPARING",
-          "at": "2026-12-18T22:40:11.97003+00:00"
+          "at": "2026-12-19T03:16:11.753828+00:00"
         },
         {
           "status": "PREPARED",
-          "at": "2026-12-18T22:40:12.00781+00:00"
+          "at": "2026-12-19T03:16:11.778068+00:00"
         },
         {
           "status": "DELEGATING",
-          "at": "2026-12-18T22:40:13.287263+00:00"
+          "at": "2026-12-19T03:16:12.351776+00:00"
         }
       ],
-      "deadline": "2026-12-18T23:10:01.669Z",
-      "dfabiLockId": "0xf3511d550678a76209a886e95ff42ce8a80947bcae16b4abca6ef51127bb6fc1",
-      "rdLockId": "0xce0b4f7df14d5dddda021a7dcec4d452f4ee6b42607e3c2a5e95556e80e76bc6",
-      "atom": "0x69e67c314e5696f147d4e2506fb1278ac11e5c91",
+      "deadline": "2026-12-19T03:45:59.679Z",
+      "dfabiLockId": "0x0f776c0ea541f41265bcd87afabfd9af74351da71ae78fa9eea63761fbd57326",
+      "rdLockId": "0x328d444007888cf8c922a890552058a50842262716003eda989370f7f7d3ceb8",
+      "atom": "0x891e1778ee2d40678d4a07bb06a09725abcf9398",
       "failure": "DELEGATING: waits for the bank's delegation on the ledger",
       "finality": null,
       "attempt": {
         "attemptNumber": 1,
         "status": "PENDING",
-        "deadline": "2026-12-18T23:10:01.669Z",
+        "deadline": "2026-12-19T03:45:59.679Z",
         "escalatedAt": null,
         "locks": [
           {
-            "noto": "0x8544a8f721f3ab2e8c7d943137e9d0f3a0bff877",
-            "lockId": "0xf3511d550678a76209a886e95ff42ce8a80947bcae16b4abca6ef51127bb6fc1",
+            "noto": "0x53638869fe4c20dc873d3f582aa1d828aa009d68",
+            "lockId": "0x0f776c0ea541f41265bcd87afabfd9af74351da71ae78fa9eea63761fbd57326",
             "amount": "10000000000000"
           },
           {
-            "noto": "0x4c50de871c563115ec2b07699c237a175e236f61",
-            "lockId": "0xce0b4f7df14d5dddda021a7dcec4d452f4ee6b42607e3c2a5e95556e80e76bc6",
+            "noto": "0xd021c895bae857800b0544dbda0b97973471184c",
+            "lockId": "0x328d444007888cf8c922a890552058a50842262716003eda989370f7f7d3ceb8",
             "amount": "9825000000000"
           }
         ],
         "transactions": {
           "atom": {
-            "transactionHash": "0x5374a20dfd66261daa9e58bd3ac445ab4521e579670d6eaf8a5009a4b515da3a",
-            "blockNumber": 4427
+            "transactionHash": "0x31f4c9b6c7252c667c92919a09e8a103ffb91ae4f37ef4333c8e24e7fa508894",
+            "blockNumber": 7544
           },
           "lock": {
-            "transactionHash": "0x2d65b0bf469388928ee9af8bcd56cc57f9542b7399ec373e786b62b96e87e382",
-            "blockNumber": 4423
+            "transactionHash": "0x977f835a5ba219d3d22c974ae357c639b9d615c2d1968346fbff304d42607043",
+            "blockNumber": 7540
           },
           "prepare": {
-            "transactionHash": "0x5f8c162007ae31615cb6161635ce7e54a2864957b75bba1050fdb1f37cad118d",
-            "blockNumber": 4424
+            "transactionHash": "0x0fa1f6c0c8507252e45547ccc6b64273ff4635593ffa2a4a068ce12d9079a77e",
+            "blockNumber": 7541
           },
           "delegate": {
-            "transactionHash": "0xf89d31e3b4fce959445955699f25588637f3e09bb0c627fb484bd158f7652820",
-            "blockNumber": 4428
+            "transactionHash": "0x1283a7633e41bb1a9377a191bd4e631d69b8d87b2c2ac2ffbb12a8c889b0f000",
+            "blockNumber": 7545
           },
           "eligibility": {
-            "transactionHash": "0xea94a280278bdee88566d5ccad97289012e05b011836882260a60e5d6d4262e3",
-            "blockNumber": 4422
+            "transactionHash": "0xd6b3f463c7854876739964ffd0d7bf1f0bfe90745c150dbf23f4d6735ebb1274",
+            "blockNumber": 7539
           }
         }
       }
     },
     "bi": {
-      "awardReference": "AW-57d593eb-0695-426b-a126-0c3cc39203d3",
+      "awardReference": "AW-968e5319-7589-4be4-87c1-dbc98051fb1d",
       "organizationId": "bri",
-      "auctionId": "d3bd7235-7a89-42d3-8b9e-bd252c840466",
-      "seriesCode": "SRBI-022",
-      "trancheReference": "SRBI-022-T1",
+      "auctionId": "25b04072-87c9-4274-bc77-ce4bcb1ccacb",
+      "seriesCode": "SRBI-003",
+      "trancheReference": "SRBI-003-T1",
       "nominal": "1000000000",
       "price": "98.25",
       "settlementAmount": "9825000000000",
@@ -912,90 +903,90 @@
       "history": [
         {
           "status": "AWARDED",
-          "at": "2026-12-18T22:40:01.662761+00:00"
+          "at": "2026-12-19T03:15:59.672542+00:00"
         },
         {
           "status": "NOTIFIED",
-          "at": "2026-12-18T22:40:04.980145+00:00"
+          "at": "2026-12-19T03:16:03.012106+00:00"
         },
         {
           "status": "PREPARING",
-          "at": "2026-12-18T22:40:11.97003+00:00"
+          "at": "2026-12-19T03:16:11.753828+00:00"
         },
         {
           "status": "PREPARED",
-          "at": "2026-12-18T22:40:12.00781+00:00"
+          "at": "2026-12-19T03:16:11.778068+00:00"
         },
         {
           "status": "DELEGATING",
-          "at": "2026-12-18T22:40:13.287263+00:00"
+          "at": "2026-12-19T03:16:12.351776+00:00"
         },
         {
           "status": "CANCELLING",
-          "at": "2026-12-18T22:40:21.972241+00:00"
+          "at": "2026-12-19T03:16:19.757437+00:00"
         },
         {
           "status": "CANCELLED",
-          "at": "2026-12-18T22:40:24.018321+00:00"
+          "at": "2026-12-19T03:16:23.815336+00:00"
         }
       ],
-      "deadline": "2026-12-18T23:10:01.669Z",
-      "dfabiLockId": "0xf3511d550678a76209a886e95ff42ce8a80947bcae16b4abca6ef51127bb6fc1",
-      "rdLockId": "0xce0b4f7df14d5dddda021a7dcec4d452f4ee6b42607e3c2a5e95556e80e76bc6",
-      "atom": "0x69e67c314e5696f147d4e2506fb1278ac11e5c91",
+      "deadline": "2026-12-19T03:45:59.679Z",
+      "dfabiLockId": "0x0f776c0ea541f41265bcd87afabfd9af74351da71ae78fa9eea63761fbd57326",
+      "rdLockId": "0x328d444007888cf8c922a890552058a50842262716003eda989370f7f7d3ceb8",
+      "atom": "0x891e1778ee2d40678d4a07bb06a09725abcf9398",
       "failure": "Bank bri refused the Award: Cancelled by a Bank Operator",
       "finality": null,
       "attempt": {
         "attemptNumber": 1,
         "status": "CANCELLED",
-        "deadline": "2026-12-18T23:10:01.669Z",
+        "deadline": "2026-12-19T03:45:59.679Z",
         "escalatedAt": null,
         "locks": [
           {
-            "noto": "0x8544a8f721f3ab2e8c7d943137e9d0f3a0bff877",
-            "lockId": "0xf3511d550678a76209a886e95ff42ce8a80947bcae16b4abca6ef51127bb6fc1",
+            "noto": "0x53638869fe4c20dc873d3f582aa1d828aa009d68",
+            "lockId": "0x0f776c0ea541f41265bcd87afabfd9af74351da71ae78fa9eea63761fbd57326",
             "amount": "10000000000000"
           },
           {
-            "noto": "0x4c50de871c563115ec2b07699c237a175e236f61",
-            "lockId": "0xce0b4f7df14d5dddda021a7dcec4d452f4ee6b42607e3c2a5e95556e80e76bc6",
+            "noto": "0xd021c895bae857800b0544dbda0b97973471184c",
+            "lockId": "0x328d444007888cf8c922a890552058a50842262716003eda989370f7f7d3ceb8",
             "amount": "9825000000000"
           }
         ],
         "transactions": {
           "atom": {
-            "transactionHash": "0x5374a20dfd66261daa9e58bd3ac445ab4521e579670d6eaf8a5009a4b515da3a",
-            "blockNumber": 4427
+            "transactionHash": "0x31f4c9b6c7252c667c92919a09e8a103ffb91ae4f37ef4333c8e24e7fa508894",
+            "blockNumber": 7544
           },
           "lock": {
-            "transactionHash": "0x2d65b0bf469388928ee9af8bcd56cc57f9542b7399ec373e786b62b96e87e382",
-            "blockNumber": 4423
+            "transactionHash": "0x977f835a5ba219d3d22c974ae357c639b9d615c2d1968346fbff304d42607043",
+            "blockNumber": 7540
           },
           "prepare": {
-            "transactionHash": "0x5f8c162007ae31615cb6161635ce7e54a2864957b75bba1050fdb1f37cad118d",
-            "blockNumber": 4424
+            "transactionHash": "0x0fa1f6c0c8507252e45547ccc6b64273ff4635593ffa2a4a068ce12d9079a77e",
+            "blockNumber": 7541
           },
           "delegate": {
-            "transactionHash": "0xf89d31e3b4fce959445955699f25588637f3e09bb0c627fb484bd158f7652820",
-            "blockNumber": 4428
+            "transactionHash": "0x1283a7633e41bb1a9377a191bd4e631d69b8d87b2c2ac2ffbb12a8c889b0f000",
+            "blockNumber": 7545
           },
           "eligibility": {
-            "transactionHash": "0xea94a280278bdee88566d5ccad97289012e05b011836882260a60e5d6d4262e3",
-            "blockNumber": 4422
+            "transactionHash": "0xd6b3f463c7854876739964ffd0d7bf1f0bfe90745c150dbf23f4d6735ebb1274",
+            "blockNumber": 7539
           },
           "recover/cancel-atom": {
-            "transactionHash": "0x1a96714b8963237bdb771fd5e0d4b200dca6bb9790f406213dc24044adfa7597",
-            "blockNumber": 4430
+            "transactionHash": "0x1938f0e6b9472a03198d409d9f042ed10ce64aab81fac169234e5de174cd0cc7",
+            "blockNumber": 7546
           }
         }
       }
     },
     "bank": {
-      "awardReference": "AW-57d593eb-0695-426b-a126-0c3cc39203d3",
+      "awardReference": "AW-968e5319-7589-4be4-87c1-dbc98051fb1d",
       "organizationId": "bri",
-      "auctionId": "d3bd7235-7a89-42d3-8b9e-bd252c840466",
-      "seriesCode": "SRBI-022",
-      "trancheReference": "SRBI-022-T1",
+      "auctionId": "25b04072-87c9-4274-bc77-ce4bcb1ccacb",
+      "seriesCode": "SRBI-003",
+      "trancheReference": "SRBI-003-T1",
       "nominal": "1000000000",
       "price": "98.25",
       "settlementAmount": "9825000000000",
@@ -1004,144 +995,144 @@
       "history": [
         {
           "status": "NOTIFIED",
-          "at": "2026-12-18T22:40:06.590591+00:00"
+          "at": "2026-12-19T03:16:05.612529+00:00"
         },
         {
           "status": "PREPARING",
-          "at": "2026-12-18T22:40:08.513295+00:00"
+          "at": "2026-12-19T03:16:07.629982+00:00"
         },
         {
           "status": "PREPARED",
-          "at": "2026-12-18T22:40:10.182308+00:00"
+          "at": "2026-12-19T03:16:10.220555+00:00"
         },
         {
           "status": "CANCELLING",
-          "at": "2026-12-18T22:40:18.953181+00:00"
+          "at": "2026-12-19T03:16:17.915585+00:00"
         },
         {
           "status": "CANCELLED",
-          "at": "2026-12-18T22:40:23.744519+00:00"
+          "at": "2026-12-19T03:16:22.795097+00:00"
         }
       ],
-      "deadline": "2026-12-18T23:10:01.000Z",
-      "dfabiLockId": "0xf3511d550678a76209a886e95ff42ce8a80947bcae16b4abca6ef51127bb6fc1",
-      "rdLockId": "0xce0b4f7df14d5dddda021a7dcec4d452f4ee6b42607e3c2a5e95556e80e76bc6",
+      "deadline": "2026-12-19T03:45:59.000Z",
+      "dfabiLockId": "0x0f776c0ea541f41265bcd87afabfd9af74351da71ae78fa9eea63761fbd57326",
+      "rdLockId": "0x328d444007888cf8c922a890552058a50842262716003eda989370f7f7d3ceb8",
       "atom": null,
       "failure": "Cancelled by a Bank Operator",
       "finality": null,
       "attempt": {
         "attemptNumber": 1,
         "status": "CANCELLED",
-        "deadline": "2026-12-18T23:10:01.000Z",
+        "deadline": "2026-12-19T03:45:59.000Z",
         "escalatedAt": null,
         "locks": [
           {
-            "noto": "0x8544a8f721f3ab2e8c7d943137e9d0f3a0bff877",
-            "lockId": "0xf3511d550678a76209a886e95ff42ce8a80947bcae16b4abca6ef51127bb6fc1",
+            "noto": "0x53638869fe4c20dc873d3f582aa1d828aa009d68",
+            "lockId": "0x0f776c0ea541f41265bcd87afabfd9af74351da71ae78fa9eea63761fbd57326",
             "amount": "10000000000000"
           },
           {
-            "noto": "0x4c50de871c563115ec2b07699c237a175e236f61",
-            "lockId": "0xce0b4f7df14d5dddda021a7dcec4d452f4ee6b42607e3c2a5e95556e80e76bc6",
+            "noto": "0xd021c895bae857800b0544dbda0b97973471184c",
+            "lockId": "0x328d444007888cf8c922a890552058a50842262716003eda989370f7f7d3ceb8",
             "amount": "9825000000000"
           }
         ],
         "transactions": {
           "lock": {
-            "transactionHash": "0xd1118aa610cabd04ccc01553aa66417781c46589b12f3c1c767e989170b50687",
-            "blockNumber": 4425
+            "transactionHash": "0x7605c8cecf1ab4b0a65e065321713271dfed6eee17aae9cd1e5c2c928240855b",
+            "blockNumber": 7542
           },
           "prepare": {
-            "transactionHash": "0x0b0823a402542001f077ef99cdd2cac0ad72d13a490dad624a889de8d7734fd2",
-            "blockNumber": 4426
+            "transactionHash": "0x888d445871d70680b82b04e547ff1d3407a8f4e941fff2d9e0ee0c7def2982f5",
+            "blockNumber": 7543
           },
-          "recover/prepare/0xce0b4f7df14d5dddda021a7dcec4d452f4ee6b42607e3c2a5e95556e80e76bc6": {
-            "transactionHash": "0x624a93b01c713ed933ce3b85c9e41e6c25505e6f0808c57dcad9ad0a9a1250a6",
-            "blockNumber": 4429
+          "recover/prepare/0x328d444007888cf8c922a890552058a50842262716003eda989370f7f7d3ceb8": {
+            "transactionHash": "0x850bc3d0702c0ba9eb4f45c325521a01e2ea7823fb747b98591466b4a108bbec",
+            "blockNumber": 7546
           },
-          "recover/cancel-lock/0xce0b4f7df14d5dddda021a7dcec4d452f4ee6b42607e3c2a5e95556e80e76bc6": {
-            "transactionHash": "0x826e419ed47e449fee86264c4e6750091c7c34d34013f4482fa040f83bd20c40",
-            "blockNumber": 4431
+          "recover/cancel-lock/0x328d444007888cf8c922a890552058a50842262716003eda989370f7f7d3ceb8": {
+            "transactionHash": "0x9f41780fc3f6f85c1b50b6a9cd079221a54b97da588824510b75080039bbcb4d",
+            "blockNumber": 7548
           },
-          "recover/delegate-to-owner/0xce0b4f7df14d5dddda021a7dcec4d452f4ee6b42607e3c2a5e95556e80e76bc6": {
-            "transactionHash": "0xcfc7fc3d054e3157e79cc5107d59c2fa3dd1d1cf9af67911e4091e4428ffa190",
-            "blockNumber": 4430
+          "recover/delegate-to-owner/0x328d444007888cf8c922a890552058a50842262716003eda989370f7f7d3ceb8": {
+            "transactionHash": "0x0be72c2fb01816e7133a5473e89814ee813a93d8f124d616506837cb20e77b9d",
+            "blockNumber": 7547
           }
         }
       }
     },
     "burn": {
-      "id": "93787204-c6ac-4f90-90e0-fe31615336d7",
-      "trancheId": "f3af6286-b921-47e9-946c-d046dc0320a2",
-      "trancheReference": "SRBI-022-T1",
+      "id": "b1a8b445-b9b4-42f7-b90b-1f46e1c3b089",
+      "trancheId": "b9ce50cf-44e0-474b-a8b2-61aa157982ec",
+      "trancheReference": "SRBI-003-T1",
       "amount": "1000000000",
       "settled": "0",
       "status": "APPROVED",
-      "makerId": "37e7b7c4-7a21-4809-8a8e-47d001ba8335",
-      "checkerId": "f1b3191f-1e04-4aa0-bcdf-8a4f9775c607",
-      "createdAt": "2026-12-18T22:40:31.264Z",
-      "decidedAt": "2026-12-18T22:40:31.272Z",
+      "makerId": "d2eb2f53-f058-4560-a67e-5bcc591786ec",
+      "checkerId": "7ad24e8f-3a5d-4a8c-aa9c-45fc5ec15b4c",
+      "createdAt": "2026-12-19T03:16:30.202Z",
+      "decidedAt": "2026-12-19T03:16:30.210Z",
       "burned": {
-        "transactionHash": "0x9227783cf17c8446f7766c5ed58b8a887c21a13e199c932ffe6fc975c715ac95",
-        "blockNumber": 4433
+        "transactionHash": "0xefbeb55985c009d1d630b7690a5c4708a7c8ad02a29213479ef89bb0383a3d16",
+        "blockNumber": 7550
       },
       "failure": null
     },
     "minted": {
-      "id": "8722b62c-9bc2-4439-864d-0e08a1cb053b",
-      "trancheId": "f3af6286-b921-47e9-946c-d046dc0320a2",
-      "trancheReference": "SRBI-022-T1",
+      "id": "dea000f6-bdb4-4c8e-93ba-03dfa3db6b3e",
+      "trancheId": "b9ce50cf-44e0-474b-a8b2-61aa157982ec",
+      "trancheReference": "SRBI-003-T1",
       "amount": "1000000000",
       "status": "APPROVED",
-      "makerId": "37e7b7c4-7a21-4809-8a8e-47d001ba8335",
-      "checkerId": "f1b3191f-1e04-4aa0-bcdf-8a4f9775c607",
-      "createdAt": "2026-12-18T22:39:57.353Z",
-      "decidedAt": "2026-12-18T22:39:58.398Z",
+      "makerId": "d2eb2f53-f058-4560-a67e-5bcc591786ec",
+      "checkerId": "7ad24e8f-3a5d-4a8c-aa9c-45fc5ec15b4c",
+      "createdAt": "2026-12-19T03:15:56.750Z",
+      "decidedAt": "2026-12-19T03:15:57.413Z",
       "minted": {
-        "transactionHash": "0x957e2b3b3fa0931b5eb653686d2f0c62d66e13fa25e1578ebd7d30ed66915a06",
-        "blockNumber": 4421
+        "transactionHash": "0x48dd953452fdf7f6b9e65b6f02642c9b94263e36cffb3ce65255562b6b10194a",
+        "blockNumber": 7538
       }
     }
   },
   "sweep": {
     "sweep": {
-      "id": "cfe9e15e-9f0f-4f3f-8b30-37cc295ed867",
-      "trancheId": "a92665a1-2e52-4d0e-a5aa-a92b65067fb6",
-      "trancheReference": "SRBI-021-T1",
-      "seriesCode": "SRBI-021",
-      "conversionReference": "CR-5117b411-a95d-4dc3-a7b9-f4aad6cdfe4b",
+      "id": "45c42d38-7a9e-49d1-9691-d65ee006a55a",
+      "trancheId": "07f85165-6423-4601-adce-6aaa68122ea3",
+      "trancheReference": "SRBI-002-T1",
+      "seriesCode": "SRBI-002",
+      "conversionReference": "CR-274090f4-7e6f-4712-895e-053f29dcd9ec",
       "amount": "29445000000000",
       "issuerAccount": "bi.monetary-operations",
       "status": "SWEPT",
-      "makerId": "37e7b7c4-7a21-4809-8a8e-47d001ba8335",
-      "checkerId": "f1b3191f-1e04-4aa0-bcdf-8a4f9775c607",
-      "createdAt": "2026-12-18T22:40:33.512Z",
-      "decidedAt": "2026-12-18T22:40:33.519Z",
+      "makerId": "d2eb2f53-f058-4560-a67e-5bcc591786ec",
+      "checkerId": "7ad24e8f-3a5d-4a8c-aa9c-45fc5ec15b4c",
+      "createdAt": "2026-12-19T03:16:34.419Z",
+      "decidedAt": "2026-12-19T03:16:34.427Z",
       "authorization": {
-        "transactionHash": "0x01decb6a082fbd397a4cf540a937fb6793844cee51735a73ea65878b070e3a6f",
-        "blockNumber": 4434
+        "transactionHash": "0x86846ee6b446816e949a8d2596159c3d21b1cac7612c15ace895fcfc87420c33",
+        "blockNumber": 7551
       },
       "burned": {
-        "transactionHash": "0x7170515f1d20ebce2ca3b9997c18ae2bc28917ccbe661ec56ea2ee7682929a7b",
-        "blockNumber": 4435
+        "transactionHash": "0xeaa7a589c254bd95fd4bf9f7aada14e5679b3e83984fe3735a9a2a71ffb4f5d1",
+        "blockNumber": 7552
       },
       "credit": {
-        "confirmationId": "12ab38ca-da74-4fbf-8f0b-ebfe70379593",
-        "confirmedAt": "2026-12-18T22:40:36.370Z"
+        "confirmationId": "319834fc-b71e-408c-8788-85eb108b9a88",
+        "confirmedAt": "2026-12-19T03:16:37.349Z"
       },
       "failure": null
     },
     "run": {
-      "id": "eb2b9599-a5ee-4fc0-93a8-f3501134cd58",
+      "id": "1798fa71-c4e2-43d3-a2ed-96199da750db",
       "organizationId": "bi",
       "trigger": "INTERVAL",
-      "checkpointBlock": 4457,
-      "t": "247025000000000",
-      "s": "247025000000000",
+      "checkpointBlock": 7582,
+      "t": "79680000000000",
+      "s": "79680000000000",
       "iP": "0",
       "rP": "0",
       "failure": null,
-      "startedAt": "2026-12-18T22:44:21.678Z",
+      "startedAt": "2026-12-19T03:21:37.302Z",
       "findings": []
     }
   }
