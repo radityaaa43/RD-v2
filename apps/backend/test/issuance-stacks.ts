@@ -49,9 +49,10 @@ export interface Conversion {
   actions: string[];
 }
 
+/** Polls until `done` holds: by the clock, not a count of polls, so a loaded run waits as long as an idle one. */
 export async function until<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> {
   let value = await read();
-  for (let i = 0; i < 300 && !done(value); i++) {
+  for (const deadline = Date.now() + 10_000; !done(value) && Date.now() < deadline; ) {
     await new Promise((r) => setTimeout(r, 10));
     value = await read();
   }

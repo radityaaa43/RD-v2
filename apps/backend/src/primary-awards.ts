@@ -28,7 +28,7 @@ import type { Envelope } from './business-message.ts';
 import { versionInEffect, wibDate } from './business-calendar.ts';
 import { checkCalendarVersion, heldVersions } from './calendar.ts';
 import { awardCommitment } from './commitments.ts';
-import { biOrganizationId, type OrganizationConfig } from './config.ts';
+import { biOrganizationId, ledgerUnitsPerRupiah, type OrganizationConfig } from './config.ts';
 import { transaction } from './db.ts';
 import { dfabiSigningIdentities, rdInstance } from './deployments.ts';
 import { enqueueMessage, markSettlementFinalized, type Messaging } from './messaging.ts';
@@ -68,7 +68,6 @@ const cancellableList = cancellable.map((s) => `'${s}'`).join(', ');
 const operationType = 'dfabi.primary-award';
 /** The default atom deadline D_trade (spec §6.2). */
 export const defaultAtomDeadlineMs = 30 * 60_000;
-const ledgerUnitsPerRupiah = 10_000n; // ADR-0003
 
 type Leg = Omit<PreparedLock, 'receipt'>;
 
@@ -336,6 +335,8 @@ export async function trancheDistribution(pool: pg.Pool, paladin: PaladinAdapter
   return {
     open: rows.filter((w) => !finalStatuses.includes(w.status)).length,
     locked,
+    /** The Nominal of every Award BI has discovered for the Tranche, rupiah. */
+    awarded: rows.reduce((sum, w) => sum + BigInt(w.nominal), 0n),
     settled: rows.filter((w) => w.status === 'SETTLED').reduce((sum, w) => sum + BigInt(w.nominal), 0n),
     /** The RD the settled Awards paid into bi.rd.treasury, raw units: the Tranche's proceeds (spec §5.11). */
     received: rows.filter((w) => w.status === 'SETTLED').reduce((sum, w) => sum + BigInt(w.settlement_amount), 0n),

@@ -53,6 +53,12 @@ let checkpointBlock: number;
 const biPost = (url: string, session: Session, payload?: object) => s.bi.stack.app.inject({ method: 'POST', url, ...session, payload });
 const biGet = (url: string, session = s.biOperator) => s.bi.stack.app.inject({ method: 'GET', url, cookies: session.cookies });
 const briGet = (url: string) => s.bri.stack.app.inject({ method: 'GET', url, cookies: s.briOperator.cookies });
+/** BRI's Operator asks to redeem its Entitlement and BRI's Approver approves it (D5, like rd.redemption); the approval's response. */
+const redeem = async (entitlementId: string) => {
+  const made = await s.bri.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...s.briOperator, payload: { operation: 'dfabi.redemption', payload: { entitlementId } } });
+  expect(made.statusCode, made.body).toBe(201);
+  return s.bri.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...s.briApprover });
+};
 const events = async () => (await biGet('/v1/redemption-events')).json() as RedemptionEvent[];
 const redemptionsAt = async (side: 'bi' | 'bri') => ((side === 'bi' ? await biGet('/v1/redemptions') : await briGet('/v1/redemptions')).json() as Redemption[]);
 /** A reconciliation run of BI's RD supply and hook mirror now (spec §9.5): the latest run with its findings. */
@@ -208,6 +214,20 @@ describe('the Redemption of an SBN Series at Maturity', () => {
     expect(s.ledger.balances.get(instance.noto)!.get(s.ledger.addressOf('bri', 'bri.dfabi.holding'))).toBe(held);
   });
 
+  it('burn-locks nothing on the Operator alone: redeeming needs a Bank Approver, never its maker (D5)', async () => {
+    const [r] = await redemptionsAt('bri');
+    expect((await s.bri.stack.app.inject({ method: 'POST', url: `/v1/redemptions/${r!.entitlementId}/redeem`, ...s.briOperator })).statusCode).toBe(404);
+    const made = await s.bri.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...s.briOperator, payload: { operation: 'dfabi.redemption', payload: { entitlementId: r!.entitlementId } } });
+    expect(made.statusCode, made.body).toBe(201);
+    expect((await s.bri.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...s.briOperator })).statusCode).toBe(403);
+    await new Promise((done) => setTimeout(done, 100));
+    expect((await redemptionsAt('bri'))[0]!.status).toBe('OPEN');
+    // A second request while one waits is refused; the waiting one is rejected so later tests redeem afresh.
+    const again = await s.bri.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...s.briOperator, payload: { operation: 'dfabi.redemption', payload: { entitlementId: r!.entitlementId } } });
+    expect(again.statusCode).toBe(409);
+    expect((await s.bri.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/reject`, ...s.briApprover })).statusCode).toBe(200);
+  });
+
   const tradeLock = id(0x7ade);
   it('redeems only the spendable holding: holdings locked in an expired trade are recovered first', async () => {
     const bri = s.ledger.addressOf('bri', 'bri.dfabi.holding');
@@ -216,7 +236,7 @@ describe('the Redemption of an SBN Series at Maturity', () => {
     s.ledger.locks.set(tradeLock, { noto: instance.noto, owner: bri, amount: trade, spender: bri, recipients: [{ to: bri, amount: trade }], active: true });
     const [r] = await redemptionsAt('bri');
 
-    const res = await s.bri.stack.app.inject({ method: 'POST', url: `/v1/redemptions/${r!.entitlementId}/redeem`, ...s.briOperator });
+    const res = await redeem(r!.entitlementId);
 
     expect(res.statusCode).toBe(200);
     const after = await until(async () => (await redemptionsAt('bri'))[0]!, (x) => x.status === 'OPEN' && !!x.failure);
@@ -228,7 +248,7 @@ describe('the Redemption of an SBN Series at Maturity', () => {
 
   it('holds the atom until Maturity: both legs delegated, the Payment Authorization RESERVED (T23)', async () => {
     const [r] = await redemptionsAt('bri');
-    await s.bri.stack.app.inject({ method: 'POST', url: `/v1/redemptions/${r!.entitlementId}/redeem`, ...s.briOperator });
+    await redeem(r!.entitlementId);
 
     const { bi } = await both((a, b) => a.status === 'DELEGATED' && b.status === 'DELEGATED' && !!a.failure);
 
@@ -259,7 +279,7 @@ describe('the Redemption of an SBN Series at Maturity', () => {
   it('settles a new attempt atomically from Maturity: the holding burns, BRI is paid, the authorization CONSUMED (T21)', async () => {
     clock.offsetMs = 31 * minute;
     const [r] = await redemptionsAt('bri');
-    await s.bri.stack.app.inject({ method: 'POST', url: `/v1/redemptions/${r!.entitlementId}/redeem`, ...s.briOperator });
+    await redeem(r!.entitlementId);
     await both((a, b) => a.status === 'DELEGATED' && b.status === 'DELEGATED');
     clock.offsetMs = 60.5 * minute;
 
@@ -331,7 +351,7 @@ describe('the Redemption Event of an SRBI Series', () => {
   it('never reuses the authorization of a final atom whose callback is incomplete (T22)', async () => {
     const { bri: open } = await both((_a, b) => b.status === 'OPEN');
     clock.offsetMs = 31 * minute;
-    await s.bri.stack.app.inject({ method: 'POST', url: `/v1/redemptions/${open.entitlementId}/redeem`, ...s.briOperator });
+    await redeem(open.entitlementId);
     await both((a, b) => a.status === 'DELEGATED' && b.status === 'DELEGATED');
     s.ledger.callbacksFail = true;
     clock.offsetMs = 60.5 * minute;

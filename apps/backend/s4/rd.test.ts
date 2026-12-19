@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { instructed, minutes, psql, runId, until, users, type Users, fourOrganizations } from './api.ts';
 import { saveEvidence } from './orgs.ts';
 import { checkFivePerspectives, head } from './perspectives.ts';
-import { ensureCalendar, ensureRd, ensureRdEligible, groupOf, issueRd, raw, rdBalance, type Instance } from './setup.ts';
+import { ensureCalendar, ensureRd, ensureRdEligible, groupOf, issueRd, raw, rdBalance, redeemAllRd, type Instance } from './setup.ts';
 
 const issued = { bri: BigInt(raw(7_654_321)), mandiri: BigInt(raw(3_456_789)) };
 const paid = BigInt(raw(1_234_567));
@@ -43,7 +43,10 @@ describe.skipIf(!fourOrganizations)('RD use cases on the four-Organization deplo
       { organizationId: 'bi', wallet: 'bi.rd.treasury' },
     ]);
   }, minutes(30));
-  afterAll(() => saveEvidence('111-rd', evidence));
+  afterAll(async () => {
+    saveEvidence('111-rd', evidence);
+    await redeemAllRd(u);
+  }, minutes(30));
 
   test("every bank's backend discovered RD from AssetRegistry on its own node, with no address entered (AC-02.6)", async () => {
     for (const bank of [u.bri, u.mandiri, u.bca]) {

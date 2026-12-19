@@ -3,7 +3,7 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
-import { namedReverts, paladinAdapter } from '../src/paladin.ts';
+import { isLedgerRevert, namedReverts, paladinAdapter } from '../src/paladin.ts';
 
 describe('named reverts', () => {
   it('names the settlement guard errors Paladin could not decode', () => {
@@ -39,5 +39,12 @@ describe('named reverts from the node', () => {
     } finally {
       node.close();
     }
+  });
+
+  it('one detector tells a ledger revert from a node that did not answer (PO1)', () => {
+    expect(isLedgerRevert(new Error('dfabi-policy/1: reverted: 0x9f201845 (LeaseLapsed)'))).toBe(true);
+    expect(isLedgerRevert(new Error('reverted: InsideFreezeWindow'))).toBe(true);
+    expect(isLedgerRevert(new Error('dfabi-policy/1: no receipt within 30s'))).toBe(false);
+    expect(isLedgerRevert('reverted: x')).toBe(false);
   });
 });

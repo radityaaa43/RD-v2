@@ -179,6 +179,30 @@ describe('RD Issuance failure handling and recovery', () => {
     await env.bri.process();
   });
 
+  it('stops a debited issuance once RD is COMPROMISED: no mint is sent; void and reversal stay open (§5.11, §8.7)', async () => {
+    const hook = env.ledger.hooks.get(env.hook)!;
+    hook.conversionPaused = true; // holds the issuance at MINT_PENDING, registered and debited
+    const before = mints();
+    const requestId = await env.requestIssuance('670000000');
+    await env.bri.deliver();
+    await env.bi.process();
+    await env.biUntil(requestId, (c) => c.status === 'MINT_PENDING' && /conversion pause/.test(c.failure ?? ''));
+
+    await env.bi.stack.pool.query(`UPDATE asset_instance SET status = 'COMPROMISED' WHERE series_code = 'RD'`);
+    try {
+      hook.conversionPaused = false; // the hook would take the mint now: the backend must not send it
+      const stopped = await env.biUntil(requestId, (c) => /COMPROMISED/.test(c.failure ?? ''));
+      expect(stopped).toMatchObject({ status: 'MINT_PENDING', attempt: { status: 'PENDING' } });
+      await new Promise((r) => setTimeout(r, 200));
+      expect(mints()).toBe(before);
+    } finally {
+      await env.bi.stack.pool.query(`UPDATE asset_instance SET status = 'ACTIVE' WHERE series_code = 'RD'`);
+    }
+    await env.biUntil(requestId, (c) => c.status === 'ISSUED');
+    await env.bi.deliver();
+    await env.bri.process();
+  });
+
   it('escalates an issuance past the conversion settlement time limit without reading it as failure', async () => {
     const stuck = await stuckIssuance('900000000');
     expect(stuck.actions).toEqual([]); // nothing to compensate yet: the mint may still land

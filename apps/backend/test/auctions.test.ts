@@ -180,7 +180,8 @@ describe('a BI Operator creates an Auction in Mock D-ETP', () => {
     expect((await biGet(`/v1/auctions/${auction.id}`, biApprover)).json()).toMatchObject({ id: auction.id, status: 'OPEN' });
     for (const id of ['bri', 'mandiri'] as const) {
       expect((await bankGet(id, '/v1/auctions')).json()).toContainEqual(
-        expect.objectContaining({ id: auction.id, seriesCode: 'SRBI-001', settlementDate: '2027-01-08', denomination: '1000000000', method: 'UNIFORM_PRICE', quote: 'PRICE' }),
+        // §7.6: a date-dependent message carries the Business Calendar version in effect on its settlement date.
+        expect.objectContaining({ id: auction.id, seriesCode: 'SRBI-001', settlementDate: '2027-01-08', calendarVersion: 1, denomination: '1000000000', method: 'UNIFORM_PRICE', quote: 'PRICE' }),
       );
     }
     expect((await bankGet('bca', '/v1/auctions')).json()).toEqual([]);

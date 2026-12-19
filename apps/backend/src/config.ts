@@ -6,6 +6,13 @@ export type Role = 'bi' | 'bank';
 /** Bank Indonesia's Organization id: the one BI of the sandbox, the source of the Business Calendar. */
 export const biOrganizationId = 'bi';
 
+/** Raw ledger units per rupiah: every Noto keeps ledger scale 4 (ADR-0003). */
+export const ledgerUnitsPerRupiah = 10_000n;
+/** A bank's RD Settlement Wallet (spec §2.3): the only destination of its RD Issuance and source of its RD Redemption. */
+export const settlementWallet = (bank: string) => `${bank}.rd.settlement`;
+/** A bank's DFABI Holding Wallet (spec §2.3). */
+export const holdingWallet = (bank: string) => `${bank}.dfabi.holding`;
+
 /** A ledger account for one business function, bound to the Signing Identity that signs for it (spec §2.3). */
 export interface Wallet {
   id: string;
@@ -62,8 +69,6 @@ export interface Config {
   leaseValidMs?: number;
   /** How often the registry listener polls for events; every tenth poll also reconciles from the first block. */
   registryPollMs?: number;
-  /** The DLT platform identifier written into BDT documents (spec §2.5); the devnet's QBFT chain when absent. */
-  dltPlatformIdentifier?: string;
   /** How often BI's RD Issuance saga and its ledger listener run. */
   ledgerPollMs?: number;
   /** How often BI's RD supply reconciliation runs (spec §6.2: 5 minutes). */
@@ -182,7 +187,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     leaseGuardAddress: env.LEASE_GUARD_ADDRESS || undefined,
     leaseRenewMs: env.LEASE_RENEW_MS ? Number(env.LEASE_RENEW_MS) : undefined,
     leaseValidMs: env.LEASE_VALID_MS ? Number(env.LEASE_VALID_MS) : undefined,
-    dltPlatformIdentifier: env.DLT_PLATFORM_IDENTIFIER || undefined,
     reconciliationIntervalMs: env.RECONCILIATION_INTERVAL_MS ? Number(env.RECONCILIATION_INTERVAL_MS) : undefined,
     conversionSettlementLimitMs: env.CONVERSION_SETTLEMENT_LIMIT_MS ? Number(env.CONVERSION_SETTLEMENT_LIMIT_MS) : undefined,
     recoveryGracePeriodMs: env.RECOVERY_GRACE_PERIOD_MS ? Number(env.RECOVERY_GRACE_PERIOD_MS) : undefined,

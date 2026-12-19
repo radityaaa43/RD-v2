@@ -7,10 +7,10 @@
 // and AC-11.1: from Maturity each holder is paid by one atom. Last, the Series retires under maker-checker (#102): the full
 // Retirement flow, which S3 could only drive at its ledger half.
 import { beforeAll, afterAll, describe, expect, test } from 'vitest';
-import { fourOrganizations, minutes, nodeOf, psql, runId, until, users, type User, type Users } from './api.ts';
+import { fourOrganizations, instructed, minutes, nodeOf, psql, runId, until, users, type User, type Users } from './api.ts';
 import { saveEvidence } from './orgs.ts';
 import { checkFivePerspectives, head } from './perspectives.ts';
-import { authorizeMint, awarded, besuNow, deployedSeries, ensureCalendar, ensureRd, ensureRdEligible, groupOf, issueRd, rdBalance, registryAddress, setRegistryMetadata, settledAward, symbol, type Instance, type Series } from './setup.ts';
+import { authorizeMint, awarded, besuNow, deployedSeries, ensureCalendar, ensureRd, ensureRdEligible, groupOf, type Instance, issueRd, rdBalance, redeemAllRd, registryAddress, type Series, setRegistryMetadata, settledAward, symbol } from './setup.ts';
 
 const NOMINAL = 1_000_000_000n; // one SRBI Denomination per bank
 const HELD = NOMINAL * 10_000n; // on the ledger, at scale 4
@@ -50,8 +50,7 @@ describe.skipIf(!fourOrganizations)('Maturity Redemption and Retirement across t
   const of = (rows: Redemption[], org: Holder) => rows.find((r) => r.organizationId === org);
   const redeem = async (org: Holder) => {
     const [r] = await redemptions(u[org].operator);
-    const res = await u[org].operator.post(`/v1/redemptions/${r!.entitlementId}/redeem`);
-    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    await instructed(u[org].operator, u[org].approver, 'dfabi.redemption', { entitlementId: r!.entitlementId }); // D5: a Bank Approver checks it
   };
   const registryStatus = async () => (await bi.registryEntry(registry, series.instance.instanceId)).status;
   /** Every bank's backend shows the Series in `status`, as each discovered it from the registry through its own node. */
@@ -89,7 +88,10 @@ describe.skipIf(!fourOrganizations)('Maturity Redemption and Retirement across t
     await setMetadata({ tradingCutoff: now + 5, maturityDate: now + 3 * 3600 });
     await until(besuNow, (t) => t > now + 8, minutes(1));
   }, minutes(45));
-  afterAll(() => saveEvidence('111-redemption', evidence));
+  afterAll(async () => {
+    saveEvidence('111-redemption', evidence);
+    await redeemAllRd(u);
+  }, minutes(30));
 
   test('AC-11.1: the Redemption Event under maker-checker takes the snapshot, debits the issuer once and funds bi.rd.treasury once; trading closes on every bank', async () => {
     const made = await until(() => u.bi.operator.post('/v1/redemption-events', { assetInstanceId: series.instance.id }), (res) => res.status !== 409 || !/checkpoint-not-reached|mirror-lagging/.test(JSON.stringify(res.body)), minutes(3));

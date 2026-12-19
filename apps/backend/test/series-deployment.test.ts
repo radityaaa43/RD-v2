@@ -335,12 +335,14 @@ describe('a bank backend discovers a deployed Series (AC-02.6)', () => {
   let env: Awaited<ReturnType<typeof biStack>>;
   let bank: Awaited<ReturnType<typeof startStack>>;
   let viewer: Session;
+  let bankIpfs: ReturnType<typeof scriptedIpfs>;
   beforeAll(async () => {
     env = await biStack();
+    bankIpfs = scriptedIpfs(env.swarm);
     // One ledger and one private swarm: what BI registers and pins, the bank's nodes see.
     bank = await startStack(
       'bank',
-      { paladin: scriptedPaladin({ node: 'bri', blockHeight: 1 }, env.ledger), ipfs: scriptedIpfs(env.swarm) },
+      { paladin: scriptedPaladin({ node: 'bri', blockHeight: 1 }, env.ledger), ipfs: bankIpfs },
       { assetRegistryAddress: env.registry, registryPollMs: 20 },
     );
     viewer = await bank.signIn('bank.viewer');
@@ -373,6 +375,11 @@ describe('a bank backend discovers a deployed Series (AC-02.6)', () => {
       freezeWindow: null,
     });
     expect(terms).toMatchObject({ seriesCode: 'SRBI-001', termsVersion: '1', bdtCid: series.inForce.bdtCid, verified: true, problems: [] });
+    // §2.5: the manifest references the Business Calendar and the version the terms were approved under.
+    expect(terms.manifest).toMatchObject({ businessCalendar: 'IDJA', businessCalendarVersion: 1 });
+    // §2.10: the bank's own IPFS node pins the terms it holds, so it can verify them without BI's node (AC-N02.1).
+    for (let i = 0; i < 300 && !bankIpfs.pinned.has(series.inForce.bdtCid); i++) await new Promise((r) => setTimeout(r, 10));
+    expect([...bankIpfs.pinned]).toEqual(expect.arrayContaining([series.inForce.termsManifestCid, series.inForce.bdtCid]));
     expect(terms.manifest).toMatchObject({ extensionTerms: { tokenSymbol: 'SRBIT1', ledgerScale: 4 } });
   });
 });

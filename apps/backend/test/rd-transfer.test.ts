@@ -186,4 +186,45 @@ describe('RD transfer from Bank BRI to Bank Mandiri', () => {
     expect((await make({ recipient: 'mandiri', amount: '150' })).statusCode).toBe(400);
     expect((await make({ recipient: 'bri', amount: String(RP_100K) })).json()).toMatchObject({ status: 409, type: expect.stringContaining('counterparty-not-allowed') });
   });
+  it('sends no approved transfer once its own check or BI marks RD COMPROMISED (§5.11)', async () => {
+    await eligible('bca', true);
+    const before = transfersOnLedger();
+    env.briScript.down = true; // the approved transfer cannot be sent yet
+    const id = await pay('bca', RP_100K);
+    await env.bri.stack.pool.query(`UPDATE registry_instance SET integrity_status = 'COMPROMISED' WHERE series_code = 'RD'`);
+    try {
+      env.briScript.down = false;
+      const held = await briUntil(id, (t) => /COMPROMISED/.test(t.failure ?? ''));
+      expect(held.status).toBe('PENDING');
+      await new Promise((r) => setTimeout(r, 200));
+      expect(transfersOnLedger()).toBe(before);
+    } finally {
+      await env.bri.stack.pool.query(`UPDATE registry_instance SET integrity_status = 'CLEAN' WHERE series_code = 'RD'`);
+    }
+    await briUntil(id, (t) => t.status === 'SETTLED');
+  });
+
+  it("records an incoming payment whose states reach the payee's node after the block was processed (#82)", async () => {
+    env.ledger.lateNodes.add('bca');
+    try {
+      const id = await pay('bca', RP_100K);
+      const settled = await briUntil(id, (t) => t.status === 'SETTLED');
+      const paid = (items: Transfer[]) => items.filter((t) => t.ledger?.transactionHash === settled.ledger!.transactionHash);
+      // A later RD event moves Bank BCA's polls past the block while it holds no state of it.
+      const minted = await env.requestIssuance(String(RP_100K));
+      await env.bri.deliver();
+      await env.bi.process();
+      await env.biUntil(minted, (c) => c.status === 'ISSUED');
+      await new Promise((r) => setTimeout(r, 300));
+      expect(paid(await transfersOf(bca, bcaViewer))).toEqual([]);
+      env.ledger.distributeLateStates();
+      const incoming = await until(
+        async () => paid(await transfersOf(bca, bcaViewer)),
+        (items) => items.length > 0,
+      );
+      expect(incoming).toEqual([expect.objectContaining({ direction: 'INCOMING', amount: String(RP_100K), status: 'SETTLED' })]);
+    } finally {
+      env.ledger.lateNodes.delete('bca');
+    }
+  });
 });

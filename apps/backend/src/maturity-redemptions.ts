@@ -680,7 +680,6 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
   };
 }
 
-const hash32 = { type: ['string', 'null'], pattern: '^0x[0-9a-fA-F]{64}$' } as const;
 const raw = (description: string) => ({ type: 'string', pattern: '^[0-9]+$', description }) as const;
 const redemptionSchema = {
   type: 'object',
@@ -773,7 +772,6 @@ const toEvent = (e: EventRow) => ({
 });
 
 const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } };
-const entitlementParams = { type: 'object', required: ['entitlementId'], properties: { entitlementId: hash32 } };
 
 export interface RedemptionRouteOptions {
   pool: pg.Pool;
@@ -786,7 +784,25 @@ export interface RedemptionRouteOptions {
   custodian?: string;
 }
 
-/** Redemption Events on BI (snapshot, approvals) and Redemptions on both stacks (a bank's Operator redeems its own). */
+/**
+ * A bank redeems its own Entitlement under maker-checker (D5): the Bank Operator asks, a Bank Approver approves, as for
+ * `rd.redemption`. On approval the DFABI Holding Wallet burn-locks the holding for one Settlement Attempt.
+ */
+export async function checkRedemption(db: pg.Pool | pg.PoolClient, { entitlementId }: { entitlementId: string }, approving: boolean) {
+  const { rows } = await db.query<{ status: RedemptionStatus }>(`SELECT status FROM redemption WHERE entitlement_id = $1${approving ? ' FOR UPDATE' : ''}`, [entitlementId.toLowerCase()]);
+  if (!rows[0]) throw new Problem(404, 'not-found', 'No such Redemption');
+  if (rows[0].status !== 'OPEN') throw new Problem(409, 'wrong-status', 'The Redemption is not OPEN');
+  if (approving) return;
+  const pending = await db.query(`SELECT 1 FROM instruction WHERE operation = 'dfabi.redemption' AND status = 'pending' AND lower(payload->>'entitlementId') = $1`, [entitlementId.toLowerCase()]);
+  if (pending.rowCount) throw new Problem(409, 'redemption-requested', 'A redemption of this Entitlement already waits for approval');
+}
+
+export async function approveRedemption(db: pg.PoolClient, payload: { entitlementId: string }) {
+  await checkRedemption(db, payload, true);
+  await advance(db, payload.entitlementId.toLowerCase(), 'PREPARING');
+}
+
+/** Redemption Events on BI (snapshot, approvals) and Redemptions on both stacks (a bank redeems its own by Instruction). */
 export async function maturityRedemptionRoutes(app: FastifyInstance, { pool, organization, paladin, besu, peers, registry, custodian }: RedemptionRouteOptions) {
   const findEvent = async (id: string) => {
     const { rows } = await pool.query<EventRow>(`SELECT ${eventColumns} FROM redemption_event WHERE id = $1`, [id]);
@@ -804,32 +820,7 @@ export async function maturityRedemptionRoutes(app: FastifyInstance, { pool, org
     async () => (await pool.query<RedemptionRow>(`SELECT ${columns} FROM redemption ORDER BY created_at DESC, entitlement_id`)).rows.map(toRedemption),
   );
 
-  if (organization.role === 'bank') {
-    app.post<{ Params: { entitlementId: string } }>(
-      '/v1/redemptions/:entitlementId/redeem',
-      {
-        config: { access: ['bank.operator'] },
-        schema: {
-          summary: "Redeem the bank's own Entitlement (Bank Operator): its DFABI Holding Wallet burn-locks the holding for one Settlement Attempt; BI pays the principal from Maturity",
-          params: entitlementParams,
-          response: { 200: redemptionSchema, ...errors },
-        },
-      },
-      async (request) => {
-        const action = 'redeem';
-        const target = `redemption ${request.params.entitlementId}`;
-        const { rows } = await pool.query<RedemptionRow>(`SELECT ${columns} FROM redemption WHERE entitlement_id = $1`, [request.params.entitlementId.toLowerCase()]);
-        if (!rows[0]) throw new Problem(404, 'not-found', 'No such Redemption');
-        if (rows[0].status !== 'OPEN') return refuse(pool, request, action, target, new Problem(409, 'wrong-status', 'The Redemption is not OPEN'));
-        await transaction(pool, async (db) => {
-          await advance(db, rows[0]!.entitlement_id, 'PREPARING');
-          await audit(db, request, action, 'allowed', target);
-        });
-        return toRedemption((await pool.query<RedemptionRow>(`SELECT ${columns} FROM redemption WHERE entitlement_id = $1`, [rows[0].entitlement_id])).rows[0]!);
-      },
-    );
-    return;
-  }
+  if (organization.role === 'bank') return; // a bank redeems through the dfabi.redemption Instruction (operations.ts)
 
   app.get(
     '/v1/redemption-events',

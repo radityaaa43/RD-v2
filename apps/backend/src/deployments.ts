@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import { validateBdt } from './bdt.ts';
 import type { BesuAdapter } from './besu.ts';
 import { addBusinessDays, versionInEffect, type CalendarVersion } from './business-calendar.ts';
-import type { NotoBaseline } from './config.ts';
+import { ledgerUnitsPerRupiah, type NotoBaseline } from './config.ts';
 import { fetchVerified, pinVerified, type IpfsAdapter } from './ipfs.ts';
 import type { HookGroup, HookKind, LedgerReceipt, PaladinAdapter, RegistryMetadata } from './paladin.ts';
 import { Problem } from './problem.ts';
@@ -82,7 +82,6 @@ export const stoppedAt = (failure: string | null) => (failure ? (stepNames[failu
 const firstPolicyVersion = 1;
 
 /** Ledger scale of every Asset Instance (ADR-0003): 1 raw unit = Rp0.0001. */
-const ledgerUnitsPerRupiah = 10_000n;
 
 const wibMidnight = (date: string) => Date.parse(`${date}T00:00:00+07:00`) / 1000;
 
@@ -575,8 +574,8 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
  * reconciliation of its canonical supply.
  */
 export async function rdInstance(db: pg.Pool | pg.PoolClient, { orCompromised = false } = {}) {
-  const { rows } = await db.query<{ instance_id: string; group_id: string; group_address: string; hook_address: string; noto_address: string; noto_block: string }>(
-    `SELECT a.instance_id, g.verification->>'groupId' AS group_id, a.group_address, a.hook_address, a.noto_address, n.receipt->>'blockNumber' AS noto_block
+  const { rows } = await db.query<{ instance_id: string; status: string; group_id: string; group_address: string; hook_address: string; noto_address: string; noto_block: string }>(
+    `SELECT a.instance_id, a.status, g.verification->>'groupId' AS group_id, a.group_address, a.hook_address, a.noto_address, n.receipt->>'blockNumber' AS noto_block
        FROM asset_instance a
        JOIN deployment_step g ON g.asset_instance_id = a.id AND g.step = 'create-hook-group'
        JOIN deployment_step n ON n.asset_instance_id = a.id AND n.step = 'deploy-noto'
@@ -584,7 +583,16 @@ export async function rdInstance(db: pg.Pool | pg.PoolClient, { orCompromised = 
     [orCompromised],
   );
   const r = rows[0];
-  return r && { instanceId: r.instance_id, group: { id: r.group_id, address: r.group_address } satisfies HookGroup, hook: r.hook_address, noto: r.noto_address, notoBlock: Number(r.noto_block) };
+  return (
+    r && {
+      instanceId: r.instance_id,
+      group: { id: r.group_id, address: r.group_address } satisfies HookGroup,
+      hook: r.hook_address,
+      noto: r.noto_address,
+      notoBlock: Number(r.noto_block),
+      compromised: r.status === 'COMPROMISED',
+    }
+  );
 }
 
 /** The approved terms version a Series' Asset Instance is bound to, with its pinned documents and its Product. */

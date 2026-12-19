@@ -11,7 +11,7 @@ import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { auditSystem } from './audit.ts';
 import { rdSigningIdentities } from './deployments.ts';
-import type { PaladinAdapter } from './paladin.ts';
+import { isLedgerRevert, type PaladinAdapter } from './paladin.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 import type { OrganizationConfig } from './config.ts';
 import type { PeerDirectory } from './peers.ts';
@@ -173,7 +173,7 @@ export function mirrorCorrections({
       } catch (err) {
         const message = err instanceof Problem ? `${err.type}: ${err.message}` : err instanceof Error ? err.message : String(err);
         // A refusal or a revert is final for this correction; anything else (node down, no receipt yet) is tried again.
-        const final = err instanceof Problem || message.includes('reverted');
+        const final = err instanceof Problem || isLedgerRevert(err);
         await pool.query(`UPDATE mirror_correction SET status = CASE WHEN $3 THEN 'FAILED' ELSE status END, failure = $2, updated_at = now() WHERE instruction_id = $1`, [
           r.instruction_id,
           message.slice(0, 500),

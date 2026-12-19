@@ -10,7 +10,7 @@ import { wibDate } from '../src/business-calendar.ts';
 import { hostNodes, instructed, minutes, nodeOf, psql, runId, until, users, type User, type Users, fourOrganizations } from './api.ts';
 import { saveEvidence } from './orgs.ts';
 import { checkFivePerspectives, head } from './perspectives.ts';
-import { authorizeMint, awarded, besuNow, deployedSeries, ensureCalendar, ensureRd, ensureRdEligible, groupOf, issueRd, rdBalance, setRegistryMetadata, settledAward, symbol, type Instance, type Series } from './setup.ts';
+import { authorizeMint, awarded, besuNow, deployedSeries, ensureCalendar, ensureRd, ensureRdEligible, groupOf, type Instance, issueRd, rdBalance, redeemAllRd, type Series, setRegistryMetadata, settledAward, symbol } from './setup.ts';
 
 /** Rp1 bn: one SRBI Denomination. */
 const DENOMINATION = 1_000_000_000n;
@@ -96,7 +96,10 @@ describe.skipIf(!fourOrganizations)('secondary trades between Bank Mandiri and B
       minutes(5),
     );
   }, minutes(50));
-  afterAll(() => saveEvidence('111-secondary', evidence));
+  afterAll(async () => {
+    saveEvidence('111-secondary', evidence);
+    await redeemAllRd(u);
+  }, minutes(30));
 
   test('a FoP trade agreed bank to bank settles in one transfer Mandiri → BRI; BI never receives the negotiation; Bank BCA sees none of it (AC-09.1, AC-15.2, AC-PRIV)', async () => {
     const fromBlock = await head();

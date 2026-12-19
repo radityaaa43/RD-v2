@@ -10,6 +10,7 @@
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { audit } from './audit.ts';
+import { biOrganizationId, ledgerUnitsPerRupiah, type Role } from './config.ts';
 import { rdInstance } from './deployments.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
@@ -22,7 +23,7 @@ import { pollLoop } from './poll.ts';
 import { transaction } from './db.ts';
 
 type FindingClass = 'EXPECTED' | 'OVERDUE' | 'UNKNOWN' | 'MISMATCH';
-const scopes = ['RD_SUPPLY', 'RD_MIRROR', 'DFABI_DISTRIBUTION', 'DFABI_MIRROR', 'DFABI_SERIES', 'PAYMENT_AUTHORIZATION', 'SETTLEMENT_ATTEMPT'] as const;
+const scopes = ['RD_SUPPLY', 'RD_MIRROR', 'DFABI_DISTRIBUTION', 'DFABI_MIRROR', 'DFABI_SERIES', 'PAYMENT_AUTHORIZATION', 'SETTLEMENT_ATTEMPT', 'TRADE'] as const;
 type Scope = (typeof scopes)[number];
 const triggers = ['RESTART', 'INTERVAL', 'CHECKPOINT', 'CORRECTION', 'RETIREMENT'] as const;
 /** Why a run started: the backend's start, its interval, a Record Date Checkpoint, a mirror correction or a Retirement (spec §9.5, §9.7, §5.11). */
@@ -74,10 +75,11 @@ export async function reconciledInstances(db: pg.Pool | pg.PoolClient): Promise<
 
 interface Evaluation {
   checkpointBlock: number | null;
-  t: bigint;
-  s: bigint;
-  iP: bigint;
-  rP: bigint;
+  /** The RD supply equation's terms: BI's run only. */
+  t: bigint | null;
+  s: bigint | null;
+  iP: bigint | null;
+  rP: bigint | null;
   findings: Finding[];
 }
 
@@ -178,6 +180,14 @@ export interface ReconciliationOptions {
 }
 
 export function reconciliation({ pool, paladin, mockRtgs, organizationId, intervalMs, settlementLimitMs, pollMs, custodian, now, log }: ReconciliationOptions) {
+  /** A bank's run (D4): its own trades and Settlement Attempts against the lock and atom state on its node; no supply, no pause. */
+  const bank = organizationId !== biOrganizationId;
+  async function evaluateBank(paladin: PaladinAdapter): Promise<Evaluation> {
+    const health = await paladin.health();
+    const findings = [...(await attempts(paladin)), ...(await trades(paladin))];
+    return { checkpointBlock: health.ok ? health.blockHeight : null, t: null, s: null, iP: null, rP: null, findings };
+  }
+
   /** Reads Mock RTGS, canonical Noto, the hook mirror and the conversion records, and classifies what differs. */
   async function evaluate(paladin: PaladinAdapter, mockRtgs: MockRtgsAdapter): Promise<Evaluation> {
     const health = await paladin.health();
@@ -198,7 +208,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
         WHERE c.conversion_type = 'ISSUANCE' AND c.status IN ('FUNDING_PENDING', 'FUNDED', 'MINT_PENDING', 'VOID_PENDING', 'VOIDED', 'REVERSAL_PENDING')
        UNION ALL
        -- A Coupon Event's funding (spec §5.9 step 6): the Government account's debit is in T until its mint is final.
-       SELECT e.funding->>'conversionReference', 'bi', e.total::text, e.payment_status, e.created_at,
+       SELECT e.funding->>'conversionReference', $1::text, e.total::text, e.payment_status, e.created_at,
               EXISTS (SELECT 1 FROM settlement_attempt a JOIN ledger_event l ON l.transaction_hash = a.transactions->'mint'->>'transactionHash'
                        WHERE a.operation_type = 'rd.coupon-funding' AND a.business_reference = e.funding->>'conversionReference'),
               -- The latest attempt: an override retries a held funding under a new one.
@@ -207,6 +217,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
          FROM coupon_event e
         WHERE e.payment_status IN ('FUNDING_PENDING', 'FUNDED', 'MINT_PENDING')
         ORDER BY created_at`,
+      [organizationId],
     );
     // Redemption Event funding (spec §5.10): the Issuer's debit whose one mint to the Treasury Wallet is not final.
     const { rows: funding } = await pool.query<(typeof rows)[number]>(
@@ -286,9 +297,10 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       findings.push({ organizationId: c.organization_id, scope: 'RD_SUPPLY', subject: c.reference, class: overdue ? 'OVERDUE' : 'EXPECTED', detail: { amount: String(c.amount), status: c.status } });
     }
 
-    // A final burn's mirror callback runs after the burn: within the conversion settlement time limit it may lag.
+    // A final burn's mirror callback runs after the burn: within the conversion settlement time limit it may lag. A mint in
+    // flight never explains a Noto ↔ mirror difference: a hooked mint moves both in one transition (N2).
     const recentBurns = redemptions.filter((c) => c.burn_final && now().getTime() - c.created_at.getTime() <= settlementLimitMs).map((c) => BigInt(c.amount));
-    const rdExplains = (lag: bigint) => (lag !== 0n && (someSumTo(unconfirmed, -lag) || someSumTo(unconfirmed, lag))) || (lag > 0n && someSumTo(recentBurns, lag));
+    const rdExplains = (lag: bigint) => lag > 0n && someSumTo(recentBurns, lag);
     const instances = await reconciledInstances(pool);
     findings.push(...(await mirrors(paladin, instances, rdExplains, rd ? supply : undefined)));
     if (custodian) findings.push(...(await distributions(paladin, custodian)), ...(await series(paladin, custodian, instances)));
@@ -454,6 +466,30 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
   }
 
   /**
+   * The bank's own Primary Awards and DvP trades against their atom (spec §9.5 item 3): a settled one whose atom did not
+   * execute, or an ended one whose atom did. Within the conversion settlement time limit a step may still be on its way.
+   */
+  async function trades(paladin: PaladinAdapter): Promise<Finding[]> {
+    const { rows } = await pool.query<{ subject: string; status: string; atom: string; updated_at: Date }>(
+      `SELECT trade_id::text AS subject, status, atom, updated_at FROM secondary_trade
+        WHERE atom IS NOT NULL AND status IN ('LEDGER_SETTLED', 'SETTLED', 'CANCELLED', 'FAILED') AND updated_at > $1
+       UNION ALL
+       SELECT award_reference, status, atom, updated_at FROM primary_award
+        WHERE atom IS NOT NULL AND status IN ('LEDGER_SETTLED', 'SETTLED', 'CANCELLED', 'FAILED') AND updated_at > $1`,
+      [new Date(now().getTime() - reconciledFor)],
+    );
+    const findings: Finding[] = [];
+    for (const r of rows) {
+      const atom = (await paladin.atom(r.atom)).status;
+      const settled = r.status === 'LEDGER_SETTLED' || r.status === 'SETTLED';
+      if (settled === (atom === 'EXECUTED')) continue;
+      const recent = now().getTime() - r.updated_at.getTime() <= settlementLimitMs;
+      findings.push({ organizationId, scope: 'TRADE', subject: r.subject, class: recent ? 'UNKNOWN' : 'MISMATCH', detail: { status: r.status, atom }, key: `${r.status}|${atom}` });
+    }
+    return findings;
+  }
+
+  /**
    * Each distributed Tranche against its approved Awards (spec §5.6, AC-07.3): M = N_s + N_b + I, where M is the minted
    * total of the approved Awards, N_s the Nominal of Awards whose atom is final, N_b the burned unsold inventory and I what
    * bi.custodian still holds on canonical Noto, locked included. After cleanup I = 0 and M = N_s + N_b.
@@ -474,7 +510,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     for (const r of rows) {
       const held = BigInt(Object.entries((await paladin.notoSupply(r.noto_address)).balances).find(([owner]) => owner.toLowerCase() === holder)?.[1] ?? '0');
       const [m, ns, nb] = [BigInt(r.minted), BigInt(r.settled), BigInt(r.burned)];
-      if (m * 10_000n === (ns + nb) * 10_000n + held) continue;
+      if (m * ledgerUnitsPerRupiah === (ns + nb) * ledgerUnitsPerRupiah + held) continue;
       // A burn sent but not yet seen final, or an atom whose finality BI has not read yet: the evidence is not in.
       const explainable = r.executing || (r.burning !== null && held === 0n && m === ns + BigInt(r.burning));
       findings.push({
@@ -482,7 +518,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
         scope: 'DFABI_DISTRIBUTION',
         subject: r.tranche_reference,
         class: explainable ? 'UNKNOWN' : 'MISMATCH',
-        detail: { minted: r.minted, settled: r.settled, burned: r.burned, inventory: (held / 10_000n).toString(), inventoryRaw: held.toString() },
+        detail: { minted: r.minted, settled: r.settled, burned: r.burned, inventory: (held / ledgerUnitsPerRupiah).toString(), inventoryRaw: held.toString() },
         key: held.toString(),
       });
     }
@@ -504,7 +540,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
         [organizationId, trigger, startedAt, values?.checkpointBlock ?? null, values?.t ?? null, values?.s ?? null, values?.iP ?? null, values?.rP ?? null, 'failure' in evaluation ? evaluation.failure : null],
       );
       const runId = rows[0]!.id;
-      const findings = values?.findings ?? [{ organizationId, scope: 'RD_SUPPLY' as const, subject: null, class: 'UNKNOWN' as const, detail: {} }];
+      const findings = values?.findings ?? [{ organizationId, scope: bank ? ('SETTLEMENT_ATTEMPT' as const) : ('RD_SUPPLY' as const), subject: null, class: 'UNKNOWN' as const, detail: {} }];
 
       const mismatches = findings.filter((f) => unexplained(f) && (f.scope === 'RD_SUPPLY' || f.scope === 'RD_MIRROR'));
       let incidentId: string | null = null;
@@ -565,7 +601,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
    * Runs, records, and says whether the run is clean: it read the ledger and found no unexplained mismatch (evidence of a
    * COMPROMISED instance never makes it unclean, and never reopens that instance).
    */
-  async function run(trigger: Trigger, paladin: PaladinAdapter, mockRtgs: MockRtgsAdapter): Promise<{ clean: boolean; runId: string }> {
+  async function run(trigger: Trigger, paladin: PaladinAdapter, mockRtgs?: MockRtgsAdapter): Promise<{ clean: boolean; runId: string }> {
     let evaluation: Evaluation | { failure: string };
     let startedAt: Date;
     const client = await pool.connect();
@@ -574,7 +610,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       const { rows } = await client.query<{ started_at: Date }>('SELECT pg_advisory_lock(hashtext($1)), now() AS started_at', [conversionsLock]);
       startedAt = rows[0]!.started_at;
       try {
-        evaluation = await evaluate(paladin, mockRtgs);
+        evaluation = mockRtgs && !bank ? await evaluate(paladin, mockRtgs) : await evaluateBank(paladin);
       } catch (err) {
         evaluation = { failure: (err instanceof Error ? err.message : String(err)).slice(0, 500) };
       } finally {
@@ -620,7 +656,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
   let running: Promise<unknown> | undefined;
   const stops: (() => Promise<void>)[] = [];
   const guarded = (trigger: Trigger) => {
-    if (running || !paladin || !mockRtgs) return;
+    if (running || !paladin || (!bank && !mockRtgs)) return;
     running = run(trigger, paladin, mockRtgs)
       .catch((err) => log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'Reconciliation run failed'))
       .finally(() => (running = undefined));
@@ -640,7 +676,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
         ),
         pollLoop(
           async () => {
-            if (!paladin) return;
+            if (!paladin || bank) return;
             await applyPause(paladin);
             await applyDfabiPauses(paladin);
           },
@@ -655,7 +691,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
      * reconciled, which is never clean.
      */
     async reconcile(trigger: Trigger = 'RESTART'): Promise<{ clean: boolean; runId: string | null }> {
-      if (!paladin || !mockRtgs) return { clean: false, runId: null };
+      if (!paladin || (!bank && !mockRtgs)) return { clean: false, runId: null };
       while (running) await running;
       const thisRun = run(trigger, paladin, mockRtgs);
       running = thisRun.catch(() => undefined).finally(() => (running = undefined));
@@ -738,6 +774,7 @@ const toPause = (p: PauseRow | undefined) => ({
 });
 
 const viewers = ['bi.operator', 'bi.approver', 'bi.supervisor', 'bi.policy-admin'] as const;
+const bankViewers = ['bank.operator', 'bank.approver', 'bank.viewer'] as const;
 
 /**
  * A finding as each reader may see it (spec §8.4): the BI Supervisor sees every differing owner (its reads are audited);
@@ -751,13 +788,14 @@ function findingFor(roles: readonly string[], finding: RunRow['findings'][number
   return owners ? { ...finding, detail: { ...totals, ownersDiffering: owners.length } } : finding;
 }
 
-/** Reconciliation runs with their findings, newest first, and the conversion pause. BI only. */
-export async function reconciliationRoutes(app: FastifyInstance, { pool }: { pool: pg.Pool }) {
+/** Reconciliation runs with their findings, newest first, on every Organization; the conversion pause, BI only. */
+export async function reconciliationRoutes(app: FastifyInstance, { pool, role = 'bi' }: { pool: pg.Pool; role?: Role }) {
   app.get<{ Querystring: { limit: number; cursor?: string } }>(
     '/v1/reconciliation/runs',
     {
-      config: { access: viewers },
-      schema: { summary: 'RD reconciliation runs and their findings, newest first', querystring: pageQuerySchema, response: { 200: pageSchema(runSchema), ...errors } },
+      // A bank's Recovery Console shows its own runs (§9.8): its trades and Settlement Attempts only.
+      config: { access: role === 'bi' ? viewers : bankViewers },
+      schema: { summary: "This Organization's reconciliation runs and their findings, newest first", querystring: pageQuerySchema, response: { 200: pageSchema(runSchema), ...errors } },
     },
     async (request) => {
       const { limit, cursor } = request.query;
@@ -789,13 +827,15 @@ export async function reconciliationRoutes(app: FastifyInstance, { pool }: { poo
           rP: r.r_p,
           failure: r.failure,
           startedAt: r.started_at.toISOString(),
-          findings: r.findings.map((f) => findingFor(request.user!.roles, f)),
+          // A bank's findings are of its own trades and Settlement Attempts: its Business Roles see them whole.
+          findings: role === 'bi' ? r.findings.map((f) => findingFor(request.user!.roles, f)) : r.findings,
         }),
         (r) => [r.started_at_key, r.id],
       );
     },
   );
 
+  if (role !== 'bi') return;
   app.get(
     '/v1/rd/conversion-pause',
     { config: { access: viewers }, schema: { summary: 'The RD conversion pause in force', response: { 200: pauseSchema, ...errors } } },

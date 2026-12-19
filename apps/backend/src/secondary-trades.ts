@@ -39,7 +39,7 @@ import type { Envelope } from './business-message.ts';
 import { isBusinessDay, versionInEffect, type CalendarVersion } from './business-calendar.ts';
 import { checkCalendarVersion, heldVersions } from './calendar.ts';
 import { notoDataCommitment, tradeCommitment } from './commitments.ts';
-import { biOrganizationId, type OrganizationConfig } from './config.ts';
+import { biOrganizationId, holdingWallet, ledgerUnitsPerRupiah, settlementWallet, type OrganizationConfig } from './config.ts';
 import { transaction } from './db.ts';
 import { assertOperable } from './integrity.ts';
 import type { IpfsAdapter } from './ipfs.ts';
@@ -78,7 +78,6 @@ const cancellableList = cancellable.map((s) => `'${s}'`).join(', ');
 
 const fopOperation = 'dfabi.secondary-fop';
 const dvpOperation = 'dfabi.secondary-dvp';
-const ledgerUnitsPerRupiah = 10_000n; // ADR-0003
 
 type Leg = Pick<PreparedLock, 'lockId' | 'spendCall' | 'cancelCall' | 'spendOutputs'>;
 
@@ -123,8 +122,6 @@ const columns = `*, settlement_date::text AS settlement_date, nominal::text AS n
 const nominalRaw = (nominal: string) => (BigInt(nominal) * ledgerUnitsPerRupiah).toString();
 const seconds = (at: Date) => Math.floor(at.getTime() / 1000);
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-const holdingOf = (bank: string) => `${bank}.dfabi.holding`;
-const rdWalletOf = (bank: string) => `${bank}.rd.settlement`;
 /** A clean price in percent as ten-thousandths of a percent (scale 4), the commitment's integer. */
 const priceUnits = (price: string) => {
   const [whole, fraction = ''] = price.split('.');
@@ -668,8 +665,8 @@ export function secondaryTrades({ pool, engine, organization, chainId, paladin, 
     const attempt = await openFopAttempt(t);
     if (t.status === 'TRANSFER_PENDING') {
       const raw = nominalRaw(t.nominal);
-      const data = notoDataCommitment(chainId, { operationType: fopOperation, reference: t.trade_id, wallet: holdingOf(t.buyer), amount: raw, salt: t.noto_data_salt! });
-      const sent = await engine.submit(attempt, 'transfer', (key) => paladin.transferNoto(key, series.noto, holding, `${holdingOf(t.buyer)}@${t.buyer}`, raw, data));
+      const data = notoDataCommitment(chainId, { operationType: fopOperation, reference: t.trade_id, wallet: holdingWallet(t.buyer), amount: raw, salt: t.noto_data_salt! });
+      const sent = await engine.submit(attempt, 'transfer', (key) => paladin.transferNoto(key, series.noto, holding, `${holdingWallet(t.buyer)}@${t.buyer}`, raw, data));
       if (sent.status === 'pending') return wait(t, `the transfer's outcome is unknown: ${sent.reason ?? 'submitted, not confirmed'}`);
       if (sent.status === 'failed') return end(t, 'FAILED', `The DFABI core hook or the settlement guard refused the transfer: ${sent.failure}`, attempt);
       await advance(pool, t.trade_id, 'LEDGER_SETTLED', { finality: { transactionHash: sent.receipt.transactionHash, blockNumber: sent.receipt.blockNumber } });
@@ -809,7 +806,7 @@ export function secondaryTrades({ pool, engine, organization, chainId, paladin, 
 
     if (t.status === 'PREPARING' && !t.dfabi_lock) {
       if (!engine.executable(attempt) && !attempt.locks.length) return end(t, 'EXPIRED', 'Past D_trade before anything was locked', attempt, 'Past D_trade before anything was locked');
-      const leg = await prepareLeg(t, attempt, series.noto, holding, nominalRaw(t.nominal), `${holdingOf(t.buyer)}@${t.buyer}`);
+      const leg = await prepareLeg(t, attempt, series.noto, holding, nominalRaw(t.nominal), `${holdingWallet(t.buyer)}@${t.buyer}`);
       if (typeof leg === 'string') return leg === 'ended' ? false : wait(t, leg);
       const executor = (await paladin.resolveSigningIdentity(sellerAtom)).toLowerCase();
       await transaction(pool, async (db) => {
@@ -826,7 +823,7 @@ export function secondaryTrades({ pool, engine, organization, chainId, paladin, 
       const own = await paladin.resolveSigningIdentity(rdSigner);
       const paid = (await paladin.notoStates(rd.noto, t.rd_lock.spendOutputs)).filter((s) => same(s.owner, own)).reduce((sum, s) => sum + BigInt(s.amount), 0n);
       if (paid !== BigInt(t.settlement_amount!)) return wait(t, `the RD leg pays ${paid} to this bank's RD Settlement Wallet, not the Settlement Amount`);
-      await engine.track(attempt, { lock: { noto: rd.noto, lockId: t.rd_lock.lockId, owner: `${rdWalletOf(t.buyer)}@${t.buyer}`, amount: t.settlement_amount!, cancelCall: t.rd_lock.cancelCall } });
+      await engine.track(attempt, { lock: { noto: rd.noto, lockId: t.rd_lock.lockId, owner: `${settlementWallet(t.buyer)}@${t.buyer}`, amount: t.settlement_amount!, cancelCall: t.rd_lock.cancelCall } });
       await advance(pool, t.trade_id, 'PREPARED');
       return true;
     }
@@ -920,8 +917,8 @@ export function secondaryTrades({ pool, engine, organization, chainId, paladin, 
     if (t.status === 'PREPARING') {
       if (!engine.executable(attempt) && !attempt.locks.length) return end(t, 'EXPIRED', 'Past D_trade before this bank locked anything', attempt, 'Past D_trade before the buyer locked anything');
       // The seller's lock, tracked so this bank's engine sees a delegated leg and may cancel the atom (spec §9.3).
-      await engine.track(attempt, { lock: { noto: series.noto, lockId: t.dfabi_lock!.lockId, owner: `${holdingOf(t.seller)}@${t.seller}`, amount: nominalRaw(t.nominal), cancelCall: t.dfabi_lock!.cancelCall } });
-      const leg = await prepareLeg(t, attempt, rd.noto, rdSigner, t.settlement_amount!, `${rdWalletOf(t.seller)}@${t.seller}`);
+      await engine.track(attempt, { lock: { noto: series.noto, lockId: t.dfabi_lock!.lockId, owner: `${holdingWallet(t.seller)}@${t.seller}`, amount: nominalRaw(t.nominal), cancelCall: t.dfabi_lock!.cancelCall } });
+      const leg = await prepareLeg(t, attempt, rd.noto, rdSigner, t.settlement_amount!, `${settlementWallet(t.seller)}@${t.seller}`);
       if (typeof leg === 'string') return leg === 'ended' ? false : wait(t, leg);
       const executor = (await paladin.resolveSigningIdentity(buyerAtom)).toLowerCase();
       await transaction(pool, async (db) => {
@@ -1036,7 +1033,10 @@ const tradeSchema = {
 } as const;
 
 /** A bank's trades, both sides, and its cancellation of a DvP. BI sees Secondary Settlements only as ledger movements (#107). */
-export async function secondaryTradeRoutes(app: FastifyInstance, { pool, organization }: { pool: pg.Pool; organization: OrganizationConfig }) {
+export async function secondaryTradeRoutes(
+  app: FastifyInstance,
+  { pool, organization, now = () => new Date() }: { pool: pg.Pool; organization: OrganizationConfig; now?: () => Date },
+) {
   if (organization.role !== 'bank') return;
   app.get(
     '/v1/secondary-trades',
@@ -1088,7 +1088,8 @@ export async function secondaryTradeRoutes(app: FastifyInstance, { pool, organiz
     {
       config: { access: ['bank.operator'] },
       schema: {
-        summary: 'Cancel a DvP trade of this bank, as seller or buyer, before its atom executes: the counterparty is told, each bank returns its own lock (a recovery action)',
+        summary:
+          'Cancel a DvP trade of this bank, as seller or buyer, before D_trade and before its atom executes: the counterparty is told, each bank returns its own lock. Past D_trade it is a recovery action: settlement-attempt.recover in the Recovery Console',
         params: { type: 'object', required: ['tradeId'], properties: { tradeId: { type: 'string', format: 'uuid' } } },
         body: { type: 'object', required: ['reason'], additionalProperties: false, properties: { reason: { type: 'string', minLength: 1, maxLength: 500 } } },
         response: { 202: { type: 'object', properties: { status: { type: 'string' } } }, ...errors },
@@ -1099,6 +1100,12 @@ export async function secondaryTradeRoutes(app: FastifyInstance, { pool, organiz
         const t = (await db.query<TradeRow>(`SELECT ${columns} FROM secondary_trade WHERE trade_id = $1 FOR UPDATE`, [request.params.tradeId])).rows[0];
         if (!t) throw new Problem(404, 'trade-not-found', 'This bank has no trade with this id');
         if (t.settlement_mode !== 'DVP' || !cancellable.includes(t.status)) throw new Problem(409, 'trade-not-cancellable', `A ${t.settlement_mode} trade that is ${t.status} cannot be cancelled`);
+        // ADR-0024: a single Bank Operator cancels only through the trade's designed path, before D_trade, while both banks
+        // are still the atom's cancellers and nothing binds either. Past it, returning the locks is recovery: the Recovery
+        // Console, under maker-checker (settlement-attempt.recover), or the Recovery Engine after the grace period.
+        if (t.status === 'RECOVERY_PENDING' || now() >= t.deadline) {
+          throw new Problem(409, 'trade-in-recovery', 'Past D_trade the trade is in recovery', 'Request settlement-attempt.recover in the Recovery Console');
+        }
         await advance(db, t.trade_id, 'CANCELLING');
         await db.query('UPDATE secondary_trade SET failure = $2 WHERE trade_id = $1', [t.trade_id, `Cancelled by this bank: ${request.body.reason}`.slice(0, 500)]);
         await enqueueMessage(db, {

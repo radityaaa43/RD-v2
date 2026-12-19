@@ -172,7 +172,7 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
   };
   const pause = async () => (await bi.stack.app.inject({ method: 'GET', url: '/v1/rd/conversion-pause', cookies: supervisor.cookies })).json() as Pause;
   const atBi = async (requestId: string) =>
-    ((await bi.stack.app.inject({ method: 'GET', url: '/v1/conversions?limit=100', cookies: biOperator.cookies })).json().items as { id: string; requestId: string; status: string; failure: string | null; conversionReference: string; overdueAt: string | null }[]).find(
+    ((await bi.stack.app.inject({ method: 'GET', url: '/v1/conversions?limit=100', cookies: biOperator.cookies })).json().items as { id: string; requestId: string; status: string; failure: string | null; conversionReference: string; overdueAt: string | null; attempt?: { status: string } | null }[]).find(
       (c) => c.requestId === requestId,
     );
   /** A Bank Operator requests RD Issuance, a Bank Approver approves it and BI receives it; returns the requestId. */
@@ -310,13 +310,43 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     expect(again.statusCode).toBe(409);
   });
 
+  it('never takes a mint in flight for the reason of a Noto ↔ mirror difference: a hooked mint moves both at once (N2)', async () => {
+    const amount = 400000000n;
+    const hookState = ledger.hooks.get(hook)!;
+    hookState.conversionPaused = true; // the mint can still land, and has not
+    const requestId = await requestIssuance(String(amount));
+    await until(() => atBi(requestId), (c) => c?.status === 'MINT_PENDING' && !!c.failure);
+    const owner = ledger.addressOf('bri', 'bri.rd.settlement');
+    hookState.mirror.set(owner, hookState.mirror.get(owner)! - amount); // the mirror lags Noto by exactly that amount
+
+    const found = await nextRun((r) => r.findings.some((f) => f.scope === 'RD_MIRROR'));
+    const mirror = found.findings.find((f) => f.scope === 'RD_MIRROR')!;
+    expect(mirror.class).toBe('MISMATCH');
+    const paused = await until(pause, (p) => p.paused && !!p.incidentId && p.appliedOnLedger);
+
+    // Put back, lifted under maker-checker, and the held mint lands.
+    hookState.mirror.set(owner, hookState.mirror.get(owner)! + amount);
+    await nextRun((r) => !r.findings.some((f) => f.scope === 'RD_MIRROR'));
+    const made = await bi.stack.app.inject({
+      method: 'POST',
+      url: '/v1/instructions',
+      ...policyAdmin,
+      payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Investigated', incidentId: paused.incidentId } },
+    });
+    expect((await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...biApprover })).statusCode).toBe(200);
+    await until(pause, (p) => !p.paused && p.appliedOnLedger);
+    hookState.conversionPaused = false;
+    await until(() => atBi(requestId), (c) => c?.status === 'ISSUED');
+    expect((await nextRun()).findings).toEqual([]);
+  });
+
   it('detects a mint on Noto that bypassed the hook: one incident, and the conversion pause set automatically (T7 c)', async () => {
     const bypassed = 5000000000n;
     // A debited issuance of the same amount whose mint reverted: it can never land, so it never explains the bypass (C1).
     const settlement = ledger.addressOf('bri', 'bri.rd.settlement');
     ledger.hooks.get(hook)!.frozen.add(settlement);
     const stuckId = await requestIssuance(String(bypassed));
-    const stuck = (await until(() => atBi(stuckId), (c) => c?.status === 'MINT_PENDING' && /WalletFrozen/.test(c.failure ?? '')))!;
+    const stuck = (await until(() => atBi(stuckId), (c) => c?.status === 'MINT_PENDING' && /WalletFrozen/.test(c.failure ?? '') && c.attempt?.status === 'FAILED'))!;
     ledger.hooks.get(hook)!.frozen.delete(settlement);
     ledger.bypassMint(noto, settlement, bypassed);
 
@@ -369,8 +399,10 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     expect(await pause()).toMatchObject({ paused: true, incidentId: newer.incidentId });
   });
 
-  it('is BI-only: a bank serves no reconciliation and no conversion pause', async () => {
-    const res = await bri.stack.app.inject({ method: 'GET', url: '/v1/reconciliation/runs', cookies: briOperator.cookies });
-    expect(res.statusCode).toBe(404);
+  it('a bank serves only its own runs, of its trades and Settlement Attempts (D4), and no conversion pause', async () => {
+    const runs = (await bri.stack.app.inject({ method: 'GET', url: '/v1/reconciliation/runs', cookies: briOperator.cookies })).json().items as Run[];
+    expect(runs.length).toBeGreaterThan(0);
+    expect(runs.every((r) => r.organizationId === 'bri' && r.t === null && r.findings.every((f) => ['TRADE', 'SETTLEMENT_ATTEMPT'].includes(f.scope)))).toBe(true);
+    expect((await bri.stack.app.inject({ method: 'GET', url: '/v1/rd/conversion-pause', cookies: briOperator.cookies })).statusCode).toBe(404);
   });
 });

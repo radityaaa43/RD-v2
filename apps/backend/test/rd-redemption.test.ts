@@ -174,6 +174,31 @@ describe('RD Redemption between Bank BRI and BI', { timeout: 60_000 }, () => {
     }
   });
 
+  it('sends no burn on a delegated burn-lock once RD is COMPROMISED; the bank can still cancel (§5.11, §8.7)', async () => {
+    const minted = env.ledger.minters.get(env.hook)!.length;
+    const rdBefore = await rdBalance();
+    const requestId = await requestRedemption('300000000');
+    await env.bri.deliver();
+    await env.bi.process();
+    await until(async () => (await env.atBi(requestId))[0], (c) => !!c?.attempt); // BI accepted it, before the bank locks
+    await env.bi.stack.pool.query(`UPDATE asset_instance SET status = 'COMPROMISED' WHERE series_code = 'RD'`);
+    try {
+      const held = await atBiUntil(requestId, (c) => c.status === 'DELEGATED' && /COMPROMISED/.test(c.failure ?? ''));
+      expect(held.attempt!.transactions.spend).toBeUndefined();
+      expect(await rdBalance()).toBe(rdBefore - 300000000n); // locked, never burned
+
+      const bank = (await atBriUntil(requestId, (c) => c.status === 'DELEGATED'))!;
+      expect(bank.actions).toEqual(['cancel']);
+      const cancelled = await env.bri.stack.app.inject({ method: 'POST', url: `/v1/conversions/${bank.id}/cancel`, ...env.briOperator });
+      expect(cancelled.statusCode).toBeLessThan(300);
+      await atBiUntil(requestId, (c) => c.status === 'CANCELLED');
+      expect(await rdBalance()).toBe(rdBefore);
+      expect(env.ledger.minters.get(env.hook)).toHaveLength(minted);
+    } finally {
+      await env.bi.stack.pool.query(`UPDATE asset_instance SET status = 'ACTIVE' WHERE series_code = 'RD'`);
+    }
+  });
+
   it('credits only on the canonical burn: a burn not yet indexed in a confirmed block gets no credit', async () => {
     env.ledger.indexing = false;
     const giroBefore = await env.giro();

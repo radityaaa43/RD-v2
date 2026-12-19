@@ -147,7 +147,8 @@ describe('a bank: who reads what (spec §6.5)', () => {
       'GET /v1/calendar-versions': bankBusiness,
       'GET /v1/calendar-versions/current': bankBusiness,
       'GET /v1/calendar-versions/{version}': bankBusiness,
-      // The Recovery Console (spec §9.8): the bank's own Settlement Attempts and incidents.
+      // The Recovery Console (spec §9.8): the bank's own Settlement Attempts, incidents and reconciliation runs (D4).
+      'GET /v1/reconciliation/runs': bankBusiness,
       'GET /v1/settlement-attempts': bankBusiness,
       'GET /v1/settlement-attempts/{id}': bankBusiness,
       'GET /v1/incidents': bankBusiness,

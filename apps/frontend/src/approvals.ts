@@ -100,6 +100,7 @@ const instructionKinds: Record<string, { view?: View; subject: (p: PendingInstru
   'rd.transfer': { view: 'transfers', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
   'rd.issuance': { view: 'conversions', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
   'rd.redemption': { view: 'conversions', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
+  'dfabi.redemption': { view: 'asset-servicing', subject: () => 'Redeem the Entitlement at Maturity' },
   'auction.bid': {
     view: 'auctions',
     subject: (p) => `Nominal ${formatNominal(p.nominal ?? '0')} at ${p.price ? `price ${p.price}%` : `yield ${p.yield}%`}`,

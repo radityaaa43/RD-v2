@@ -9,10 +9,10 @@
 //     out of sync with Noto (a failed hook callback) is the S3 path of #105, not forced on this shared deployment.
 import { createRequire } from 'node:module';
 import type paladinSdk from '@lfdecentralizedtrust/paladin-sdk';
-import { beforeAll, describe, expect, test } from 'vitest';
+import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { hostNodes, instructed, minutes, psql, runId, until, users, type Users, fourOrganizations } from './api.ts';
 import { kubectl, namespaceOf, saveEvidence, type Org } from './orgs.ts';
-import { ensureCalendar, ensureRd, ensureRdEligible, issueRd, raw, rdBalance } from './setup.ts';
+import { ensureCalendar, ensureRd, ensureRdEligible, issueRd, raw, rdBalance, redeemAllRd } from './setup.ts';
 
 // CommonJS: see src/paladin.ts.
 const sdk = createRequire(import.meta.url)('@lfdecentralizedtrust/paladin-sdk') as typeof paladinSdk;
@@ -52,6 +52,7 @@ describe.skipIf(!fourOrganizations)('recovery on the four-Organization deploymen
     ]);
     if ((await rdBalance(u.bri.viewer)) < BigInt(raw(1_000_000))) await issueRd(u, 'bri', BigInt(raw(1_000_000)));
   }, minutes(30));
+  afterAll(() => redeemAllRd(u), minutes(30));
 
   test("T26-B (S4 path): BI's backend killed with an Issuance and a Redemption queued; on restart the startup barrier holds until reconciliation, then each applies once", async () => {
     const issued = BigInt(raw(345_678));

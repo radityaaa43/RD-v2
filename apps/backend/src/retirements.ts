@@ -10,6 +10,7 @@ import type { FastifyBaseLogger, FastifyInstance, FastifyRequest } from 'fastify
 import type pg from 'pg';
 import { audit, auditSystem, refuse } from './audit.ts';
 import { couponDates } from './bdt.ts';
+import { transaction } from './db.ts';
 import { dfabiSigningIdentities } from './deployments.ts';
 import type { HookGroup, PaladinAdapter, RegistryStatus } from './paladin.ts';
 import { trancheDistribution } from './primary-awards.ts';
@@ -366,9 +367,12 @@ export async function retirementRoutes(app: FastifyInstance, { pool, paladin, re
     if (decision === 'approve') to = (await series(r.asset_instance_id)).configuration.issuerApprovalRequired ? 'PENDING_ISSUER_APPROVAL' : 'APPROVED';
     else if (decision === 'issuer-approve') to = 'APPROVED';
     const decider = awaiting === 'bi.issuer-rep' ? 'issuer_representative_id' : 'checker_id';
-    const { rowCount } = await pool.query(`UPDATE retirement SET status = $2, ${decider} = $3, decided_at = now() WHERE id = $1 AND status = $4`, [r.id, to, request.user!.id, r.status]);
-    if (!rowCount) await refuse(pool, request, action, target, new Problem(409, 'wrong-status', 'The Retirement changed meanwhile'));
-    await audit(pool, request, action, 'allowed', target);
+    // The decision and its audit record commit together; a refusal is audited on its own connection, so it stays.
+    await transaction(pool, async (db) => {
+      const { rowCount } = await db.query(`UPDATE retirement SET status = $2, ${decider} = $3, decided_at = now() WHERE id = $1 AND status = $4`, [r.id, to, request.user!.id, r.status]);
+      if (!rowCount) await refuse(pool, request, action, target, new Problem(409, 'wrong-status', 'The Retirement changed meanwhile'));
+      await audit(db, request, action, 'allowed', target);
+    });
     return toRetirement(await find(r.id));
   };
 

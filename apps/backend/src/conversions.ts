@@ -19,7 +19,7 @@ import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import type { Envelope } from './business-message.ts';
 import { conversionReferenceCommitment, conversionTypes } from './commitments.ts';
-import type { OrganizationConfig } from './config.ts';
+import { settlementWallet, type OrganizationConfig } from './config.ts';
 import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { ledgerListener, notoTransfersListener } from './ledger-events.ts';
 import { enqueueMessage, markSettlementFinalized, type Messaging } from './messaging.ts';
@@ -92,9 +92,6 @@ export interface ConversionRow {
 }
 
 export const columns = '*, amount::text AS amount, created_at::text AS created_at_key';
-
-/** The RD Settlement Wallet of a bank (spec §2.3): the only destination of its RD Issuance and source of its RD Redemption. */
-export const settlementWallet = (bank: string) => `${bank}.rd.settlement`;
 
 /**
  * The Wallet on the bank's node, as the ledger names an owner there. In this sandbox a Wallet's id is also the name of its
@@ -343,9 +340,12 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
       return true;
     }
 
-    // A COMPROMISED instance refuses the registration and mint itself; its void and reversal stay open (spec §5.11).
+    // A COMPROMISED instance takes no new registration or mint, and nothing on the ledger refuses them for us: the backend
+    // holds them here (spec §5.11, §8.7). The void and the reversal stay open, once the issuance is overdue.
     const rd = await rdInstance(pool, { orCompromised: true });
     if (!rd) throw new Error('RD has no active Asset Instance');
+    // Asked only when nothing was sent under the step's key: a registration or mint already sent is still read to its end.
+    const compromised = async () => (rd.compromised ? 'the COMPROMISED RD Asset Instance; void and reversal stay open' : undefined);
 
     if (c.status === 'FUNDED') {
       const wallet = await paladin.resolveSigningIdentity(walletOnLedger(c));
@@ -357,7 +357,9 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
           c.amount,
           confirmationBytes32(c.rtgs_confirmation!.confirmationId),
         ]),
+        { holdWhile: compromised },
       );
+      if (registered.status === 'pending' && registered.held) return wait(c, `the registration is ${registered.reason}`);
       if (registered.status === 'pending') return wait(c, `the registration's outcome is unknown: ${registered.reason ?? 'submitted, not confirmed'}`);
       if (registered.status === 'failed') throw new Error(`the registration reverted: ${registered.failure}`);
       await advance(pool, c.id, 'MINT_PENDING');
@@ -414,7 +416,7 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
     // The conversion pause blocks new issuance only: a debited issuance's mint waits for the lift, never fails (spec §5.4).
     const mint = await engine.submit(attempt, 'mint', (key) => paladin.mintNoto(key, rd.noto, ids.minter, walletOnLedger(c), c.amount, c.commitment!), {
       newOperation: true,
-      holdWhile: async () => ((await currentPause(pool))?.paused ? 'the conversion pause' : undefined),
+      holdWhile: async () => (await compromised()) ?? ((await currentPause(pool))?.paused ? 'the conversion pause' : undefined),
     });
     if (mint.status === 'pending') {
       if (mint.held) return wait(c, `the mint is ${mint.reason}`);

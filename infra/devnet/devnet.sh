@@ -74,8 +74,9 @@ SEQUENCER_MANAGER='stateTimeout: 60s
 maxInflightTransactions: 2000
 blockRange: 100000
 maxDispatchAhead: 200'
+# warn, not info: at info a node logs plaintext Wallet ids and key mappings (spec §7.7, AC-N04.2).
 NODE_CONFIG="log:
-  level: info
+  level: warn
 sequencerManager:
 $(sed 's/^/  /' <<<"$SEQUENCER_MANAGER")"
 

@@ -138,14 +138,15 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     ],
   );
   app.register(productRoutes, { pool });
-  app.register(seriesRoutes, { pool, ipfs, dltPlatformIdentifier: config.dltPlatformIdentifier ?? 'besu-qbft:1337' });
+  // The BDT's DLT platform identifier is taken from the network configuration (spec §2.5): the QBFT chain's CHAIN_ID.
+  app.register(seriesRoutes, { pool, ipfs, dltPlatformIdentifier: `besu-qbft:${config.chainId}` });
   app.register(userRoutes, { pool, role: config.organization.role });
   app.register(instructionRoutes, { pool, organization: config.organization, chainId: config.chainId, peers, ipfs, now });
   app.register(auditRoutes, { pool });
   app.register(outboxRoutes, { pool });
   app.register(registryRoutes, { pool, ipfs });
   if (paladin && config.assetRegistryAddress) {
-    const listener = registryListener({ pool, paladin, registry: config.assetRegistryAddress, pollMs: config.registryPollMs ?? 5000, log: app.log });
+    const listener = registryListener({ pool, paladin, ipfs, registry: config.assetRegistryAddress, pollMs: config.registryPollMs ?? 5000, log: app.log });
     app.addHook('onReady', async () => listener.start());
     app.addHook('onClose', async () => listener.stop());
   }
@@ -278,6 +279,20 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     const paying = transfers({ pool, engine, paladin, organization: config.organization, pollMs: config.ledgerPollMs ?? 2000, log: app.log });
     app.addHook('onReady', async () => paying.start());
     app.addHook('onClose', async () => paying.stop());
+    // The bank's own reconciler (D4, spec §9.5 items 3 and 5): its trades and Settlement Attempts against its node.
+    app.register(reconciliationRoutes, { pool, role: 'bank' });
+    const reconciling = reconciliation({
+      pool,
+      paladin,
+      organizationId: config.organization.id,
+      intervalMs: config.reconciliationIntervalMs ?? 5 * 60_000,
+      settlementLimitMs: config.conversionSettlementLimitMs ?? 15 * 60_000,
+      pollMs: config.ledgerPollMs ?? 2000,
+      now,
+      log: app.log,
+    });
+    app.addHook('onReady', async () => reconciling.start());
+    app.addHook('onClose', async () => reconciling.stop());
   }
   app.register(transferRoutes, { pool, organization: config.organization });
   // RD Redemption on both sides (spec §5.4): the bank burn-locks and delegates, BI burns and credits.
@@ -328,7 +343,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     app.addHook('onReady', async () => policing.start());
     app.register(dfabiPolicyRoutes, { pool });
   }
-  app.register(secondaryTradeRoutes, { pool, organization: config.organization });
+  app.register(secondaryTradeRoutes, { pool, organization: config.organization, now });
   // Coupon Events (spec §5.9): BI's scheduler takes, registers and pays them (below); each bank reads its own.
   app.register(couponEventRoutes, { pool });
   // Maturity and Redemption (spec §5.10): BI funds each Redemption Event once and pays each holder by atom from Maturity.

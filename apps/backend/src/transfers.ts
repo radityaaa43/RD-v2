@@ -13,7 +13,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { notoDataCommitment } from './commitments.ts';
-import type { OrganizationConfig } from './config.ts';
+import { settlementWallet, type OrganizationConfig } from './config.ts';
 import { ledgerListener, notoTransfersListener } from './ledger-events.ts';
 import { pageQuerySchema, pageSchema, keysetPage } from './pagination.ts';
 import type { NotoTransfer, PaladinAdapter } from './paladin.ts';
@@ -26,6 +26,8 @@ const statuses = ['PENDING', 'UNKNOWN', 'SETTLED', 'FAILED'] as const;
 type Status = (typeof statuses)[number];
 /** An escalation limit only: a native transfer has no atom, so no D_trade and execution is never cut off. */
 const escalationLimitMs = 15 * 60_000;
+/** How long a transfer that shows this node no state is examined again for states that reach the node late (#82). */
+const lateStatesWindowMs = 10 * 60_000;
 
 export interface TransferPayload {
   recipient: string;
@@ -48,7 +50,6 @@ interface TransferRow {
   updated_at: Date;
 }
 
-const settlementWallet = (bank: string) => `${bank}.rd.settlement`;
 const walletOf = (organization: OrganizationConfig) => organization.wallets.find((w) => w.function === 'rd.settlement')!;
 const today = `(now() AT TIME ZONE 'Asia/Jakarta')::date`;
 
@@ -102,10 +103,10 @@ export async function approveTransfer(db: pg.PoolClient, instruction: { id: stri
 
 /** RD's Noto as this bank knows it from AssetRegistry, with the block its Noto events are read from. */
 async function rdNoto(db: pg.Pool) {
-  const { rows } = await db.query<{ noto_address: string; registered_block: string }>(
-    `SELECT noto_address, registered_block FROM registry_instance WHERE series_code = 'RD' AND status = 'ACTIVE' AND registered_block IS NOT NULL`,
+  const { rows } = await db.query<{ noto_address: string; registered_block: string; integrity_status: string }>(
+    `SELECT noto_address, registered_block, integrity_status FROM registry_instance WHERE series_code = 'RD' AND status = 'ACTIVE' AND registered_block IS NOT NULL`,
   );
-  return rows[0] && { noto: rows[0].noto_address, startBlock: Number(rows[0].registered_block) };
+  return rows[0] && { noto: rows[0].noto_address, startBlock: Number(rows[0].registered_block), compromised: rows[0].integrity_status === 'COMPROMISED' };
 }
 
 export interface TransfersOptions {
@@ -141,7 +142,7 @@ export function transfers({ pool, engine, paladin, organization, pollMs, log }: 
     ]);
 
   /** Submits the transfer once under its fixed key, or asks the node about it; ends it from canonical state. */
-  async function settle(t: TransferRow & { salt: string }, noto: string, paladin: PaladinAdapter) {
+  async function settle(t: TransferRow & { salt: string }, noto: string, compromised: boolean, paladin: PaladinAdapter) {
     const attempt = await engine.open({
       operationType,
       businessReference: t.id,
@@ -150,9 +151,14 @@ export function transfers({ pool, engine, paladin, organization, pollMs, log }: 
       idempotencyKeys: { transfer: `rd-transfer/${t.id}` },
       deadline: new Date(t.created_at.getTime() + escalationLimitMs),
     });
-    const sent = await engine.submit(attempt, 'transfer', (key) =>
-      paladin.transferNoto(key, noto, wallet.signingIdentity, `${t.counterparty_wallet}@${t.counterparty}`, t.amount, t.commitment!),
+    // This bank's own integrity check, or BI's notice, holds a transfer not yet sent (§5.11); one already sent is read to its end.
+    const sent = await engine.submit(
+      attempt,
+      'transfer',
+      (key) => paladin.transferNoto(key, noto, wallet.signingIdentity, `${t.counterparty_wallet}@${t.counterparty}`, t.amount, t.commitment!),
+      { holdWhile: async () => (compromised ? 'the COMPROMISED RD Asset Instance' : undefined) },
     );
+    if (sent.status === 'pending' && sent.held) return update(pool, t.id, 'PENDING', `the transfer is ${sent.reason}`);
     if (sent.status === 'pending') return update(pool, t.id, 'UNKNOWN', sent.reason ?? 'submitted; the outcome is not known yet');
     if (sent.status === 'failed') {
       await engine.mark(attempt, 'FAILED');
@@ -179,20 +185,28 @@ export function transfers({ pool, engine, paladin, organization, pollMs, log }: 
     const checkpoint = `rd-incoming:${noto.toLowerCase()}`;
     const { rows: at } = await pool.query<{ next_block: string }>('SELECT next_block FROM ledger_checkpoint WHERE listener = $1', [checkpoint]);
     const fromBlock = Number(at[0]?.next_block ?? 0);
-    const { rows } = await pool.query<{ event: NotoTransfer }>('SELECT event FROM ledger_event WHERE listener = $1 AND block_number >= $2 ORDER BY block_number, log_index', [
-      notoTransfersListener(noto),
-      fromBlock,
-    ]);
+    const { rows } = await pool.query<{ event: NotoTransfer; recent: boolean }>(
+      `SELECT event, received_at > now() - make_interval(secs => $3) AS recent FROM ledger_event
+        WHERE listener = $1 AND block_number >= $2 ORDER BY block_number, log_index`,
+      [notoTransfersListener(noto), fromBlock, lateStatesWindowMs / 1000],
+    );
     if (!rows.length) return;
     const own = (await paladin.resolveSigningIdentity(wallet.signingIdentity)).toLowerCase();
-    // ponytail: a payee's states that reach its node after the block is indexed are not seen again once the checkpoint
-    // passes that block; re-examine a window of recent blocks if Paladin's state distribution ever lags finality.
-    for (const { event: e } of rows) {
+    // A payee's states can reach its node after the block is indexed (Paladin distributes them on its own): a recent
+    // transfer that shows this node nothing keeps the checkpoint at its block, so it is examined again until it is older
+    // than the window. The node cannot tell "not ours" from "not here yet".
+    // ponytail: every other bank's transfer is asked about again for the whole window; a Paladin receipt listener on
+    // received states would avoid that if the event volume grows.
+    let unresolved: number | undefined;
+    for (const { event: e, recent } of rows) {
       if (!e.inputs.length) continue;
       const states = await paladin.notoStates(noto, [...e.inputs, ...e.outputs]);
       if (states.some((s) => e.inputs.includes(s.id) && s.owner === own)) continue;
       const received = states.filter((s) => e.outputs.includes(s.id) && s.owner === own && s.confirmed).reduce((sum, s) => sum + BigInt(s.amount), 0n);
-      if (!received) continue;
+      if (!received) {
+        if (recent) unresolved ??= e.blockNumber;
+        continue;
+      }
       await pool.query(
         `INSERT INTO rd_transfer (id, direction, wallet, amount, business_date, status, finality, transaction_hash)
          VALUES ($1, 'INCOMING', $2, $3, ${today}, 'SETTLED', $4, $5)
@@ -201,7 +215,7 @@ export function transfers({ pool, engine, paladin, organization, pollMs, log }: 
       );
     }
     // The last block is examined again next time, like the listener's checkpoint: an insert is idempotent.
-    const next = Math.max(fromBlock, ...rows.map((r) => r.event.blockNumber));
+    const next = unresolved ?? Math.max(fromBlock, ...rows.map((r) => r.event.blockNumber));
     await pool.query(
       `INSERT INTO ledger_checkpoint (listener, next_block) VALUES ($1, $2)
        ON CONFLICT (listener) DO UPDATE SET next_block = greatest(ledger_checkpoint.next_block, excluded.next_block)`,
@@ -226,7 +240,7 @@ export function transfers({ pool, engine, paladin, organization, pollMs, log }: 
             `SELECT *, amount::text AS amount FROM rd_transfer WHERE direction = 'OUTGOING' AND status IN ('PENDING', 'UNKNOWN') ORDER BY created_at`,
           );
           for (const t of rows) {
-            await exclusively(t.id, () => settle(t, rd.noto, paladin)).catch((err: unknown) => {
+            await exclusively(t.id, () => settle(t, rd.noto, rd.compromised, paladin)).catch((err: unknown) => {
               log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'RD transfer step failed; it is retried');
               return pool.query('UPDATE rd_transfer SET failure = $2, updated_at = now() WHERE id = $1', [t.id, String(err instanceof Error ? err.message : err).slice(0, 500)]);
             });
