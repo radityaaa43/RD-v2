@@ -5,6 +5,7 @@ import { besuAdapter, checkChainId } from './besu.ts';
 import { loadConfig } from './config.ts';
 import { migrate } from './db.ts';
 import { ipfsAdapter } from './ipfs.ts';
+import { messageHandlers, peerRoutes } from './message-flows.ts';
 import { buildPeerApp, deliverOutbox, processInbox } from './messaging.ts';
 import { mockDetpAdapter } from './mock-detp.ts';
 import { mockRtgsAdapter } from './mock-rtgs.ts';
@@ -48,7 +49,7 @@ async function startMessaging() {
   if (!config.messaging || !peers) return async () => {};
   const { port, tls, signingKeyId, signingKey } = config.messaging;
   const messaging = { organizationId: config.organization.id, pool, peers, tls, signingKeyId, signingKey, now: () => new Date(), chainId: config.chainId, mockDetp, ipfs };
-  const peer = await buildPeerApp(messaging, { logLevel: config.logLevel });
+  const peer = await buildPeerApp(messaging, peerRoutes, { logLevel: config.logLevel });
   await peer.app.listen({ host: '0.0.0.0', port });
   // Peer trust changes (rotation, revocation) are approved out of band (spec §8.8), then applied by replacing the peer
   // file and sending SIGHUP: the backend takes the file as already approved, and audits the reload and each change.
@@ -60,7 +61,7 @@ async function startMessaging() {
   });
   const stop = pollLoop(
     async () => {
-      await processInbox(messaging);
+      await processInbox(messaging, messageHandlers);
       await deliverOutbox(messaging);
     },
     2000,

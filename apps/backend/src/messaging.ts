@@ -3,21 +3,10 @@ import { request as httpsRequest } from 'node:https';
 import type { TLSSocket } from 'node:tls';
 import Fastify, { type FastifyInstance } from 'fastify';
 import type pg from 'pg';
-import { loggerOptions } from './app.ts';
-import { receiveAuctionAnnouncement, receiveAuctionBid, receiveBidResult } from './auctions.ts';
-import { biOrganizationId } from './config.ts';
 import { audit, refuse } from './audit.ts';
-import { calendarPeerRoutes, receiveCalendarAcknowledgement, receiveCalendarVersion } from './calendar.ts';
-import { receiveConversionRequest, receiveConversionResult, receiveConversionStatus } from './conversions.ts';
-import { receiveConversionCancel, receiveConversionLock, receiveRedemptionResult, receiveRedemptionStatus } from './redemptions.ts';
-import { receiveInstanceCompromised } from './integrity.ts';
-import { receiveAwardAtom, receiveAwardNotification, receiveAwardPrepared, receiveAwardRefused } from './primary-awards.ts';
-import { receiveTradeAcceptance, receiveTradeProposal, receiveTradeRejection, receiveTradeTransfer, receiveTradePrepared, receiveTradeAtom, receiveTradeCancellation } from './secondary-trades.ts';
-import { receiveEntitlementNotification } from './coupon-events.ts';
-import { receiveEntitlementPayment } from './coupon-payments.ts';
-import { receiveRedemptionAtom, receiveRedemptionNotification, receiveRedemptionPrepared } from './maturity-redemptions.ts';
 import { fingerprint, isEnvelope, payloadProblem, signEnvelope, verifyEnvelope, type Envelope } from './business-message.ts';
 import type { IpfsAdapter } from './ipfs.ts';
+import { loggerOptions } from './logger.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
 import { peerTrustChanges, type Peer, type PeerDirectory } from './peers.ts';
 import { errorResponses, Problem, registerProblemHandlers } from './problem.ts';
@@ -98,50 +87,13 @@ export async function enqueueMessage(db: pg.Pool | pg.PoolClient, m: NewMessage)
 }
 
 /** Business logic per message type, run in the transaction that records Business Processed. */
-const handlers: Record<string, (db: pg.PoolClient, e: Envelope, m: Messaging) => Promise<void>> = {
-  'test.ping': async (db, e) => {
-    if (e.payload.replyTo) return;
-    // The result travels back as a separate Business Message (spec §7.8).
-    await enqueueMessage(db, {
-      messageType: 'test.ping',
-      recipientOrganizationId: e.senderOrganizationId,
-      correlationId: e.correlationId,
-      schemaVersion: 1,
-      payload: { note: 'answer', replyTo: e.messageId },
-    });
-  },
-  // Arrow functions: calendar.ts imports this module, so its exports are read at call time.
-  'calendar.version': (db, e) => receiveCalendarVersion(db, e),
-  'calendar.acknowledgement': (db, e) => receiveCalendarAcknowledgement(db, e),
-  'conversion.request': (db, e, m) => receiveConversionRequest(db, e, m),
-  'conversion.result': (db, e) => (e.payload.conversionType === 'REDEMPTION' ? receiveRedemptionResult(db, e) : receiveConversionResult(db, e)),
-  'conversion.status': (db, e) => (e.payload.conversionType === 'REDEMPTION' ? receiveRedemptionStatus(db, e) : receiveConversionStatus(db, e)),
-  'conversion.lock': (db, e) => receiveConversionLock(db, e),
-  'conversion.cancel': (db, e) => receiveConversionCancel(db, e),
-  'instance.compromised': (db, e) => receiveInstanceCompromised(db, e),
-  'auction.announcement': (db, e, m) => receiveAuctionAnnouncement(db, e, m),
-  'auction.bid': (db, e, m) => receiveAuctionBid(db, e, m),
-  'auction.bid.result': (db, e) => receiveBidResult(db, e),
-  'award.notification': (db, e, m) => receiveAwardNotification(db, e, m),
-  'award.prepared': (db, e) => receiveAwardPrepared(db, e),
-  'award.atom': (db, e) => receiveAwardAtom(db, e),
-  'trade.proposal': (db, e, m) => receiveTradeProposal(db, e, m),
-  'trade.acceptance': (db, e, m) => receiveTradeAcceptance(db, e, m),
-  'trade.rejection': (db, e, m) => receiveTradeRejection(db, e, m),
-  'trade.transfer': (db, e, m) => receiveTradeTransfer(db, e, m),
-  'trade.prepared': (db, e, m) => receiveTradePrepared(db, e, m),
-  'trade.atom': (db, e, m) => receiveTradeAtom(db, e, m),
-  'trade.cancellation': (db, e, m) => receiveTradeCancellation(db, e, m),
-  'entitlement.notification': (db, e, m) => receiveEntitlementNotification(db, e, m),
-  'entitlement.payment': (db, e, m) => receiveEntitlementPayment(db, e, m),
-  'award.refused': (db, e) => receiveAwardRefused(db, e),
-  'redemption.notification': (db, e, m) => receiveRedemptionNotification(db, e, m),
-  'redemption.prepared': (db, e) => receiveRedemptionPrepared(db, e),
-  'redemption.atom': (db, e) => receiveRedemptionAtom(db, e),
-};
+export type MessageHandlers = Record<string, (db: pg.PoolClient, e: Envelope, m: Messaging) => Promise<void>>;
 
-/** The listener other Organizations' backends deliver Business Messages to: mTLS with per-peer pinned certificates. */
-export async function buildPeerApp(m: Messaging, { logLevel = 'info', logStream }: { logLevel?: string; logStream?: { write(line: string): void } } = {}) {
+/**
+ * The listener other Organizations' backends deliver Business Messages to: mTLS with per-peer pinned certificates. `routes`
+ * adds what the flows serve there.
+ */
+export async function buildPeerApp(m: Messaging, routes: (app: FastifyInstance, m: Messaging) => Promise<void>, { logLevel = 'info', logStream }: { logLevel?: string; logStream?: { write(line: string): void } } = {}) {
   const { pool, peers, organizationId } = m;
   const app = Fastify({
     logger: loggerOptions(logLevel, logStream),
@@ -218,8 +170,7 @@ export async function buildPeerApp(m: Messaging, { logLevel = 'info', logStream 
     },
   );
 
-  // BI serves Business Calendar versions to the banks, which fetch one they do not hold (spec §7.9).
-  if (organizationId === biOrganizationId) await app.register(calendarPeerRoutes, { pool });
+  await app.register(routes, m);
 
   return {
     app,
@@ -249,7 +200,7 @@ export async function buildPeerApp(m: Messaging, { logLevel = 'info', logStream 
 const handlerAttempts = 5;
 
 /** Runs the business logic of accepted messages, each in one transaction with its Business Processed status. */
-export async function processInbox(m: Messaging): Promise<number> {
+export async function processInbox(m: Messaging, handlers: MessageHandlers): Promise<number> {
   const { pool } = m;
   const { rows: due } = await pool.query<{ sender_organization_id: string; message_id: string }>(
     `SELECT sender_organization_id, message_id FROM inbox_message WHERE business_processed_at IS NULL AND handler_exhausted_at IS NULL

@@ -446,7 +446,8 @@ Redemption Event, Retirement, calendar change) keeps maker and checker on its ow
 | Module | Owns |
 |---|---|
 | `business-message.ts` | envelope signing and verification (§7.2, ADR-0019) |
-| `messaging.ts` | the mTLS listener, inbox, outbox, resend; `handlers` maps each message type to its flow module |
+| `messaging.ts` | the mTLS listener, inbox, outbox, resend; it never imports a flow |
+| `message-flows.ts` | `messageHandlers` maps each message type to its flow module; `peerRoutes` adds what a flow serves to peers |
 | `peers.ts` | the peer directory: pinned certificates and signing keys, no shared CA (§8.8) |
 | `business-calendar.ts`, `calendar.ts` | business-day arithmetic; BI's versions and their distribution (§7.9) |
 
@@ -831,7 +832,7 @@ Write a test at the highest seam that can prove the point (§11.2).
 | add or change a ledger call | [`paladin.ts`](apps/backend/src/paladin.ts) and [`scripted-paladin.ts`](apps/backend/test/scripted-paladin.ts) |
 | change a contract | [`contracts/src/`](contracts/src/), its test, then `contracts/export-artifacts.sh`; a deployed instance keeps its old code |
 | add a bond behaviour | a new Contract Module version: [`IContractModule.sol`](contracts/src/IContractModule.sol), [`products.ts`](apps/backend/src/products.ts), ADR-0001 |
-| add a Business Message type | [`message-types.json`](packages/business-messages/message-types.json), `handlers` in [`messaging.ts`](apps/backend/src/messaging.ts) |
+| add a Business Message type | [`message-types.json`](packages/business-messages/message-types.json), `messageHandlers` in [`message-flows.ts`](apps/backend/src/message-flows.ts) |
 | add a multi-step flow | a `RecoveryHandler` in [`recovery.ts`](apps/backend/src/recovery.ts); copy the shape of [`transfers.ts`](apps/backend/src/transfers.ts) |
 | debug a stuck settlement | the Recovery Console; then the attempt's `locks`, `atom` and `decide` in [`recovery.ts`](apps/backend/src/recovery.ts) |
 | debug a held coupon | [`coupon-events.ts`](apps/backend/src/coupon-events.ts), [`coupon-payments.ts`](apps/backend/src/coupon-payments.ts) |
