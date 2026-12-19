@@ -284,9 +284,10 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       findings.push({ organizationId: c.organization_id, scope: 'RD_SUPPLY', subject: c.reference, class: overdue ? 'OVERDUE' : 'EXPECTED', detail: { amount: String(c.amount), status: c.status } });
     }
 
-    // A final burn's mirror callback runs after the burn: within the conversion settlement time limit it may lag.
+    // A final burn's mirror callback runs after the burn: within the conversion settlement time limit it may lag. A mint in
+    // flight never explains a Noto ↔ mirror difference: a hooked mint moves both in one transition (N2).
     const recentBurns = redemptions.filter((c) => c.burn_final && now().getTime() - c.created_at.getTime() <= settlementLimitMs).map((c) => BigInt(c.amount));
-    const rdExplains = (lag: bigint) => (lag !== 0n && (someSumTo(unconfirmed, -lag) || someSumTo(unconfirmed, lag))) || (lag > 0n && someSumTo(recentBurns, lag));
+    const rdExplains = (lag: bigint) => lag > 0n && someSumTo(recentBurns, lag);
     const instances = await reconciledInstances(pool);
     findings.push(...(await mirrors(paladin, instances, rdExplains, rd ? supply : undefined)));
     if (custodian) findings.push(...(await distributions(paladin, custodian)), ...(await series(paladin, custodian, instances)));
