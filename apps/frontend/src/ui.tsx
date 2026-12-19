@@ -80,7 +80,6 @@ const statusTone: Record<string, string> = {
   AUTHORIZED: 'success',
   PAYMENT_BLOCKED: 'danger',
   RETRY_PENDING: 'danger',
-  DISPUTED: 'danger',
   FUNDED: 'success',
   CONSUMED: 'success',
   RELEASED: 'neutral',

@@ -399,30 +399,32 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeL
 }
 
 /**
+ * What of Coupon Event `e` waits for a `coupon-event.retry` override, as SQL columns: a failed snapshot no later one
+ * replaced, a funding Settlement Attempt that failed (a refused or reverted step, or a read-back that disagreed), and
+ * reverted Coupon Payments. Each is held until an override releases it; a blocked beneficiary is not.
+ */
+const holds = `
+  e.status = 'SNAPSHOT_FAILED' AND e.released_at IS NULL
+    AND NOT EXISTS (SELECT 1 FROM coupon_event l WHERE l.event_id = e.event_id AND l.status <> 'SNAPSHOT_FAILED') AS snapshot,
+  e.payment_status IN ('FUNDING_PENDING', 'FUNDED', 'MINT_PENDING', 'AUTHORIZATION_PENDING') AND e.released_at IS NULL
+    AND coalesce((SELECT a.status = 'FAILED' FROM settlement_attempt a WHERE a.operation_type = '${fundingOperation}' AND a.business_reference = e.funding->>'conversionReference'
+                   ORDER BY a.attempt_number DESC LIMIT 1), false) AS funding,
+  EXISTS (SELECT 1 FROM entitlement n WHERE n.coupon_event_id = e.id AND n.status = 'RETRY_PENDING') AS payments`;
+/** SQL: whether Coupon Event `e` holds anything a `coupon-event.retry` override releases. */
+export const heldColumn = `(SELECT h.snapshot OR h.funding OR h.payments FROM (SELECT ${holds}) h) AS held`;
+
+/**
  * The `coupon-event.retry` override (spec §5.9, control by exception): a BI Operator makes it and a BI Approver checks it
  * (operations.ts). Approved, it releases the Coupon Event's holds: a failed snapshot is retaken, a refused funding step and
  * each reverted Coupon Payment get a new Settlement Attempt from the same funding and authorization. Never a new mint,
  * never a second payment: the RD hook consumes each authorization once. Refused when nothing is held.
  */
 export async function couponEventRetry(db: pg.Pool | pg.PoolClient, couponEventId: string, release: boolean) {
-  const e = (
-    await db.query<{ status: string; payment_status: string | null; released_at: Date | null; failed_mint: boolean; live: boolean }>(
-      `SELECT e.status, e.payment_status, e.released_at,
-              (SELECT a.status = 'FAILED' FROM settlement_attempt a
-                WHERE a.operation_type = '${fundingOperation}' AND a.business_reference = e.funding->>'conversionReference'
-                ORDER BY a.attempt_number DESC LIMIT 1) AS failed_mint,
-              EXISTS (SELECT 1 FROM coupon_event l WHERE l.event_id = e.event_id AND l.status <> 'SNAPSHOT_FAILED') AS live
-         FROM coupon_event e WHERE e.id = $1`,
-      [couponEventId],
-    )
-  ).rows[0];
+  const e = (await db.query<{ snapshot: boolean; funding: boolean; payments: boolean }>(`SELECT ${holds} FROM coupon_event e WHERE e.id = $1`, [couponEventId])).rows[0];
   if (!e) throw new Problem(404, 'not-found', 'No such Coupon Event');
-  const snapshot = e.status === 'SNAPSHOT_FAILED' && !e.released_at && !e.live;
-  const funding = ['FUNDING_PENDING', 'FUNDED', 'MINT_PENDING', 'AUTHORIZATION_PENDING'].includes(e.payment_status ?? '') && !!e.failed_mint && !e.released_at;
-  const { rowCount: payments } = await db.query(`SELECT 1 FROM entitlement WHERE coupon_event_id = $1 AND status = 'RETRY_PENDING'`, [couponEventId]);
-  if (!snapshot && !funding && !payments) throw new Problem(409, 'nothing-to-retry', 'Nothing of this Coupon Event is held');
+  if (!e.snapshot && !e.funding && !e.payments) throw new Problem(409, 'nothing-to-retry', 'Nothing of this Coupon Event is held');
   if (!release) return;
-  if (snapshot || funding) await db.query('UPDATE coupon_event SET released_at = now(), payment_failure = NULL WHERE id = $1', [couponEventId]);
+  if (e.snapshot || e.funding) await db.query('UPDATE coupon_event SET released_at = now(), payment_failure = NULL WHERE id = $1', [couponEventId]);
   await db.query(`UPDATE entitlement SET status = 'AUTHORIZED', failure = NULL WHERE coupon_event_id = $1 AND status = 'RETRY_PENDING'`, [couponEventId]);
 }
 

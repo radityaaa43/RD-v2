@@ -33,6 +33,8 @@ interface CouponEvent {
   commitment: string | null;
   total: string | null;
   failure: { code: string } | null;
+  /** Whether a coupon-event.retry override would release something. */
+  held: boolean;
   entitlements: { entitlementId: string; organizationId: string; beneficiary: string; nominal: string; amount: string; status: string }[];
 }
 
@@ -190,7 +192,7 @@ describe('a Coupon Event of an SBN Series, run from its approved terms with no h
 
     const failed = await until(() => events('bi'), (list) => list.length > 0);
 
-    expect(failed).toMatchObject([{ status: 'SNAPSHOT_FAILED', failure: { code: 'mirror-mismatch' }, entitlements: [] }]);
+    expect(failed).toMatchObject([{ status: 'SNAPSHOT_FAILED', failure: { code: 'mirror-mismatch' }, entitlements: [], held: true }]);
     // Reconciled before the Checkpoint was read (spec §9.5, AC-14.1).
     const supervisor = await s.bi.stack.signIn('bi.supervisor');
     const runs = (await s.bi.stack.app.inject({ method: 'GET', url: '/v1/reconciliation/runs?limit=100', cookies: supervisor.cookies })).json().items;
@@ -207,6 +209,7 @@ describe('a Coupon Event of an SBN Series, run from its approved terms with no h
     expect((await biPost(`/v1/instructions/${instruction}/approve`, s.biOperator)).statusCode).toBe(403);
     expect((await biPost(`/v1/instructions/${instruction}/approve`, s.biApprover)).statusCode).toBe(200);
     // Once released, there is nothing left to override.
+    expect((await events('bi')).find((e) => e.id === failed!.id)!.held).toBe(false);
     const again = await biPost('/v1/instructions', s.biOperator, { operation: 'coupon-event.retry', payload: { couponEventId: failed!.id } });
     expect(again.statusCode).toBe(409);
     // No route takes a snapshot, approves, retries or pays a Coupon Event outside the scheduler and this override.
@@ -340,7 +343,7 @@ describe('paying a Coupon Event', () => {
   it('pays nothing before the payment date: the scheduler fires on the payment date, WIB, on the BI calendar', async () => {
     await new Promise((r) => setTimeout(r, 500)); // several scheduler runs
     const scheduled = await paidEvent(event.eventId);
-    expect(scheduled.paymentStatus).toBe('SCHEDULED');
+    expect(scheduled).toMatchObject({ paymentStatus: 'SCHEDULED', held: false });
     expect(scheduled.entitlements.map((n) => n.status)).toEqual(['AUTHORIZED', 'AUTHORIZED']);
     expect(rdBalance('bi', 'bi.rd.treasury')).toBe(raw(162_500));
     expect(rdBalance('bri', 'bri.rd.settlement')).toBe(0n);
@@ -406,6 +409,7 @@ describe('paying a Coupon Event', () => {
     await eligible('mandiri', 'mandiri.rd.settlement');
     const failed = await untilEvent(event.eventId, (e) => entitlementOf(e, 'mandiri').status === 'RETRY_PENDING');
     expect(entitlementOf(failed, 'mandiri').failure).toMatch(/WalletFrozen/);
+    expect(failed.held).toBe(true);
     expect(rdHook().couponFundings.get(event.eventId)!.reserved).toBe(raw(65_000));
     // An anomaly holds the payment and never pays it by itself.
     await schedulerRuns();
@@ -449,7 +453,7 @@ describe('paying a Coupon Event', () => {
 
   it('holds the whole Coupon Event when the Government account cannot fund it, and resumes only through the override, under the same funding Conversion Reference (spec §5.9)', async () => {
     const held = (await until(byCouponDate('2028-01-15'), (e) => /refused/.test(e?.paymentFailure ?? '')))!;
-    expect(held.paymentStatus).toBe('FUNDING_PENDING');
+    expect(held).toMatchObject({ paymentStatus: 'FUNDING_PENDING', held: true });
     const before = await government();
     // Funds are there again: still nothing moves by itself.
     rtgsFault.refuseDebit = false;
@@ -500,7 +504,7 @@ describe('paying a Coupon Event', () => {
     const instruction = await override(funding!.id);
     expect((await biPost(`/v1/instructions/${instruction}/approve`, s.biApprover)).statusCode).toBe(200);
     const misread = await untilEvent(funding!.eventId, (e) => /another commitment or total/.test(e.paymentFailure ?? ''));
-    expect(misread.paymentStatus).toBe('AUTHORIZATION_PENDING');
+    expect(misread).toMatchObject({ paymentStatus: 'AUTHORIZATION_PENDING', held: true });
     await s.bi.stack.pool.query('UPDATE coupon_event SET total = total - 10000 WHERE id = $1', [funding!.id]);
     await schedulerRuns();
     expect((await paidEvent(funding!.eventId)).paymentStatus).toBe('AUTHORIZATION_PENDING');
@@ -613,7 +617,7 @@ describe('a coupon date with nothing to pay', () => {
       async () => (await events('bi')).find((e) => e.instanceId === unsold.instanceId) as PaidCouponEvent | undefined,
       (e) => !!e,
     ))!;
-    expect(closed).toMatchObject({ couponDate: '2029-09-15', total: '0', entitlements: [], paymentStatus: 'CLOSED', registration: null, funding: null });
+    expect(closed).toMatchObject({ couponDate: '2029-09-15', total: '0', entitlements: [], paymentStatus: 'CLOSED', registration: null, funding: null, held: false });
     await schedulerRuns();
     expect((await events('bi')).filter((e) => e.instanceId === unsold.instanceId)).toHaveLength(1);
     const module = s.ledger.modules.get(s.ledger.hooks.get(unsold.hook)!.module!)!;

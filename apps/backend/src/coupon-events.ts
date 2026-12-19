@@ -31,7 +31,7 @@ import { entitlementBatchCommitment } from './commitments.ts';
 import { biOrganizationId } from './config.ts';
 import { transaction } from './db.ts';
 import { couponFreezeWindow, dfabiSigningIdentities } from './deployments.ts';
-import { couponPaymentStatuses } from './coupon-payments.ts';
+import { couponPaymentStatuses, heldColumn } from './coupon-payments.ts';
 import { couponEntitlements } from './entitlements.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
 import type { PaladinAdapter } from './paladin.ts';
@@ -76,12 +76,13 @@ interface CouponEventRow {
   payment_failure: string | null;
   funding: { conversionReference: string; salt: string; rtgsConfirmation: object | null; mint: object | null } | null;
   payment_authorization: { transactionHash: string; blockNumber: number; commitment: string } | null;
+  held: boolean;
   created_at: Date;
   decided_at: Date | null;
   entitlements: { entitlementId: string; organizationId: string; beneficiary: string; nominal: string; amount: string; status: string; failure: string | null; payment: object | null }[];
 }
 
-const columns = `e.*, e.coupon_date::text AS coupon_date, e.record_date::text AS record_date, e.total::text AS total,
+const columns = `e.*, e.coupon_date::text AS coupon_date, e.record_date::text AS record_date, e.total::text AS total, ${heldColumn},
   COALESCE((SELECT jsonb_agg(jsonb_build_object('entitlementId', n.entitlement_id, 'organizationId', n.organization_id, 'beneficiary', n.beneficiary,
                                                 'nominal', n.nominal::text, 'amount', n.amount::text, 'status', n.status, 'failure', n.failure, 'payment', n.payment)
                              ORDER BY n.entitlement_id)
@@ -119,6 +120,7 @@ const toCouponEvent = (r: CouponEventRow) => ({
   // The funding salt stays in BI's database.
   funding: r.funding && { conversionReference: r.funding.conversionReference, rtgsConfirmation: r.funding.rtgsConfirmation, mint: r.funding.mint },
   authorization: r.payment_authorization,
+  held: r.held,
   createdAt: r.created_at.toISOString(),
   decidedAt: r.decided_at?.toISOString() ?? null,
   entitlements: r.entitlements,
@@ -128,7 +130,7 @@ const hash32 = { type: ['string', 'null'], pattern: '^0x[0-9a-fA-F]{64}$' } as c
 const raw = (description: string) => ({ type: 'string', pattern: '^[0-9]+$', description }) as const;
 const couponEventSchema = {
   type: 'object',
-  required: ['id', 'eventId', 'instanceId', 'seriesCode', 'couponDate', 'recordDate', 'calendarVersion', 'status', 'checkpoint', 'entitlements', 'createdAt'],
+  required: ['id', 'eventId', 'instanceId', 'seriesCode', 'couponDate', 'recordDate', 'calendarVersion', 'status', 'checkpoint', 'held', 'entitlements', 'createdAt'],
   properties: {
     id: { type: 'string', format: 'uuid' },
     eventId: { type: 'string', description: 'The Coupon Event id on the Fixed Coupon Module, bytes32' },
@@ -169,6 +171,7 @@ const couponEventSchema = {
       properties: { conversionReference: { type: 'string' }, rtgsConfirmation: { type: ['object', 'null'], additionalProperties: true }, mint: { type: ['object', 'null'], additionalProperties: true } },
     },
     authorization: { type: ['object', 'null'], additionalProperties: true, description: 'BI: the Payment Authorizations in the RD hook and the commitment it holds' },
+    held: { type: 'boolean', description: 'Whether something of the Coupon Event is held until a coupon-event.retry override releases it' },
     createdAt: { type: 'string', format: 'date-time' },
     decidedAt: { type: ['string', 'null'], format: 'date-time' },
     entitlements: {
