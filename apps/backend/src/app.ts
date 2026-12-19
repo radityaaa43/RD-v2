@@ -164,7 +164,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   // BI's startup barrier and lease (spec §9.6); its RD reconciliation run is wired below.
   let reconcile: (() => Promise<boolean>) | undefined;
   /** A run now, wired with the reconciler below: before every Checkpoint (spec §9.5) and after a mirror correction (§9.7). */
-  let reconcileNow: ((trigger: Trigger) => Promise<{ runId: string | null }>) | undefined;
+  let reconcileNow: ((trigger: Trigger) => Promise<{ clean: boolean; runId: string | null }>) | undefined;
   const barrier =
     config.organization.role === 'bi' && paladin && config.leaseGuardAddress
       ? startupBarrier({
@@ -250,7 +250,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       registry: config.assetRegistryAddress,
       custodian,
       checkpointOf: recordDateCheckpoint,
-      reconcile: async () => reconcileNow?.('CHECKPOINT'),
+      reconcile: async () => reconcileNow?.('CHECKPOINT') ?? { clean: false, runId: null },
       now,
       log: app.log,
     });

@@ -5,6 +5,7 @@
 // hold it, one through a final DvP, one with part of its holding locked for an unsettled trade.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { couponPaymentKey } from '../src/commitments.ts';
+import { MockRtgsRefusal, type MockRtgsAdapter } from '../src/mock-rtgs.ts';
 import type { NotoCoinEvent } from '../src/paladin.ts';
 import { startIssuanceStacks, until } from './issuance-stacks.ts';
 import { clock } from './peer-stack.ts';
@@ -34,6 +35,14 @@ interface CouponEvent {
   entitlements: { entitlementId: string; organizationId: string; beneficiary: string; nominal: string; amount: string; status: string }[];
 }
 
+/** Mock RTGS as BI's backend reaches it: a test makes it refuse the Government account's debit, or answer no balances. */
+const rtgsFault = { refuseDebit: false, accountsDown: false };
+const faultyRtgs = (a: MockRtgsAdapter): MockRtgsAdapter => ({
+  ...a,
+  move: (r) => (rtgsFault.refuseDebit && r.account === 'government.rkun' ? Promise.reject(new MockRtgsRefusal('Insufficient funds (scripted)', 'urn:rd-v2:problem:insufficient-funds')) : a.move(r)),
+  accounts: () => (rtgsFault.accountsDown ? Promise.reject(new Error('Mock RTGS unreachable (scripted)')) : a.accounts()),
+});
+
 let s: Stacks;
 let issuer: Session;
 let instance: { id: string; instanceId: string; noto: string; hook: string; status: string };
@@ -44,7 +53,7 @@ const events = async (side: 'bi' | 'bri') =>
   (await (side === 'bi' ? s.bi : s.bri).stack.app.inject({ method: 'GET', url: '/v1/coupon-events', cookies: (side === 'bi' ? s.biOperator : s.briOperator).cookies })).json() as CouponEvent[];
 
 beforeAll(async () => {
-  s = await startIssuanceStacks((a) => a, {}, { settlementGuardAddress: '0x00000000000000000000000000000000000000a1', reconciliationIntervalMs: 50 });
+  s = await startIssuanceStacks(faultyRtgs, {}, { settlementGuardAddress: '0x00000000000000000000000000000000000000a1', reconciliationIntervalMs: 50 });
   await s.bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   issuer = await s.bi.stack.signIn('bi.issuer-rep');
   const product = (await biPost('/v1/products', s.biOperator, { name: 'SBN freeze', preset: 'SBN', contractModule: 'fixed-coupon-module/1.0.0', recordDateFreezeWindow: true })).json();
@@ -84,17 +93,42 @@ beforeAll(async () => {
       [id(9)]: { owner: mandiri, amount: String(raw(1_000_000)) },
     },
   });
-  // The hook's callbacks have caught up with all of it.
-  s.ledger.hooks.get(instance.hook)!.mirror = new Map([
-    [custodian, raw(5_000_000)],
-    [bri, raw(2_000_000)],
-    [mandiri, raw(3_000_000)],
-  ]);
+  // The hook's callbacks have caught up with all of it, and canonical Noto at the head agrees: reconciliation is clean.
+  const head = () =>
+    new Map([
+      [custodian, raw(5_000_000)],
+      [bri, raw(2_000_000)],
+      [mandiri, raw(3_000_000)],
+    ]);
+  s.ledger.hooks.get(instance.hook)!.mirror = head();
+  s.ledger.balances.set(instance.noto, head());
+  await distributed(created.id, instance.instanceId, 10_000_000, 5_000_000);
   checkpointBlock = base + 5;
   s.ledger.block = base + 10;
   // BI's node reports the ledger's head as it grows: reconciliation runs past each Coupon Payment's block.
   Object.defineProperty(s.biScript, 'blockHeight', { get: () => s.ledger.block });
 }, 60_000);
+
+/**
+ * A Series' distribution records, as its Tranche mint and Primary Awards leave them: `minted` rupiah to bi.custodian, of
+ * which `settled` went to the banks. Reconciliation finds in them what the scripted Noto holds.
+ */
+async function distributed(assetInstanceId: string, instanceId: string, minted: number, settled: number) {
+  const reference = `T-${instanceId.slice(2, 10)}`;
+  await s.bi.stack.pool.query(
+    `WITH u AS (SELECT array_agg(id ORDER BY id) AS ids FROM app_user),
+          t AS (INSERT INTO tranche (asset_instance_id, tranche_reference, cap, status, maker_id, checker_id) SELECT $1, $2, $3, 'APPROVED', ids[1], ids[2] FROM u RETURNING id)
+     INSERT INTO mint_authorization (tranche_id, amount, status, maker_id, checker_id, minted) SELECT t.id, $3, 'APPROVED', ids[1], ids[2], '{}' FROM t, u`,
+    [assetInstanceId, reference, minted],
+  );
+  await s.bi.stack.pool.query(
+    `INSERT INTO primary_award (award_reference, organization_id, auction_id, bid_id, series_code, series_instance, rd_instance, tranche_reference, nominal, price,
+                                settlement_amount, settlement_date, calendar_version, deadline, salt, commitment, status, history)
+     SELECT 'AW-' || $1, 'bri', gen_random_uuid(), gen_random_uuid(), series_code, instance_id, $1, $1, $2, '100', $2::numeric * 10000, '2027-01-15', 1, now(), '0x', '0x', 'SETTLED', '[]'
+       FROM asset_instance WHERE id = $3`,
+    [reference, settled, assetInstanceId],
+  );
+}
 
 afterAll(async () => {
   clock.offsetMs = 0;
@@ -143,9 +177,13 @@ describe('a Coupon Event of an SBN Series, run from its approved terms with no h
   });
 
   it('holds a snapshot whose hook mirror disagrees with the replayed ledger: SNAPSHOT_FAILED finalizes nothing and is never retaken by itself (T18-A)', async () => {
-    const mirror = s.ledger.hooks.get(instance.hook)!.mirror;
-    const mandiri = s.ledger.addressOf('mandiri', 'mandiri.dfabi.holding');
-    mirror.set(mandiri, raw(2_000_000));
+    // The mirror and the node's balances agree, so reconciliation is clean; the replayed history says otherwise.
+    const [mirror, balances] = [s.ledger.hooks.get(instance.hook)!.mirror, s.ledger.balances.get(instance.noto)!];
+    const [bri, mandiri] = [s.ledger.addressOf('bri', 'bri.dfabi.holding'), s.ledger.addressOf('mandiri', 'mandiri.dfabi.holding')];
+    const swap = (briHolds: number, mandiriHolds: number) => {
+      for (const m of [mirror, balances]) m.set(bri, raw(briHolds)).set(mandiri, raw(mandiriHolds));
+    };
+    swap(3_000_000, 2_000_000);
     checkpointAt(checkpointInstant);
 
     const failed = await until(() => events('bi'), (list) => list.length > 0);
@@ -155,7 +193,7 @@ describe('a Coupon Event of an SBN Series, run from its approved terms with no h
     const supervisor = await s.bi.stack.signIn('bi.supervisor');
     const runs = (await s.bi.stack.app.inject({ method: 'GET', url: '/v1/reconciliation/runs?limit=100', cookies: supervisor.cookies })).json().items;
     expect(runs.map((r: { trigger: string }) => r.trigger)).toContain('CHECKPOINT');
-    mirror.set(mandiri, raw(3_000_000));
+    swap(2_000_000, 3_000_000);
     await schedulerRuns();
     expect(await events('bi')).toHaveLength(1);
     expect(await auditTrail(`coupon-event ${failed[0]!.id}`)).toContainEqual(['take-record-date-snapshot', 'refused', null]);
@@ -390,10 +428,39 @@ describe('paying a Coupon Event', () => {
     expect(registryEntry().metadata).toMatchObject({ freezeWindowStart: Date.parse('2028-01-13T17:00:00Z') / 1000, freezeWindowEnd: Date.parse('2028-01-14T17:00:00Z') / 1000 });
   });
 
-  it('pays a later coupon on its own payment date, rolled to the next business day on the BI calendar', async () => {
-    // Saturday 15 January 2028: Record Date Thursday 13 January; paid on Monday 17 January.
+  it('takes no Record Date snapshot while the latest reconciliation run is UNKNOWN, and takes it once a run is clean (spec §9.5)', async () => {
+    // Saturday 15 January 2028: Record Date Thursday 13 January. Reconciliation cannot read Mock RTGS: every run is UNKNOWN.
+    rtgsFault.accountsDown = true;
+    rtgsFault.refuseDebit = true; // for the next test: the Government account cannot fund the event
     checkpointAt(Date.parse('2028-01-13T17:00:00Z') / 1000);
     payAt('2028-01-15T05:00:00Z');
+    await schedulerRuns();
+    expect((await events('bi')).filter((e) => e.couponDate === '2028-01-15')).toEqual([]);
+
+    rtgsFault.accountsDown = false;
+    expect(await until(byCouponDate('2028-01-15'), (e) => !!e)).toMatchObject({ status: 'REGISTERED' });
+  });
+
+  it('holds the whole Coupon Event when the Government account cannot fund it, and resumes only through the override, under the same funding Conversion Reference (spec §5.9)', async () => {
+    const held = (await until(byCouponDate('2028-01-15'), (e) => /refused/.test(e?.paymentFailure ?? '')))!;
+    expect(held.paymentStatus).toBe('FUNDING_PENDING');
+    const before = await government();
+    // Funds are there again: still nothing moves by itself.
+    rtgsFault.refuseDebit = false;
+    await schedulerRuns();
+    expect((await paidEvent(held.eventId)).paymentStatus).toBe('FUNDING_PENDING');
+    expect(await government()).toBe(before);
+    expect(rdMints()).toHaveLength(1);
+
+    const instruction = await override(held.id);
+    expect((await biPost(`/v1/instructions/${instruction}/approve`, s.biApprover)).statusCode).toBe(200);
+    const scheduled = await untilEvent(held.eventId, (e) => e.paymentStatus === 'SCHEDULED');
+    expect(scheduled.funding!.conversionReference).toBe(held.funding!.conversionReference);
+    expect(await government()).toBe(before - raw(162_500));
+  });
+
+  it('pays a later coupon on its own payment date, rolled to the next business day on the BI calendar', async () => {
+    // Paid on Monday 17 January.
     const scheduled = await until(byCouponDate('2028-01-15'), (e) => e?.paymentStatus === 'SCHEDULED');
     await schedulerRuns();
     expect((await paidEvent(scheduled!.eventId)).paymentStatus).toBe('SCHEDULED');

@@ -313,7 +313,7 @@ export function couponEventScheduler({
   log,
 }: CouponEventOptions & {
   /** A reconciliation run now: one runs before every Checkpoint is read (spec §9.5). */
-  reconcile?: () => Promise<unknown>;
+  reconcile: () => Promise<{ clean: boolean; runId: string | null }>;
   now?: () => Date;
   log: FastifyBaseLogger;
 }) {
@@ -454,6 +454,14 @@ export function couponEventScheduler({
     });
   }
 
+  /** Whether a reconciliation run now is clean: no MISMATCH, and no UNKNOWN, which holds risky actions until verified (spec §9.5). */
+  async function reconciled() {
+    const { clean, runId } = await reconcile();
+    if (!clean || !runId) return false;
+    const { rowCount } = await pool.query(`SELECT 1 FROM reconciliation_finding WHERE run_id = $1 AND class = 'UNKNOWN' LIMIT 1`, [runId]);
+    return !rowCount;
+  }
+
   /**
    * The Record Date freeze window ends on the payment date (spec §2.6): from then on the AssetRegistry holds the next
    * coupon's, whatever this coupon's payments still wait on, and none after the last coupon.
@@ -492,7 +500,10 @@ export function couponEventScheduler({
           if (mine.some((e) => e.status !== 'SNAPSHOT_FAILED' || !e.released_at)) continue;
           try {
             // Reconciled before the Checkpoint is read (spec §9.5); the snapshot checks the mirror at the Checkpoint itself (T18-A).
-            await reconcile?.();
+            if (!(await reconciled())) {
+              log.warn({ alert: 'coupon-snapshot-waits-for-reconciliation', seriesCode: s.series_code, couponDate }, 'The latest reconciliation run is not clean; the Record Date snapshot waits');
+              continue;
+            }
             await snapshot(s, couponDate, recordDate, calendar.version, paladin, besu, custodian);
           } catch (err) {
             log.warn({ errorCategory: 'coupon-snapshot-failed', seriesCode: s.series_code, couponDate, err }, 'A Record Date snapshot could not be taken; it is tried again');

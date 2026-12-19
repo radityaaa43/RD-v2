@@ -181,7 +181,12 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeL
       try {
         confirmation ??= await mockRtgs.move(request);
       } catch (err) {
-        if (err instanceof MockRtgsRefusal) return waitEvent(e, `Mock RTGS refused the Government account's debit: ${err.problemType}`);
+        if (err instanceof MockRtgsRefusal) {
+          // Funding not available holds the whole Coupon Event until the manual payment override (spec §5.9): never retried by itself.
+          await engine.mark(attempt, 'FAILED');
+          await auditSystem(pool, 'fund-coupon-event', 'refused', target);
+          return waitEvent(e, `Mock RTGS refused the Government account's debit: ${err.problemType}`);
+        }
         throw err;
       }
       if (confirmation.account !== request.account || confirmation.amount !== request.amount || !(await mockRtgs.verify(confirmation))) {
@@ -401,7 +406,7 @@ export async function couponEventRetry(db: pg.Pool | pg.PoolClient, couponEventI
   ).rows[0];
   if (!e) throw new Problem(404, 'not-found', 'No such Coupon Event');
   const snapshot = e.status === 'SNAPSHOT_FAILED' && !e.released_at && !e.live;
-  const funding = ['FUNDED', 'MINT_PENDING', 'AUTHORIZATION_PENDING'].includes(e.payment_status ?? '') && !!e.failed_mint && !e.released_at;
+  const funding = ['FUNDING_PENDING', 'FUNDED', 'MINT_PENDING', 'AUTHORIZATION_PENDING'].includes(e.payment_status ?? '') && !!e.failed_mint && !e.released_at;
   const { rowCount: payments } = await db.query(`SELECT 1 FROM entitlement WHERE coupon_event_id = $1 AND status = 'RETRY_PENDING'`, [couponEventId]);
   if (!snapshot && !funding && !payments) throw new Problem(409, 'nothing-to-retry', 'Nothing of this Coupon Event is held');
   if (!release) return;
