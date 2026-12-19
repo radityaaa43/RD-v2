@@ -3,7 +3,7 @@
 // reply is no refusal: its key is kept, and the node answers what became of it.
 import type pg from 'pg';
 import { transaction } from './db.ts';
-import { isLedgerRevert } from './paladin.ts';
+import { isLedgerRevert, type PaladinAdapter } from './paladin.ts';
 import { notYetOf } from './recovery.ts';
 
 /** This many refusals raise an incident and stop the write until the incident is resolved. */
@@ -32,6 +32,14 @@ const keyOf = (writeKey: string, attempt: number) => (attempt ? `${writeKey}/ret
 
 /** The idempotency key the write's current try goes under. */
 export const currentLedgerKey = async (pool: pg.Pool, writeKey: string) => keyOf(writeKey, (await rowOf(pool, writeKey))?.attempt ?? 0);
+
+/** `send`, but a write the node still has pending is left for the next poll: waiting for its receipt would hold up every other flow. */
+export const unlessPending =
+  <T>(paladin: Pick<PaladinAdapter, 'transaction'>, send: (key: string) => Promise<T>) =>
+  async (key: string) => {
+    if ((await paladin.transaction(key))?.status === 'pending') throw new Error('submitted, not confirmed');
+    return send(key);
+  };
 
 /** A refusal that says to wait, not that the write is wrong: an asset or conversions paused, the lease, the ledger barrier. */
 const waits = (failure: string) => notYetOf(failure) !== undefined || /TokenPaused|SeriesPaused/.test(failure);

@@ -33,7 +33,7 @@ import { conversionReferenceCommitment } from './commitments.ts';
 import { biOrganizationId, type OrganizationConfig } from './config.ts';
 import { transaction } from './db.ts';
 import { dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './deployments.ts';
-import { ledgerWrite } from './ledger-writes.ts';
+import { ledgerWrite, unlessPending } from './ledger-writes.ts';
 import { enqueueMessage } from './messaging.ts';
 import { reserveMint } from './mint-room.ts';
 import { book } from './giro.ts';
@@ -282,7 +282,7 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
     if (!series || !rd) throw new Error('the Series or RD has no active Asset Instance');
     const attempt = await engine.open({ operationType: fundingOperation, businessReference: e.event_id, parties: [biOrganizationId], signingIdentities: [rdSigningIdentities.minter], deadline: new Date(Number(e.maturity_date) * 1000) });
     // The debit is booked once; a step after it that the ledger refused goes again under a new key, the steps done stay done.
-    const write = <T>(step: string, send: (key: string) => Promise<T>) => ledgerWrite(pool, `${fundingOperation}/${e.event_id}/${attempt.attemptNumber}/${step}`, send);
+    const write = <T>(step: string, send: (key: string) => Promise<T>) => ledgerWrite(pool, `${fundingOperation}/${e.event_id}/${attempt.attemptNumber}/${step}`, unlessPending(paladin, send));
     const reference = e.conversion_reference ?? `RED-${e.id}`;
     const treasuryAddress = (await paladin.resolveSigningIdentity(treasury!)).toLowerCase();
     if (!e.conversion_reference) {
