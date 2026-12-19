@@ -502,7 +502,7 @@ describe('paying a Coupon Event', () => {
     s.biScript.queue = undefined;
     s.ledger.flush();
 
-    const held = await untilEvent(funding!.eventId, (e) => e.paymentStatus === 'AUTHORIZATION_PENDING' && /InvalidCommitment/.test(e.paymentFailure ?? ''));
+    const held = await untilEvent(funding!.eventId, (e) => e.held === true && e.paymentStatus === 'AUTHORIZATION_PENDING' && /InvalidCommitment/.test(e.paymentFailure ?? ''));
     expect(held.entitlements.map((n) => n.status)).toEqual(['APPROVED', 'APPROVED']);
     expect(rdBalance('bi', 'bi.rd.treasury')).toBe(raw(162_500));
     // Corrected, it still stays held: nothing resumes without the override.
