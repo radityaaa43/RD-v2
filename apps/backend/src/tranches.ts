@@ -7,10 +7,12 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { ledgerUnitsPerRupiah } from './config.ts';
 import { audit, refuse } from './audit.ts';
+import { tryLocked } from './db.ts';
+import { currentLedgerKey, ledgerWrite } from './ledger-writes.ts';
 import { seriesPolicyChange } from './series-policy.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
-import type { PaladinAdapter } from './paladin.ts';
+import { isLedgerRevert, type PaladinAdapter } from './paladin.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 
 
@@ -208,6 +210,36 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
     return { group: { id: instance.group_id, address: instance.group_address }, hook: instance.hook_address };
   };
 
+  /** Runs one decision on `target` at a time: a rejection never passes an approval on its way to the ledger. */
+  const deciding = <T>(target: string, work: () => Promise<T>) =>
+    tryLocked(pool, target, work, () => {
+      throw new Problem(409, 'decision-in-progress', 'Another decision on this submission is under way');
+    });
+
+  const outcomeUnknown = (detail: string) => new Problem(502, 'approval-outcome-unknown', detail);
+
+  /** An approval's change on the Series' hook. Only a refusal means nothing changed; repeated, it is the same transaction. */
+  const approveOnHook = async (key: string, refusal: Problem, send: (key: string) => ReturnType<typeof seriesPolicyChange>) => {
+    try {
+      const { transactionId, transactionHash, blockNumber } = await ledgerWrite(pool, key, send);
+      return { transactionId, transactionHash, blockNumber };
+    } catch (err) {
+      throw isLedgerRevert(err) ? refusal : outcomeUnknown('The ledger has not confirmed the approval, so its outcome is unknown. Approve again to record it: it never applies twice');
+    }
+  };
+
+  /** Whether an approval's change is on the ledger or may still land there. */
+  const approvalSent = async (key: string) => {
+    if (!paladin) return false;
+    const known = await paladin.transaction(await currentLedgerKey(pool, key)).catch(() => {
+      throw outcomeUnknown('The node does not answer, so whether an approval was already sent is unknown. Nothing was decided: try again once it answers');
+    });
+    return !!known && known.status !== 'failed';
+  };
+  const trancheKey = (id: string) => `tranche/${id}/approve-tranche`;
+  const mintKey = (id: string) => `mint-authorization/${id}/authorize-mint`;
+  const alreadySent = () => new Problem(409, 'approval-sent', 'An approval was sent to the ledger and was not refused: approve again to record its outcome');
+
   app.post<{ Params: { id: string } }>(
     '/v1/tranches/:id/approve',
     {
@@ -218,37 +250,38 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
         response: { 200: trancheSchema, ...errors, 502: problemResponse },
       },
     },
-    async (request) => {
-      const { tranche, target } = await decide(request, 'approve-tranche');
-      if (!paladin) throw new Problem(502, 'paladin-unconfigured', 'This Organization has no Paladin node configured');
-      const series = await hookOf(tranche.asset_instance_id);
-      const cap = (BigInt(tranche.cap) * ledgerUnitsPerRupiah).toString();
-      let receipt;
-      try {
-        // The first Tranche's cap is also the cumulative Series cap. The key makes a repeated approval the same transaction.
-        receipt = await seriesPolicyChange(pool, paladin, `tranche/${tranche.id}/approve-tranche`, series, 'approveTranche', [keccakText(tranche.tranche_reference), cap, cap]);
-      } catch {
-        throw new Problem(502, 'tranche-not-approved', "The Series' hook did not approve the Tranche; nothing changed");
-      }
-      const { transactionId, transactionHash, blockNumber } = receipt;
-      const approved = await settle(tranche.id, 'APPROVED', request.user!.id, { transactionId, transactionHash, blockNumber });
-      await audit(pool, request, 'approve-tranche', 'allowed', target);
-      return toTranche(approved);
-    },
+    (request) =>
+      deciding(`tranche:${request.params.id}`, async () => {
+        const { tranche, target } = await decide(request, 'approve-tranche');
+        if (!paladin) throw new Problem(502, 'paladin-unconfigured', 'This Organization has no Paladin node configured');
+        const series = await hookOf(tranche.asset_instance_id);
+        const cap = (BigInt(tranche.cap) * ledgerUnitsPerRupiah).toString();
+        // The first Tranche's cap is also the cumulative Series cap.
+        const approval = await approveOnHook(
+          trancheKey(tranche.id),
+          new Problem(502, 'tranche-not-approved', "The Series' hook refused the Tranche; nothing changed"),
+          (key) => seriesPolicyChange(pool, paladin, key, series, 'approveTranche', [keccakText(tranche.tranche_reference), cap, cap]),
+        );
+        const approved = await settle(tranche.id, 'APPROVED', request.user!.id, approval);
+        await audit(pool, request, 'approve-tranche', 'allowed', target);
+        return toTranche(approved);
+      }),
   );
 
   app.post<{ Params: { id: string } }>(
     '/v1/tranches/:id/reject',
     {
       config: { access: ['bi.approver'], module },
-      schema: { summary: 'Reject a Tranche (BI Approver, never its maker)', params: idParams, response: { 200: trancheSchema, ...errors } },
+      schema: { summary: 'Reject a Tranche (BI Approver, never its maker)', params: idParams, response: { 200: trancheSchema, ...errors, 502: problemResponse } },
     },
-    async (request) => {
-      const { tranche, target } = await decide(request, 'reject-tranche');
-      const rejected = await settle(tranche.id, 'REJECTED', request.user!.id, null);
-      await audit(pool, request, 'reject-tranche', 'allowed', target);
-      return toTranche(rejected);
-    },
+    (request) =>
+      deciding(`tranche:${request.params.id}`, async () => {
+        const { tranche, target } = await decide(request, 'reject-tranche');
+        if (await approvalSent(trancheKey(tranche.id))) await refuse(pool, request, 'reject-tranche', target, alreadySent());
+        const rejected = await settle(tranche.id, 'REJECTED', request.user!.id, null);
+        await audit(pool, request, 'reject-tranche', 'allowed', target);
+        return toTranche(rejected);
+      }),
   );
 
   const findMint = async (id: string) => {
@@ -329,40 +362,38 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
           response: { 200: mintAuthorizationSchema, ...errors, 502: problemResponse },
         },
       },
-      async (request) => {
-        const action = `${decision}-mint-authorization`;
-        const mint = await findMint(request.params.id);
-        const target = `mint-authorization ${mint.id}`;
-        if (mint.maker_id === request.user!.id) await refuse(pool, request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
-        if (mint.status !== 'PENDING_APPROVAL') await refuse(pool, request, action, target, new Problem(409, 'wrong-status', 'The mint authorization is not PENDING_APPROVAL'));
-        let approval: object | null = null;
-        if (decision === 'approve') {
-          if (!paladin) throw new Problem(502, 'paladin-unconfigured', 'This Organization has no Paladin node configured');
-          const tranche = await find(mint.tranche_id);
-          // An Auction created after the proposal (the backend's check is a read before Mock D-ETP's create) changes the total.
-          if ((await awardedTotal(tranche.tranche_reference)) !== BigInt(mint.amount)) {
-            await refuse(pool, request, action, target, new Problem(409, 'awarded-total-changed', "The Tranche's awarded total is no longer the proposed amount"));
+      (request) =>
+        deciding(`mint-authorization:${request.params.id}`, async () => {
+          const action = `${decision}-mint-authorization`;
+          const mint = await findMint(request.params.id);
+          const target = `mint-authorization ${mint.id}`;
+          if (mint.maker_id === request.user!.id) await refuse(pool, request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+          if (mint.status !== 'PENDING_APPROVAL') await refuse(pool, request, action, target, new Problem(409, 'wrong-status', 'The mint authorization is not PENDING_APPROVAL'));
+          const sent = await approvalSent(mintKey(mint.id));
+          if (sent && decision === 'reject') await refuse(pool, request, action, target, alreadySent());
+          let approval: object | null = null;
+          if (decision === 'approve') {
+            if (!paladin) throw new Problem(502, 'paladin-unconfigured', 'This Organization has no Paladin node configured');
+            const tranche = await find(mint.tranche_id);
+            // An Auction created after the proposal (the backend's check is a read before Mock D-ETP's create) changes the total;
+            // once the approval is on the ledger, it stands.
+            if (!sent && (await awardedTotal(tranche.tranche_reference)) !== BigInt(mint.amount)) {
+              await refuse(pool, request, action, target, new Problem(409, 'awarded-total-changed', "The Tranche's awarded total is no longer the proposed amount"));
+            }
+            const series = await hookOf(tranche.asset_instance_id);
+            // The hook refuses a second authorization.
+            approval = await approveOnHook(mintKey(mint.id), new Problem(502, 'mint-not-authorized', "The Series' hook refused the mint authorization; nothing changed"), (key) =>
+              seriesPolicyChange(pool, paladin, key, series, 'authorizeMint', [keccakText(tranche.tranche_reference), (BigInt(mint.amount) * ledgerUnitsPerRupiah).toString()]),
+            );
           }
-          const series = await hookOf(tranche.asset_instance_id);
-          try {
-            // The key makes a repeated approval the same transaction; the hook refuses a second authorization.
-            const { transactionId, transactionHash, blockNumber } = await seriesPolicyChange(pool, paladin, `mint-authorization/${mint.id}/authorize-mint`, series, 'authorizeMint', [
-              keccakText(tranche.tranche_reference),
-              (BigInt(mint.amount) * ledgerUnitsPerRupiah).toString(),
-            ]);
-            approval = { transactionId, transactionHash, blockNumber };
-          } catch {
-            throw new Problem(502, 'mint-not-authorized', "The Series' hook did not authorize the mint; nothing changed");
-          }
-        }
-        const { rows } = await pool.query<MintAuthorizationRow>(
-          `UPDATE mint_authorization SET status = $2, checker_id = $3, approval = $4, decided_at = now() WHERE id = $1 AND status = 'PENDING_APPROVAL' RETURNING *`,
-          [mint.id, decision === 'approve' ? 'APPROVED' : 'REJECTED', request.user!.id, approval],
-        );
-        if (!rows[0]) throw new Problem(409, 'wrong-status', 'The mint authorization is no longer PENDING_APPROVAL');
-        await audit(pool, request, action, 'allowed', target);
-        return toMintAuthorization({ ...rows[0], tranche_reference: mint.tranche_reference });
-      },
+          const { rows } = await pool.query<MintAuthorizationRow>(
+            `UPDATE mint_authorization SET status = $2, checker_id = $3, approval = $4, decided_at = now() WHERE id = $1 AND status = 'PENDING_APPROVAL' RETURNING *`,
+            [mint.id, decision === 'approve' ? 'APPROVED' : 'REJECTED', request.user!.id, approval],
+          );
+          if (!rows[0]) throw new Problem(409, 'wrong-status', 'The mint authorization is no longer PENDING_APPROVAL');
+          await audit(pool, request, action, 'allowed', target);
+          return toMintAuthorization({ ...rows[0], tranche_reference: mint.tranche_reference });
+        }),
     );
   }
 }
