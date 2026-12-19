@@ -131,7 +131,7 @@ contract DfabiCoreHookLockTest is DfabiCoreHookBase {
     /// Spec §5.8: a bank's DvP leg is a new secondary operation, refused while the Series' market is closed; the
     /// custodian's Primary Award leg is issuer inventory and is not.
     function test_aClosedMarketRefusesABanksLockButNotTheCustodians() public {
-        _transfer(custodian, custodian, bri, NOMINAL);
+        _distribute(bri, NOMINAL);
         vm.prank(policyAdmin);
         hook.setMarketOpen(false);
         vm.expectRevert(DfabiCoreHook.MarketClosed.selector);

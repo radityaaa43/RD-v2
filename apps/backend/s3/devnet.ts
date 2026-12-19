@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { createRequire } from 'node:module';
 import type paladinSdk from '@lfdecentralizedtrust/paladin-sdk';
+import type { HookGroup, PaladinAdapter } from '../src/paladin.ts';
 
 const require = createRequire(import.meta.url);
 // CommonJS: see src/paladin.ts.
@@ -187,5 +188,24 @@ export async function startNode(org: string) {
       if (Date.now() > deadline) throw err;
       await new Promise((r) => setTimeout(r, 2000));
     }
+  }
+}
+
+/**
+ * Bank holdings as a Primary Award leaves them (spec §5.6): `bi.custodian`'s leg locked, prepared to the holder's Wallet,
+ * delegated and spent on Besu. The custodian never sends with a plain transfer (`DfabiCoreHook.InventoryTransfer`). The
+ * delegate here stands in for the Award's atom; returns once the hook's callback has settled the mirror, so the lease
+ * barrier is open again.
+ */
+export async function distribute(bi: PaladinAdapter, key: string, series: { noto: string; hook: string; group: HookGroup }, holder: string, amount: string) {
+  const delegate = 'bi.s3.award';
+  const { lockId } = await bi.lockNoto(`${key}/lock`, series.noto, 'bi.custodian', amount);
+  const leg = await bi.prepareUnlock(`${key}/prepare`, series.noto, 'bi.custodian', lockId, [{ to: await bi.resolveSigningIdentity(holder), amount }]);
+  await bi.delegateLock(`${key}/delegate`, series.noto, 'bi.custodian', lockId, await bi.resolveSigningIdentity(delegate));
+  await bi.spendLock(`${key}/spend`, delegate, series.noto, leg.spendCall);
+  const deadline = Date.now() + 120_000;
+  while (await bi.hookLock(series.group, series.hook, lockId)) {
+    if (Date.now() > deadline) throw new Error(`${key}: the hook never settled the Award leg`);
+    await new Promise((r) => setTimeout(r, 1000));
   }
 }

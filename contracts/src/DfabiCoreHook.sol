@@ -57,6 +57,8 @@ contract DfabiCoreHook is INotoHooks {
     error InsufficientBalance();
     error NotInReconciliationOrPause();
     error SupplyOutstanding();
+    error InventoryTransfer();
+    error AwardOutstanding();
 
     /// @notice The Series configuration, fixed at deployment.
     struct Configuration {
@@ -212,9 +214,9 @@ contract DfabiCoreHook is INotoHooks {
         return balanceOf[custodian];
     }
 
-    /// @notice DFABI held outside `bi.custodian`.
+    /// @notice DFABI held outside `bi.custodian`: a locked Award leg is still inventory until it settles.
     function circulatingSupply() external view returns (uint256) {
-        return totalSupply - balanceOf[custodian];
+        return totalSupply - balanceOf[custodian] - _locks.lockedBalanceOf[custodian];
     }
 
     function lockedBalanceOf(address wallet) external view returns (uint256) {
@@ -371,6 +373,8 @@ contract DfabiCoreHook is INotoHooks {
         PreparedTransaction calldata prepared
     ) external fromNoto(prepared) {
         if (sender != from) revert Unauthorized();
+        // Inventory leaves `bi.custodian` only as a Primary Award leg against RD (spec §5.6: M = N_s + N_b).
+        if (from == custodian) revert InventoryTransfer();
         if (status != AssetRegistry.Status.ACTIVE) revert StatusForbids();
         if (paused) revert SeriesPaused();
         if (!marketOpen) revert MarketClosed();
@@ -387,7 +391,7 @@ contract DfabiCoreHook is INotoHooks {
     }
 
     /// @notice The inventory burn (spec §5.6): `bi.custodian` burns its own unsold, spendable inventory once
-    ///         distribution is terminal, while `ACTIVE`, in Denomination multiples. Noto v1.0.0 submits a burn as its
+    ///         distribution is terminal (no Award leg still locked), while `ACTIVE`, in Denomination multiples. Noto v1.0.0 submits a burn as its
     ///         `transfer`. No forced burn: only the holder's own Signing Identity may ever burn its holding; a bank's
     ///         burn is the Redemption burn-lock, which arrives with its ticket.
     function onBurn(address sender, address from, uint256 amount, bytes calldata, PreparedTransaction calldata prepared)
@@ -399,6 +403,8 @@ contract DfabiCoreHook is INotoHooks {
         if (status != AssetRegistry.Status.ACTIVE) revert StatusForbids();
         _checkDenomination(amount);
         if (balanceOf[from] < amount) revert InsufficientBalance();
+        // ponytail: an open custodian lock is the Award the hook can see; an Award not yet locked is the backend's to check.
+        if (_locks.lockedBalanceOf[from] != 0) revert AwardOutstanding();
         balanceOf[from] -= amount;
         totalSupply -= amount;
         _submitNew(prepared, NOTO_TRANSFER);

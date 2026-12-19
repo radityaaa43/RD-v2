@@ -173,8 +173,11 @@ contract DfabiCoreHookMintTest is DfabiCoreHookBase {
         hook.setMarketOpen(true);
         vm.prank(policyAdmin);
         hook.setEligible(custodian, true);
+        vm.prank(policyAdmin);
+        hook.setEligible(bri, true);
+        _distribute(bri, DENOMINATION);
         vm.expectRevert(DfabiCoreHook.InvalidRecipient.selector);
-        _transfer(custodian, custodian, minter, DENOMINATION);
+        _transfer(bri, bri, minter, DENOMINATION);
     }
 
     /// Final review N1 (contract half): no mint lands while the Series' hook is paused, BI's containment of a COMPROMISED

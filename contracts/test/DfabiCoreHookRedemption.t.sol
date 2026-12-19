@@ -24,7 +24,7 @@ contract DfabiCoreHookRedemptionTest is DfabiCoreHookBase {
         super.setUp();
         _deployTradable(TRANCHE, AWARDED);
         _mint(minter, custodian, AWARDED, TRANCHE);
-        _transfer(custodian, custodian, bri, HELD);
+        _distribute(bri, HELD);
     }
 
     function _none() internal pure returns (INotoHooks.UnlockRecipient[] memory) {

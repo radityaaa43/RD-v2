@@ -19,7 +19,7 @@ contract DfabiCoreHookSecurityTest is DfabiCoreHookBase {
         vm.warp(500_000);
         _deployTradable(TRANCHE, AWARDED);
         _mint(minter, custodian, AWARDED, TRANCHE);
-        _transfer(custodian, custodian, bri, 4 * DENOMINATION);
+        _distribute(bri, 4 * DENOMINATION);
     }
 
     function test_aDirectCallByANonNotaryIsRefused() public {

@@ -185,6 +185,27 @@ abstract contract DfabiCoreHookBase is Test {
         );
     }
 
+    address awardAtom = makeAddr("award atom");
+    uint256 internal _awards;
+
+    /// Distribution as a Primary Award settles it (spec §5.6): `bi.custodian`'s leg is locked, prepared to the bank,
+    /// delegated to the Award's atom and spent. The custodian never sends with a plain transfer.
+    function _distribute(address to, uint256 amount) internal {
+        bytes32 lockId = keccak256(abi.encode("award", _awards++));
+        INotoHooks.UnlockRecipient[] memory r = new INotoHooks.UnlockRecipient[](1);
+        r[0] = INotoHooks.UnlockRecipient(to, amount);
+        INotoHooks.PreparedTransaction memory p =
+            _prepared(bytes4(keccak256("createLock(bytes,bytes32,bytes32,bytes)")));
+        vm.startPrank(notary);
+        hook.onLock(custodian, lockId, custodian, amount, "", p);
+        p = _prepared(bytes4(keccak256("updateLock(bytes32,bytes,bytes32,bytes32,bytes)")));
+        hook.onPrepareUnlock(custodian, lockId, r, "", p);
+        p = _prepared(bytes4(keccak256("delegateLock(bytes32,bytes,address,bytes)")));
+        hook.onDelegateLock(custodian, lockId, awardAtom, p);
+        hook.handleDelegateUnlock(awardAtom, lockId, r, "");
+        vm.stopPrank();
+    }
+
     function _transfer(address sender, address from, address to, uint256 amount) internal {
         this.transition(
             notary, abi.encodeCall(DfabiCoreHook.onTransfer, (sender, from, to, amount, "", _prepared(NOTO_TRANSFER)))

@@ -124,7 +124,7 @@ contract FixedCouponModuleTest is DfabiCoreHookBase {
         vm.stopPrank();
 
         _mint(minter, custodian, 10 * SBN_DENOMINATION, TRANCHE);
-        _transfer(custodian, custodian, bri, 3 * SBN_DENOMINATION);
+        _distribute(bri, 3 * SBN_DENOMINATION);
 
         assertEq(hook.balanceOf(bri), 3 * SBN_DENOMINATION);
         assertEq(hook.custodianInventory(), 7 * SBN_DENOMINATION);

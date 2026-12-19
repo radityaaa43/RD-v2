@@ -14,7 +14,7 @@ import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter, type HookGroup, type RegistryMetadata } from '../src/paladin.ts';
 import { credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
 import type { Session } from '../test/stack.ts';
-import { approvedNotoBaseline, fn, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, distribute, fn, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 import { deploySettlementFixture } from './settlement-fixture.ts';
 
 const minutes = (n: number) => n * 60_000;
@@ -227,7 +227,7 @@ describe('Secondary DvP between Bank Mandiri and Bank BRI on their own devnet no
     );
     expect(changes.map((c) => c.status), JSON.stringify(changes)).toEqual(['APPLIED', 'APPLIED', 'APPLIED']);
     // With the market open and Bank Mandiri eligible, issuer inventory moves to Bank Mandiri's DFABI Holding Wallet.
-    await biPaladin.transferNoto(`${run}/dvp/seed`, sbn.noto, 'bi.custodian', 'mandiri.dfabi.holding@mandiri', (20n * DENOMINATION).toString(), keccakText(`${run}/dvp/seed`));
+    await distribute(biPaladin, `${run}/dvp/seed`, sbn, 'mandiri.dfabi.holding@mandiri', (20n * DENOMINATION).toString());
     await until(() => dfabi(mandiriPaladin, 'mandiri'), (b) => b === 20n * DENOMINATION, minutes(2));
     evidence.policy = changes;
   }, minutes(10));

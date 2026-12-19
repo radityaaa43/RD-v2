@@ -27,7 +27,7 @@ import { recordSnapshot } from '../src/record-snapshot.ts';
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
 import type { Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, fixture, leaseForTheRun, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, distribute, fixture, leaseForTheRun, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 import { approvedRdPolicyChange } from '../test/rd-policy-change.ts';
 
 const minutes = (n: number) => n * 60_000;
@@ -189,8 +189,8 @@ describe('a Coupon Event of an SBN Series held by two banks, run from its approv
     await biPaladin.mintNoto(`${run}/coupon/mint`, series.noto, dfabiSigningIdentities.minter, 'bi.custodian', raw(5_000_000), keccakText(tranche.trancheReference));
 
     // Before the Checkpoint: Rp3m to Bank BRI and Rp1m to Bank Mandiri by FoP; Bank BRI locks Rp1m of its own.
-    await biPaladin.transferNoto(`${run}/coupon/to-bri`, series.noto, 'bi.custodian', 'bri.dfabi.holding@bri', raw(3_000_000), ZeroHash);
-    await biPaladin.transferNoto(`${run}/coupon/to-mandiri`, series.noto, 'bi.custodian', 'mandiri.dfabi.holding@mandiri', raw(1_000_000), ZeroHash);
+    await distribute(biPaladin, `${run}/coupon/to-bri`, series, 'bri.dfabi.holding@bri', raw(3_000_000));
+    await distribute(biPaladin, `${run}/coupon/to-mandiri`, series, 'mandiri.dfabi.holding@mandiri', raw(1_000_000));
     await briPaladin.lockNoto(`${run}/coupon/bri-lock`, series.noto, 'bri.dfabi.holding', raw(1_000_000));
     const at = (await biBesu.block('latest')).timestamp + 1;
     await pastInstant(at);
