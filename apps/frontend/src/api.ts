@@ -463,6 +463,10 @@ export interface RegistryInstance {
   /** Bond Series only, as an instant. */
   tradingCutoff: string | null;
   maturityDate: string | null;
+  integrityStatus: 'UNVERIFIED' | 'CLEAN' | 'COMPROMISED';
+  /** BI only: `hookPause` is what the hook answered to the pause BI sends for good. */
+  compromise: { reasons: ('upgraded' | 'implementation-changed' | 'bytecode-changed')[]; hookPause?: 'paused' | 'failed' } | null;
+  compromisedAt: string | null;
   discoveredAt: string;
 }
 

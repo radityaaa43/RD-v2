@@ -4,7 +4,7 @@
 // identity, then reconciles again. A Series' mirror mismatch pauses that Series' hook; a BI Policy Administrator asks to
 // lift the pause, a BI Approver approves.
 import { useState, type FormEvent } from 'react';
-import { getJson, send, usePoll, type Instruction, type Page, type PauseInForce, type Problem, type ReconciliationRun, type Session } from './api.ts';
+import { getJson, send, usePoll, type Instruction, type Page, type PauseInForce, type Problem, type ReconciliationRun, type RegistryInstance, type Session } from './api.ts';
 import { formatRupiah } from './format.ts';
 import { walletName } from './supervision.ts';
 import { Bank, businessTime, Decision, Empty, middleTruncate, ProblemNotice, StatusPill, TableFooter, useOrganizationNames } from './ui.tsx';
@@ -298,14 +298,46 @@ export function PausesInForce({ pauses, proposes, onLift }: { pauses: PauseInFor
   );
 }
 
+const compromiseReasons = { upgraded: 'Noto contract upgraded', 'implementation-changed': 'Noto implementation changed', 'bytecode-changed': 'Noto bytecode changed' };
+
+/** The Asset Instances whose Noto contract is not the one deployed: each is paused for good, so there is no lift. */
+function CompromisedInstances({ instances }: { instances: RegistryInstance[] }) {
+  if (instances.length === 0) return null;
+  return (
+    <table>
+      <caption>Compromised, paused for good</caption>
+      <thead>
+        <tr>
+          <th scope="col" className="num">Since</th>
+          <th scope="col">Asset</th>
+          <th scope="col">Reason</th>
+          <th scope="col">Ledger</th>
+        </tr>
+      </thead>
+      <tbody>
+        {instances.map((i) => (
+          <tr key={i.instanceId}>
+            <td className="num">{i.compromisedAt && businessTime.format(new Date(i.compromisedAt))}</td>
+            <td>{i.seriesCode}</td>
+            <td>{i.compromise?.reasons.map((r) => compromiseReasons[r]).join(', ')}</td>
+            <td>{i.compromise?.hookPause === 'paused' ? 'Applied' : 'Not yet applied'}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
 /** The Series' hook pauses, set by an unexplained mirror difference or by a BI Policy Administrator; each lifted on its own. */
 export function SeriesPauseCard({ session }: { session: Session }) {
   const instructions = usePoll<Page<Instruction>>('/v1/instructions?limit=100');
   const pauses = usePoll<PauseInForce[]>('/v1/dfabi/pauses');
+  const registry = usePoll<Page<RegistryInstance>>('/v1/asset-registry?limit=50');
   const [problem, setProblem] = useState<Problem>();
   const lifts = instructions.data?.items.filter((i) => i.operation === 'dfabi.pause.lift' && i.status === 'pending') ?? [];
   const inForce = pauses.data ?? [];
-  if (inForce.length === 0 && lifts.length === 0 && !pauses.problem) return null;
+  const compromised = registry.data?.items.filter((i) => i.integrityStatus === 'COMPROMISED' && i.status !== 'RETIRED') ?? [];
+  if (inForce.length === 0 && lifts.length === 0 && compromised.length === 0 && !pauses.problem) return null;
 
   const ask = async ({ id: pauseId, seriesCode }: PauseInForce, reason: string) => {
     const result = await send('POST', '/v1/instructions', { operation: 'dfabi.pause.lift', payload: { seriesCode, pauseId, reason } }, session.csrfToken);
@@ -320,6 +352,7 @@ export function SeriesPauseCard({ session }: { session: Session }) {
         An unexplained mirror difference or a BI Policy Administrator's approved request pauses a Series' DFABI transfers. The Series opens once every pause of it is
         lifted.
       </p>
+      <CompromisedInstances instances={compromised} />
       <PausesInForce pauses={inForce} proposes={session.user.roles.includes('bi.policy-admin')} onLift={ask} />
       {lifts.length > 0 && (
         <table>

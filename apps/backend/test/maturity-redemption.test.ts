@@ -25,6 +25,7 @@ const maturity = now() + 3600;
 type Stacks = Awaited<ReturnType<typeof startIssuanceStacks>>;
 interface RedemptionEvent {
   id: string;
+  eventId: string;
   status: string;
   issuerAccount: string;
   total: string | null;
@@ -212,6 +213,12 @@ describe('the Redemption of an SBN Series at Maturity', () => {
     await fundingFailure(/stopped after 5 refusals.*CirculationLimitExceeded/);
     expect(await rtgs('government.rkun')).toBe(100_000_000_000_000_000n - held);
     expect(mints()).toBe(mintsBefore);
+    // Nobody ends the funding's attempt by hand, deadline passed or not: it holds no lock or atom, and its mint may still land.
+    const attempt = (await s.bi.stack.pool.query<{ id: string }>(`SELECT id FROM settlement_attempt WHERE operation_type = 'dfabi.redemption-funding' AND business_reference = $1`, [event.eventId])).rows[0]!;
+    clock.offsetMs = 10 * 365 * 24 * 60 * minute;
+    const recovery = await biPost('/v1/instructions', s.biOperator, { operation: 'settlement-attempt.recover', payload: { attemptId: attempt.id } });
+    clock.offsetMs = 0;
+    expect(recovery.json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:nothing-to-recover' });
 
     await setCirculationLimit(s.bi.stack.app, policyAdmin, s.biApprover);
     await s.bi.stack.pool.query(`UPDATE incident SET status = 'RESOLVED' WHERE kind = 'ledger-write-refused'`);
