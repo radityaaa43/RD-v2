@@ -1,39 +1,39 @@
 {
   "series": {
-    "id": "d062e77d-5b55-4ee8-8267-31401b99f0d0",
-    "instanceId": "0x85b1a018710232d07a0ed4f226f5009be497a2dbc5c68c687f775210b88e47bb",
-    "seriesCode": "SRBI-019",
-    "seriesId": "80a7da6d-fdab-42f2-95df-5d1e476bdb97",
+    "id": "b1dc5f4d-869d-47f2-ad38-caa9e3020425",
+    "instanceId": "0xdfdc6475244b77e5e5d104eef1bdde317cae53705f408723d60c774a7603f7dd",
+    "seriesCode": "SRBI-005",
+    "seriesId": "449c7ccf-cabe-4048-b8f8-cb1564e2acc6",
     "termsVersion": 1,
     "terms": {
-      "name": "SRBI S4 integrity s4mxtjwfap",
+      "name": "SRBI S4 integrity s4mxtwkk8w",
       "issueDate": "2026-12-19",
-      "tokenSymbol": "S4ITJWFAP",
+      "tokenSymbol": "S4ITWKK8W",
       "denomination": "1000000000",
       "maturityDate": "2027-07-09"
     },
     "status": "ACTIVE",
-    "makerId": "37e7b7c4-7a21-4809-8a8e-47d001ba8335",
-    "checkerId": "f1b3191f-1e04-4aa0-bcdf-8a4f9775c607",
-    "termsManifestCid": "bafkreie7ij4iu7m2kh3dv7xusempillt4szfs5cfrszykfutqosy3lny34",
-    "group": "0x2e0a86fd9569b6f243935dc14214df164482bf7b",
+    "makerId": "d2eb2f53-f058-4560-a67e-5bcc591786ec",
+    "checkerId": "7ad24e8f-3a5d-4a8c-aa9c-45fc5ec15b4c",
+    "termsManifestCid": "bafkreifrayg7bey5h6qxb4uxvpm6zcurwl6ncpvjr534q7ahu2znt4ypi4",
+    "group": "0xb2dacf7662adf22cff3954195495156daa11ba8a",
     "module": "0x8b9dedb4e3b85ace4b9cdb2be85712640f87033b",
     "hook": "0x99e774517075c2cc2535bf5f06f68ee7e6a1f613",
-    "noto": "0xfc5dda826b5d0eb46fb3e7c1cdc140696016a855",
+    "noto": "0xec080dab77d13118dcd8bbc61bbefa7a84e9585c",
     "failure": null,
     "stoppedAt": null,
-    "createdAt": "2026-12-18T22:19:34.011Z",
+    "createdAt": "2026-12-19T04:14:15.546Z",
     "steps": [
       {
         "position": 1,
         "step": "verify-terms-documents",
         "name": "Verify the BDT document and Terms Manifest",
-        "deploymentReference": "bafkreie7ij4iu7m2kh3dv7xusempillt4szfs5cfrszykfutqosy3lny34",
+        "deploymentReference": "bafkreifrayg7bey5h6qxb4uxvpm6zcurwl6ncpvjr534q7ahu2znt4ypi4",
         "transactionId": null,
         "receipt": null,
         "contractAddress": null,
         "verification": {
-          "bdtCid": "bafkreifcffru7ixgjifz3rtc37inu54kn7n2bcqcgekma756guxwuqeil4",
+          "bdtCid": "bafkreidedod3sohbsdog5ewbvwrgejy4eb365tdklxm7z5ewp2dejvnhmq",
           "metadata": {
             "paused": false,
             "maturityDate": 1815066000,
@@ -42,16 +42,16 @@
             "freezeWindowStart": 0
           },
           "calendarVersion": 1,
-          "termsManifestCid": "bafkreie7ij4iu7m2kh3dv7xusempillt4szfs5cfrszykfutqosy3lny34",
+          "termsManifestCid": "bafkreifrayg7bey5h6qxb4uxvpm6zcurwl6ncpvjr534q7ahu2znt4ypi4",
           "verifiedAgainstDocuments": true
         },
-        "completedAt": "2026-12-18T22:19:34.282Z"
+        "completedAt": "2026-12-19T04:14:15.819Z"
       },
       {
         "position": 2,
         "step": "resolve-signing-identities",
         "name": "Resolve Signing Identities",
-        "deploymentReference": "srbi-019.d062e77d-5b55-4ee8-8267-31401b99f0d0.notary",
+        "deploymentReference": "srbi-005.b1dc5f4d-869d-47f2-ad38-caa9e3020425.notary",
         "transactionId": null,
         "receipt": null,
         "contractAddress": null,
@@ -64,56 +64,56 @@
             "bi.policy.admin": "0xe9737ba5080055ecbd0ecac1b1bd77087771b27c",
             "bi.asset.registrar": "0x317bdadbac26e306811a8df476f54ea72d00f398",
             "bi.coupon.servicer": "0x70882f198ad8824dc6139f035e09d587ea7169d2",
-            "srbi-019.d062e77d-5b55-4ee8-8267-31401b99f0d0.notary": "0x9235d8ee3d5bfc2d1726e7bad72e2fb336481035"
+            "srbi-005.b1dc5f4d-869d-47f2-ad38-caa9e3020425.notary": "0xed23271acde714e2d71de2ea2dd03d5aebb7ae8a"
           }
         },
-        "completedAt": "2026-12-18T22:19:34.297Z"
+        "completedAt": "2026-12-19T04:14:15.863Z"
       },
       {
         "position": 3,
         "step": "create-hook-group",
         "name": "Create the hook group",
-        "deploymentReference": "asset-instance/d062e77d-5b55-4ee8-8267-31401b99f0d0/create-hook-group",
-        "transactionId": "dc465889-817c-4fd5-93e2-376c23f93328",
+        "deploymentReference": "asset-instance/b1dc5f4d-869d-47f2-ad38-caa9e3020425/create-hook-group",
+        "transactionId": "bf97b41b-f24c-4370-a4f3-670700901488",
         "receipt": {
-          "transactionHash": "0xe6a3da7fd4037a5dbc2d3b078c76678c7d61afd1647845294b20fbeb09222baf",
-          "blockNumber": 4188
+          "transactionHash": "0x1ba1c0f26384cc8c21de342e4719a37d320b9d92ead8f25c406287a8777fd041",
+          "blockNumber": 7999
         },
-        "contractAddress": "0x2e0a86fd9569b6f243935dc14214df164482bf7b",
+        "contractAddress": "0xb2dacf7662adf22cff3954195495156daa11ba8a",
         "verification": {
-          "groupId": "0xf86d9fa3fa23e819bda27e0a780d3e85881a636b44b2f27cdecb02ebcc255f3e",
+          "groupId": "0x863ea45e70ce6a2cf1dfcf12ff87adbde76eda3a29bea7eb1fae07180de64383",
           "members": [
-            "srbi-019.d062e77d-5b55-4ee8-8267-31401b99f0d0.notary"
+            "srbi-005.b1dc5f4d-869d-47f2-ad38-caa9e3020425.notary"
           ],
           "externalCallsEnabled": true
         },
-        "completedAt": "2026-12-18T22:19:35.462Z"
+        "completedAt": "2026-12-19T04:14:16.395Z"
       },
       {
         "position": 4,
         "step": "deploy-module",
         "name": "Deploy the Contract Module",
-        "deploymentReference": "asset-instance/d062e77d-5b55-4ee8-8267-31401b99f0d0/deploy-module",
-        "transactionId": "c9840f24-63d2-4b92-9fe6-0d4030465087",
+        "deploymentReference": "asset-instance/b1dc5f4d-869d-47f2-ad38-caa9e3020425/deploy-module",
+        "transactionId": "a2cf4976-0248-450f-94bf-f2ed6554297b",
         "receipt": {
-          "transactionHash": "0xea4a0a362bbb821999751965f43bc7ff58ddfb97db35c8347b47d9d820685a0e",
-          "blockNumber": 4189
+          "transactionHash": "0xc0e1e710b4341b353f1207c70b3cb7e0881bf72f14c47d52206a671e56881004",
+          "blockNumber": 8000
         },
         "contractAddress": "0x8b9dedb4e3b85ace4b9cdb2be85712640f87033b",
         "verification": {
           "moduleVersion": "discount-module/1.0.0"
         },
-        "completedAt": "2026-12-18T22:19:36.612Z"
+        "completedAt": "2026-12-19T04:14:17.543Z"
       },
       {
         "position": 5,
         "step": "deploy-core-hook",
         "name": "Deploy the core hook",
-        "deploymentReference": "asset-instance/d062e77d-5b55-4ee8-8267-31401b99f0d0/deploy-core-hook",
-        "transactionId": "31985b22-0c57-4f91-98e3-60fd744e832c",
+        "deploymentReference": "asset-instance/b1dc5f4d-869d-47f2-ad38-caa9e3020425/deploy-core-hook",
+        "transactionId": "0e1253c4-327e-406b-aa12-adc04646d99c",
         "receipt": {
-          "transactionHash": "0x531903e5aa9d39b8a8d6ea5e42e3dad8778c5b5b8fd0486da0ed11a582e92ef4",
-          "blockNumber": 4190
+          "transactionHash": "0xd4798ef12667cd69c74bf5c4af623e87ada63449c129a1723b70e29ae40f7c25",
+          "blockNumber": 8001
         },
         "contractAddress": "0x99e774517075c2cc2535bf5f06f68ee7e6a1f613",
         "verification": {
@@ -122,114 +122,114 @@
           "moduleCodehash": "0xe8ea100d674b99ccc25d5340fdc467c261e06274b27add07efff031592647541",
           "moduleCodehashVerified": true
         },
-        "completedAt": "2026-12-18T22:19:37.810Z"
+        "completedAt": "2026-12-19T04:14:18.621Z"
       },
       {
         "position": 6,
         "step": "bind-module",
         "name": "Bind the Contract Module to the hook",
-        "deploymentReference": "asset-instance/d062e77d-5b55-4ee8-8267-31401b99f0d0/bind-module",
-        "transactionId": "ad8f7067-51f6-4705-80f4-97f5ca18d31b",
+        "deploymentReference": "asset-instance/b1dc5f4d-869d-47f2-ad38-caa9e3020425/bind-module",
+        "transactionId": "1615a794-6468-4918-94c2-a39b7b039305",
         "receipt": {
-          "transactionHash": "0x96e688ffc6621e4b647f9ec114b31a7c2fe3aef72fe5b15d2ba254bd6243a7b8",
-          "blockNumber": 4191
+          "transactionHash": "0xb7730e299f2c7e290f54a393d67ca10aaeae84b3f01c3a6f2d0d3bfac00ecafb",
+          "blockNumber": 8002
         },
         "contractAddress": null,
         "verification": {
           "hook": "0x99e774517075c2cc2535bf5f06f68ee7e6a1f613"
         },
-        "completedAt": "2026-12-18T22:19:38.852Z"
+        "completedAt": "2026-12-19T04:14:19.764Z"
       },
       {
         "position": 7,
         "step": "deploy-noto",
         "name": "Deploy Noto",
-        "deploymentReference": "asset-instance/d062e77d-5b55-4ee8-8267-31401b99f0d0/deploy-noto",
-        "transactionId": "0d1f6705-76e4-40ac-b0c4-c2027fee04fd",
+        "deploymentReference": "asset-instance/b1dc5f4d-869d-47f2-ad38-caa9e3020425/deploy-noto",
+        "transactionId": "97fa580a-ae41-4e47-b2b3-8d1c01cf924a",
         "receipt": {
-          "transactionHash": "0x67007e5544aaab0428b7a6114bfebac4c480d287d77804cf0fa8750f50735a52",
-          "blockNumber": 4192
+          "transactionHash": "0x63c98cce42e20e9bbc6be1f8ca958d014f576a655dedc306472b7fcbb554f7ae",
+          "blockNumber": 8003
         },
-        "contractAddress": "0xfc5dda826b5d0eb46fb3e7c1cdc140696016a855",
+        "contractAddress": "0xec080dab77d13118dcd8bbc61bbefa7a84e9585c",
         "verification": {
           "notaryMode": "hooks"
         },
-        "completedAt": "2026-12-18T22:19:39.984Z"
+        "completedAt": "2026-12-19T04:14:20.796Z"
       },
       {
         "position": 8,
         "step": "verify-noto",
         "name": "Verify Noto",
-        "deploymentReference": "0xfc5dda826b5d0eb46fb3e7c1cdc140696016a855",
+        "deploymentReference": "0xec080dab77d13118dcd8bbc61bbefa7a84e9585c",
         "transactionId": null,
         "receipt": null,
         "contractAddress": null,
         "verification": {
-          "name": "SRBI S4 integrity s4mxtjwfap",
-          "notary": "0x2e0a86fd9569b6f243935dc14214df164482bf7b",
-          "symbol": "S4ITJWFAP",
+          "name": "SRBI S4 integrity s4mxtwkk8w",
+          "notary": "0xb2dacf7662adf22cff3954195495156daa11ba8a",
+          "symbol": "S4ITWKK8W",
           "codeHash": "0x6e5ed2b3b46646436caa2d8b011e6df280bba7fd9c27b8f26ba9ef25abccb1ab",
           "implementation": "0x9e8f3ef9f44ecf13fc3d3cef6bd883f8c0c331c3"
         },
-        "completedAt": "2026-12-18T22:19:40.002Z"
+        "completedAt": "2026-12-19T04:14:20.820Z"
       },
       {
         "position": 9,
         "step": "bind-noto",
         "name": "Bind Noto to the hook",
-        "deploymentReference": "asset-instance/d062e77d-5b55-4ee8-8267-31401b99f0d0/bind-noto",
-        "transactionId": "82c0fdd8-5c0d-4f91-9c55-116a58d3daf4",
+        "deploymentReference": "asset-instance/b1dc5f4d-869d-47f2-ad38-caa9e3020425/bind-noto",
+        "transactionId": "55d441ff-4985-42ad-99ad-09bfbb1d6e88",
         "receipt": {
-          "transactionHash": "0xf36f9b6fe82c48a2695e8bf5bbfeea6741573ae02b2783c551f991b58afdfeec",
-          "blockNumber": 4193
+          "transactionHash": "0xc3fa2be653d1e5f2397d747bbeda6f02ca4c99cd49e8eb17bf750af2e50f102c",
+          "blockNumber": 8004
         },
         "contractAddress": null,
         "verification": {
-          "noto": "0xfc5dda826b5d0eb46fb3e7c1cdc140696016a855"
+          "noto": "0xec080dab77d13118dcd8bbc61bbefa7a84e9585c"
         },
-        "completedAt": "2026-12-18T22:19:41.046Z"
+        "completedAt": "2026-12-19T04:14:21.970Z"
       },
       {
         "position": 10,
         "step": "initialize-policy",
         "name": "Initialize policy",
-        "deploymentReference": "asset-instance/d062e77d-5b55-4ee8-8267-31401b99f0d0/initialize-policy",
-        "transactionId": "78402398-bfe9-4415-bf74-68223b027d9a",
+        "deploymentReference": "asset-instance/b1dc5f4d-869d-47f2-ad38-caa9e3020425/initialize-policy",
+        "transactionId": "e5a857e6-6cc6-4d12-91a0-d4228772bb66",
         "receipt": {
-          "transactionHash": "0xe98189d4206b2110b2d3b94bef870a8fe00a4d2a55c27fdbfe5fd6de6aafee49",
-          "blockNumber": 4194
+          "transactionHash": "0xf86ff6d09dd34410c7f7940218812180c6551d455c5b6dc00218894c390b1d51",
+          "blockNumber": 8005
         },
         "contractAddress": null,
         "verification": {
           "policyVersion": 1
         },
-        "completedAt": "2026-12-18T22:19:42.190Z"
+        "completedAt": "2026-12-19T04:14:23.115Z"
       },
       {
         "position": 11,
         "step": "register-instance",
         "name": "Register in AssetRegistry",
-        "deploymentReference": "asset-instance/d062e77d-5b55-4ee8-8267-31401b99f0d0/register-instance",
-        "transactionId": "bdef86e9-dfe3-40d5-9289-4d17c48e8001",
+        "deploymentReference": "asset-instance/b1dc5f4d-869d-47f2-ad38-caa9e3020425/register-instance",
+        "transactionId": "a9f78d09-8ffa-4697-a654-ac7989cbddb1",
         "receipt": {
-          "transactionHash": "0xfbf8a6a1a51a62bf5497cceee8366ff7438e07fce06fb3b8489dd5c718c39e2a",
-          "blockNumber": 4195
+          "transactionHash": "0x7ff2ae6be9039c568b4f657af56b19e4041db0728ac8a81dcb354fa6c625b661",
+          "blockNumber": 8006
         },
         "contractAddress": null,
         "verification": {
           "registryStatus": "DEPLOYED"
         },
-        "completedAt": "2026-12-18T22:19:43.226Z"
+        "completedAt": "2026-12-19T04:14:24.156Z"
       },
       {
         "position": 12,
         "step": "set-registry-metadata",
         "name": "Set the registry metadata",
-        "deploymentReference": "asset-instance/d062e77d-5b55-4ee8-8267-31401b99f0d0/set-registry-metadata",
-        "transactionId": "f5b653a0-9084-4874-b78e-502d27693ff8",
+        "deploymentReference": "asset-instance/b1dc5f4d-869d-47f2-ad38-caa9e3020425/set-registry-metadata",
+        "transactionId": "acc6ace6-3733-48eb-9d66-f6916e20bee8",
         "receipt": {
-          "transactionHash": "0xc1f3f149b7e4efbb9617f541820b9e99f4a8ce9c2921981272813f01a84aa1f5",
-          "blockNumber": 4196
+          "transactionHash": "0xe20e3a1d3c91bf7fcd6d012890474dd85457554f02acf07c25d7c8c005d21255",
+          "blockNumber": 8007
         },
         "contractAddress": null,
         "verification": {
@@ -241,39 +241,39 @@
             "freezeWindowStart": 0
           }
         },
-        "completedAt": "2026-12-18T22:19:44.363Z"
+        "completedAt": "2026-12-19T04:14:25.194Z"
       },
       {
         "position": 13,
         "step": "activate",
         "name": "Activate",
-        "deploymentReference": "asset-instance/d062e77d-5b55-4ee8-8267-31401b99f0d0/activate",
-        "transactionId": "81b3373e-cd2e-4451-803a-859d4a5111e9",
+        "deploymentReference": "asset-instance/b1dc5f4d-869d-47f2-ad38-caa9e3020425/activate",
+        "transactionId": "9a9e7d65-8c64-403a-9ade-08b053bb32a6",
         "receipt": {
-          "transactionHash": "0xecd98978bafe845b386190b419e50b53898bbf837d4f03e0a27a9858f56a3a2b",
-          "blockNumber": 4197
+          "transactionHash": "0x0a4c6cb7e4772734826ecb6d69993041015438d0b9f1dd98e221f15c78c292c5",
+          "blockNumber": 8008
         },
         "contractAddress": null,
         "verification": {
           "hookActive": true,
           "registryStatus": "ACTIVE"
         },
-        "completedAt": "2026-12-18T22:19:45.529Z"
+        "completedAt": "2026-12-19T04:14:26.456Z"
       }
     ]
   },
-  "upgradeTransaction": "0xa5cebd9022b8f9123da10cba033ea0d74c969fe30adfdf048ec680ccd688ed6a",
-  "rogueImplementation": "0x8c82b15e28d85dd1d33685b077bebfacf5a328ee",
-  "slotTarget": "0xecd803c24b939c9ce1dab1a2f71eb687b6e11ab3",
+  "upgradeTransaction": "0xdc4e7afe9b9960813f84b1f4b591d9e03dd3afa84bb090b8f5a02584bda624ae",
+  "rogueImplementation": "0xc40c0c0952eb98bcd079f4192715a60d3e808f04",
+  "slotTarget": "0x4e2b35a399e94b9abe9aeddc13676a2e1da3d085",
   "views": {
     "bi": {
-      "instanceId": "0x85b1a018710232d07a0ed4f226f5009be497a2dbc5c68c687f775210b88e47bb",
-      "seriesCode": "SRBI-019",
+      "instanceId": "0xdfdc6475244b77e5e5d104eef1bdde317cae53705f408723d60c774a7603f7dd",
+      "seriesCode": "SRBI-005",
       "termsVersion": "1",
-      "termsManifestCid": "bafkreie7ij4iu7m2kh3dv7xusempillt4szfs5cfrszykfutqosy3lny34",
+      "termsManifestCid": "bafkreifrayg7bey5h6qxb4uxvpm6zcurwl6ncpvjr534q7ahu2znt4ypi4",
       "moduleVersion": "discount-module/1.0.0",
-      "noto": "0xfc5dda826b5d0eb46fb3e7c1cdc140696016a855",
-      "group": "0x2e0a86fd9569b6f243935dc14214df164482bf7b",
+      "noto": "0xec080dab77d13118dcd8bbc61bbefa7a84e9585c",
+      "group": "0xb2dacf7662adf22cff3954195495156daa11ba8a",
       "hook": "0x99e774517075c2cc2535bf5f06f68ee7e6a1f613",
       "status": "COMPROMISED",
       "tradingCutoff": "2027-07-08T17:00:00.000Z",
@@ -285,8 +285,8 @@
       "lastCleanCheck": {
         "implementation": "0x9e8f3ef9f44ecf13fc3d3cef6bd883f8c0c331c3",
         "codeHash": "0x6e5ed2b3b46646436caa2d8b011e6df280bba7fd9c27b8f26ba9ef25abccb1ab",
-        "blockNumber": 4203,
-        "checkedAt": "2026-12-18T22:20:36.658Z"
+        "blockNumber": 8015,
+        "checkedAt": "2026-12-19T04:15:22.750Z"
       },
       "compromise": {
         "source": "integrity-check",
@@ -295,29 +295,29 @@
           "implementation-changed",
           "bytecode-changed"
         ],
-        "codeHash": "0xdceda14cfdc1e87700c6276426b8774374adbc61323c6a1ca68f6a6fd5de2b1c",
+        "codeHash": "0x18484fdf3e45c6285c4839da2d9415ad9a47b7dee58391ab6dacc3e9c303ee3b",
         "upgrades": [
           {
-            "blockNumber": 4205,
-            "implementation": "0x8c82b15e28d85dd1d33685b077bebfacf5a328ee"
+            "blockNumber": 8016,
+            "implementation": "0xc40c0c0952eb98bcd079f4192715a60d3e808f04"
           }
         ],
         "hookPause": "paused",
-        "blockNumber": 4206,
-        "implementation": "0xecd803c24b939c9ce1dab1a2f71eb687b6e11ab3"
+        "blockNumber": 8017,
+        "implementation": "0x4e2b35a399e94b9abe9aeddc13676a2e1da3d085"
       },
-      "compromisedAt": "2026-12-18T22:20:51.663Z",
-      "discoveredAt": "2026-12-18T22:19:46.617Z",
-      "reconciledAt": "2026-12-18T22:20:12.038Z"
+      "compromisedAt": "2026-12-19T04:15:37.792Z",
+      "discoveredAt": "2026-12-19T04:14:27.737Z",
+      "reconciledAt": "2026-12-19T04:15:38.475Z"
     },
     "bri": {
-      "instanceId": "0x85b1a018710232d07a0ed4f226f5009be497a2dbc5c68c687f775210b88e47bb",
-      "seriesCode": "SRBI-019",
+      "instanceId": "0xdfdc6475244b77e5e5d104eef1bdde317cae53705f408723d60c774a7603f7dd",
+      "seriesCode": "SRBI-005",
       "termsVersion": "1",
-      "termsManifestCid": "bafkreie7ij4iu7m2kh3dv7xusempillt4szfs5cfrszykfutqosy3lny34",
+      "termsManifestCid": "bafkreifrayg7bey5h6qxb4uxvpm6zcurwl6ncpvjr534q7ahu2znt4ypi4",
       "moduleVersion": "discount-module/1.0.0",
-      "noto": "0xfc5dda826b5d0eb46fb3e7c1cdc140696016a855",
-      "group": "0x2e0a86fd9569b6f243935dc14214df164482bf7b",
+      "noto": "0xec080dab77d13118dcd8bbc61bbefa7a84e9585c",
+      "group": "0xb2dacf7662adf22cff3954195495156daa11ba8a",
       "hook": "0x99e774517075c2cc2535bf5f06f68ee7e6a1f613",
       "status": "ACTIVE",
       "tradingCutoff": "2027-07-08T17:00:00.000Z",
@@ -329,8 +329,8 @@
       "lastCleanCheck": {
         "implementation": "0x9e8f3ef9f44ecf13fc3d3cef6bd883f8c0c331c3",
         "codeHash": "0x6e5ed2b3b46646436caa2d8b011e6df280bba7fd9c27b8f26ba9ef25abccb1ab",
-        "blockNumber": 4202,
-        "checkedAt": "2026-12-18T22:20:24.335Z"
+        "blockNumber": 8013,
+        "checkedAt": "2026-12-19T04:15:13.079Z"
       },
       "compromise": {
         "source": "integrity-check",
@@ -339,28 +339,28 @@
           "implementation-changed",
           "bytecode-changed"
         ],
-        "codeHash": "0xdceda14cfdc1e87700c6276426b8774374adbc61323c6a1ca68f6a6fd5de2b1c",
+        "codeHash": "0x18484fdf3e45c6285c4839da2d9415ad9a47b7dee58391ab6dacc3e9c303ee3b",
         "upgrades": [
           {
-            "blockNumber": 4205,
-            "implementation": "0x8c82b15e28d85dd1d33685b077bebfacf5a328ee"
+            "blockNumber": 8016,
+            "implementation": "0xc40c0c0952eb98bcd079f4192715a60d3e808f04"
           }
         ],
-        "blockNumber": 4205,
-        "implementation": "0xecd803c24b939c9ce1dab1a2f71eb687b6e11ab3"
+        "blockNumber": 8016,
+        "implementation": "0x4e2b35a399e94b9abe9aeddc13676a2e1da3d085"
       },
-      "compromisedAt": "2026-12-18T22:20:39.318Z",
-      "discoveredAt": "2026-12-18T22:19:44.300Z",
-      "reconciledAt": "2026-12-18T22:20:14.667Z"
+      "compromisedAt": "2026-12-19T04:15:28.122Z",
+      "discoveredAt": "2026-12-19T04:14:28.085Z",
+      "reconciledAt": "2026-12-19T04:15:28.823Z"
     },
     "mandiri": {
-      "instanceId": "0x85b1a018710232d07a0ed4f226f5009be497a2dbc5c68c687f775210b88e47bb",
-      "seriesCode": "SRBI-019",
+      "instanceId": "0xdfdc6475244b77e5e5d104eef1bdde317cae53705f408723d60c774a7603f7dd",
+      "seriesCode": "SRBI-005",
       "termsVersion": "1",
-      "termsManifestCid": "bafkreie7ij4iu7m2kh3dv7xusempillt4szfs5cfrszykfutqosy3lny34",
+      "termsManifestCid": "bafkreifrayg7bey5h6qxb4uxvpm6zcurwl6ncpvjr534q7ahu2znt4ypi4",
       "moduleVersion": "discount-module/1.0.0",
-      "noto": "0xfc5dda826b5d0eb46fb3e7c1cdc140696016a855",
-      "group": "0x2e0a86fd9569b6f243935dc14214df164482bf7b",
+      "noto": "0xec080dab77d13118dcd8bbc61bbefa7a84e9585c",
+      "group": "0xb2dacf7662adf22cff3954195495156daa11ba8a",
       "hook": "0x99e774517075c2cc2535bf5f06f68ee7e6a1f613",
       "status": "ACTIVE",
       "tradingCutoff": "2027-07-08T17:00:00.000Z",
@@ -372,8 +372,8 @@
       "lastCleanCheck": {
         "implementation": "0x9e8f3ef9f44ecf13fc3d3cef6bd883f8c0c331c3",
         "codeHash": "0x6e5ed2b3b46646436caa2d8b011e6df280bba7fd9c27b8f26ba9ef25abccb1ab",
-        "blockNumber": 4202,
-        "checkedAt": "2026-12-18T22:20:26.912Z"
+        "blockNumber": 8013,
+        "checkedAt": "2026-12-19T04:15:11.717Z"
       },
       "compromise": {
         "source": "integrity-check",
@@ -382,28 +382,28 @@
           "implementation-changed",
           "bytecode-changed"
         ],
-        "codeHash": "0xdceda14cfdc1e87700c6276426b8774374adbc61323c6a1ca68f6a6fd5de2b1c",
+        "codeHash": "0x18484fdf3e45c6285c4839da2d9415ad9a47b7dee58391ab6dacc3e9c303ee3b",
         "upgrades": [
           {
-            "blockNumber": 4205,
-            "implementation": "0x8c82b15e28d85dd1d33685b077bebfacf5a328ee"
+            "blockNumber": 8016,
+            "implementation": "0xc40c0c0952eb98bcd079f4192715a60d3e808f04"
           }
         ],
-        "blockNumber": 4205,
-        "implementation": "0xecd803c24b939c9ce1dab1a2f71eb687b6e11ab3"
+        "blockNumber": 8016,
+        "implementation": "0x4e2b35a399e94b9abe9aeddc13676a2e1da3d085"
       },
-      "compromisedAt": "2026-12-18T22:20:41.927Z",
-      "discoveredAt": "2026-12-18T22:19:46.725Z",
-      "reconciledAt": "2026-12-18T22:20:17.177Z"
+      "compromisedAt": "2026-12-19T04:15:26.705Z",
+      "discoveredAt": "2026-12-19T04:14:26.972Z",
+      "reconciledAt": "2026-12-19T04:15:02.669Z"
     },
     "bca": {
-      "instanceId": "0x85b1a018710232d07a0ed4f226f5009be497a2dbc5c68c687f775210b88e47bb",
-      "seriesCode": "SRBI-019",
+      "instanceId": "0xdfdc6475244b77e5e5d104eef1bdde317cae53705f408723d60c774a7603f7dd",
+      "seriesCode": "SRBI-005",
       "termsVersion": "1",
-      "termsManifestCid": "bafkreie7ij4iu7m2kh3dv7xusempillt4szfs5cfrszykfutqosy3lny34",
+      "termsManifestCid": "bafkreifrayg7bey5h6qxb4uxvpm6zcurwl6ncpvjr534q7ahu2znt4ypi4",
       "moduleVersion": "discount-module/1.0.0",
-      "noto": "0xfc5dda826b5d0eb46fb3e7c1cdc140696016a855",
-      "group": "0x2e0a86fd9569b6f243935dc14214df164482bf7b",
+      "noto": "0xec080dab77d13118dcd8bbc61bbefa7a84e9585c",
+      "group": "0xb2dacf7662adf22cff3954195495156daa11ba8a",
       "hook": "0x99e774517075c2cc2535bf5f06f68ee7e6a1f613",
       "status": "ACTIVE",
       "tradingCutoff": "2027-07-08T17:00:00.000Z",
@@ -415,8 +415,8 @@
       "lastCleanCheck": {
         "implementation": "0x9e8f3ef9f44ecf13fc3d3cef6bd883f8c0c331c3",
         "codeHash": "0x6e5ed2b3b46646436caa2d8b011e6df280bba7fd9c27b8f26ba9ef25abccb1ab",
-        "blockNumber": 4202,
-        "checkedAt": "2026-12-18T22:20:29.003Z"
+        "blockNumber": 8014,
+        "checkedAt": "2026-12-19T04:15:16.430Z"
       },
       "compromise": {
         "source": "integrity-check",
@@ -425,25 +425,25 @@
           "implementation-changed",
           "bytecode-changed"
         ],
-        "codeHash": "0xdceda14cfdc1e87700c6276426b8774374adbc61323c6a1ca68f6a6fd5de2b1c",
+        "codeHash": "0x18484fdf3e45c6285c4839da2d9415ad9a47b7dee58391ab6dacc3e9c303ee3b",
         "upgrades": [
           {
-            "blockNumber": 4205,
-            "implementation": "0x8c82b15e28d85dd1d33685b077bebfacf5a328ee"
+            "blockNumber": 8016,
+            "implementation": "0xc40c0c0952eb98bcd079f4192715a60d3e808f04"
           }
         ],
-        "blockNumber": 4205,
-        "implementation": "0xecd803c24b939c9ce1dab1a2f71eb687b6e11ab3"
+        "blockNumber": 8016,
+        "implementation": "0x4e2b35a399e94b9abe9aeddc13676a2e1da3d085"
       },
-      "compromisedAt": "2026-12-18T22:20:44.002Z",
-      "discoveredAt": "2026-12-18T22:19:43.806Z",
-      "reconciledAt": "2026-12-18T22:20:19.189Z"
+      "compromisedAt": "2026-12-19T04:15:31.446Z",
+      "discoveredAt": "2026-12-19T04:14:26.406Z",
+      "reconciledAt": "2026-12-19T04:15:37.071Z"
     }
   },
   "refused": {
     "type": "urn:rd-v2:problem:instance-compromised",
-    "title": "The SRBI-019 Asset Instance is COMPROMISED: no new operations",
+    "title": "The SRBI-005 Asset Instance is COMPROMISED: no new operations",
     "status": 409,
-    "correlationId": "75d703ba-af5a-4946-b63a-7e8bacabc059"
+    "correlationId": "e0d27c49-060a-4d17-9487-440313606b53"
   }
 }

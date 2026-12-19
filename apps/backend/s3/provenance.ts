@@ -136,9 +136,18 @@ const instanceRegisteredTopic = ethers.id('InstanceRegistered(bytes32,string,add
 type Chain = { chainId: number; genesisHash: string };
 type Log = { transactionHash: string; blockNumber: string; blockHash: string };
 
+/** An address's first log, scanned from block 0 in windows: Besu refuses an `eth_getLogs` range over 5000 blocks. */
+async function firstLog(address: string) {
+  const latest = Number(await besu<string>('eth_blockNumber', []));
+  for (let from = 0; from <= latest; from += 5000) {
+    const [first] = await besu<Log[]>('eth_getLogs', [{ address, fromBlock: ethers.toQuantity(from), toBlock: ethers.toQuantity(Math.min(from + 4999, latest)) }]);
+    if (first) return first;
+  }
+}
+
 /** A contract a factory created behind an ERC-1967 proxy: its creation logs its first `Upgraded` event. */
 async function proxyRecord(chain: Chain, address: string) {
-  const [first] = await besu<Log[]>('eth_getLogs', [{ address, fromBlock: '0x0', toBlock: 'latest' }]);
+  const first = await firstLog(address);
   if (!first) throw new Error(`no creation log for ${address}`);
   const slot = await besu<string>('eth_getStorageAt', [address, IMPLEMENTATION_SLOT, 'latest']);
   const implementation = `0x${slot.slice(-40)}`;

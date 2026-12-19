@@ -1,8 +1,8 @@
 {
-  "commit": "1ab109a8fa61ffa7bbcd1f7f2599261081f88a7b",
+  "commit": "2c16fc0c3d81ca695b1ceebb3149cad9c978d5f3",
   "expected": {
-    "backend": "rd-v2-backend:d020fe717696",
-    "frontend": "rd-v2-frontend:34e155e72049",
+    "backend": "rd-v2-backend:2ff0cdca001e",
+    "frontend": "rd-v2-frontend:145f0c6b3fc5",
     "mock-rtgs": "rd-v2-mock-rtgs:53541ed1228c",
     "mock-detp": "rd-v2-mock-detp:71f22fe0b29e"
   },
@@ -10,12 +10,12 @@
     {
       "org": "bi",
       "name": "backend",
-      "image": "rd-v2-backend:d020fe717696"
+      "image": "rd-v2-backend:2ff0cdca001e"
     },
     {
       "org": "bi",
       "name": "frontend",
-      "image": "rd-v2-frontend:34e155e72049"
+      "image": "rd-v2-frontend:145f0c6b3fc5"
     },
     {
       "org": "bi",
@@ -30,32 +30,32 @@
     {
       "org": "bri",
       "name": "backend",
-      "image": "rd-v2-backend:d020fe717696"
+      "image": "rd-v2-backend:2ff0cdca001e"
     },
     {
       "org": "bri",
       "name": "frontend",
-      "image": "rd-v2-frontend:34e155e72049"
+      "image": "rd-v2-frontend:145f0c6b3fc5"
     },
     {
       "org": "mandiri",
       "name": "backend",
-      "image": "rd-v2-backend:d020fe717696"
+      "image": "rd-v2-backend:2ff0cdca001e"
     },
     {
       "org": "mandiri",
       "name": "frontend",
-      "image": "rd-v2-frontend:34e155e72049"
+      "image": "rd-v2-frontend:145f0c6b3fc5"
     },
     {
       "org": "bca",
       "name": "backend",
-      "image": "rd-v2-backend:d020fe717696"
+      "image": "rd-v2-backend:2ff0cdca001e"
     },
     {
       "org": "bca",
       "name": "frontend",
-      "image": "rd-v2-frontend:34e155e72049"
+      "image": "rd-v2-frontend:145f0c6b3fc5"
     }
   ]
 }
