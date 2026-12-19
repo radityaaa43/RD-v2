@@ -8,6 +8,8 @@ pnpm devnet:up   # the nodes: one Besu, Paladin and IPFS node per Organization (
 pnpm s4:up       # build the images, deploy or update every Organization's stack and every Organization namespace's NetworkPolicy
 pnpm s4:smoke    # S4 tests (apps/backend/s4): topology, own nodes, nothing shared, ledger contracts, Business Messages, T7 (b),
                  # one Organization stopped (its stack and its nodes), and the multi-Organization use-case suite of #111
+pnpm s4:smoke s4/rd.test.ts   # only the S4 files named
+pnpm s4:reset    # after a contract change: empty the application databases, then s4:up with fresh ledger contracts
 ```
 
 The use-case suite (`docs/validation/multi-org-e2e.md`) drives every RD and DFABI use case through the deployed frontends as
@@ -18,7 +20,7 @@ On a devnet with fewer than four Organizations (CI runs two) each of its files s
 
 `s4:up` needs all four Organizations on the devnet (not `BANKS=bri`), Docker, kind, Node, openssl and Foundry. It is safe to run
 again: it rolls a Deployment only when its image or pinned configuration changed, and keeps every secret, the Noto baseline pin and
-the ledger contracts. Run both, and `s4:smoke`, under the exclusive devnet lock: the outage test stops Bank BCA's nodes.
+the ledger contracts. Run both, `s4:reset` and `s4:smoke`, under the exclusive devnet lock: the outage test stops Bank BCA's nodes.
 
 ## What runs
 
@@ -65,6 +67,13 @@ The first `s4:up` on a chain deploys the AssetRegistry, SettlementDeadlineGuard,
 `bi.lease.keeper`) from BI's node with BI's Signing Identities (`apps/backend/s4/ledger-contracts.ts`) and keeps their addresses
 in ConfigMap `ledger-contracts` in every Organization namespace, passed to every backend: `ASSET_REGISTRY_ADDRESS`,
 `SETTLEMENT_GUARD_ADDRESS`, `ATOM_FACTORY_ADDRESS`, and `LEASE_GUARD_ADDRESS` for BI's backend only (it renews the lease, spec §9.6).
+Deployed code never changes, and the RD Asset Instance is reused too. So `s4:up` records a hash of these four contracts and
+`RdCoreHook` on BI's ConfigMap, and refuses when the checkout's differ: the tests would pass against the old code. Then run
+`pnpm s4:reset`. It empties every application database (Mock RTGS and Mock D-ETP too), drops ConfigMap `ledger-contracts` and
+runs `s4:up`; the first S4 test that needs RD deploys it again. The nodes, Secrets and Noto baseline pin stay. If it is
+interrupted, run it again. A changed `DfabiCoreHook` or Contract Module needs no reset, only `s4:up`: each run deploys its own
+Series.
+
 A later `s4:up` on a chain without them (a new devnet) refuses until `ledger-contracts` and `noto-baseline` are deleted in every
 Organization namespace.
 
