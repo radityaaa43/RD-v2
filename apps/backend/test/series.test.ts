@@ -35,7 +35,7 @@ async function biEnvironment() {
   };
   const paladin = scriptedPaladin({ node: 'bi', blockHeight: 1 }, ledger);
   const registry = deployScriptedRegistry({ node: 'bi', blockHeight: 1 }, ledger, 'bi.asset.registrar');
-  const stack = await startStack('bi', { paladin, ipfs: adapter }, { assetRegistryAddress: registry, registryPollMs: 20 });
+  const stack = await startStack('bi', { paladin, ipfs: adapter }, { assetRegistryAddress: registry, registryPollMs: 20, chainId: 31337 });
   const sessions = {
     operator: await stack.signIn('bi.operator'),
     approver: await stack.signIn('bi.approver'),
@@ -122,6 +122,8 @@ describe('Series under maker-checker (SRBI)', () => {
     expect(documentCid(bdt)).toBe(bdtCid);
     expect(await validateBdt(decode(bdt))).toEqual([]);
     expect(decode(bdt)).toContain(`<SecurityShortName>${series.seriesCode}</SecurityShortName>`);
+    // §2.5: the DLT platform identifier is taken from the network configuration (CHAIN_ID).
+    expect(decode(bdt)).toContain('<Custom>besu-qbft:31337</Custom>');
     const manifest = env.swarm.get(termsManifestCid)!;
     expect(documentCid(manifest)).toBe(termsManifestCid);
     // Exactly these fields: only information authorized for distribution goes to IPFS (spec §2.10).
@@ -140,6 +142,7 @@ describe('Series under maker-checker (SRBI)', () => {
         tokenSymbol: 'SRBI001',
       },
       businessCalendar: 'IDJA',
+      businessCalendarVersion: null, // this BI holds no Business Calendar version
       configuration: { assetTemplate: 'fixed-income-bond', contractModule: 'discount-module/1.0.0', preset: 'SRBI' },
     });
   });

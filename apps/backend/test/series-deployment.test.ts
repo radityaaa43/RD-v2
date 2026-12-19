@@ -375,6 +375,8 @@ describe('a bank backend discovers a deployed Series (AC-02.6)', () => {
       freezeWindow: null,
     });
     expect(terms).toMatchObject({ seriesCode: 'SRBI-001', termsVersion: '1', bdtCid: series.inForce.bdtCid, verified: true, problems: [] });
+    // §2.5: the manifest references the Business Calendar and the version the terms were approved under.
+    expect(terms.manifest).toMatchObject({ businessCalendar: 'IDJA', businessCalendarVersion: 1 });
     // §2.10: the bank's own IPFS node pins the terms it holds, so it can verify them without BI's node (AC-N02.1).
     for (let i = 0; i < 300 && !bankIpfs.pinned.has(series.inForce.bdtCid); i++) await new Promise((r) => setTimeout(r, 10));
     expect([...bankIpfs.pinned]).toEqual(expect.arrayContaining([series.inForce.termsManifestCid, series.inForce.bdtCid]));

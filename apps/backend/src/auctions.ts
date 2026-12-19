@@ -7,6 +7,8 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { audit } from './audit.ts';
 import type { Envelope } from './business-message.ts';
+import { versionInEffect } from './business-calendar.ts';
+import { checkCalendarVersion, heldVersions } from './calendar.ts';
 import { biOrganizationId, type OrganizationConfig } from './config.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
 import { MockDetpRefusal, type AwardInput, type Convention, type MockDetpAdapter } from './mock-detp.ts';
@@ -214,6 +216,9 @@ export async function auctionRoutes(
       if (tranche?.status !== 'APPROVED') await refuse(new Problem(409, 'tranche-not-approved', 'An Auction needs an approved Tranche'));
       // The mint authorization fixes the Tranche's awarded total: no Auction is added after it.
       if (tranche!.mint_authorized) await refuse(new Problem(409, 'mint-authorized', "The Tranche's mint is authorized: it takes no further Auction"));
+      // §7.6: the announcement carries the Business Calendar version in effect on the settlement date.
+      const calendarVersion = versionInEffect(await heldVersions(pool), terms.settlementDate)?.version;
+      if (!calendarVersion) await refuse(new Problem(409, 'no-calendar-version', `No Business Calendar version is in effect on ${terms.settlementDate}`));
       const auction = await relay(request, null, `tranche ${trancheId}`, (d) =>
         d.createAuction({
           ...terms,
@@ -230,7 +235,7 @@ export async function auctionRoutes(
         throw problem;
       });
       // The convention too: each bank checks its Award's price and settlement amount against it (spec §5.6).
-      const announcement = { ...Object.fromEntries(announced.map((k) => [k === 'id' ? 'auctionId' : k, auction[k as keyof typeof auction]])), convention: auction.convention };
+      const announcement = { ...Object.fromEntries(announced.map((k) => [k === 'id' ? 'auctionId' : k, auction[k as keyof typeof auction]])), convention: auction.convention, calendarVersion };
       // ponytail: created in Mock D-ETP before this commits; a crash in between leaves an Auction no bank was told of.
       await transaction(pool, async (client) => {
         for (const bank of participants) {
@@ -340,12 +345,25 @@ async function bankRoutes(app: FastifyInstance, pool: pg.Pool) {
     '/v1/auctions',
     {
       config: { access },
-      schema: { summary: 'The Auctions BI told this bank of, newest first', response: { 200: { type: 'array', items: { type: 'object', required: announced, properties: auctionFields } }, ...errors } },
+      schema: {
+        summary: 'The Auctions BI told this bank of, newest first',
+        response: {
+          200: {
+            type: 'array',
+            items: {
+              type: 'object',
+              required: announced,
+              properties: { ...auctionFields, calendarVersion: { type: ['integer', 'null'], description: 'The Business Calendar version in effect on the settlement date' } },
+            },
+          },
+          ...errors,
+        },
+      },
     },
     // ponytail: unpaged; a sandbox holds a handful of Auctions.
     async () =>
       (await pool.query<{ id: string; announcement: Record<string, unknown> }>('SELECT id, announcement FROM auction ORDER BY received_at DESC, id')).rows.map(
-        ({ id, announcement }) => Object.fromEntries(announced.map((k) => [k, k === 'id' ? id : announcement[k]])),
+        ({ id, announcement }) => ({ ...Object.fromEntries(announced.map((k) => [k, k === 'id' ? id : announcement[k]])), calendarVersion: announcement.calendarVersion ?? null }),
       ),
   );
 
@@ -389,10 +407,18 @@ export async function submitBid(db: pg.PoolClient, instruction: { id: string; pa
   });
 }
 
-/** auction.announcement on a bank: the Auction is recorded once, as BI signed it. */
-export async function receiveAuctionAnnouncement(db: pg.PoolClient, e: Envelope) {
+/**
+ * auction.announcement on a bank: the Auction is recorded once, as BI signed it, when it names the Business Calendar
+ * version this bank finds in effect on its settlement date (spec §7.6, §7.9); otherwise the bank alerts and cannot bid.
+ */
+export async function receiveAuctionAnnouncement(db: pg.PoolClient, e: Envelope, m: Messaging) {
   if (e.senderOrganizationId !== 'bi') {
     console.error(JSON.stringify({ alert: 'auction-announcement-not-from-bi', senderOrganizationId: e.senderOrganizationId }));
+    return;
+  }
+  const { calendarVersion, settlementDate } = e.payload as { calendarVersion: number; settlementDate: string };
+  if ((await checkCalendarVersion(m, { calendarVersion, businessDate: settlementDate })) !== 'valid') {
+    console.error(JSON.stringify({ alert: 'auction-announcement-calendar-mismatch', correlationId: e.correlationId }));
     return;
   }
   await db.query('INSERT INTO auction (id, announcement) VALUES ($1, $2) ON CONFLICT (id) DO NOTHING', [e.payload.auctionId, e.payload]);

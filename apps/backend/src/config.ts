@@ -62,8 +62,6 @@ export interface Config {
   leaseValidMs?: number;
   /** How often the registry listener polls for events; every tenth poll also reconciles from the first block. */
   registryPollMs?: number;
-  /** The DLT platform identifier written into BDT documents (spec §2.5); the devnet's QBFT chain when absent. */
-  dltPlatformIdentifier?: string;
   /** How often BI's RD Issuance saga and its ledger listener run. */
   ledgerPollMs?: number;
   /** How often BI's RD supply reconciliation runs (spec §6.2: 5 minutes). */
@@ -182,7 +180,6 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     leaseGuardAddress: env.LEASE_GUARD_ADDRESS || undefined,
     leaseRenewMs: env.LEASE_RENEW_MS ? Number(env.LEASE_RENEW_MS) : undefined,
     leaseValidMs: env.LEASE_VALID_MS ? Number(env.LEASE_VALID_MS) : undefined,
-    dltPlatformIdentifier: env.DLT_PLATFORM_IDENTIFIER || undefined,
     reconciliationIntervalMs: env.RECONCILIATION_INTERVAL_MS ? Number(env.RECONCILIATION_INTERVAL_MS) : undefined,
     conversionSettlementLimitMs: env.CONVERSION_SETTLEMENT_LIMIT_MS ? Number(env.CONVERSION_SETTLEMENT_LIMIT_MS) : undefined,
     recoveryGracePeriodMs: env.RECOVERY_GRACE_PERIOD_MS ? Number(env.RECOVERY_GRACE_PERIOD_MS) : undefined,

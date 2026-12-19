@@ -6,8 +6,9 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { toUtf8Bytes } from 'ethers';
 import { audit } from './audit.ts';
+import { heldVersions } from './calendar.ts';
 import { bdtFor, type BdtTerms } from './bdt.ts';
-import { wibDate } from './business-calendar.ts';
+import { versionInEffect, wibDate } from './business-calendar.ts';
 import { pinVerified, type IpfsAdapter } from './ipfs.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
@@ -162,7 +163,7 @@ function bdtTerms(product: ProductRow, seriesCode: string, version: number, docu
  * The DFABI Terms Manifest (spec §2.5): Series identity, the BDT CID, the extension terms BDT cannot express, the
  * Business Calendar reference and configuration references. Only what may be distributed to every Organization (§2.10).
  */
-function termsManifest(product: ProductRow, seriesCode: string, version: number, bdtCid: string, terms: Terms): Uint8Array {
+function termsManifest(product: ProductRow, seriesCode: string, version: number, bdtCid: string, terms: Terms, calendarVersion: number | null): Uint8Array {
   const c = product.configuration;
   return toUtf8Bytes(
     JSON.stringify({
@@ -180,6 +181,8 @@ function termsManifest(product: ProductRow, seriesCode: string, version: number,
         tokenSymbol: terms.tokenSymbol,
       },
       businessCalendar: c.businessCalendar,
+      // The Business Calendar version in effect on the document date: the one the terms' dates were set against.
+      businessCalendarVersion: calendarVersion,
       configuration: { assetTemplate: product.asset_template, contractModule: product.contract_module, preset: product.preset },
     }),
   );
@@ -253,11 +256,12 @@ export async function seriesRoutes(
     if (!ipfs) throw new Problem(502, 'ipfs-unconfigured', 'This Organization has no IPFS node configured');
     const { series, product } = loaded;
     const { document, terms } = await checked(product, series.series_code, v.version, wibDate(v.created_at), v.terms);
+    const calendarVersion = versionInEffect(await heldVersions(pool), wibDate(v.created_at))?.version ?? null;
     let bdtCid: string;
     let manifestCid: string;
     try {
       bdtCid = await pinVerified(ipfs, toUtf8Bytes(document));
-      manifestCid = await pinVerified(ipfs, termsManifest(product, series.series_code, v.version, bdtCid, terms));
+      manifestCid = await pinVerified(ipfs, termsManifest(product, series.series_code, v.version, bdtCid, terms, calendarVersion));
     } catch {
       throw new Problem(502, 'pin-failed', 'The documents could not be pinned and verified; nothing was approved');
     }

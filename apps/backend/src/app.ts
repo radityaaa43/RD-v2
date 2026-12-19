@@ -143,7 +143,8 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     ],
   );
   app.register(productRoutes, { pool });
-  app.register(seriesRoutes, { pool, ipfs, dltPlatformIdentifier: config.dltPlatformIdentifier ?? 'besu-qbft:1337' });
+  // The BDT's DLT platform identifier is taken from the network configuration (spec §2.5): the QBFT chain's CHAIN_ID.
+  app.register(seriesRoutes, { pool, ipfs, dltPlatformIdentifier: `besu-qbft:${config.chainId}` });
   app.register(userRoutes, { pool, role: config.organization.role });
   app.register(instructionRoutes, { pool, organization: config.organization, chainId: config.chainId, peers, ipfs, now });
   app.register(auditRoutes, { pool });
