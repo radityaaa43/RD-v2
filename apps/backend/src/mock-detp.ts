@@ -120,12 +120,16 @@ export class MockDetpRefusal extends Error {
   }
 }
 
-export function mockDetpAdapter(url: string, token: string): MockDetpAdapter {
+/** A request without an answer by then has an unknown outcome. */
+const timeoutMs = 10_000;
+
+export function mockDetpAdapter(url: string, token: string, requestTimeoutMs = timeoutMs): MockDetpAdapter {
   const call = async <T>(path: string, init: { method?: string; body?: object } = {}): Promise<T> => {
     const res = await fetch(new URL(path, url), {
       method: init.method ?? 'GET',
       headers: { authorization: `Bearer ${token}`, accept: 'application/json', ...(init.body && { 'content-type': 'application/json' }) },
       body: init.body && JSON.stringify(init.body),
+      signal: AbortSignal.timeout(requestTimeoutMs),
     });
     if (!res.ok) {
       const problem = (await res.json().catch(() => ({}))) as { type?: string; title?: string };

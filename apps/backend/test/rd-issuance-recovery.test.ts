@@ -9,10 +9,18 @@ describe('RD Issuance failure handling and recovery', () => {
   let env: Awaited<ReturnType<typeof startIssuanceStacks>>;
   /** The next Mock RTGS movement books, then its reply is lost. */
   let loseRtgsReply = false;
+  /** Another movement of Rp0.01 takes the next reference first. */
+  let takeReference = false;
+  let asked = 0;
   beforeAll(async () => {
     env = await startIssuanceStacks((adapter) => ({
       ...adapter,
       async move(request) {
+        asked++;
+        if (takeReference) {
+          takeReference = false;
+          await adapter.move({ ...request, amount: '100' });
+        }
         const confirmation = await adapter.move(request);
         if (loseRtgsReply) {
           loseRtgsReply = false;
@@ -45,6 +53,23 @@ describe('RD Issuance failure handling and recovery', () => {
       ]),
     );
     expect(await env.giro()).toBe(giroBefore - 600000000n);
+    await env.bi.deliver();
+    await env.bri.process();
+  });
+
+  it('rejects the issuance when Mock RTGS refuses the debit outside its service hours', async () => {
+    const hours = (open: boolean) => env.rtgs.app.inject({ method: 'PUT', url: '/v1/service-hours', headers: env.rtgs.auth, payload: { open } });
+    await hours(false);
+    const giroBefore = await env.giro();
+    const requestId = await env.requestIssuance('600000000');
+    await env.bri.deliver();
+    await env.bi.process();
+
+    const refused = await env.biUntil(requestId, (c) => c.status === 'REJECTED');
+    await hours(true);
+
+    expect(refused.failure).toMatch(/outside its service hours/);
+    expect(await env.giro()).toBe(giroBefore);
     await env.bi.deliver();
     await env.bri.process();
   });
@@ -373,5 +398,22 @@ describe('RD Issuance failure handling and recovery', () => {
     await env.bi.deliver();
     await env.bri.process();
     expect(await env.atBri(stuck.requestId)).toMatchObject({ status: 'COMPENSATED' });
+  });
+
+  // Last: the movement nobody asked for stays in Mock RTGS.
+  it('stops with one incident when Mock RTGS holds the reference for another movement', async () => {
+    takeReference = true;
+    const requestId = await env.requestIssuance('600000000');
+    await env.bri.deliver();
+    await env.bi.process();
+
+    const stopped = await env.biUntil(requestId, (c) => /incident/.test(c.failure ?? ''));
+    const before = asked;
+    await new Promise((r) => setTimeout(r, 200));
+
+    expect(stopped.status).toBe('FUNDING_PENDING');
+    expect(asked).toBe(before);
+    const { rows } = await env.bi.stack.pool.query(`SELECT key, status FROM incident WHERE kind = 'giro-reference-conflict'`);
+    expect(rows).toEqual([{ key: `debit/${stopped.conversionReference}`, status: 'OPEN' }]);
   });
 });

@@ -33,6 +33,7 @@ import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { isCompromised } from './integrity.ts';
 import { ledgerListener } from './ledger-events.ts';
 import { enqueueMessage, markSettlementFinalized } from './messaging.ts';
+import { book } from './giro.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import type { NotoLockEvent, PaladinAdapter, PreparedLock } from './paladin.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
@@ -315,12 +316,8 @@ export function redemptions({ pool, engine, organization, paladin, mockRtgs, pol
       return true;
     }
 
-    // CREDIT_PENDING: status first, so a credit whose reply was lost is found and never booked twice (spec §7.3).
-    const request = { reference: attempt.idempotencyKeys.rtgsCredit!, type: 'credit' as const, account: `giro.${c.organization_id}`, amount: c.amount };
-    const confirmation = (await mockRtgs.find('credit', request.reference)) ?? (await mockRtgs.move(request));
-    if (confirmation.account !== request.account || confirmation.amount !== request.amount || !(await mockRtgs.verify(confirmation))) {
-      throw new Error('the Mock RTGS credit does not verify');
-    }
+    // CREDIT_PENDING
+    const confirmation = await book(pool, mockRtgs, { reference: attempt.idempotencyKeys.rtgsCredit!, type: 'credit', account: `giro.${c.organization_id}`, amount: c.amount });
     await transaction(pool, async (db) => {
       await advance(db, c.id, 'REDEEMED', { credit_confirmation: confirmation });
       await enqueueMessage(db, { ...resultOf(c, { status: 'REDEEMED', conversionReference: c.reference, ledger: c.finality }), recipientOrganizationId: c.organization_id });

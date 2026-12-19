@@ -35,6 +35,7 @@ import { transaction } from './db.ts';
 import { dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './deployments.ts';
 import { ledgerWrite } from './ledger-writes.ts';
 import { enqueueMessage } from './messaging.ts';
+import { book } from './giro.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import { paymentTypes, type AuthorizationStatus, type HookGroup, type PaladinAdapter, type PreparedLock } from './paladin.ts';
 import type { PeerDirectory } from './peers.ts';
@@ -290,12 +291,8 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
     }
     const commitment = conversionReferenceCommitment(chainId, { reference, conversionType: 'REDEMPTION_FUNDING', wallet: treasuryAddress, amount: e.total!, salt: funding.salt! });
 
-    // Funding once: Mock RTGS is asked first, so a debit whose reply was lost is found, never booked twice (spec §7.3).
     if (!funding.rtgs) {
-      const request = { reference, type: 'debit' as const, account: e.issuer_account, amount: e.total! };
-      const confirmation = (await mockRtgs.find('debit', reference)) ?? (await mockRtgs.move(request));
-      if (confirmation.account !== request.account || confirmation.amount !== request.amount || !(await mockRtgs.verify(confirmation))) throw new Error('the Mock RTGS confirmation does not verify');
-      funding = { ...funding, rtgs: confirmation };
+      funding = { ...funding, rtgs: await book(pool, mockRtgs, { reference, type: 'debit', account: e.issuer_account, amount: e.total! }) };
       await pool.query('UPDATE redemption_event SET funding = $2 WHERE id = $1', [e.id, funding]);
     }
     if (!funding.mint) {

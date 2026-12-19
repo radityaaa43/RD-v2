@@ -16,6 +16,7 @@ import { withConversionLock } from './conversions.ts';
 import { transaction } from './db.ts';
 import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { ledgerWrite } from './ledger-writes.ts';
+import { book } from './giro.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import { biSeriesInstance, trancheDistribution } from './primary-awards.ts';
@@ -148,12 +149,8 @@ export function proceedsSweeps({ pool, paladin, mockRtgs, treasury, barrier, log
         { transactionHash: final.transactionHash, blockNumber: final.blockNumber },
       ]);
     }
-    // CREDIT_PENDING: the burn is final. Status query first, so a credit whose reply was lost is never booked twice (spec §7.3).
-    const request = { reference: w.reference, type: 'credit' as const, account: w.issuer_account, amount: w.amount };
-    const confirmation = (await mockRtgs.find('credit', request.reference)) ?? (await mockRtgs.move(request));
-    if (confirmation.account !== request.account || confirmation.amount !== request.amount || !(await mockRtgs.verify(confirmation))) {
-      throw new Error('the Mock RTGS credit does not verify');
-    }
+    // CREDIT_PENDING: the burn is final.
+    const confirmation = await book(pool, mockRtgs, { reference: w.reference, type: 'credit', account: w.issuer_account, amount: w.amount });
     await pool.query(`UPDATE proceeds_sweep SET status = 'SWEPT', credit = $2, failure = NULL WHERE id = $1`, [w.id, confirmation]);
   }
 

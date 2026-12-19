@@ -50,6 +50,13 @@ export interface MockRtgsAdapter {
   entries(limit: number, cursor?: string): Promise<{ items: RtgsEntry[]; nextCursor: string | null }>;
 }
 
+/** The answers that are certain: nothing was booked. */
+const refusals = ['insufficient-funds', 'account-not-found', 'outside-service-hours'];
+/** The reference is taken by another movement, or a reversal does not match its debit: for people to look into. */
+const conflicts = ['reference-reused', 'reversal-mismatch'];
+/** A request without an answer by then has an unknown outcome. */
+const timeoutMs = 10_000;
+
 /** Mock RTGS answered and refused: nothing was booked. Not a lost reply, which is never read as a refusal. */
 export class MockRtgsRefusal extends Error {
   /** The Problem Details type, such as `urn:rd-v2:problem:insufficient-funds`. */
@@ -62,18 +69,26 @@ export class MockRtgsRefusal extends Error {
   }
 }
 
-export function mockRtgsAdapter(url: string, token: string): MockRtgsAdapter {
+/** Mock RTGS holds something else under this reference. */
+export class MockRtgsConflict extends Error {}
+
+export function mockRtgsAdapter(url: string, token: string, requestTimeoutMs = timeoutMs): MockRtgsAdapter {
   const call = async <T>(path: string, init: { method?: string; body?: object } = {}): Promise<T | null> => {
     const res = await fetch(new URL(path, url), {
       method: init.method ?? 'GET',
       headers: { authorization: `Bearer ${token}`, accept: 'application/json', ...(init.body && { 'content-type': 'application/json' }) },
       body: init.body && JSON.stringify(init.body),
+      signal: AbortSignal.timeout(requestTimeoutMs),
     });
-    if (res.status === 404 && !init.body) return null;
     // Only the status and problem type leave the adapter, never a response body that could carry account data.
     if (!res.ok) {
       const type = ((await res.json().catch(() => ({}))) as { type?: string }).type ?? '';
-      throw new MockRtgsRefusal(`Mock RTGS refused ${init.method ?? 'GET'} ${path.split('?')[0]}: ${res.status} ${type}`, type);
+      const slug = type.replace(/^urn:rd-v2:problem:/, '');
+      if (slug === 'movement-not-found') return null;
+      const answer = `${init.method ?? 'GET'} ${path.split('?')[0]}: ${res.status} ${type}`;
+      if (refusals.includes(slug)) throw new MockRtgsRefusal(`Mock RTGS refused ${answer}`, type);
+      if (conflicts.includes(slug)) throw new MockRtgsConflict(`Mock RTGS refused ${answer}`);
+      throw new Error(`Mock RTGS gave no certain answer to ${answer}`); // such as 401, 408, 429 or 5xx
     }
     return (await res.json()) as T;
   };

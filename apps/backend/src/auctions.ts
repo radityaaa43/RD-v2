@@ -121,7 +121,7 @@ type BidPayload = { auctionId: string; nominal: string; price?: string; yield?: 
 
 /** A refusal Mock D-ETP may give a User: its rule, as a Problem. Anything else is Mock D-ETP not answering properly. */
 const asProblem = (err: unknown) =>
-  err instanceof MockDetpRefusal && err.status >= 400 && err.status < 500 && err.status !== 401
+  err instanceof MockDetpRefusal && err.status < 500 && err.status !== 401 && err.problemType.startsWith('urn:rd-v2:problem:')
     ? new Problem(err.status, err.problemType.replace(/^urn:rd-v2:problem:/, ''), err.title)
     : new Problem(502, 'mock-detp-unavailable', 'Mock D-ETP did not answer');
 

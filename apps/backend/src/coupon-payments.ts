@@ -35,6 +35,7 @@ import { transaction } from './db.ts';
 import { dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './deployments.ts';
 import { notoTransfersListener } from './ledger-events.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
+import { book } from './giro.ts';
 import { MockRtgsRefusal, type Confirmation, type MockRtgsAdapter } from './mock-rtgs.ts';
 import type { HookGroup, PaladinAdapter } from './paladin.ts';
 import { Problem } from './problem.ts';
@@ -177,11 +178,9 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeL
     }
 
     if (e.payment_status === 'FUNDING_PENDING') {
-      // Status first: a debit whose reply was lost is found, never booked twice (spec §7.3).
-      const request = { reference: f.conversionReference, type: 'debit' as const, account: governmentAccount, amount: e.total };
-      let confirmation = await mockRtgs.find('debit', request.reference);
+      let confirmation;
       try {
-        confirmation ??= await mockRtgs.move(request);
+        confirmation = await book(pool, mockRtgs, { reference: f.conversionReference, type: 'debit', account: governmentAccount, amount: e.total });
       } catch (err) {
         if (err instanceof MockRtgsRefusal) {
           // Funding not available holds the whole Coupon Event until the manual payment override (spec §5.9): never retried by itself.
@@ -190,9 +189,6 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeL
           return waitEvent(e, `Mock RTGS refused the Government account's debit: ${err.problemType}`);
         }
         throw err;
-      }
-      if (confirmation.account !== request.account || confirmation.amount !== request.amount || !(await mockRtgs.verify(confirmation))) {
-        throw new Error('the Mock RTGS confirmation does not verify');
       }
       await setEvent(pool, e, { payment_status: 'FUNDED', funding: { ...f, rtgsConfirmation: confirmation } });
       await auditSystem(pool, 'fund-coupon-event', 'allowed', target);

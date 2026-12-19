@@ -24,6 +24,7 @@ import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { isCompromised } from './integrity.ts';
 import { ledgerListener, notoTransfersListener } from './ledger-events.ts';
 import { enqueueMessage, markSettlementFinalized, type Messaging } from './messaging.ts';
+import { book } from './giro.ts';
 import { MockRtgsRefusal, type Confirmation, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import type { LedgerReceipt, NotoTransfer, PaladinAdapter } from './paladin.ts';
@@ -64,6 +65,11 @@ interface AttemptRow {
 }
 
 const operationType = 'rd.issuance';
+const debitRefusals: Record<string, string> = {
+  'insufficient-funds': 'insufficient funds in the Giro Account',
+  'account-not-found': 'the bank has no Giro Account there',
+  'outside-service-hours': 'outside its service hours',
+};
 
 export interface ConversionRow {
   id: string;
@@ -322,20 +328,13 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
     const keys = attempt.idempotencyKeys;
 
     if (c.status === 'FUNDING_PENDING') {
-      // Status first: a movement whose reply was lost is found, never booked twice (spec §7.3).
-      const request = { reference: keys.rtgsDebit!, type: 'debit' as const, account: `giro.${c.organization_id}`, amount: c.amount };
-      let confirmation = await mockRtgs.find('debit', request.reference);
+      let confirmation;
       try {
-        confirmation ??= await mockRtgs.move(request);
+        confirmation = await book(pool, mockRtgs, { reference: keys.rtgsDebit!, type: 'debit', account: `giro.${c.organization_id}`, amount: c.amount });
       } catch (err) {
         // A refusal booked nothing: funding first, so there is nothing to mint or compensate. A lost reply is asked again.
-        if (err instanceof MockRtgsRefusal && err.problemType.endsWith(':insufficient-funds')) {
-          return reject(c, 'Mock RTGS refused the debit: insufficient funds in the Giro Account', attempt);
-        }
+        if (err instanceof MockRtgsRefusal) return reject(c, `Mock RTGS refused the debit: ${debitRefusals[err.problemType.split(':').at(-1)!] ?? err.problemType}`, attempt);
         throw err;
-      }
-      if (confirmation.account !== request.account || confirmation.amount !== request.amount || !(await mockRtgs.verify(confirmation))) {
-        throw new Error('the Mock RTGS confirmation does not verify');
       }
       await advance(pool, c.id, 'FUNDED', { rtgs_confirmation: confirmation });
       return true;
@@ -398,11 +397,7 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
         log.error({ alert: 'reversal-without-void', conversionId: c.id }, 'A reversal was approved but the Conversion Reference is not void');
         throw new Error(`the Conversion Reference is ${reference} in the hook, not VOIDED; nothing is reversed`);
       }
-      const request = { reference: keys.rtgsReversal!, type: 'reversal' as const, account: `giro.${c.organization_id}`, amount: c.amount };
-      const confirmation = (await mockRtgs.find('reversal', request.reference)) ?? (await mockRtgs.move(request));
-      if (confirmation.account !== request.account || confirmation.amount !== request.amount || !(await mockRtgs.verify(confirmation))) {
-        throw new Error('the Mock RTGS reversal does not verify');
-      }
+      const confirmation = await book(pool, mockRtgs, { reference: keys.rtgsReversal!, type: 'reversal', account: `giro.${c.organization_id}`, amount: c.amount });
       const reason = 'The mint could not land: BI voided the Conversion Reference on the ledger and reversed the Giro Account debit';
       await transaction(pool, async (db) => {
         await advance(db, c.id, 'COMPENSATED', { reversal_confirmation: confirmation });
