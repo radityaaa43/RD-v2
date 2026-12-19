@@ -1,6 +1,7 @@
 // Shared pieces of every console page (DESIGN.md §4).
 import type { ReactNode } from 'react';
-import { usePoll, type Organization, type Problem } from './api.ts';
+import { decideInstruction, usePoll, type Organization, type Problem, type Session } from './api.ts';
+import { decidesInstruction } from './dfabi-actions.ts';
 
 export const businessDate = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' });
 export const time = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Jakarta' });
@@ -112,6 +113,56 @@ export function Empty({ line, helper }: { line: string; helper: string }) {
     <div className="empty">
       <p>{line}</p>
       <p className="helper">{helper}</p>
+    </div>
+  );
+}
+
+/**
+ * Approve and Reject on a pending Instruction, for a checker who is not its maker (DESIGN.md §4, Dialogs); otherwise who it
+ * awaits. Every Instruction decision goes through here.
+ */
+export function Decision({
+  instruction,
+  session,
+  awaiting,
+  approveLabel = 'Approve',
+  onDecided,
+}: {
+  instruction: { id: string; operation: string; status: string; makerId: string };
+  session: Session;
+  awaiting: string;
+  approveLabel?: string;
+  onDecided: (problem?: Problem) => void;
+}) {
+  if (!decidesInstruction(instruction, session.user)) return <span className="helper">Awaiting {awaiting}</span>;
+  const decide = async (decision: 'approve' | 'reject') => onDecided(await decideInstruction(instruction.id, decision, session.csrfToken));
+  return (
+    <>
+      <button type="button" className="quiet" onClick={() => decide('reject')}>
+        Reject
+      </button>
+      <button type="button" className="quiet" onClick={() => decide('approve')}>
+        {approveLabel}
+      </button>
+    </>
+  );
+}
+
+/** A table footer (DESIGN.md §4, Tables): how many rows show, and Previous / Next when the API pages them. */
+export function TableFooter({ shown, previous, next }: { shown: number; previous?: () => void; next?: () => void }) {
+  return (
+    <div className="table-footer">
+      <span>Showing {shown}</span>
+      {(previous || next) && (
+        <span>
+          <button type="button" className="quiet" disabled={!previous} onClick={previous}>
+            Previous
+          </button>
+          <button type="button" className="quiet" disabled={!next} onClick={next}>
+            Next
+          </button>
+        </span>
+      )}
     </div>
   );
 }

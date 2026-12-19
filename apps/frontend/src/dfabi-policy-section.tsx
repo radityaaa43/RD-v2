@@ -3,8 +3,7 @@
 // it to the Series' DFABI core hook. The BI Supervisor and the Policy Administrator read the applied changes.
 import { useState, type FormEvent } from 'react';
 import { send, usePoll, type Instruction, type Page, type Problem, type RegistryInstance, type Session } from './api.ts';
-import { decidesInstruction } from './dfabi-actions.ts';
-import { Bank, businessTime, Empty, ProblemNotice, StatusPill, useOrganizationNames } from './ui.tsx';
+import { Bank, businessTime, Decision, Empty, ProblemNotice, StatusPill, useOrganizationNames } from './ui.tsx';
 
 interface DfabiPolicyChange {
   instructionId: string;
@@ -38,9 +37,8 @@ export function DfabiPolicySection({ session }: { session: Session }) {
     setSent(!result.problem);
     instructions.reload();
   };
-  const decide = async (id: string, decision: 'approve' | 'reject') => {
-    const result = await send('POST', `/v1/instructions/${id}/${decision}`, undefined, session.csrfToken);
-    setProblem(result.problem);
+  const decided = (next?: Problem) => {
+    setProblem(next);
     instructions.reload();
     changes.reload();
   };
@@ -59,7 +57,7 @@ export function DfabiPolicySection({ session }: { session: Session }) {
         <h2>DFABI market and DvP eligibility</h2>
         <p className="helper">
           A closed market refuses new secondary transfers and DvP locks for the Series; Primary Award settlement from the custodian is not affected. Each change
-          needs a BI Approver before BI applies it to the Series&apos; core hook.
+          needs a BI Approver before BI applies it to the Series on the ledger.
         </p>
         {pending.length === 0 ? (
           <Empty line="No change awaits approval" helper="Market status and eligibility changes a BI Policy Administrator proposes wait here for a BI Approver." />
@@ -80,18 +78,7 @@ export function DfabiPolicySection({ session }: { session: Session }) {
                   <td className="num">{businessTime.format(new Date(i.createdAt))}</td>
                   <td>{describe(i.payload, i.operation)}</td>
                   <td className="num">
-                    {decidesInstruction(i, session.user) ? (
-                      <>
-                        <button type="button" className="quiet" onClick={() => decide(i.id, 'reject')}>
-                          Reject
-                        </button>
-                        <button type="button" className="quiet" onClick={() => decide(i.id, 'approve')}>
-                          Approve
-                        </button>
-                      </>
-                    ) : (
-                      <span className="helper">Awaiting a BI Approver</span>
-                    )}
+                    <Decision instruction={i} session={session} awaiting="a BI Approver" onDecided={decided} />
                   </td>
                 </tr>
               ))}
@@ -175,7 +162,7 @@ export function DfabiPolicySection({ session }: { session: Session }) {
           ) : !changes.data ? (
             <div className="skeleton" />
           ) : changes.data.length === 0 ? (
-            <Empty line="No DFABI policy change yet" helper="Approved changes appear here once BI applies them to the Series' core hook." />
+            <Empty line="No DFABI policy change yet" helper="Approved changes appear here once BI applies them to the Series on the ledger." />
           ) : (
             <table>
               <thead>

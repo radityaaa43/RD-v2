@@ -3,11 +3,10 @@
 // barrier and the latest reconciliation run. Every action here is an Instruction: an Operator asks, a different Approver
 // decides, never on their own request. Pauses and mirror correction stay on Reconciliation, where their findings are.
 import { useState, type FormEvent } from 'react';
-import { decideInstruction, send, usePoll, type Instruction, type Page, type Problem, type ReconciliationRun, type Session } from './api.ts';
+import { send, usePoll, type Instruction, type Page, type Problem, type ReconciliationRun, type Session } from './api.ts';
 import type { View } from './approvals.ts';
-import { decidesInstruction } from './dfabi-actions.ts';
 import { actionName, flowName, incidentKindName, incidentStep, requestsRecovery } from './recovery-console.ts';
-import { businessTime, Empty, middleTruncate, organizationName, PageHeader, ProblemNotice, StatusPill, useOrganizationNames } from './ui.tsx';
+import { businessTime, Decision, Empty, middleTruncate, organizationName, PageHeader, ProblemNotice, StatusPill, TableFooter, useOrganizationNames } from './ui.tsx';
 
 interface Attempt {
   id: string;
@@ -50,7 +49,7 @@ export function RecoveryConsolePage({ isBank, session, go }: { isBank: boolean; 
   const roles = session.user.roles;
   return (
     <>
-      <PageHeader crumb="Operations" title="Recovery console" />
+      <PageHeader crumb="Operations" title="Recovery Console" />
       {!isBank && roles.some((r) => ['bi.operator', 'bi.supervisor'].includes(r)) && <BarrierCard />}
       {!isBank && <ReconciliationCard go={go} />}
       <AttemptsCard session={session} isBank={isBank} instructions={instructions} />
@@ -60,21 +59,6 @@ export function RecoveryConsolePage({ isBank, session, go }: { isBank: boolean; 
 }
 
 type Instructions = ReturnType<typeof usePoll<Page<Instruction>>>;
-
-function Decision({ instruction, session, isBank, onDecided }: { instruction: Instruction; session: Session; isBank: boolean; onDecided: (problem?: Problem) => void }) {
-  return decidesInstruction(instruction, session.user) ? (
-    <>
-      <button type="button" className="quiet" onClick={async () => onDecided(await decideInstruction(instruction.id, 'reject', session.csrfToken))}>
-        Reject
-      </button>
-      <button type="button" className="quiet" onClick={async () => onDecided(await decideInstruction(instruction.id, 'approve', session.csrfToken))}>
-        Approve
-      </button>
-    </>
-  ) : (
-    <span className="helper">Awaiting {isBank ? 'a Bank Approver' : 'a BI Approver'}</span>
-  );
-}
 
 /** The startup barrier after a BI outage (spec §9.6): new mirror-dependent operations wait until READY. */
 function BarrierCard() {
@@ -125,7 +109,7 @@ function ReconciliationCard({ go }: { go: (view: View) => void }) {
           <dt>Findings</dt>
           <dd>
             {latest.failure ? (
-              <StatusPill status="UNKNOWN" />
+              <span title={latest.failure}>Not read: the ledger evidence was unavailable</span>
             ) : (
               `${count('MISMATCH')} mismatch · ${count('OVERDUE')} overdue · ${count('UNKNOWN')} unknown · ${count('EXPECTED')} expected`
             )}
@@ -142,7 +126,8 @@ function ReconciliationCard({ go }: { go: (view: View) => void }) {
 }
 
 function AttemptsCard({ session, isBank, instructions }: { session: Session; isBank: boolean; instructions: Instructions }) {
-  const attempts = usePoll<Page<Attempt>>('/v1/settlement-attempts?limit=100');
+  const [cursors, setCursors] = useState<string[]>([]);
+  const attempts = usePoll<Page<Attempt>>(`/v1/settlement-attempts?limit=50${cursors.length ? `&cursor=${encodeURIComponent(cursors.at(-1)!)}` : ''}`);
   const [selected, setSelected] = useState<string>();
   return (
     <>
@@ -182,7 +167,7 @@ function AttemptsCard({ session, isBank, instructions }: { session: Session; isB
                   <td>{flowName(a.operationType)}</td>
                   <td className="num">{a.attemptNumber}</td>
                   <td className="num">{businessTime.format(new Date(a.deadline))}</td>
-                  <td>{a.stale ? <StatusPill status="STALE" tone="pending" /> : a.status === 'PENDING' || a.status === 'UNKNOWN' ? phaseNames[a.phase] : '—'}</td>
+                  <td>{a.stale ? 'Past its deadline' : a.status === 'PENDING' || a.status === 'UNKNOWN' ? phaseNames[a.phase] : '—'}</td>
                   <td>
                     <StatusPill status={a.status} />
                   </td>
@@ -190,6 +175,13 @@ function AttemptsCard({ session, isBank, instructions }: { session: Session; isB
               ))}
             </tbody>
           </table>
+        )}
+        {attempts.data && attempts.data.items.length > 0 && (
+          <TableFooter
+            shown={attempts.data.items.length}
+            previous={cursors.length ? () => setCursors(cursors.slice(0, -1)) : undefined}
+            next={attempts.data.nextCursor ? () => setCursors([...cursors, attempts.data!.nextCursor!]) : undefined}
+          />
         )}
       </section>
       {selected && <AttemptCard key={selected} id={selected} session={session} isBank={isBank} instructions={instructions} onChange={attempts.reload} />}
@@ -284,7 +276,7 @@ function AttemptCard({ id, session, isBank, instructions, onChange }: { id: stri
                   <tr key={i.id}>
                     <td className="num">{businessTime.format(new Date(i.createdAt))}</td>
                     <td>
-                      <Decision instruction={i} session={session} isBank={isBank} onDecided={reload} />
+                      <Decision instruction={i} session={session} awaiting={isBank ? 'a Bank Approver' : 'a BI Approver'} onDecided={reload} />
                     </td>
                   </tr>
                 ))}
@@ -305,7 +297,8 @@ function AttemptCard({ id, session, isBank, instructions, onChange }: { id: stri
 }
 
 function IncidentsCard({ session, isBank, instructions }: { session: Session; isBank: boolean; instructions: Instructions }) {
-  const incidents = usePoll<Page<Incident>>('/v1/incidents?limit=100');
+  const [cursors, setCursors] = useState<string[]>([]);
+  const incidents = usePoll<Page<Incident>>(`/v1/incidents?limit=50${cursors.length ? `&cursor=${encodeURIComponent(cursors.at(-1)!)}` : ''}`);
   const [selected, setSelected] = useState<string>();
   const chosen = incidents.data?.items.find((i) => i.id === selected);
   return (
@@ -346,6 +339,13 @@ function IncidentsCard({ session, isBank, instructions }: { session: Session; is
               ))}
             </tbody>
           </table>
+        )}
+        {incidents.data && incidents.data.items.length > 0 && (
+          <TableFooter
+            shown={incidents.data.items.length}
+            previous={cursors.length ? () => setCursors(cursors.slice(0, -1)) : undefined}
+            next={incidents.data.nextCursor ? () => setCursors([...cursors, incidents.data!.nextCursor!]) : undefined}
+          />
         )}
       </section>
       {chosen && <IncidentCard key={chosen.id} incident={chosen} session={session} isBank={isBank} instructions={instructions} onChange={incidents.reload} />}
@@ -403,7 +403,7 @@ function IncidentCard({ incident, session, isBank, instructions, onChange }: { i
               <td className="num">{businessTime.format(new Date(i.createdAt))}</td>
               <td>{i.payload.status === 'RESOLVED' ? 'Resolution requested' : 'Investigation requested'}</td>
               <td>
-                {i.payload.note} <Decision instruction={i} session={session} isBank={isBank} onDecided={reload} />
+                {i.payload.note} <Decision instruction={i} session={session} awaiting={isBank ? 'a Bank Approver' : 'a BI Approver'} onDecided={reload} />
               </td>
             </tr>
           ))}
