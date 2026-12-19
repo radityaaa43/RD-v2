@@ -12,7 +12,7 @@ import { minutes, nodeOf, psql, runId, until, users, type Users, fourOrganizatio
 import { cutRoute, restoreRoutes } from './faults.ts';
 import { kindNodeIp, orgs, saveEvidence } from './orgs.ts';
 import { checkFivePerspectives, head } from './perspectives.ts';
-import { authorizeMint, awardAt, awarded, deployedSeries, ensureCalendar, ensureRd, ensureRdEligible, groupOf, issueRd, rdBalance, settledAward, symbol, type Instance, type PrimaryAward, type Series } from './setup.ts';
+import { authorizeMint, awardAt, awarded, deployedSeries, ensureCalendar, ensureRd, ensureRdEligible, groupOf, type Instance, issueRd, type PrimaryAward, rdBalance, redeemAllRd, type Series, settledAward, symbol } from './setup.ts';
 
 /** A token symbol of this run: letters and digits, at most 11. */
 const rawOf = (rupiah: string) => BigInt(rupiah) * 10_000n;
@@ -47,7 +47,8 @@ describe.skipIf(!fourOrganizations)('Primary Award across the four Organizations
   afterAll(async () => {
     await restoreRoutes();
     saveEvidence('111-primary-award', evidence);
-  }, minutes(3));
+    await redeemAllRd(u);
+  }, minutes(30));
 
   test("a new SRBI Product and Series deploy with no code change; every bank discovers it and checks its terms from its own IPFS node (AC-N01.1, AC-02.6, AC-N02.1)", async () => {
     series = await deployedSeries(u, 'SRBI S4', symbol('S4A'));

@@ -10,7 +10,7 @@ import { beforeAll, afterAll, describe, expect, test } from 'vitest';
 import { fourOrganizations, instructed, minutes, nodeOf, psql, runId, until, users, type User, type Users } from './api.ts';
 import { saveEvidence } from './orgs.ts';
 import { checkFivePerspectives, head } from './perspectives.ts';
-import { authorizeMint, awarded, besuNow, deployedSeries, ensureCalendar, ensureRd, ensureRdEligible, groupOf, issueRd, rdBalance, registryAddress, setRegistryMetadata, settledAward, symbol, type Instance, type Series } from './setup.ts';
+import { authorizeMint, awarded, besuNow, deployedSeries, ensureCalendar, ensureRd, ensureRdEligible, groupOf, type Instance, issueRd, rdBalance, redeemAllRd, registryAddress, type Series, setRegistryMetadata, settledAward, symbol } from './setup.ts';
 
 const NOMINAL = 1_000_000_000n; // one SRBI Denomination per bank
 const HELD = NOMINAL * 10_000n; // on the ledger, at scale 4
@@ -88,7 +88,10 @@ describe.skipIf(!fourOrganizations)('Maturity Redemption and Retirement across t
     await setMetadata({ tradingCutoff: now + 5, maturityDate: now + 3 * 3600 });
     await until(besuNow, (t) => t > now + 8, minutes(1));
   }, minutes(45));
-  afterAll(() => saveEvidence('111-redemption', evidence));
+  afterAll(async () => {
+    saveEvidence('111-redemption', evidence);
+    await redeemAllRd(u);
+  }, minutes(30));
 
   test('AC-11.1: the Redemption Event under maker-checker takes the snapshot, debits the issuer once and funds bi.rd.treasury once; trading closes on every bank', async () => {
     const made = await until(() => u.bi.operator.post('/v1/redemption-events', { assetInstanceId: series.instance.id }), (res) => res.status !== 409 || !/checkpoint-not-reached|mirror-lagging/.test(JSON.stringify(res.body)), minutes(3));

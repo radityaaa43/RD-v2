@@ -107,6 +107,21 @@ export async function issueRd(u: Users, org: Exclude<Org, 'bi'>, amount: bigint)
   return id;
 }
 
+/**
+ * Leaves no test RD with the banks (#111): each bank redeems what its own node shows, in whole sen, through RD Redemption
+ * under its own maker-checker. Every file that moves RD calls it last; the next file issues what it needs.
+ */
+export async function redeemAllRd(u: Users) {
+  for (const org of ['bri', 'mandiri', 'bca'] as const) {
+    const bank = u[org];
+    const held = await rdBalance(bank.viewer);
+    const amount = held - (held % 100n);
+    if (amount === 0n) continue;
+    await instructed(bank.operator, bank.approver, 'rd.redemption', { amount: String(amount) });
+    await until(() => rdBalance(bank.viewer), (b) => b === held - amount, minutes(10));
+  }
+}
+
 /** A token symbol of this run: letters and digits, at most 11. */
 export const symbol = (prefix: string) => `${prefix}${runId.slice(-6).toUpperCase()}`;
 
