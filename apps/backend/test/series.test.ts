@@ -188,20 +188,29 @@ describe('Series under maker-checker (SRBI)', () => {
     expect(env.swarm.has(first.termsManifestCid) && env.swarm.has(first.bdtCid)).toBe(true);
   });
 
-  it('keeps the Denomination of a Series whose Asset Instance is deployed', async () => {
+  it('takes no new terms once the Series is being deployed or registered: terms are immutable (D1, §2.5, §2.6)', async () => {
     const id = await prepared();
     const { seriesCode } = (await env.post(`/v1/series/${id}/approve`, env.sessions.approver)).json();
-    // The DFABI deployment saga (#91) is not here yet: an active Asset Instance of the Series stands in for it.
-    const maker = env.sessions.operator.user.id;
-    await env.stack.pool.query(
-      `INSERT INTO asset_instance (instance_id, series_code, terms, status, maker_id) VALUES ($1, $2, '{}', 'ACTIVE', $3)`,
-      [keccak256(toUtf8Bytes(seriesCode)), seriesCode, maker],
-    );
-
-    const changed = await env.post(`/v1/series/${id}/terms`, env.sessions.operator, { terms: { ...srbiTerms, denomination: '500000000' } });
-    expect(changed.statusCode).toBe(409);
-    expect(changed.json().type).toBe('urn:rd-v2:problem:denomination-immutable');
+    // A draft prepared before deployment cannot be approved after it.
     expect((await env.post(`/v1/series/${id}/terms`, env.sessions.operator, { terms: { ...srbiTerms, name: 'SRBI 2027 Seri 1 (amended)' } })).statusCode).toBe(201);
+    expect((await env.post(`/v1/series/${id}/submit`, env.sessions.operator)).statusCode).toBe(200);
+    // The DFABI deployment saga is not here: an Asset Instance of the Series being deployed stands in for it.
+    const maker = env.sessions.operator.user.id;
+    await env.stack.pool.query(`INSERT INTO asset_instance (instance_id, series_code, terms, status, maker_id) VALUES ($1, $2, '{}', 'DEPLOYING', $3)`, [
+      keccak256(toUtf8Bytes(seriesCode)),
+      seriesCode,
+      maker,
+    ]);
+    const approved = await env.post(`/v1/series/${id}/approve`, env.sessions.approver);
+    expect(approved.statusCode).toBe(409);
+    expect(approved.json().type).toBe('urn:rd-v2:problem:terms-immutable');
+
+    await env.stack.pool.query(`UPDATE asset_instance SET status = 'ACTIVE' WHERE series_code = $1`, [seriesCode]);
+    for (const terms of [{ ...srbiTerms, denomination: '500000000' }, { ...srbiTerms, name: 'SRBI 2027 Seri 1 (amended again)' }]) {
+      const changed = await env.post(`/v1/series/${id}/terms`, env.sessions.operator, { terms });
+      expect(changed.statusCode).toBe(409);
+      expect(changed.json().type).toBe('urn:rd-v2:problem:terms-immutable');
+    }
   });
 });
 

@@ -198,6 +198,16 @@ export async function seriesRoutes(
     throw problem;
   };
 
+  /**
+   * Terms are immutable once the Series is registered (spec §2.6, D1): the ledger binds exactly one terms version per Asset
+   * Instance (§2.5). Only pre-deployment changes yield new versions, so a new version is refused, and never approved, once
+   * an Asset Instance of the Series is being deployed or is past that.
+   */
+  const assertTermsMutable = async (request: FastifyRequest, action: string, target: string, seriesCode: string) => {
+    const { rowCount } = await pool.query(`SELECT 1 FROM asset_instance WHERE series_code = $1 AND status NOT IN ('DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'ABANDONED')`, [seriesCode]);
+    if (rowCount) await refuse(request, action, target, new Problem(409, 'terms-immutable', 'The terms never change once the Series is deployed: a new Series carries new terms'));
+  };
+
   const productOf = async (id: string) => {
     const { rows } = await pool.query<ProductRow>('SELECT * FROM product WHERE id = $1', [id]);
     if (!rows[0]) throw new Problem(404, 'product-not-found', 'Product not found');
@@ -363,11 +373,7 @@ export async function seriesRoutes(
       const target = `series ${series.id}`;
       const version = versions.at(-1)!.version + 1;
       const { terms } = await checked(product, series.series_code, version, wibDate(new Date()), request.body.terms);
-      const inForce = versions.findLast((v) => v.status === 'APPROVED');
-      if (inForce && inForce.terms.denomination !== terms.denomination) {
-        const { rowCount } = await pool.query(`SELECT 1 FROM asset_instance WHERE series_code = $1 AND status IN ('DEPLOYED', 'ACTIVE')`, [series.series_code]);
-        if (rowCount) await refuse(request, 'change-series-terms', target, new Problem(409, 'denomination-immutable', 'The Denomination never changes once the Series is deployed'));
-      }
+      await assertTermsMutable(request, 'change-series-terms', target, series.series_code);
       await pool
         .query('INSERT INTO series_terms (series_id, version, terms, maker_id) VALUES ($1, $2, $3, $4)', [series.id, version, terms, request.user!.id])
         .catch((err: { code?: string }) => {
@@ -416,6 +422,7 @@ export async function seriesRoutes(
       const target = `series ${loaded.series.id}`;
       const v = openVersion(loaded.versions, 'PENDING_APPROVAL');
       if (v.maker_id === request.user!.id) await refuse(request, 'approve-series', target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+      await assertTermsMutable(request, 'approve-series', target, loaded.series.series_code);
       if (loaded.product.configuration.issuerApprovalRequired) {
         await transition(loaded.series.id, v.version, v.status, `status = 'PENDING_ISSUER_APPROVAL', checker_id = $4`, [request.user!.id]);
       } else {
@@ -443,6 +450,7 @@ export async function seriesRoutes(
       if ([v.maker_id, v.checker_id].includes(request.user!.id)) {
         await refuse(request, 'issuer-approve-series', target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
       }
+      await assertTermsMutable(request, 'issuer-approve-series', target, loaded.series.series_code);
       await pinAndApprove(loaded, v, 'issuer_representative_id', request.user!.id);
       await audit(pool, request, 'issuer-approve-series', 'allowed', target);
       return respond(loaded.series.id);
