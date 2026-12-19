@@ -400,6 +400,96 @@ describe('RD Issuance failure handling and recovery', () => {
     expect(await env.atBri(stuck.requestId)).toMatchObject({ status: 'COMPENSATED' });
   });
 
+  const compensate = async (operation: 'rd.issuance.void' | 'rd.issuance.reversal', conversionId: string) => {
+    const asked_ = await ask(operation, conversionId);
+    expect(asked_.statusCode, asked_.body).toBe(201);
+    expect((await decide(asked_.json().id, 'approve')).statusCode).toBe(200);
+  };
+  /** An issuance debited, its registration refused for as long as `refuse` matches the key. */
+  const unregistered = async (amount: string, refuse = /\/register/) => {
+    env.biScript.refuse = refuse;
+    const requestId = await env.requestIssuance(amount);
+    await env.bri.deliver();
+    await env.bi.process();
+    return env.biUntil(requestId, (c) => c.status === 'FUNDED' && /reverted/.test(c.failure ?? ''));
+  };
+  const retryNow = (id: string) => env.bi.stack.pool.query('UPDATE ledger_write SET next_attempt_at = now() WHERE write_key = $1', [`conversion/${id}/register`]);
+  const outcomeAtBri = async (requestId: string) => {
+    await env.bi.deliver();
+    await env.bri.process();
+    return env.atBri(requestId);
+  };
+
+  it('registers again after the hook refused the registration of a debit, and issues with that one debit', async () => {
+    const giroBefore = await env.giro();
+    const refused = await unregistered('1310000000', /\/register$/);
+    await retryNow(refused.id);
+
+    await env.biUntil(refused.requestId, (c) => c.status === 'ISSUED');
+    expect(await env.giro()).toBe(giroBefore - 1310000000n);
+    expect(await outcomeAtBri(refused.requestId)).toMatchObject({ status: 'ISSUED' });
+  });
+
+  it('returns a debit whose registration the hook refused: each step under maker-checker, no void sent, no RD issued', async () => {
+    const [giroBefore, before] = [await env.giro(), mints()];
+    const refused = await unregistered('1320000000');
+    expect((await ask('rd.issuance.void', refused.id)).statusCode).toBe(409); // not overdue: it is still retried
+    expect(await overdue(refused.requestId)).toMatchObject({ status: 'FUNDED', actions: ['request-void'] });
+
+    await compensate('rd.issuance.void', refused.id);
+    expect(await env.biUntil(refused.requestId, (c) => c.status === 'VOIDED')).toMatchObject({ attempt: { status: 'CANCELLED' }, actions: ['request-reversal'] });
+    expect(await env.giro()).toBe(giroBefore - 1320000000n);
+    env.biScript.refuse = undefined; // the hook would take the registration now: none is sent any more
+    await retryNow(refused.id);
+    await compensate('rd.issuance.reversal', refused.id);
+    const compensated = await env.biUntil(refused.requestId, (c) => c.status === 'COMPENSATED');
+
+    expect(compensated.history.map((h) => h.status)).toEqual(['ISSUANCE_REQUESTED', 'FUNDING_PENDING', 'FUNDED', 'VOID_PENDING', 'VOIDED', 'REVERSAL_PENDING', 'COMPENSATED']);
+    expect(await env.giro()).toBe(giroBefore);
+    expect(mints()).toBe(before);
+    expect(env.ledger.hooks.get(env.hook)!.references.has(refused.commitment!)).toBe(false);
+    expect([...env.ledger.receipts.keys(), ...env.ledger.failures.keys()]).not.toContain(refused.attempt!.idempotencyKeys.void);
+    expect(await outcomeAtBri(refused.requestId)).toMatchObject({ status: 'COMPENSATED', failure: expect.stringMatching(/never registered/) });
+  });
+
+  it('waits for a registration still in the queue before it voids, then voids it on the ledger', async () => {
+    const before = mints();
+    env.biScript.queue = 'sendToHook';
+    const requestId = await env.requestIssuance('1330000000');
+    await env.bri.deliver();
+    await env.bi.process();
+    const stuck = await env.biUntil(requestId, (c) => c.status === 'FUNDED' && env.ledger.queued.size === 1);
+    env.biScript.queue = undefined;
+    await overdue(requestId);
+
+    await compensate('rd.issuance.void', stuck.id);
+    await env.biUntil(requestId, (c) => c.status === 'VOID_PENDING' && /the void waits for its outcome/.test(c.failure ?? ''));
+    env.ledger.flush();
+
+    await env.biUntil(requestId, (c) => c.status === 'VOIDED');
+    expect(referenceIn(stuck.commitment!)).toBe('VOIDED');
+    expect(mints()).toBe(before);
+    expect(await outcomeAtBri(requestId)).toMatchObject({ status: 'VOIDED' });
+  });
+
+  it('keeps a void approved while the registration is being sent: the reference is voided, never minted', async () => {
+    const before = mints();
+    const refused = await unregistered('1340000000', /\/register$/);
+    await overdue(refused.requestId);
+    env.biScript.onTransaction = async (key) => {
+      if (key !== `conversion/${refused.id}/register/retry-1`) return;
+      delete env.biScript.onTransaction;
+      await compensate('rd.issuance.void', refused.id);
+    };
+    await retryNow(refused.id);
+
+    const ended = await env.biUntil(refused.requestId, (c) => c.status === 'VOIDED' || c.status === 'ISSUED');
+    expect(ended.history.map((h) => h.status).slice(-3)).toEqual(['FUNDED', 'VOID_PENDING', 'VOIDED']);
+    expect(referenceIn(refused.commitment!)).toBe('VOIDED');
+    expect(mints()).toBe(before);
+    await outcomeAtBri(refused.requestId);
+  });
+
   // Last: the movement nobody asked for stays in Mock RTGS.
   it('stops with one incident when Mock RTGS holds the reference for another movement', async () => {
     takeReference = true;

@@ -23,11 +23,12 @@ import { settlementWallet, type OrganizationConfig } from './config.ts';
 import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { isCompromised } from './integrity.ts';
 import { ledgerListener, notoTransfersListener } from './ledger-events.ts';
+import { currentLedgerKey, ledgerWrite, unlessPending } from './ledger-writes.ts';
 import { enqueueMessage, markSettlementFinalized, type Messaging } from './messaging.ts';
 import { book } from './giro.ts';
 import { MockRtgsRefusal, type Confirmation, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
-import type { LedgerReceipt, NotoTransfer, PaladinAdapter } from './paladin.ts';
+import type { HookGroup, LedgerReceipt, NotoTransfer, PaladinAdapter } from './paladin.ts';
 import { reserveMint } from './mint-room.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 import { conversionsLock, currentPause } from './reconciliation.ts';
@@ -106,14 +107,14 @@ export const columns = '*, amount::text AS amount, created_at::text AS created_a
  */
 export const walletOnLedger = (c: Pick<ConversionRow, 'wallet' | 'organization_id'>) => `${c.wallet}@${c.organization_id}`;
 
-/** Moves a conversion to its next status, recording it in its history; a step that succeeds clears the last failure. */
-export async function advance(db: pg.Pool | pg.PoolClient, id: string, status: Status | RedemptionStatus, set: Record<string, unknown> = {}) {
+/** Moves a conversion to its next status, only `from` one if given, recording it in its history; a step that succeeds clears the last failure. */
+export async function advance(db: pg.Pool | pg.PoolClient, id: string, status: Status | RedemptionStatus, set: Record<string, unknown> = {}, from?: Status) {
   const assignments = Object.keys(set).map((column, i) => `, ${column} = $${i + 3}`);
   await db.query(
     `UPDATE conversion
         SET status = $2, history = history || jsonb_build_array(jsonb_build_object('status', $2::text, 'at', now())),
             failure = NULL, updated_at = now()${assignments.join('')}
-      WHERE id = $1`,
+      WHERE id = $1${from ? ` AND status = '${from}'` : ''}`,
     [id, status, ...Object.values(set)],
   );
 }
@@ -314,6 +315,27 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
     return false;
   }
 
+  /**
+   * The Conversion Reference in the hook, or `UNREGISTERED`: absent, with every registration refused or never sent. Only
+   * asked once the issuance left FUNDED, so none is sent any more and no mint can ever land.
+   */
+  async function referenceOf(c: ConversionRow, attempt: Attempt, rd: { group: HookGroup; hook: string }, paladin: PaladinAdapter) {
+    // The registration before the reference: one that lands between the two reads shows as REGISTERED.
+    const sent = await paladin.transaction(await currentLedgerKey(pool, attempt.idempotencyKeys.register!));
+    const reference = await paladin.conversionReferenceStatus(rd.group, rd.hook, c.commitment!);
+    return reference === 'NONE' && (!sent || sent.status === 'failed') ? 'UNREGISTERED' : reference;
+  }
+
+  /** No mint can land any more: the reversal of the debit may be asked for. */
+  async function voided(c: ConversionRow, attempt: Attempt) {
+    await transaction(pool, async (db) => {
+      await advance(db, c.id, 'VOIDED');
+      await engine.mark(attempt, 'CANCELLED', null, db);
+      await enqueueMessage(db, statusOf(c, 'VOIDED'));
+    });
+    return false;
+  }
+
   /** Performs the step of the conversion's status; returns false when it must wait. */
   async function step(c: ConversionRow, paladin: PaladinAdapter, mockRtgs: MockRtgsAdapter): Promise<boolean> {
     if (c.status === 'ISSUANCE_REQUESTED') {
@@ -346,7 +368,7 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
 
     if (c.status === 'FUNDED') {
       const wallet = await paladin.resolveSigningIdentity(walletOnLedger(c));
-      const registered = await engine.submit(attempt, 'register', (key) =>
+      const register = unlessPending(paladin, (key) =>
         paladin.sendToHook(key, rd.group, rd.hook, ids.conversionRegistrar, 'registerConversionReference', [
           c.commitment,
           conversionTypes.ISSUANCE,
@@ -354,29 +376,28 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
           c.amount,
           confirmationBytes32(c.rtgs_confirmation!.confirmationId),
         ]),
-        { holdWhile: compromised },
       );
-      if (registered.status === 'pending' && registered.held) return wait(c, `the registration is ${registered.reason}`);
-      if (registered.status === 'pending') return wait(c, `the registration's outcome is unknown: ${registered.reason ?? 'submitted, not confirmed'}`);
-      if (registered.status === 'failed') throw new Error(`the registration reverted: ${registered.failure}`);
-      await advance(pool, c.id, 'MINT_PENDING');
+      await ledgerWrite(pool, keys.register!, async (key) => {
+        const hold = (await paladin.transaction(key)) ? undefined : await compromised();
+        if (hold) throw new Error(`the registration is held by ${hold}`);
+        return register(key);
+      });
+      // A void approved while the registration was on its way stands: the next step finds the reference and voids it.
+      await advance(pool, c.id, 'MINT_PENDING', {}, 'FUNDED');
       return true;
     }
 
     if (c.status === 'VOID_PENDING') {
+      const before = await referenceOf(c, attempt, rd, paladin);
+      // The hook voids only what is registered, and a void it refuses would burn the void's key.
+      if (before === 'NONE') return wait(c, 'the registration is submitted, not confirmed; the void waits for its outcome');
+      if (before === 'UNREGISTERED') return voided(c, attempt);
       // Status before sending: a void already in the node's queue is waited for, never sent again. The hook's state
       // below decides, not this reply.
       await engine.submit(attempt, 'void', (key) => paladin.sendToHook(key, rd.group, rd.hook, ids.conversionRegistrar, 'voidConversionReference', [c.commitment]));
       // Canonical state decides the race with the mint (T14-A): exactly one of them lands.
       const reference = await paladin.conversionReferenceStatus(rd.group, rd.hook, c.commitment!);
-      if (reference === 'VOIDED') {
-        await transaction(pool, async (db) => {
-          await advance(db, c.id, 'VOIDED');
-          await engine.mark(attempt, 'CANCELLED', null, db);
-          await enqueueMessage(db, statusOf(c, 'VOIDED'));
-        });
-        return false;
-      }
+      if (reference === 'VOIDED') return voided(c, attempt);
       if (reference === 'USED') {
         log.warn({ conversionId: c.id }, 'The mint landed before the void; the issuance settles and nothing is compensated');
         await advance(pool, c.id, 'MINT_PENDING');
@@ -388,14 +409,18 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
     if (c.status === 'VOIDED') return false; // the reversal waits for its own approval
 
     if (c.status === 'REVERSAL_PENDING') {
-      // Money moves back only against canonical proof that no mint can land (spec §5.2): the void in the hook's state.
-      const reference = await paladin.conversionReferenceStatus(rd.group, rd.hook, c.commitment!);
-      if (reference !== 'VOIDED') {
+      // Money moves back only against canonical proof that no mint can land (spec §5.2): the void in the hook's state, or no
+      // reference there and none on its way.
+      const reference = await referenceOf(c, attempt, rd, paladin);
+      if (reference !== 'VOIDED' && reference !== 'UNREGISTERED') {
         log.error({ alert: 'reversal-without-void', conversionId: c.id }, 'A reversal was approved but the Conversion Reference is not void');
         throw new Error(`the Conversion Reference is ${reference} in the hook, not VOIDED; nothing is reversed`);
       }
       const confirmation = await book(pool, mockRtgs, { reference: keys.rtgsReversal!, type: 'reversal', account: `giro.${c.organization_id}`, amount: c.amount });
-      const reason = 'The mint could not land: BI voided the Conversion Reference on the ledger and reversed the Giro Account debit';
+      const reason =
+        reference === 'VOIDED'
+          ? 'The mint could not land: BI voided the Conversion Reference on the ledger and reversed the Giro Account debit'
+          : 'The Conversion Reference was never registered on the ledger: BI reversed the Giro Account debit';
       await transaction(pool, async (db) => {
         await advance(db, c.id, 'COMPENSATED', { reversal_confirmation: confirmation });
         await db.query('UPDATE conversion SET failure = $2 WHERE id = $1', [c.id, reason]);
@@ -601,10 +626,10 @@ type AttemptJson = Omit<AttemptRow, 'deadline'> & { deadline: string };
 
 /**
  * Whether BI may start void-before-compensate (spec §5.2): only while the mint is not final, and only once the issuance
- * is overdue or its mint reverted. The void itself decides the race with a pending mint.
+ * is overdue or its mint reverted. The void itself decides the race with a pending registration or mint.
  */
 export const compensable = (c: Pick<ConversionRow, 'status' | 'overdue_at'>, attempt: Pick<AttemptRow, 'status'> | null | undefined) =>
-  c.status === 'MINT_PENDING' && (c.overdue_at !== null || attempt?.status === 'FAILED');
+  (c.status === 'FUNDED' || c.status === 'MINT_PENDING') && (c.overdue_at !== null || attempt?.status === 'FAILED');
 
 /** BI owns Mock RTGS compensation (spec §9.8); a bank waits on BI's outcome and starts nothing on a conversion. */
 const actionsOf = (c: ConversionRow & { attempt: AttemptJson | null }, role: OrganizationConfig['role']) =>
