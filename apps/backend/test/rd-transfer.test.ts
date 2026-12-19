@@ -186,4 +186,21 @@ describe('RD transfer from Bank BRI to Bank Mandiri', () => {
     expect((await make({ recipient: 'mandiri', amount: '150' })).statusCode).toBe(400);
     expect((await make({ recipient: 'bri', amount: String(RP_100K) })).json()).toMatchObject({ status: 409, type: expect.stringContaining('counterparty-not-allowed') });
   });
+  it('sends no approved transfer once its own check or BI marks RD COMPROMISED (§5.11)', async () => {
+    await eligible('bca', true);
+    const before = transfersOnLedger();
+    env.briScript.down = true; // the approved transfer cannot be sent yet
+    const id = await pay('bca', RP_100K);
+    await env.bri.stack.pool.query(`UPDATE registry_instance SET integrity_status = 'COMPROMISED' WHERE series_code = 'RD'`);
+    try {
+      env.briScript.down = false;
+      const held = await briUntil(id, (t) => /COMPROMISED/.test(t.failure ?? ''));
+      expect(held.status).toBe('PENDING');
+      await new Promise((r) => setTimeout(r, 200));
+      expect(transfersOnLedger()).toBe(before);
+    } finally {
+      await env.bri.stack.pool.query(`UPDATE registry_instance SET integrity_status = 'CLEAN' WHERE series_code = 'RD'`);
+    }
+    await briUntil(id, (t) => t.status === 'SETTLED');
+  });
 });

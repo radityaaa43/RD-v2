@@ -299,7 +299,12 @@ export function redemptions({ pool, engine, organization, paladin, mockRtgs, pol
         return end(c, 'CANCELLED', "Cancelled at the bank's request before the burn: BI returned the RD through the lock's cancelCall");
       }
       if (!engine.executable(attempt)) return wait(c, 'past the conversion settlement time limit without a burn; recovery returns the lock to the bank');
-      const spend = await engine.submit(attempt, 'spend', (key) => paladin.spendLock(key, redemptionDelegate, rd.noto, lock.spendCall));
+      // A COMPROMISED instance's pending atoms are not presumed safe to execute (§8.7): a burn not yet sent is held, and
+      // the bank's cancel stays open (§5.11).
+      const spend = await engine.submit(attempt, 'spend', (key) => paladin.spendLock(key, redemptionDelegate, rd.noto, lock.spendCall), {
+        holdWhile: async () => (rd.compromised ? 'the COMPROMISED RD Asset Instance; the bank may cancel' : undefined),
+      });
+      if (spend.status === 'pending' && spend.held) return wait(c, `the burn is ${spend.reason}`);
       if (spend.status === 'pending') return wait(c, `the burn's outcome is unknown: ${spend.reason ?? 'submitted, not confirmed'}`);
       if (spend.status === 'failed') return wait(c, `the burn reverted: ${spend.failure}`);
       return (await burnEvidence(pool, rd.noto, lock.lockId)) ? true : wait(c, 'the burn is submitted; waiting for it in a confirmed block');
@@ -327,14 +332,22 @@ export function redemptions({ pool, engine, organization, paladin, mockRtgs, pol
   async function bankStep(c: ConversionRow, paladin: PaladinAdapter): Promise<boolean> {
     if (c.status !== 'REDEMPTION_REQUESTED' && c.status !== 'LOCKED') return false; // with BI now
     if (!c.reference) return false; // waits for BI's Conversion Reference
-    const { rows } = await pool.query<{ noto_address: string }>(`SELECT noto_address FROM registry_instance WHERE series_code = 'RD' AND status = 'ACTIVE'`);
+    const { rows } = await pool.query<{ noto_address: string; integrity_status: string }>(
+      `SELECT noto_address, integrity_status FROM registry_instance WHERE series_code = 'RD' AND status = 'ACTIVE'`,
+    );
     const noto = rows[0]?.noto_address;
     if (!noto) throw new Error('RD is not on the ledger yet');
     const attempt = await openAttempt(c);
+    // This bank's own integrity check, or BI's notice, stops a new burn-lock or delegation (§5.11); a lock already made
+    // goes back to the bank through recovery after the deadline.
+    const compromised = async () => (rows[0]!.integrity_status === 'COMPROMISED' ? 'the COMPROMISED RD Asset Instance' : undefined);
 
     if (c.status === 'REDEMPTION_REQUESTED') {
       let burn: Omit<PreparedLock, 'spendOutputs'> | undefined;
-      const sent = await engine.submit(attempt, 'burnLock', async (key) => (burn = await paladin.createBurnLock(key, noto, signer!, c.amount)).receipt);
+      const sent = await engine.submit(attempt, 'burnLock', async (key) => (burn = await paladin.createBurnLock(key, noto, signer!, c.amount)).receipt, {
+        holdWhile: compromised,
+      });
+      if (sent.status === 'pending' && sent.held) return wait(c, `the burn-lock is ${sent.reason}`);
       if (sent.status === 'pending') return wait(c, `the burn-lock's outcome is unknown: ${sent.reason ?? 'submitted, not confirmed'}`);
       if (sent.status === 'failed') {
         // The hook refused it: nothing is locked. BI hears why and records the rejection too.
@@ -357,7 +370,8 @@ export function redemptions({ pool, engine, organization, paladin, mockRtgs, pol
 
     const lock = c.burn_lock!;
     const delegate = await paladin.resolveSigningIdentity(`${redemptionDelegate}@${biOrganizationId}`);
-    const sent = await engine.submit(attempt, 'delegate', (key) => paladin.delegateLock(key, noto, signer!, lock.lockId, delegate));
+    const sent = await engine.submit(attempt, 'delegate', (key) => paladin.delegateLock(key, noto, signer!, lock.lockId, delegate), { holdWhile: compromised });
+    if (sent.status === 'pending' && sent.held) return wait(c, `the delegation is ${sent.reason}`);
     if (sent.status === 'pending') return wait(c, `the delegation's outcome is unknown: ${sent.reason ?? 'submitted, not confirmed'}`);
     if (sent.status === 'failed') return wait(c, `the delegation reverted: ${sent.failure}; recovery returns the lock after the deadline`);
     await transaction(pool, async (db) => {
