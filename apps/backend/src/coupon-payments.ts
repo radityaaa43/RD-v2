@@ -15,7 +15,7 @@
 //   single-use authorization in the same transition (AUTHORIZED → PAYMENT_PENDING → PAID). Once final, BI records it in
 //   the Fixed Coupon Module and tells the bank. A freeze or lost eligibility holds it (PAYMENT_BLOCKED) while the others
 //   are paid; a reverted transfer waits for a BI Operator's retry (RETRY_PENDING), under a new Settlement Attempt and
-//   from the same reserve, never a new mint. DISPUTED is held too. None of them removes the obligation.
+//   from the same reserve, never a new mint. None of them removes the obligation.
 // - The Coupon Event closes only when every Entitlement is PAID. The Record Date freeze window does not wait for it: it
 //   ends on the payment date (spec §2.6), and BI's scheduler then moves it on to the next coupon (coupon-events.ts).
 //
@@ -291,7 +291,7 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeL
       await setEntitlement(pool, e, n, 'PAYMENT_PENDING', null);
       n = { ...n, status: 'PAYMENT_PENDING' };
     }
-    if (n.status !== 'PAYMENT_PENDING') return; // PAID, DISPUTED and RETRY_PENDING wait here
+    if (n.status !== 'PAYMENT_PENDING') return; // PAID and RETRY_PENDING wait here
 
     const rd = await rdInstance(pool);
     if (!rd) throw new Error('RD has no active Asset Instance');

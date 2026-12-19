@@ -8,7 +8,7 @@ import { couponPaymentKey } from '../src/commitments.ts';
 import { MockRtgsRefusal, type MockRtgsAdapter } from '../src/mock-rtgs.ts';
 import type { NotoCoinEvent } from '../src/paladin.ts';
 import { startIssuanceStacks, until } from './issuance-stacks.ts';
-import { clock } from './peer-stack.ts';
+import { call, clock, signed } from './peer-stack.ts';
 import { scriptedPaladin } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
 import { approvedRdPolicyChange } from './rd-policy-change.ts';
@@ -25,6 +25,7 @@ type Stacks = Awaited<ReturnType<typeof startIssuanceStacks>>;
 interface CouponEvent {
   id: string;
   eventId: string;
+  instanceId: string;
   couponDate: string;
   status: string;
   makerId: string | null;
@@ -121,6 +122,7 @@ async function distributed(assetInstanceId: string, instanceId: string, minted: 
      INSERT INTO mint_authorization (tranche_id, amount, status, maker_id, checker_id, minted) SELECT t.id, $3, 'APPROVED', ids[1], ids[2], '{}' FROM t, u`,
     [assetInstanceId, reference, minted],
   );
+  if (!settled) return;
   await s.bi.stack.pool.query(
     `INSERT INTO primary_award (award_reference, organization_id, auction_id, bid_id, series_code, series_instance, rd_instance, tranche_reference, nominal, price,
                                 settlement_amount, settlement_date, calendar_version, deadline, salt, commitment, status, history)
@@ -210,6 +212,10 @@ describe('a Coupon Event of an SBN Series, run from its approved terms with no h
     // No route takes a snapshot, approves, retries or pays a Coupon Event outside the scheduler and this override.
     for (const path of ['/v1/coupon-events', `/v1/coupon-events/${failed!.id}/approve`, `/v1/coupon-events/${failed!.id}/retry`, `/v1/coupon-events/${failed!.id}/pay`]) {
       expect((await biPost(path, s.biApprover, {})).statusCode).toBe(404);
+    }
+    // Entitlement corrections and coupon parameter changes are not built: no Instruction makes one (fails closed).
+    for (const operation of ['entitlement.correction', 'coupon-parameter.change']) {
+      expect((await biPost('/v1/instructions', s.biOperator, { operation, payload: { couponEventId: failed!.id } })).statusCode).toBe(400);
     }
   });
 
@@ -571,5 +577,89 @@ describe('paying a Coupon Event', () => {
     await expect(paladin.sendToHook('policy-admin-authorize', rdHook().group, s.hook, 'bi.policy.admin', 'authorizeCouponPayments', [id(3), id(4), id(5), []])).rejects.toThrow(
       /Unauthorized/,
     );
+  });
+});
+
+describe('a coupon date with nothing to pay', () => {
+  // A second SBN Series of the same Product, all of it unsold custodian inventory: Saturday 15 September 2029, Record Date
+  // Thursday 13 September; the next coupon Friday 15 March 2030, Record Date Wednesday 13 March.
+  let unsold: { id: string; instanceId: string; noto: string; hook: string; status: string };
+  beforeAll(async () => {
+    const product = (await biPost('/v1/products', s.biOperator, { name: 'SBN unsold', preset: 'SBN', contractModule: 'fixed-coupon-module/1.0.0', recordDateFreezeWindow: true })).json();
+    const terms = { name: 'SBN coupon 2', tokenSymbol: 'SBNCPN2', issueDate: '2029-03-15', maturityDate: '2030-03-15', couponRate: '6.5', firstCouponDate: '2029-09-15' };
+    const series = (await biPost('/v1/series', s.biOperator, { productId: product.id, terms })).json();
+    await biPost(`/v1/series/${series.id}/submit`, s.biOperator);
+    await biPost(`/v1/series/${series.id}/approve`, s.biApprover);
+    await biPost(`/v1/series/${series.id}/issuer-approve`, issuer);
+    const created = (await biPost('/v1/asset-instances', s.biOperator, { seriesId: series.id })).json();
+    await biPost(`/v1/asset-instances/${created.id}/submit`, s.biOperator);
+    await biPost(`/v1/asset-instances/${created.id}/approve`, s.biApprover);
+    unsold = await until(async () => (await s.bi.stack.app.inject({ method: 'GET', url: `/v1/asset-instances/${created.id}`, cookies: s.biOperator.cookies })).json(), (i) => i.status === 'ACTIVE');
+    const custodian = s.ledger.addressOf('bi', 'bi.custodian');
+    s.ledger.coinHistory.set(unsold.noto, {
+      events: [{ transactionHash: id(0xf001), blockNumber: checkpointBlock - 4, transactionIndex: 0, logIndex: 0, inputs: [], outputs: [id(0x101)], lockedOutputs: [] }],
+      states: { [id(0x101)]: { owner: custodian, amount: String(raw(1_000_000)) } },
+    });
+    s.ledger.hooks.get(unsold.hook)!.mirror = new Map([[custodian, raw(1_000_000)]]);
+    s.ledger.balances.set(unsold.noto, new Map([[custodian, raw(1_000_000)]]));
+    await distributed(created.id, unsold.instanceId, 1_000_000, 0);
+  }, 60_000);
+
+  it('closes a Coupon Event no bank is entitled to with nothing to pay: nothing is registered, funded or minted, so Retirement is not blocked (spec §5.11)', async () => {
+    const [mints, before] = [rdMints().length, await government()];
+    checkpointAt(Date.parse('2029-09-13T17:00:00Z') / 1000);
+    payAt('2029-09-13T17:01:00Z');
+    const closed = (await until(
+      async () => (await events('bi')).find((e) => e.instanceId === unsold.instanceId) as PaidCouponEvent | undefined,
+      (e) => !!e,
+    ))!;
+    expect(closed).toMatchObject({ couponDate: '2029-09-15', total: '0', entitlements: [], paymentStatus: 'CLOSED', registration: null, funding: null });
+    await schedulerRuns();
+    expect((await events('bi')).filter((e) => e.instanceId === unsold.instanceId)).toHaveLength(1);
+    const module = s.ledger.modules.get(s.ledger.hooks.get(unsold.hook)!.module!)!;
+    expect(module.couponEvents.has(closed.eventId)).toBe(false);
+    expect(rdMints()).toHaveLength(mints);
+    expect(await government()).toBe(before);
+  });
+
+  it('moves its freeze window on to the next coupon on the payment date all the same', async () => {
+    const entry = () => s.ledger.registries.get(s.polling.assetRegistryAddress)!.entries.get(unsold.instanceId)!;
+    expect(entry().metadata).toMatchObject({ freezeWindowStart: Date.parse('2029-09-13T17:00:00Z') / 1000 });
+    payAt('2029-09-14T17:00:00Z');
+    const moved = await until(async () => entry().metadata, (m) => m.freezeWindowStart === Date.parse('2030-03-13T17:00:00Z') / 1000);
+    expect(moved).toMatchObject({ freezeWindowEnd: Date.parse('2030-03-14T17:00:00Z') / 1000 });
+  });
+});
+
+describe('a bank that cannot match the Business Calendar version of an Entitlement', () => {
+  it('records it as BI registered it and raises only a bank-side alert: nothing waits on a bank (D7, spec §5.9)', async () => {
+    const eventId = id(0xd7);
+    const notification = signed(s.biCreds, 'bri', {
+      messageType: 'entitlement.notification',
+      correlationId: eventId,
+      payload: {
+        eventId,
+        instanceId: instance.instanceId,
+        seriesCode: 'SBN-SIM-001',
+        couponDate: '2029-01-15',
+        recordDate: '2029-01-11',
+        calendarVersion: 2, // Bank BRI holds version 1 only, the one in effect
+        checkpoint: { blockNumber: checkpointBlock, blockHash: id(0xb), timestamp: 1 },
+        termsReference: id(0xc),
+        batchVersion: 1,
+        commitment: id(0xd),
+        calculation: { couponRate: '6.5', periodStart: '2028-07-15', periodEnd: '2029-01-15' },
+        entitlements: [{ entitlementId: id(0xe), beneficiary: s.ledger.addressOf('bri', 'bri.rd.settlement'), nominal: String(raw(1_000_000)), amount: String(raw(32_500)) }],
+      },
+    });
+    expect((await call(s.bri.url, s.biCreds, 'POST', '/v1/messages', notification)).status).toBe(202);
+    const received = await until(
+      async () => {
+        await s.bri.process();
+        return (await events('bri')).find((e) => e.eventId === eventId);
+      },
+      (e) => !!e,
+    );
+    expect(received!.entitlements).toEqual([expect.objectContaining({ status: 'APPROVED', failure: null })]);
   });
 });

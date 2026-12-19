@@ -8,10 +8,12 @@
 //   before the coupon, on the Business Calendar). Ownership comes from a replay projection of canonical Noto history on
 //   BI's notary node, reconciled with the hook mirror first (record-snapshot.ts). A failed reconciliation is held as a
 //   SNAPSHOT_FAILED Coupon Event that finalizes nothing, retaken only after a maker-checker override; a Checkpoint not yet
-//   final or a mirror still catching up is tried again on the next run.
+//   final, a mirror still catching up or a reconciliation run that is not clean (spec §9.5) is tried again on the next run.
 // - The Entitlements (entitlements.ts) and their EntitlementBatch commitment (CALCULATED) are registered in the Series'
 //   Fixed Coupon Module from `bi.coupon.servicer` (the module recomputes the commitment), and each bank is sent an
-//   entitlement.notification with only its own Entitlement and how it was calculated (REGISTERED).
+//   entitlement.notification with only its own Entitlement and how it was calculated (REGISTERED). A coupon no bank is
+//   entitled to closes at once with nothing to pay (CALCULATED, CLOSED).
+// - The Record Date freeze window in AssetRegistry moves on to the next coupon once this one's window ends (spec §2.6).
 //
 // Funding, Payment Authorizations and Coupon Payments are coupon-payments.ts (#100); a correction batch (batch version 2
 // on) is not built.
@@ -180,7 +182,7 @@ const couponEventSchema = {
           beneficiary: { type: 'string', description: 'The RD Settlement Wallet address' },
           nominal: raw('DFABI at the Checkpoint'),
           amount: raw('RD, whole rupiah'),
-          status: { type: 'string', enum: ['CALCULATED', 'APPROVED', 'AUTHORIZED', 'PAYMENT_PENDING', 'PAID', 'DISPUTED', 'PAYMENT_BLOCKED', 'RETRY_PENDING'] },
+          status: { type: 'string', enum: ['CALCULATED', 'APPROVED', 'AUTHORIZED', 'PAYMENT_PENDING', 'PAID', 'PAYMENT_BLOCKED', 'RETRY_PENDING'] },
           failure: { type: ['string', 'null'] },
           payment: { type: ['object', 'null'], additionalProperties: true, description: 'The COUPON transfer in a confirmed block' },
         },
@@ -366,7 +368,19 @@ export function couponEventScheduler({
       couponDate,
       snapshot.holdings.map((h) => ({ organizationId: h.organizationId, nominal: String(BigInt(h.unlocked) + BigInt(h.locked)) })),
     );
-    if (!entitlements.length) return held({ code: 'nothing-entitled', message: 'No bank held the Series at the Checkpoint' });
+    if (!entitlements.length) {
+      // No obligation: the Coupon Event closes with nothing to register, fund or pay (spec §5.11: Retirement waits on it).
+      await transaction(pool, async (db) => {
+        const { rows } = await db.query<{ id: string }>(
+          `INSERT INTO coupon_event (event_id, instance_id, series_code, coupon_date, record_date, calendar_version, status, checkpoint, holdings, terms_reference, total, payment_status)
+           VALUES ($1, $2, $3, $4, $5, $6, 'CALCULATED', $7, $8, $9, 0, 'CLOSED') RETURNING id`,
+          [...base, snapshot.checkpoint, JSON.stringify(snapshot.holdings), keccakText(s.terms_manifest_cid)],
+        );
+        await auditSystem(db, action, 'allowed', `coupon-event ${rows[0]!.id}`);
+        await auditSystem(db, 'close-coupon-event', 'allowed', `coupon-event ${rows[0]!.id}`);
+      });
+      return;
+    }
     const list = entitlements
       .map((e) => ({ ...e, entitlementId: entitlementIdOf(eventId, e.organizationId), beneficiary: beneficiaries.get(e.organizationId)! }))
       .sort(byId);
@@ -517,7 +531,7 @@ export function couponEventScheduler({
           log.warn({ errorCategory: 'freeze-window-not-moved', seriesCode: s.series_code, err }, 'The Record Date freeze window could not be moved; it is tried again');
         }
       }
-      for (const e of events.filter((e) => e.status === 'CALCULATED')) {
+      for (const e of events.filter((e) => e.status === 'CALCULATED' && e.payment_status !== 'CLOSED')) {
         const s = series.find((c) => c.instance_id === e.instance_id);
         if (s) await register(e, s, paladin);
       }
@@ -527,7 +541,7 @@ export function couponEventScheduler({
 
 /**
  * entitlement.notification on a bank: the Coupon Event and this bank's own Entitlements, recorded once as BI signed them.
- * An Entitlement whose Business Calendar version the bank cannot match is recorded DISPUTED: it stays an obligation.
+ * Nothing waits on a bank (spec §5.9): a Business Calendar version it cannot match raises a bank-side alert only.
  */
 export async function receiveEntitlementNotification(db: pg.PoolClient, e: Envelope, m: Messaging) {
   if (e.senderOrganizationId !== biOrganizationId || m.organizationId === biOrganizationId) {
@@ -548,7 +562,9 @@ export async function receiveEntitlementNotification(db: pg.PoolClient, e: Envel
     calculation: Calculation;
     entitlements: { entitlementId: string; beneficiary: string; nominal: string; amount: string }[];
   };
-  const calendar = await checkCalendarVersion(m, { calendarVersion: n.calendarVersion, businessDate: n.recordDate });
+  if ((await checkCalendarVersion(m, { calendarVersion: n.calendarVersion, businessDate: n.recordDate })) !== 'valid') {
+    console.error(JSON.stringify({ alert: 'entitlement-calendar-mismatch', eventId: n.eventId, calendarVersion: n.calendarVersion, recordDate: n.recordDate }));
+  }
   const { rows } = await db.query<{ id: string }>(
     `INSERT INTO coupon_event (event_id, instance_id, series_code, coupon_date, record_date, calendar_version, status, checkpoint, terms_reference,
                                batch_version, commitment, total, message_id, calculation)
@@ -573,17 +589,8 @@ export async function receiveEntitlementNotification(db: pg.PoolClient, e: Envel
   if (!rows[0]) return;
   for (const x of n.entitlements) {
     await db.query(
-      `INSERT INTO entitlement (coupon_event_id, entitlement_id, organization_id, beneficiary, nominal, amount, status, failure) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [
-        rows[0].id,
-        x.entitlementId,
-        m.organizationId,
-        x.beneficiary.toLowerCase(),
-        x.nominal,
-        x.amount,
-        calendar === 'valid' ? 'APPROVED' : 'DISPUTED',
-        calendar === 'valid' ? null : `The Coupon Event names Business Calendar version ${n.calendarVersion}, not the one in effect on ${n.recordDate}`,
-      ],
+      `INSERT INTO entitlement (coupon_event_id, entitlement_id, organization_id, beneficiary, nominal, amount, status) VALUES ($1, $2, $3, $4, $5, $6, 'APPROVED')`,
+      [rows[0].id, x.entitlementId, m.organizationId, x.beneficiary.toLowerCase(), x.nominal, x.amount],
     );
   }
 }
