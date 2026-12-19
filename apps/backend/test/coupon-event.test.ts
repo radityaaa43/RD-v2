@@ -470,7 +470,7 @@ describe('paying a Coupon Event', () => {
     expect(rdMints()).toHaveLength(2);
   });
 
-  it('holds the whole Coupon Event on a commitment mismatch, even on its payment date, until an override releases it', async () => {
+  it('holds the whole Coupon Event on a commitment mismatch, or on a read-back of the RD hook that disagrees, even on its payment date, until an override releases it', async () => {
     s.biScript.queue = 'mintNoto';
     checkpointAt(Date.parse('2028-07-13T17:00:00Z') / 1000);
     payAt('2028-07-16T17:00:00Z'); // Monday 17 July, WIB: the payment date
@@ -489,8 +489,20 @@ describe('paying a Coupon Event', () => {
     expect((await paidEvent(funding!.eventId)).paymentStatus).toBe('AUTHORIZATION_PENDING');
     expect(rdBalance('bi', 'bi.rd.treasury')).toBe(raw(162_500));
 
+    // Released, the RD hook authorizes the payments, but BI reads back another total than its own: held again, nothing paid.
+    await s.bi.stack.pool.query('UPDATE coupon_event SET total = total + 10000 WHERE id = $1', [funding!.id]);
     const instruction = await override(funding!.id);
     expect((await biPost(`/v1/instructions/${instruction}/approve`, s.biApprover)).statusCode).toBe(200);
+    const misread = await untilEvent(funding!.eventId, (e) => /another commitment or total/.test(e.paymentFailure ?? ''));
+    expect(misread.paymentStatus).toBe('AUTHORIZATION_PENDING');
+    await s.bi.stack.pool.query('UPDATE coupon_event SET total = total - 10000 WHERE id = $1', [funding!.id]);
+    await schedulerRuns();
+    expect((await paidEvent(funding!.eventId)).paymentStatus).toBe('AUTHORIZATION_PENDING');
+    expect(rdBalance('bi', 'bi.rd.treasury')).toBe(raw(162_500));
+
+    // A second override reads the hook back again; it authorizes nothing twice.
+    const again = await override(funding!.id);
+    expect((await biPost(`/v1/instructions/${again}/approve`, s.biApprover)).statusCode).toBe(200);
     const closed = await untilEvent(funding!.eventId, (e) => e.paymentStatus === 'CLOSED');
     expect(closed.entitlements.map((n) => n.status)).toEqual(['PAID', 'PAID']);
     expect(rdMints()).toHaveLength(3);

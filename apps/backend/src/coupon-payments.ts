@@ -68,6 +68,8 @@ interface EventRow {
   commitment: string;
   payment_status: PaymentStatus | null;
   funding: Funding | null;
+  /** The authorizeCouponPayments transaction and the commitment the RD hook was read back to hold. */
+  payment_authorization: { transactionHash: string; blockNumber: number; commitment: string } | null;
   released_at: Date | null;
 }
 
@@ -239,24 +241,34 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeL
     const entitlements = (await pool.query<EntitlementRow>('SELECT * FROM entitlement WHERE coupon_event_id = $1', [e.id])).rows
       .map((n) => ({ entitlementId: n.entitlement_id, beneficiary: n.beneficiary, amount: String(n.amount) }))
       .sort((a, b) => (BigInt(a.entitlementId) < BigInt(b.entitlementId) ? -1 : 1));
-    const authorized = await engine.submit(attempt, 'authorize', (key) =>
-      paladin.sendToHook(key, rd.group, rd.hook, ids.couponServicer, 'authorizeCouponPayments', [e.event_id, e.salt, e.commitment, entitlements]),
-    );
-    if (authorized.status === 'pending') return waitEvent(e, `the Payment Authorizations are not confirmed: ${authorized.reason ?? 'submitted'}`);
-    if (authorized.status === 'failed') {
-      // A commitment or total mismatch: the whole Coupon Event is held, nothing is authorized or paid.
-      await engine.mark(attempt, 'FAILED');
-      await auditSystem(pool, 'authorize-coupon-payments', 'refused', target);
-      return waitEvent(e, `the RD hook refused the Payment Authorizations: ${authorized.failure}`);
+    // Registered once: after a read-back that disagreed, the override only reads the RD hook back again.
+    let receipt = e.payment_authorization;
+    if (!receipt) {
+      const authorized = await engine.submit(attempt, 'authorize', (key) =>
+        paladin.sendToHook(key, rd.group, rd.hook, ids.couponServicer, 'authorizeCouponPayments', [e.event_id, e.salt, e.commitment, entitlements]),
+      );
+      if (authorized.status === 'pending') return waitEvent(e, `the Payment Authorizations are not confirmed: ${authorized.reason ?? 'submitted'}`);
+      if (authorized.status === 'failed') {
+        // A commitment or total mismatch: the whole Coupon Event is held, nothing is authorized or paid.
+        await engine.mark(attempt, 'FAILED');
+        await auditSystem(pool, 'authorize-coupon-payments', 'refused', target);
+        return waitEvent(e, `the RD hook refused the Payment Authorizations: ${authorized.failure}`);
+      }
+      receipt = { transactionHash: authorized.receipt.transactionHash, blockNumber: authorized.receipt.blockNumber, commitment: e.commitment };
     }
     // AC-10.4: what the RD group holds must be the commitment registered in the Series' group; the groups cannot read each other.
     const held = await paladin.couponFunding(rd.group, rd.hook, e.event_id);
+    const { transactionHash, blockNumber } = receipt;
     if (held.commitment.toLowerCase() !== e.commitment.toLowerCase() || held.amount !== e.total) {
+      // Held like any anomaly: the attempt fails, so only a coupon-event.retry override reads the hook back again.
       log.error({ alert: 'coupon-authorization-mismatch', couponEventId: e.id }, 'The RD hook holds another commitment or total than the Coupon Event');
-      await auditSystem(pool, 'authorize-coupon-payments', 'refused', target);
+      await transaction(pool, async (db) => {
+        await db.query('UPDATE coupon_event SET payment_authorization = $2 WHERE id = $1', [e.id, { transactionHash, blockNumber, commitment: held.commitment }]);
+        await engine.mark(attempt, 'FAILED', null, db);
+        await auditSystem(db, 'authorize-coupon-payments', 'refused', target);
+      });
       return waitEvent(e, 'The RD hook holds another commitment or total than the Coupon Event; nothing is paid');
     }
-    const { transactionHash, blockNumber } = authorized.receipt;
     await transaction(pool, async (db) => {
       await setEvent(db, e, { payment_status: 'SCHEDULED', payment_authorization: { transactionHash, blockNumber, commitment: held.commitment } });
       await db.query(`UPDATE entitlement SET status = 'AUTHORIZED' WHERE coupon_event_id = $1 AND status = 'APPROVED'`, [e.id]);
