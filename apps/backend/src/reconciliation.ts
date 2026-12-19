@@ -608,7 +608,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       const instance = (await reconciledInstances(pool)).find((i) => i.seriesCode === p.series_code && !i.compromised);
       if (!instance) continue;
       try {
-        const receipt = await paladin.sendToHook(`dfabi-pause/${p.id}`, instance.group, instance.hook, dfabiSigningIdentities.policyAdmin, 'setPaused', [p.paused]);
+        const receipt = await paladin.dfabiPolicyChange(`dfabi-pause/${p.id}`, instance.group, instance.hook, dfabiSigningIdentities.policyAdmin, 'setPaused', [p.paused]);
         await pool.query('UPDATE dfabi_pause SET ledger = $2, failure = NULL WHERE id = $1', [p.id, { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber }]);
       } catch (err) {
         await pool.query('UPDATE dfabi_pause SET failure = $2 WHERE id = $1', [p.id, (err instanceof Error ? err.message : String(err)).slice(0, 500)]);

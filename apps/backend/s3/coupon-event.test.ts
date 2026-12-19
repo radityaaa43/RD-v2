@@ -28,7 +28,7 @@ import { recordSnapshot } from '../src/record-snapshot.ts';
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { clock, credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
 import type { Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, fixture, leaseForTheRun, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, distribute, fixture, leaseForTheRun, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 import { approvedRdPolicyChange } from '../test/rd-policy-change.ts';
 
 const minutes = (n: number) => n * 60_000;
@@ -183,7 +183,7 @@ describe('a Coupon Event of an SBN Series held by two banks, run from its approv
 
     // Ledger set-up straight through the nodes: mint Rp5m to bi.custodian, open the market, make the Wallets eligible.
     const toHook = (key: string, method: 'authorizeMint' | 'setEligible' | 'setMarketOpen', args: unknown[]) =>
-      biPaladin.sendToHook(`${run}/coupon/${key}`, series.group, series.hook, dfabiSigningIdentities.policyAdmin, method, args);
+      biPaladin.dfabiPolicyChange(`${run}/coupon/${key}`, series.group, series.hook, dfabiSigningIdentities.policyAdmin, method, args);
     await toHook('authorize-mint', 'authorizeMint', [keccakText(tranche.trancheReference), raw(5_000_000)]);
     for (const [key, name] of [['custodian', 'bi.custodian'], ['bri', 'bri.dfabi.holding@bri'], ['mandiri', 'mandiri.dfabi.holding@mandiri']]) {
       await toHook(`eligible/${key}`, 'setEligible', [await biPaladin.resolveSigningIdentity(name!), true]);
@@ -206,8 +206,8 @@ describe('a Coupon Event of an SBN Series held by two banks, run from its approv
     );
 
     // Before the Checkpoint: Rp3m to Bank BRI and Rp1m to Bank Mandiri by FoP; Bank BRI locks Rp1m of its own.
-    await biPaladin.transferNoto(`${run}/coupon/to-bri`, series.noto, 'bi.custodian', 'bri.dfabi.holding@bri', raw(3_000_000), ZeroHash);
-    await biPaladin.transferNoto(`${run}/coupon/to-mandiri`, series.noto, 'bi.custodian', 'mandiri.dfabi.holding@mandiri', raw(1_000_000), ZeroHash);
+    await distribute(biPaladin, `${run}/coupon/to-bri`, series, 'bri.dfabi.holding@bri', raw(3_000_000));
+    await distribute(biPaladin, `${run}/coupon/to-mandiri`, series, 'mandiri.dfabi.holding@mandiri', raw(1_000_000));
     await briPaladin.lockNoto(`${run}/coupon/bri-lock`, series.noto, 'bri.dfabi.holding', raw(1_000_000));
     const at = (await biBesu.block('latest')).timestamp + 1;
     await pastInstant(at);

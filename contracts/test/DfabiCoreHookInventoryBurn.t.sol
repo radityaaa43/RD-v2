@@ -20,7 +20,7 @@ contract DfabiCoreHookInventoryBurnTest is DfabiCoreHookBase {
         super.setUp();
         _deployTradable(TRANCHE, AWARDED);
         _mint(minter, custodian, AWARDED, TRANCHE);
-        _transfer(custodian, custodian, bri, SOLD);
+        _distribute(bri, SOLD);
     }
 
     function _burn(address sender, address from, uint256 amount) internal {
@@ -100,6 +100,21 @@ contract DfabiCoreHookInventoryBurnTest is DfabiCoreHookBase {
     function test_theBurnChecksTheLease() public {
         vm.warp(block.timestamp + 2_000_000_000);
         vm.expectRevert(LeaseGuard.LeaseLapsed.selector);
+        _burn(custodian, custodian, DENOMINATION);
+    }
+
+    /// Final review (final-spec-dfabi-primary (a)3): no inventory is burned while an Award leg is still open, since
+    /// distribution is not terminal until every Award settled or ended (spec §4.3, §5.6).
+    function test_noInventoryIsBurnedWhileAnAwardLegIsOpen() public {
+        INotoHooks.PreparedTransaction memory lock = INotoHooks.PreparedTransaction({
+            contractAddress: noto,
+            encodedCall: abi.encodePacked(bytes4(keccak256("createLock(bytes,bytes32,bytes32,bytes)")))
+        });
+        this.transition(
+            notary,
+            abi.encodeCall(DfabiCoreHook.onLock, (custodian, keccak256("award"), custodian, DENOMINATION, "", lock))
+        );
+        vm.expectRevert(DfabiCoreHook.AwardOutstanding.selector);
         _burn(custodian, custodian, DENOMINATION);
     }
 }

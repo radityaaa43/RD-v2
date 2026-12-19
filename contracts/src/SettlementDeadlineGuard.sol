@@ -9,7 +9,7 @@ import {AssetRegistry} from "./AssetRegistry.sol";
 /// @notice The public settlement guard (spec §4.6): the first operation of every atom, and the FoP check the DFABI
 ///         hook calls. It reads Besu `block.timestamp`, never Pente time, and the registry. It guards execution only:
 ///         nothing here is ever on the cancellation or recovery path. Freeze, pause and market close do not stop a
-///         delegated atom (§6.4); only its deadline and a `COMPROMISED` instance do.
+///         delegated atom (§6.4); only its deadline and a `COMPROMISED` or `RETIRED` instance do.
 contract SettlementDeadlineGuard {
     enum Kind {
         PRIMARY,
@@ -19,6 +19,7 @@ contract SettlementDeadlineGuard {
 
     error InstanceNotRegistered(bytes32 instanceId);
     error InstanceCompromised(bytes32 instanceId);
+    error InstanceRetired(bytes32 instanceId);
     error DeadlinePassed();
     error TradingCutoffPassed();
     error InsideFreezeWindow();
@@ -69,10 +70,17 @@ contract SettlementDeadlineGuard {
         }
     }
 
+    /// @notice The DFABI mint check, from the hook in the same Besu transaction as the Noto mint: no mint from the trading
+    ///         cutoff on (spec §5.11), on Besu time. A freeze window does not stop it: a mint reaches only `bi.custodian`.
+    function checkMint(bytes32 seriesInstance) external view {
+        _beforeCutoff(_live(seriesInstance));
+    }
+
     function _live(bytes32 instanceId) internal view returns (AssetRegistry.Metadata memory) {
         AssetRegistry.AssetInstance memory assetInstance = registry.instance(instanceId);
         if (assetInstance.status == AssetRegistry.Status.NONE) revert InstanceNotRegistered(instanceId);
         if (assetInstance.status == AssetRegistry.Status.COMPROMISED) revert InstanceCompromised(instanceId);
+        if (assetInstance.status == AssetRegistry.Status.RETIRED) revert InstanceRetired(instanceId);
         return assetInstance.metadata;
     }
 

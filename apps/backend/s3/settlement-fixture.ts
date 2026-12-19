@@ -107,7 +107,7 @@ export async function deploySettlementFixture(bi: PaladinClient, bri: PaladinCli
           couponServicer_: couponServicer,
           recovery_: recovery,
           treasury_: rdTreasury,
-          registry_: registry, leaseGuard_: leaseGuard, instanceId_: keccakText(`${runId}/RD`) },
+          registry_: registry, leaseGuard_: leaseGuard, instanceId_: keccakText(`${runId}/RD`), chainId_: 1337 },
       })
       .waitForDeploy(WAIT_MS),
     { limits_: defaultRdPolicy.limits },
@@ -145,9 +145,12 @@ export async function deploySettlementFixture(bi: PaladinClient, bri: PaladinCli
     briSettlement: await address(bri, 'bri.rd.settlement'),
   };
 
-  /** A private policy call on the SRBI hook from `bi.policy.admin`. */
-  const srbiPolicy = (name: string, data: Record<string, unknown>) =>
-    done(srbi.group.sendTransaction({ from: policyAdmin, to: srbi.hook, methodAbi: fn(srbi.hookAbi, name), data }), `SRBI ${name}`);
+  /** A private policy change on the SRBI hook from `bi.policy.admin`, as its next `policyVersion`. */
+  const srbiPolicy = async (name: string, data: Record<string, unknown>) => {
+    const current = Object.values(await srbi.group.call({ from: policyAdmin, to: srbi.hook, methodAbi: fn(srbi.hookAbi, 'policyVersion'), data: {} }))[0] as string;
+    const version = (BigInt(current) + 1n).toString();
+    return done(srbi.group.sendTransaction({ from: policyAdmin, to: srbi.hook, methodAbi: fn(srbi.hookAbi, name), data: { version, ...data } }), `SRBI ${name}`);
+  };
 
   // SRBI minted to the custodian against an approved Tranche; the custodian and Bank BRI's holding Wallet eligible.
   const tranche = keccakText(`${runId}/SRBI/T1`);

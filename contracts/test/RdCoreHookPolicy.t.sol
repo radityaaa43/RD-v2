@@ -242,7 +242,8 @@ contract RdCoreHookPolicyTest is RdCoreHookBase {
             treasury,
             address(registry),
             address(lease),
-            RD
+            RD,
+            chainId
         );
         vm.expectRevert(RdCoreHook.PolicyNotInitialized.selector);
         vm.prank(policyAdmin);
@@ -275,7 +276,8 @@ contract RdCoreHookPolicyTest is RdCoreHookBase {
         _set(abi.encodeCall(RdCoreHook.setPaused, (_next(), true)));
         vm.expectRevert(RdCoreHook.TokenPaused.selector);
         _transfer(bri, bri, mandiri, RP_1M);
-        _refusedIssue(mandiri, RP_1M, RdCoreHook.TokenPaused.selector);
+        vm.expectRevert(RdCoreHook.TokenPaused.selector); // under the pause no reference is even registered
+        _register(keccak256("while paused"), mandiri, RP_1M);
         _set(abi.encodeCall(RdCoreHook.setPaused, (_next(), false)));
 
         _set(abi.encodeCall(RdCoreHook.setMarketOpen, (_next(), false)));

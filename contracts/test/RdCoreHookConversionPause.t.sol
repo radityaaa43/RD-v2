@@ -75,4 +75,29 @@ contract RdCoreHookConversionPauseTest is RdCoreHookBase {
         hook.setConversionPaused(next, false);
         assertTrue(hook.conversionPaused());
     }
+
+    /// Final review N1 (contract half): the hook pause is how BI contains a COMPROMISED RD (spec §5.11, §8.7, ADR-0021):
+    /// while it is set no Conversion Reference of any kind is registered and no mint lands; voiding one stays open, since
+    /// compensation is recovery.
+    function test_whileTheHookIsPausedNoReferenceIsRegisteredAndNoMintLands() public {
+        _register(REF, bri, RP_1M);
+        uint256 next = hook.policyVersion() + 1;
+        vm.prank(policyAdmin);
+        hook.setPaused(next, true);
+
+        vm.startPrank(conversionRegistrar);
+        vm.expectRevert(RdCoreHook.TokenPaused.selector);
+        hook.registerConversionReference(
+            keccak256("another"), RdCoreHook.ConversionType.ISSUANCE, bri, RP_1M, keccak256("rtgs")
+        );
+        vm.expectRevert(RdCoreHook.TokenPaused.selector);
+        hook.registerCouponFundingReference(keccak256("coupon"), keccak256("event"), treasury, RP_1M, keccak256("rtgs"));
+        vm.stopPrank();
+        vm.expectRevert(RdCoreHook.TokenPaused.selector);
+        _mint(minter, bri, RP_1M, REF);
+
+        vm.prank(conversionRegistrar);
+        hook.voidConversionReference(REF);
+        assertEq(uint8(hook.conversionReference(REF).status), uint8(RdCoreHook.ReferenceStatus.VOIDED));
+    }
 }

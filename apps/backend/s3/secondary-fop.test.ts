@@ -11,7 +11,7 @@ import { clock, credentials, peerEntry, startPeerStack } from '../test/peer-stac
 import type { Session } from '../test/stack.ts';
 import type { OrganizationConfig } from '../src/config.ts';
 import { DENOMINATION, deploySettlementFixture } from './settlement-fixture.ts';
-import { nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { distribute, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 
 const minutes = (n: number) => n * 60_000;
 const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
@@ -124,7 +124,8 @@ describe('Secondary FoP between Bank BRI and Bank Mandiri on their own devnet no
     const mandiriHolding = await paladinOf('mandiri').getVerifiers('mandiri.dfabi.holding')[0]!.address();
     await f.srbiPolicy('setEligible', { wallet: mandiriHolding, eligible_: true });
     await f.srbiPolicy('setMarketOpen', { open: true });
-    await biPaladin.transferNoto(`${run}/fop/seed`, f.srbi.noto, 'bi.custodian', 'bri.dfabi.holding@bri', (10n * DENOMINATION).toString(), keccakText(`${run}/fop/seed`));
+    const srbi = { noto: f.srbi.noto, hook: f.srbi.hook, group: { id: f.srbi.group.group.id, address: f.srbi.group.address } };
+    await distribute(biPaladin, `${run}/fop/seed`, srbi, 'bri.dfabi.holding@bri', (10n * DENOMINATION).toString());
 
     const config = { assetRegistryAddress: f.registry, settlementGuardAddress: f.guard, registryPollMs: 2000, ledgerPollMs: 1000 };
     [biStack, briStack, mandiriStack] = await Promise.all([

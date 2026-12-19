@@ -57,6 +57,9 @@ contract DfabiCoreHook is INotoHooks {
     error InsufficientBalance();
     error NotInReconciliationOrPause();
     error SupplyOutstanding();
+    error InventoryTransfer();
+    error AwardOutstanding();
+    error StalePolicyVersion();
 
     /// @notice The Series configuration, fixed at deployment.
     struct Configuration {
@@ -83,6 +86,8 @@ contract DfabiCoreHook is INotoHooks {
 
     event Activated();
     event PolicyInitialized(uint256 policyVersion);
+    /// @notice The private audit trail (AC-13.1): every policy change with its version and the exact call that made it.
+    event PolicyChanged(uint256 policyVersion, bytes change);
     event StatusChanged(AssetRegistry.Status from, AssetRegistry.Status to);
     event CouponEventRegistered(
         bytes32 indexed eventId, uint32 batchVersion, uint64 checkpoint, bytes32 termsReference, bytes32 commitment
@@ -186,13 +191,19 @@ contract DfabiCoreHook is INotoHooks {
         _;
     }
 
-    /// @dev A policy change applies prospectively under the next `policyVersion`; none before initialization, which
-    ///      would open activation.
-    modifier policyChange() {
+    /// @dev A policy change applies prospectively under exactly the next `policyVersion`, audited, as in the RD core
+    ///      hook; none before initialization, which would open activation.
+    modifier policyChange(uint256 version) {
+        _policyChange(version);
+        _;
+    }
+
+    function _policyChange(uint256 version) internal {
         if (msg.sender != policyAdmin) revert Unauthorized();
         if (policyVersion == 0) revert PolicyNotInitialized();
-        policyVersion++;
-        _;
+        if (version != policyVersion + 1) revert StalePolicyVersion();
+        policyVersion = version;
+        emit PolicyChanged(version, msg.data);
     }
 
     /// @dev Every Noto entry point: from the notary, once activated, for the bound Noto only.
@@ -212,9 +223,9 @@ contract DfabiCoreHook is INotoHooks {
         return balanceOf[custodian];
     }
 
-    /// @notice DFABI held outside `bi.custodian`.
+    /// @notice DFABI held outside `bi.custodian`: a locked Award leg is still inventory until it settles.
     function circulatingSupply() external view returns (uint256) {
-        return totalSupply - balanceOf[custodian];
+        return totalSupply - balanceOf[custodian] - _locks.lockedBalanceOf[custodian];
     }
 
     function lockedBalanceOf(address wallet) external view returns (uint256) {
@@ -262,7 +273,10 @@ contract DfabiCoreHook is INotoHooks {
     /// @notice Approves a Tranche under its Tranche Reference with its cap, fixed once approved, within the
     ///         cumulative Series cap. The first approval fixes the cumulative cap; the module refuses any other value
     ///         later, so nothing raises it: reopening is [Extended] (AC-X.1).
-    function approveTranche(bytes32 trancheReference, uint256 cap, uint256 cumulativeCap) external policyChange {
+    function approveTranche(uint256 version, bytes32 trancheReference, uint256 cap, uint256 cumulativeCap)
+        external
+        policyChange(version)
+    {
         _checkDenomination(cap);
         _checkDenomination(cumulativeCap);
         module.approveTranche(trancheReference, cap, cumulativeCap);
@@ -270,28 +284,28 @@ contract DfabiCoreHook is INotoHooks {
     }
 
     /// @notice Authorizes, once, the amount `bi.dfabi.minter` may mint for a Tranche: the total approved Award Nominal.
-    function authorizeMint(bytes32 trancheReference, uint256 amount) external policyChange {
+    function authorizeMint(uint256 version, bytes32 trancheReference, uint256 amount) external policyChange(version) {
         _checkDenomination(amount);
         module.authorizeMint(trancheReference, amount);
         emit MintAuthorized(policyVersion, trancheReference, amount);
     }
 
-    function setEligible(address wallet, bool eligible_) external policyChange {
+    function setEligible(uint256 version, address wallet, bool eligible_) external policyChange(version) {
         emit EligibilityChanged(policyVersion, wallet, eligible[wallet], eligible_);
         eligible[wallet] = eligible_;
     }
 
-    function setFrozen(address wallet, bool frozen_) external policyChange {
+    function setFrozen(uint256 version, address wallet, bool frozen_) external policyChange(version) {
         emit FreezeChanged(policyVersion, wallet, frozen[wallet], frozen_);
         frozen[wallet] = frozen_;
     }
 
-    function setPaused(bool paused_) external policyChange {
+    function setPaused(uint256 version, bool paused_) external policyChange(version) {
         emit PauseChanged(policyVersion, paused, paused_);
         paused = paused_;
     }
 
-    function setMarketOpen(bool open) external policyChange {
+    function setMarketOpen(uint256 version, bool open) external policyChange(version) {
         emit MarketStatusChanged(policyVersion, marketOpen, open);
         marketOpen = open;
     }
@@ -335,7 +349,7 @@ contract DfabiCoreHook is INotoHooks {
 
     // ---- Noto entry points ----
 
-    /// @notice Mints only for `bi.dfabi.minter`, only to `bi.custodian`, while `ACTIVE`, consuming the Tranche
+    /// @notice Mints only for `bi.dfabi.minter`, only to `bi.custodian`, while `ACTIVE` and unpaused, consuming the Tranche
     ///         Reference that `data` names for exactly its authorized amount within the caps (the module decides).
     function onMint(
         address sender,
@@ -346,6 +360,7 @@ contract DfabiCoreHook is INotoHooks {
     ) external fromNoto(prepared) {
         if (sender != minter) revert Unauthorized();
         if (status != AssetRegistry.Status.ACTIVE) revert StatusForbids();
+        if (paused) revert SeriesPaused();
         if (to != custodian) revert InvalidRecipient();
         if (data.length != 32) revert InvalidTrancheReference();
         _checkDenomination(amount);
@@ -355,6 +370,7 @@ contract DfabiCoreHook is INotoHooks {
 
         totalSupply += amount;
         balanceOf[to] += amount;
+        emit PenteExternalCall(guard, abi.encodeCall(SettlementDeadlineGuard.checkMint, (instanceId)));
         _submitNew(prepared, NOTO_MINT);
     }
 
@@ -370,6 +386,8 @@ contract DfabiCoreHook is INotoHooks {
         PreparedTransaction calldata prepared
     ) external fromNoto(prepared) {
         if (sender != from) revert Unauthorized();
+        // Inventory leaves `bi.custodian` only as a Primary Award leg against RD (spec §5.6: M = N_s + N_b).
+        if (from == custodian) revert InventoryTransfer();
         if (status != AssetRegistry.Status.ACTIVE) revert StatusForbids();
         if (paused) revert SeriesPaused();
         if (!marketOpen) revert MarketClosed();
@@ -386,7 +404,7 @@ contract DfabiCoreHook is INotoHooks {
     }
 
     /// @notice The inventory burn (spec §5.6): `bi.custodian` burns its own unsold, spendable inventory once
-    ///         distribution is terminal, while `ACTIVE`, in Denomination multiples. Noto v1.0.0 submits a burn as its
+    ///         distribution is terminal (no Award leg still locked), while `ACTIVE`, in Denomination multiples. Noto v1.0.0 submits a burn as its
     ///         `transfer`. No forced burn: only the holder's own Signing Identity may ever burn its holding; a bank's
     ///         burn is the Redemption burn-lock, which arrives with its ticket.
     function onBurn(address sender, address from, uint256 amount, bytes calldata, PreparedTransaction calldata prepared)
@@ -398,6 +416,8 @@ contract DfabiCoreHook is INotoHooks {
         if (status != AssetRegistry.Status.ACTIVE) revert StatusForbids();
         _checkDenomination(amount);
         if (balanceOf[from] < amount) revert InsufficientBalance();
+        // ponytail: an open custodian lock is the Award the hook can see; an Award not yet locked is the backend's to check.
+        if (_locks.lockedBalanceOf[from] != 0) revert AwardOutstanding();
         balanceOf[from] -= amount;
         totalSupply -= amount;
         _submitNew(prepared, NOTO_TRANSFER);
@@ -566,6 +586,8 @@ contract DfabiCoreHook is INotoHooks {
     function correctMirror(bytes32[] calldata settledLocks, TransferLocks.Adjustment[] calldata adjustments) external {
         if (msg.sender != recovery) revert Unauthorized();
         if (status == AssetRegistry.Status.DEPLOYED) revert NotActive();
+        // A COMPROMISED Series is reconciled for evidence and never corrected (spec §9.7).
+        if (status == AssetRegistry.Status.COMPROMISED) revert StatusForbids();
         if (settledLocks.length == 0 && !paused) revert NotInReconciliationOrPause();
         for (uint256 i; i < settledLocks.length; i++) {
             delete _burnLocks[settledLocks[i]];

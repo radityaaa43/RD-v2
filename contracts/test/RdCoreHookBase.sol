@@ -38,6 +38,8 @@ abstract contract RdCoreHookBase is Test {
     AssetRegistry registry;
     LeaseGuard lease;
     RdCoreHook hook;
+    /// The configured `CHAIN_ID` (spec §2.8): the sandbox's, as in the shared commitment vectors.
+    uint256 chainId = 1337;
 
     function setUp() public virtual {
         registry = new AssetRegistry(registrar);
@@ -56,7 +58,8 @@ abstract contract RdCoreHookBase is Test {
             treasury,
             address(registry),
             address(lease),
-            RD
+            RD,
+            chainId
         );
     }
 
