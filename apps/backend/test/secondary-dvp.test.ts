@@ -383,6 +383,24 @@ describe('cancellation and recovery return every lock to its owner', () => {
     }
   }, 60_000);
 
+  it('ADR-0024: past D_trade a single Bank Operator cannot cancel; recovery goes through the Recovery Console (D2)', async () => {
+    const entry = registryEntry();
+    const now = Math.floor(Date.now() / 1000);
+    entry.metadata = { ...entry.metadata, freezeWindowStart: now - 60, freezeWindowEnd: now + 3600 };
+    try {
+      const refused = await agree((a, b) => a?.status === 'EXECUTING' && b?.status === 'DELEGATED' && !!a.failure);
+      clock.offsetMs = 31 * minute; // past D_trade (30 min), inside the grace period: the atom can no longer execute
+      const res = await post(mandiri, `/v1/secondary-trades/${refused.tradeId}/cancel`, mandiriOperator, { reason: 'late' });
+      expect(res.statusCode, res.body).toBe(409);
+      expect(res.json()).toMatchObject({ type: expect.stringContaining('trade-in-recovery') });
+      clock.offsetMs = 40 * minute;
+      await both(refused.tradeId, (a, b) => a?.status === 'CANCELLED' && b?.status === 'CANCELLED');
+    } finally {
+      clock.offsetMs = 0;
+      entry.metadata = { ...entry.metadata, freezeWindowStart: 0, freezeWindowEnd: 0 };
+    }
+  }, 60_000);
+
   it('T20 / AC-09.3: a delegated atom the guard refuses is recovered past D_trade (RECOVERY_PENDING → CANCELLED)', async () => {
     const entry = registryEntry();
     const now = Math.floor(Date.now() / 1000);

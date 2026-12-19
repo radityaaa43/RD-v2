@@ -334,7 +334,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     app.addHook('onReady', async () => policing.start());
     app.register(dfabiPolicyRoutes, { pool });
   }
-  app.register(secondaryTradeRoutes, { pool, organization: config.organization });
+  app.register(secondaryTradeRoutes, { pool, organization: config.organization, now });
   // Coupon Events (spec §5.9): BI's scheduler takes, registers and pays them (below); each bank reads its own.
   app.register(couponEventRoutes, { pool, checkpointOf: recordDateCheckpoint });
   // Maturity and Redemption (spec §5.10): BI funds each Redemption Event once and pays each holder by atom from Maturity.

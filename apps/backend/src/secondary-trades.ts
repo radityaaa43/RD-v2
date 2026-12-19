@@ -1036,7 +1036,10 @@ const tradeSchema = {
 } as const;
 
 /** A bank's trades, both sides, and its cancellation of a DvP. BI sees Secondary Settlements only as ledger movements (#107). */
-export async function secondaryTradeRoutes(app: FastifyInstance, { pool, organization }: { pool: pg.Pool; organization: OrganizationConfig }) {
+export async function secondaryTradeRoutes(
+  app: FastifyInstance,
+  { pool, organization, now = () => new Date() }: { pool: pg.Pool; organization: OrganizationConfig; now?: () => Date },
+) {
   if (organization.role !== 'bank') return;
   app.get(
     '/v1/secondary-trades',
@@ -1088,7 +1091,8 @@ export async function secondaryTradeRoutes(app: FastifyInstance, { pool, organiz
     {
       config: { access: ['bank.operator'] },
       schema: {
-        summary: 'Cancel a DvP trade of this bank, as seller or buyer, before its atom executes: the counterparty is told, each bank returns its own lock (a recovery action)',
+        summary:
+          'Cancel a DvP trade of this bank, as seller or buyer, before D_trade and before its atom executes: the counterparty is told, each bank returns its own lock. Past D_trade it is a recovery action: settlement-attempt.recover in the Recovery Console',
         params: { type: 'object', required: ['tradeId'], properties: { tradeId: { type: 'string', format: 'uuid' } } },
         body: { type: 'object', required: ['reason'], additionalProperties: false, properties: { reason: { type: 'string', minLength: 1, maxLength: 500 } } },
         response: { 202: { type: 'object', properties: { status: { type: 'string' } } }, ...errors },
@@ -1099,6 +1103,12 @@ export async function secondaryTradeRoutes(app: FastifyInstance, { pool, organiz
         const t = (await db.query<TradeRow>(`SELECT ${columns} FROM secondary_trade WHERE trade_id = $1 FOR UPDATE`, [request.params.tradeId])).rows[0];
         if (!t) throw new Problem(404, 'trade-not-found', 'This bank has no trade with this id');
         if (t.settlement_mode !== 'DVP' || !cancellable.includes(t.status)) throw new Problem(409, 'trade-not-cancellable', `A ${t.settlement_mode} trade that is ${t.status} cannot be cancelled`);
+        // ADR-0024: a single Bank Operator cancels only through the trade's designed path, before D_trade, while both banks
+        // are still the atom's cancellers and nothing binds either. Past it, returning the locks is recovery: the Recovery
+        // Console, under maker-checker (settlement-attempt.recover), or the Recovery Engine after the grace period.
+        if (t.status === 'RECOVERY_PENDING' || now() >= t.deadline) {
+          throw new Problem(409, 'trade-in-recovery', 'Past D_trade the trade is in recovery', 'Request settlement-attempt.recover in the Recovery Console');
+        }
         await advance(db, t.trade_id, 'CANCELLING');
         await db.query('UPDATE secondary_trade SET failure = $2 WHERE trade_id = $1', [t.trade_id, `Cancelled by this bank: ${request.body.reason}`.slice(0, 500)]);
         await enqueueMessage(db, {
