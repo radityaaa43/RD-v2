@@ -1,16 +1,17 @@
 // DFABI market status and DvP eligibility (spec §6.1 rows 5 and 6, §6.5, decisions item 3): a BI Policy Administrator
 // opens or closes a Series' market, or makes a bank's DFABI Holding Wallet eligible or not, as an Instruction a BI Approver
 // checks. On approval the change is recorded; BI's Recovery Engine poll then applies it to the Series' DFABI core hook
-// as `bi.policy.admin`, under the Instruction's own key, so a retry never applies it twice.
+// as `bi.policy.admin`, under keys of the Instruction's own, so a retry never applies it twice.
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { biOrganizationId } from './config.ts';
-import { dfabiSigningIdentities } from './deployments.ts';
 import { assertOperable } from './integrity.ts';
+import { ledgerWrite } from './ledger-writes.ts';
 import { isLedgerRevert, type PaladinAdapter } from './paladin.ts';
 import { biSeriesInstance } from './primary-awards.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 import type { RecoveryEngine } from './recovery.ts';
+import { isStaleVersion, seriesPolicyChange } from './series-policy.ts';
 
 type Change = { change: 'market'; open: boolean } | { change: 'eligibility'; organizationId: string; eligible: boolean };
 export type DfabiPolicyChange = { seriesCode: string } & Change;
@@ -65,15 +66,16 @@ export function dfabiPolicy({ pool, engine, paladin, log }: { pool: pg.Pool; eng
           c.change === 'market'
             ? (['setMarketOpen', [c.open]] as const)
             : (['setEligible', [await paladin.resolveSigningIdentity(`${c.organizationId}.dfabi.holding@${c.organizationId}`), c.eligible]] as const);
-        const receipt = await paladin.dfabiPolicyChange(`dfabi-policy/${r.instruction_id}`, series.group, series.hook, dfabiSigningIdentities.policyAdmin, method, [...args]);
+        const receipt = await ledgerWrite(pool, `dfabi-policy/${r.instruction_id}`, (key) => seriesPolicyChange(pool, paladin, key, series, method, [...args]));
         await pool.query(`UPDATE dfabi_policy_change SET status = 'APPLIED', transaction_hash = $2, failure = NULL, updated_at = now() WHERE instruction_id = $1`, [r.instruction_id, receipt.transactionHash]);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        // A revert is final for this change; anything else (node down, no receipt yet) is tried again under the same key.
+        // A revert is final for this change, unless another change took its version; anything else (node down, no receipt yet)
+        // is tried again under the same key.
         await pool.query(`UPDATE dfabi_policy_change SET status = CASE WHEN $3 THEN 'FAILED' ELSE status END, failure = $2, updated_at = now() WHERE instruction_id = $1`, [
           r.instruction_id,
           message.slice(0, 500),
-          isLedgerRevert(err),
+          isLedgerRevert(err) && !isStaleVersion(err),
         ]);
         log.warn({ errorCategory: 'dfabi-policy-change-failed' }, 'DFABI policy change not applied');
       }

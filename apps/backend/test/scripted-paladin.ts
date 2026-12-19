@@ -37,6 +37,8 @@ export interface PaladinScript {
   queue?: keyof PaladinAdapter;
   /** The ledger refuses every write whose key matches. */
   refuse?: RegExp;
+  /** The revert it refuses them with. */
+  refusal?: string;
   /** Runs when a backend asks about a key, which it does right before it sends: a change made here lands mid-step. */
   onTransaction?: (key: string) => Promise<unknown>;
 }
@@ -344,7 +346,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     const land = () => {
       const receipt: LedgerReceipt = { transactionId: hash(`tx/${key}`).slice(0, 34), transactionHash: hash(key), blockNumber: ++ledger.block };
       try {
-        if (script.refuse?.test(key)) refuse('Scripted');
+        if (script.refuse?.test(key)) refuse(script.refusal ?? 'Scripted');
         ledger.receipts.set(key, apply(receipt));
       } catch (err) {
         ledger.failures.set(key, (err as Error).message);
@@ -557,8 +559,10 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       return { name, symbol, notary };
     },
 
-    dfabiPolicyChange(key, group, hookAddress, from, method, args) {
-      return this.sendToHook(key, group, hookAddress, from, method, [(ledger.hooks.get(hookAddress)?.policyVersion ?? 0) + 1, ...args]);
+    async dfabiPolicyChange(key, group, hookAddress, from, method, args) {
+      const version = (ledger.hooks.get(hookAddress)?.policyVersion ?? 0) + 1;
+      await new Promise((r) => setTimeout(r, 5)); // between the node's answer and the write, another change may land
+      return this.sendToHook(key, group, hookAddress, from, method, [version, ...args]);
     },
 
     sendToHook: (key, group, hookAddress, from, method, args) =>

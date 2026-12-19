@@ -15,7 +15,7 @@ import { rdInstance } from './deployments.ts';
 import { ledgerWrite } from './ledger-writes.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
-import { dfabiSigningIdentities } from './deployments.ts';
+import { seriesPolicyChange } from './series-policy.ts';
 import type { HookGroup, PaladinAdapter, Supply } from './paladin.ts';
 import { changeRdPolicy } from './rd-policy.ts';
 import { lockEventsOf } from './redemptions.ts';
@@ -649,7 +649,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
         const receipt = await ledgerWrite(
           pool,
           `dfabi-pause/${p.id}`,
-          (key) => paladin.dfabiPolicyChange(key, instance.group, instance.hook, dfabiSigningIdentities.policyAdmin, 'setPaused', [p.paused]),
+          (key) => seriesPolicyChange(pool, paladin, key, instance, 'setPaused', [p.paused]),
           { safety: p.paused },
         );
         await pool.query('UPDATE dfabi_pause SET ledger = $2, failure = NULL WHERE id = $1', [p.id, { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber }]);

@@ -9,6 +9,7 @@ import { hexlify } from 'ethers';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { tradeCommitment } from '../src/commitments.ts';
 import type { OrganizationConfig } from '../src/config.ts';
+import { seriesPolicyChange } from '../src/series-policy.ts';
 import { startIssuanceStacks, until, type PeerStack } from './issuance-stacks.ts';
 import { call, clock, credentials, peerEntry, signed, startPeerStack } from './peer-stack.ts';
 import { approvedRdPolicyChange } from './rd-policy-change.ts';
@@ -214,6 +215,28 @@ describe("BI's DFABI policy, behind maker-checker: a Series' market status and a
     expect(changes.map((c) => c.change)).toContainEqual({ change: 'eligibility', organizationId: 'mandiri', eligible: true });
     expect(dfabiHook().marketOpen).toBe(true);
     expect(dfabiHook().eligible).toEqual(new Set([holding('bri'), holding('mandiri')]));
+  });
+
+  it('changes made at the same time both land, each under the next version', async () => {
+    const [address, hook] = [...s.ledger.hooks].find(([, h]) => h.noto === series.noto)!;
+    const before = hook.policyVersion!;
+    const change = (n: number) => seriesPolicyChange(s.bi.stack.pool, scriptedPaladin(s.biScript, s.ledger), `test/at-once-${n}`, { group: hook.group, hook: address }, 'setMarketOpen', [true]);
+
+    await Promise.all([change(1), change(2), change(3)]);
+
+    expect(hook.policyVersion).toBe(before + 3);
+  });
+
+  it('a change whose version another took is sent again, not failed', async () => {
+    Object.assign(s.biScript, { refuse: /^dfabi-policy\/[^/]+$/, refusal: 'StalePolicyVersion' });
+    const { id } = await instruct(s.bi, policyAdmin, s.biApprover, 'dfabi.market-status', { seriesCode: series.seriesCode, open: true });
+    const change = async () => (await s.bi.stack.pool.query<{ status: string; failure: string | null }>('SELECT status, failure FROM dfabi_policy_change WHERE instruction_id = $1', [id])).rows[0]!;
+    expect((await until(change, (c) => !!c.failure)).status).toBe('PENDING');
+
+    await s.bi.stack.pool.query('UPDATE ledger_write SET next_attempt_at = now() WHERE write_key = $1', [`dfabi-policy/${id}`]);
+
+    expect(await until(change, (c) => c.status !== 'PENDING')).toEqual({ status: 'APPLIED', failure: null });
+    Object.assign(s.biScript, { refuse: undefined, refusal: undefined });
   });
 
   it('nobody checks their own change, a BI Operator makes none, and RD is no DFABI Series', async () => {

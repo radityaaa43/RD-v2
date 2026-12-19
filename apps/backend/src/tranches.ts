@@ -7,7 +7,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { ledgerUnitsPerRupiah } from './config.ts';
 import { audit, refuse } from './audit.ts';
-import { dfabiSigningIdentities } from './deployments.ts';
+import { seriesPolicyChange } from './series-policy.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import type { MockDetpAdapter } from './mock-detp.ts';
 import type { PaladinAdapter } from './paladin.ts';
@@ -221,19 +221,12 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
     async (request) => {
       const { tranche, target } = await decide(request, 'approve-tranche');
       if (!paladin) throw new Problem(502, 'paladin-unconfigured', 'This Organization has no Paladin node configured');
-      const { group, hook } = await hookOf(tranche.asset_instance_id);
+      const series = await hookOf(tranche.asset_instance_id);
       const cap = (BigInt(tranche.cap) * ledgerUnitsPerRupiah).toString();
       let receipt;
       try {
         // The first Tranche's cap is also the cumulative Series cap. The key makes a repeated approval the same transaction.
-        receipt = await paladin.dfabiPolicyChange(
-          `tranche/${tranche.id}/approve-tranche`,
-          group,
-          hook,
-          dfabiSigningIdentities.policyAdmin,
-          'approveTranche',
-          [keccakText(tranche.tranche_reference), cap, cap],
-        );
+        receipt = await seriesPolicyChange(pool, paladin, `tranche/${tranche.id}/approve-tranche`, series, 'approveTranche', [keccakText(tranche.tranche_reference), cap, cap]);
       } catch {
         throw new Problem(502, 'tranche-not-approved', "The Series' hook did not approve the Tranche; nothing changed");
       }
@@ -350,17 +343,13 @@ export async function trancheRoutes(app: FastifyInstance, { pool, paladin, mockD
           if ((await awardedTotal(tranche.tranche_reference)) !== BigInt(mint.amount)) {
             await refuse(pool, request, action, target, new Problem(409, 'awarded-total-changed', "The Tranche's awarded total is no longer the proposed amount"));
           }
-          const { group, hook } = await hookOf(tranche.asset_instance_id);
+          const series = await hookOf(tranche.asset_instance_id);
           try {
             // The key makes a repeated approval the same transaction; the hook refuses a second authorization.
-            const { transactionId, transactionHash, blockNumber } = await paladin.dfabiPolicyChange(
-              `mint-authorization/${mint.id}/authorize-mint`,
-              group,
-              hook,
-              dfabiSigningIdentities.policyAdmin,
-              'authorizeMint',
-              [keccakText(tranche.tranche_reference), (BigInt(mint.amount) * ledgerUnitsPerRupiah).toString()],
-            );
+            const { transactionId, transactionHash, blockNumber } = await seriesPolicyChange(pool, paladin, `mint-authorization/${mint.id}/authorize-mint`, series, 'authorizeMint', [
+              keccakText(tranche.tranche_reference),
+              (BigInt(mint.amount) * ledgerUnitsPerRupiah).toString(),
+            ]);
             approval = { transactionId, transactionHash, blockNumber };
           } catch {
             throw new Problem(502, 'mint-not-authorized', "The Series' hook did not authorize the mint; nothing changed");

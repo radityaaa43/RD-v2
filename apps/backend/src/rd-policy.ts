@@ -5,6 +5,7 @@
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { biOrganizationId } from './config.ts';
+import { locked } from './db.ts';
 import { rdInstance, rdSigningIdentities } from './deployments.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
 import { isLedgerRevert, type HookGroup, type HookMethod, type PaladinAdapter } from './paladin.ts';
@@ -265,20 +266,7 @@ export interface RdHook {
 }
 
 /** Runs `work` holding the RD instance's policy lock (session level: it spans the ledger write). */
-async function policyLocked<T>(pool: pg.Pool, rd: RdHook, work: (client: pg.PoolClient) => Promise<T>) {
-  const client = await pool.connect();
-  const lock = `rd-policy:${rd.instanceId}`;
-  try {
-    await client.query('SELECT pg_advisory_lock(hashtext($1))', [lock]);
-    try {
-      return await work(client);
-    } finally {
-      await client.query('SELECT pg_advisory_unlock(hashtext($1))', [lock]);
-    }
-  } finally {
-    client.release();
-  }
-}
+const policyLocked = <T>(pool: pg.Pool, rd: RdHook, work: (client: pg.PoolClient) => Promise<T>) => locked(pool, `rd-policy:${rd.instanceId}`, work);
 
 /**
  * Sends a PENDING version to the hook under its own idempotency key, so a lost reply is found, not sent twice: APPLIED once

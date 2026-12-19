@@ -6,8 +6,9 @@ import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { BesuAdapter } from './besu.ts';
 import type { Envelope } from './business-message.ts';
-import { dfabiSigningIdentities, rdSigningIdentities } from './deployments.ts';
+import { rdSigningIdentities } from './deployments.ts';
 import { ledgerWrite } from './ledger-writes.ts';
+import { seriesPolicyChange } from './series-policy.ts';
 import { enqueueMessage } from './messaging.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import type { NotoBaseline } from './config.ts';
@@ -111,7 +112,7 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi, baseline }: Inte
           await changeRdPolicy(pool, bi.paladin, { change: 'pause', paused: true }, null, target);
         } else {
           // A DFABI Series' own hook, from its policy administrator.
-          await bi.paladin.dfabiPolicyChange(`integrity-pause/${instanceId}`, target.group, target.hook, dfabiSigningIdentities.policyAdmin, 'setPaused', [true]);
+          await seriesPolicyChange(pool, bi.paladin, `integrity-pause/${instanceId}`, target, 'setPaused', [true]);
         }
         outcome = 'paused';
       }

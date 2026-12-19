@@ -32,6 +32,7 @@ import { biOrganizationId, ledgerUnitsPerRupiah, type OrganizationConfig } from 
 import { transaction } from './db.ts';
 import { dfabiSigningIdentities, rdInstance } from './deployments.ts';
 import { ledgerWrite } from './ledger-writes.ts';
+import { seriesPolicyChange } from './series-policy.ts';
 import { enqueueMessage, markSettlementFinalized, type Messaging } from './messaging.ts';
 import { priceFromYield, settlementAmount } from '@rd-v2/convention';
 import type { Convention, MockDetpAdapter, PricingMethod } from './mock-detp.ts';
@@ -486,7 +487,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
     if (!series) return;
     const custodianAddress = await paladin.resolveSigningIdentity(custodian!);
     const eligibilityKey = `dfabi-eligibility/${series.instanceId}/custodian`;
-    await ledgerWrite(pool, eligibilityKey, (key) => paladin.dfabiPolicyChange(key, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setEligible', [custodianAddress, true]));
+    await ledgerWrite(pool, eligibilityKey, (key) => seriesPolicyChange(pool, paladin, key, series, 'setEligible', [custodianAddress, true]));
     await auditGrant(eligibilityKey, `dfabi-eligibility ${series.instanceId} ${custodian} for Tranche ${m.tranche_reference}`);
     const receipt = await ledgerWrite(pool, `dfabi-mint/${m.id}`, (key) =>
       paladin.mintNoto(key, series.noto, dfabiSigningIdentities.minter, custodian!, (BigInt(m.amount) * ledgerUnitsPerRupiah).toString(), keccakText(m.tranche_reference)),
@@ -585,7 +586,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
       const holdingName = `${w.organization_id}.dfabi.holding@${w.organization_id}`;
       try {
         await ledgerWrite(pool, keyOf(attempt, 'eligibility'), async (key) =>
-          paladin.dfabiPolicyChange(key, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setEligible', [await paladin.resolveSigningIdentity(holdingName), true]),
+          seriesPolicyChange(pool, paladin, key, series, 'setEligible', [await paladin.resolveSigningIdentity(holdingName), true]),
         );
       } catch (err) {
         return wait(w, `the DFABI Holding Wallet is not eligible yet: ${(err as Error).message}`);
