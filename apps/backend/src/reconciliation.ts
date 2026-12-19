@@ -201,7 +201,9 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
        SELECT e.funding->>'conversionReference', 'bi', e.total::text, e.payment_status, e.created_at,
               EXISTS (SELECT 1 FROM settlement_attempt a JOIN ledger_event l ON l.transaction_hash = a.transactions->'mint'->>'transactionHash'
                        WHERE a.operation_type = 'rd.coupon-funding' AND a.business_reference = e.funding->>'conversionReference'),
-              EXISTS (SELECT 1 FROM settlement_attempt a WHERE a.operation_type = 'rd.coupon-funding' AND a.business_reference = e.funding->>'conversionReference' AND a.status = 'FAILED')
+              -- The latest attempt: an override retries a held funding under a new one.
+              coalesce((SELECT a.status = 'FAILED' FROM settlement_attempt a WHERE a.operation_type = 'rd.coupon-funding' AND a.business_reference = e.funding->>'conversionReference'
+                         ORDER BY a.attempt_number DESC LIMIT 1), false)
          FROM coupon_event e
         WHERE e.payment_status IN ('FUNDING_PENDING', 'FUNDED', 'MINT_PENDING')
         ORDER BY created_at`,

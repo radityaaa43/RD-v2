@@ -80,4 +80,14 @@ describe('Coupon Entitlement calculation', () => {
   it('owes nothing to a beneficiary without a holding', () => {
     expect(couponEntitlements(terms('6'), '2027-09-15', [])).toEqual({ entitlements: [], total: '0' });
   });
+
+  it('leaves out an Entitlement that rounds to Rp0, which the Fixed Coupon Module would refuse', () => {
+    // Rp10 × 6% / 2 = Rp0.30 → Rp0; Rp1,000,000 → Rp30,000. A zero rate owes nobody anything.
+    const holdings = [
+      { organizationId: 'bri', nominal: nominal(1_000_000) },
+      { organizationId: 'mandiri', nominal: nominal(10) },
+    ];
+    expect(couponEntitlements(terms('6'), '2027-09-15', holdings)).toEqual({ entitlements: [{ organizationId: 'bri', nominal: nominal(1_000_000), amount: rd(30_000) }], total: rd(30_000) });
+    expect(couponEntitlements(terms('0'), '2027-09-15', holdings)).toEqual({ entitlements: [], total: '0' });
+  });
 });

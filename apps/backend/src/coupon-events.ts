@@ -8,10 +8,12 @@
 //   before the coupon, on the Business Calendar). Ownership comes from a replay projection of canonical Noto history on
 //   BI's notary node, reconciled with the hook mirror first (record-snapshot.ts). A failed reconciliation is held as a
 //   SNAPSHOT_FAILED Coupon Event that finalizes nothing, retaken only after a maker-checker override; a Checkpoint not yet
-//   final or a mirror still catching up is tried again on the next run.
+//   final, a mirror still catching up or a reconciliation run that is not clean (spec §9.5) is tried again on the next run.
 // - The Entitlements (entitlements.ts) and their EntitlementBatch commitment (CALCULATED) are registered in the Series'
 //   Fixed Coupon Module from `bi.coupon.servicer` (the module recomputes the commitment), and each bank is sent an
-//   entitlement.notification with only its own Entitlement and how it was calculated (REGISTERED).
+//   entitlement.notification with only its own Entitlement and how it was calculated (REGISTERED). A coupon no bank is
+//   entitled to closes at once with nothing to pay (CALCULATED, CLOSED).
+// - The Record Date freeze window in AssetRegistry moves on to the next coupon once this one's window ends (spec §2.6).
 //
 // Funding, Payment Authorizations and Coupon Payments are coupon-payments.ts (#100); a correction batch (batch version 2
 // on) is not built.
@@ -23,13 +25,13 @@ import { auditSystem } from './audit.ts';
 import { couponDates } from './bdt.ts';
 import type { BesuAdapter } from './besu.ts';
 import type { Envelope } from './business-message.ts';
-import { addBusinessDays, versionInEffect } from './business-calendar.ts';
+import { addBusinessDays, versionInEffect, type CalendarVersion } from './business-calendar.ts';
 import { checkCalendarVersion, heldVersions } from './calendar.ts';
 import { entitlementBatchCommitment } from './commitments.ts';
 import { biOrganizationId } from './config.ts';
 import { transaction } from './db.ts';
-import { dfabiSigningIdentities } from './deployments.ts';
-import { couponPaymentStatuses } from './coupon-payments.ts';
+import { couponFreezeWindow, dfabiSigningIdentities } from './deployments.ts';
+import { couponPaymentStatuses, heldColumn } from './coupon-payments.ts';
 import { couponEntitlements } from './entitlements.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
 import type { PaladinAdapter } from './paladin.ts';
@@ -74,12 +76,13 @@ interface CouponEventRow {
   payment_failure: string | null;
   funding: { conversionReference: string; salt: string; rtgsConfirmation: object | null; mint: object | null } | null;
   payment_authorization: { transactionHash: string; blockNumber: number; commitment: string } | null;
+  held: boolean;
   created_at: Date;
   decided_at: Date | null;
   entitlements: { entitlementId: string; organizationId: string; beneficiary: string; nominal: string; amount: string; status: string; failure: string | null; payment: object | null }[];
 }
 
-const columns = `e.*, e.coupon_date::text AS coupon_date, e.record_date::text AS record_date, e.total::text AS total,
+const columns = `e.*, e.coupon_date::text AS coupon_date, e.record_date::text AS record_date, e.total::text AS total, ${heldColumn},
   COALESCE((SELECT jsonb_agg(jsonb_build_object('entitlementId', n.entitlement_id, 'organizationId', n.organization_id, 'beneficiary', n.beneficiary,
                                                 'nominal', n.nominal::text, 'amount', n.amount::text, 'status', n.status, 'failure', n.failure, 'payment', n.payment)
                              ORDER BY n.entitlement_id)
@@ -117,6 +120,7 @@ const toCouponEvent = (r: CouponEventRow) => ({
   // The funding salt stays in BI's database.
   funding: r.funding && { conversionReference: r.funding.conversionReference, rtgsConfirmation: r.funding.rtgsConfirmation, mint: r.funding.mint },
   authorization: r.payment_authorization,
+  held: r.held,
   createdAt: r.created_at.toISOString(),
   decidedAt: r.decided_at?.toISOString() ?? null,
   entitlements: r.entitlements,
@@ -126,7 +130,7 @@ const hash32 = { type: ['string', 'null'], pattern: '^0x[0-9a-fA-F]{64}$' } as c
 const raw = (description: string) => ({ type: 'string', pattern: '^[0-9]+$', description }) as const;
 const couponEventSchema = {
   type: 'object',
-  required: ['id', 'eventId', 'instanceId', 'seriesCode', 'couponDate', 'recordDate', 'calendarVersion', 'status', 'checkpoint', 'entitlements', 'createdAt'],
+  required: ['id', 'eventId', 'instanceId', 'seriesCode', 'couponDate', 'recordDate', 'calendarVersion', 'status', 'checkpoint', 'held', 'entitlements', 'createdAt'],
   properties: {
     id: { type: 'string', format: 'uuid' },
     eventId: { type: 'string', description: 'The Coupon Event id on the Fixed Coupon Module, bytes32' },
@@ -167,6 +171,7 @@ const couponEventSchema = {
       properties: { conversionReference: { type: 'string' }, rtgsConfirmation: { type: ['object', 'null'], additionalProperties: true }, mint: { type: ['object', 'null'], additionalProperties: true } },
     },
     authorization: { type: ['object', 'null'], additionalProperties: true, description: 'BI: the Payment Authorizations in the RD hook and the commitment it holds' },
+    held: { type: 'boolean', description: 'Whether something of the Coupon Event is held until a coupon-event.retry override releases it' },
     createdAt: { type: 'string', format: 'date-time' },
     decidedAt: { type: ['string', 'null'], format: 'date-time' },
     entitlements: {
@@ -180,7 +185,7 @@ const couponEventSchema = {
           beneficiary: { type: 'string', description: 'The RD Settlement Wallet address' },
           nominal: raw('DFABI at the Checkpoint'),
           amount: raw('RD, whole rupiah'),
-          status: { type: 'string', enum: ['CALCULATED', 'APPROVED', 'AUTHORIZED', 'PAYMENT_PENDING', 'PAID', 'DISPUTED', 'PAYMENT_BLOCKED', 'RETRY_PENDING'] },
+          status: { type: 'string', enum: ['CALCULATED', 'APPROVED', 'AUTHORIZED', 'PAYMENT_PENDING', 'PAID', 'PAYMENT_BLOCKED', 'RETRY_PENDING'] },
           failure: { type: ['string', 'null'] },
           payment: { type: ['object', 'null'], additionalProperties: true, description: 'The COUPON transfer in a confirmed block' },
         },
@@ -243,14 +248,14 @@ export interface CouponEventOptions {
   besu?: BesuAdapter;
   peers?: PeerDirectory;
   chainId: number;
+  /** The AssetRegistry that holds each Series' Record Date freeze window. */
+  registry?: string;
   /** BI's Custodian Wallet Signing Identity: its holding at the Checkpoint is unsold inventory. */
   custodian?: string;
-  /** The Checkpoint instant of a Record Date (AppOptions.recordDateCheckpoint). */
-  checkpointOf?: (recordDate: string) => number;
 }
 
 /** Coupon Events on both stacks: BI's scheduler takes and registers them; a bank reads the ones it was notified of. */
-export async function couponEventRoutes(app: FastifyInstance, { pool, checkpointOf = checkpointInstant }: Pick<CouponEventOptions, 'pool' | 'checkpointOf'>) {
+export async function couponEventRoutes(app: FastifyInstance, { pool }: Pick<CouponEventOptions, 'pool'>) {
   app.get(
     '/v1/coupon-events',
     { config: { access: readers }, schema: { summary: 'Coupon Events, newest first; a bank sees only its own Entitlements', response: { 200: { type: 'array', items: couponEventSchema }, ...errors } } },
@@ -282,7 +287,7 @@ export async function couponEventRoutes(app: FastifyInstance, { pool, checkpoint
             seriesCode: s.series_code,
             couponDate,
             recordDate,
-            checkpointAt: recordDate ? new Date(checkpointOf(recordDate) * 1000).toISOString() : null,
+            checkpointAt: recordDate ? new Date(checkpointInstant(recordDate) * 1000).toISOString() : null,
             couponEvent: event ? { id: event.id, status: event.status } : null,
           };
         }),
@@ -303,14 +308,14 @@ export function couponEventScheduler({
   besu,
   peers,
   chainId,
+  registry,
   custodian,
-  checkpointOf = checkpointInstant,
   reconcile,
   now = () => new Date(),
   log,
 }: CouponEventOptions & {
   /** A reconciliation run now: one runs before every Checkpoint is read (spec §9.5). */
-  reconcile?: () => Promise<unknown>;
+  reconcile: () => Promise<{ clean: boolean; runId: string | null }>;
   now?: () => Date;
   log: FastifyBaseLogger;
 }) {
@@ -343,7 +348,7 @@ export function couponEventScheduler({
     try {
       snapshot = await recordSnapshot(
         { paladin, besu },
-        { noto: s.noto_address, group: { id: s.group_id, address: s.group_address }, hook: s.hook_address, instant: checkpointOf(recordDate), holders },
+        { noto: s.noto_address, group: { id: s.group_id, address: s.group_address }, hook: s.hook_address, instant: checkpointInstant(recordDate), holders },
       );
     } catch (err) {
       if (!(err instanceof SnapshotRefusal)) throw err;
@@ -363,7 +368,19 @@ export function couponEventScheduler({
       couponDate,
       snapshot.holdings.map((h) => ({ organizationId: h.organizationId, nominal: String(BigInt(h.unlocked) + BigInt(h.locked)) })),
     );
-    if (!entitlements.length) return held({ code: 'nothing-entitled', message: 'No bank held the Series at the Checkpoint' });
+    if (!entitlements.length) {
+      // No obligation: the Coupon Event closes with nothing to register, fund or pay (spec §5.11: Retirement waits on it).
+      await transaction(pool, async (db) => {
+        const { rows } = await db.query<{ id: string }>(
+          `INSERT INTO coupon_event (event_id, instance_id, series_code, coupon_date, record_date, calendar_version, status, checkpoint, holdings, terms_reference, total, payment_status)
+           VALUES ($1, $2, $3, $4, $5, $6, 'CALCULATED', $7, $8, $9, 0, 'CLOSED') RETURNING id`,
+          [...base, snapshot.checkpoint, JSON.stringify(snapshot.holdings), keccakText(s.terms_manifest_cid)],
+        );
+        await auditSystem(db, action, 'allowed', `coupon-event ${rows[0]!.id}`);
+        await auditSystem(db, 'close-coupon-event', 'allowed', `coupon-event ${rows[0]!.id}`);
+      });
+      return;
+    }
     const list = entitlements
       .map((e) => ({ ...e, entitlementId: entitlementIdOf(eventId, e.organizationId), beneficiary: beneficiaries.get(e.organizationId)! }))
       .sort(byId);
@@ -451,6 +468,33 @@ export function couponEventScheduler({
     });
   }
 
+  /** Whether a reconciliation run now is clean: no MISMATCH, and no UNKNOWN, which holds risky actions until verified (spec §9.5). */
+  async function reconciled() {
+    const { clean, runId } = await reconcile();
+    if (!clean || !runId) return false;
+    const { rowCount } = await pool.query(`SELECT 1 FROM reconciliation_finding WHERE run_id = $1 AND class = 'UNKNOWN' LIMIT 1`, [runId]);
+    return !rowCount;
+  }
+
+  /**
+   * The Record Date freeze window ends on the payment date (spec §2.6): from then on the AssetRegistry holds the next
+   * coupon's, whatever this coupon's payments still wait on, and none after the last coupon.
+   */
+  const windowSeen = new Map<string, string>();
+  async function moveFreezeWindow(s: CouponSeriesRow, calendars: readonly CalendarVersion[], paladin: PaladinAdapter) {
+    if (!registry || !s.configuration.recordDateFreezeWindow) return;
+    const next = couponDates(s.terms.firstCouponDate!, s.terms.maturityDate).find((d) => Date.parse(`${d}T00:00:00+07:00`) > now().getTime());
+    const window = next ? couponFreezeWindow(s.configuration, next, calendars) : { freezeWindowStart: 0, freezeWindowEnd: 0 };
+    const key = `${window.freezeWindowStart}/${window.freezeWindowEnd}`;
+    if (windowSeen.get(s.instance_id) === key) return;
+    const { metadata } = await paladin.registryEntry(registry, s.instance_id);
+    if (metadata.freezeWindowStart !== window.freezeWindowStart || metadata.freezeWindowEnd !== window.freezeWindowEnd) {
+      await paladin.updateRegistryMetadata(`freeze-window/${s.instance_id}/${key}`, registry, dfabiSigningIdentities.registrar, s.instance_id, { ...metadata, ...window });
+      await auditSystem(pool, 'move-freeze-window', 'allowed', `asset-instance ${s.id}`);
+    }
+    windowSeen.set(s.instance_id, key);
+  }
+
   return {
     async run() {
       if (!paladin || !besu || !custodian) return;
@@ -464,20 +508,30 @@ export function couponEventScheduler({
           const calendar = versionInEffect(calendars, couponDate);
           if (!calendar) continue;
           const recordDate = addBusinessDays(calendar, couponDate, -s.configuration.recordDateOffsetBusinessDays);
-          if (now().getTime() < checkpointOf(recordDate) * 1000) continue;
+          if (now().getTime() < checkpointInstant(recordDate) * 1000) continue;
           const mine = events.filter((e) => e.event_id === eventIdOf(s.instance_id, couponDate));
           // Taken once; a failed snapshot is retaken only once an override released it.
           if (mine.some((e) => e.status !== 'SNAPSHOT_FAILED' || !e.released_at)) continue;
           try {
             // Reconciled before the Checkpoint is read (spec §9.5); the snapshot checks the mirror at the Checkpoint itself (T18-A).
-            await reconcile?.();
+            if (!(await reconciled())) {
+              log.warn({ alert: 'coupon-snapshot-waits-for-reconciliation', seriesCode: s.series_code, couponDate }, 'The latest reconciliation run is not clean; the Record Date snapshot waits');
+              continue;
+            }
             await snapshot(s, couponDate, recordDate, calendar.version, paladin, besu, custodian);
           } catch (err) {
             log.warn({ errorCategory: 'coupon-snapshot-failed', seriesCode: s.series_code, couponDate, err }, 'A Record Date snapshot could not be taken; it is tried again');
           }
         }
       }
-      for (const e of events.filter((e) => e.status === 'CALCULATED')) {
+      for (const s of series) {
+        try {
+          await moveFreezeWindow(s, calendars, paladin);
+        } catch (err) {
+          log.warn({ errorCategory: 'freeze-window-not-moved', seriesCode: s.series_code, err }, 'The Record Date freeze window could not be moved; it is tried again');
+        }
+      }
+      for (const e of events.filter((e) => e.status === 'CALCULATED' && e.payment_status !== 'CLOSED')) {
         const s = series.find((c) => c.instance_id === e.instance_id);
         if (s) await register(e, s, paladin);
       }
@@ -487,7 +541,7 @@ export function couponEventScheduler({
 
 /**
  * entitlement.notification on a bank: the Coupon Event and this bank's own Entitlements, recorded once as BI signed them.
- * An Entitlement whose Business Calendar version the bank cannot match is recorded DISPUTED: it stays an obligation.
+ * Nothing waits on a bank (spec §5.9): a Business Calendar version it cannot match raises a bank-side alert only.
  */
 export async function receiveEntitlementNotification(db: pg.PoolClient, e: Envelope, m: Messaging) {
   if (e.senderOrganizationId !== biOrganizationId || m.organizationId === biOrganizationId) {
@@ -508,7 +562,9 @@ export async function receiveEntitlementNotification(db: pg.PoolClient, e: Envel
     calculation: Calculation;
     entitlements: { entitlementId: string; beneficiary: string; nominal: string; amount: string }[];
   };
-  const calendar = await checkCalendarVersion(m, { calendarVersion: n.calendarVersion, businessDate: n.recordDate });
+  if ((await checkCalendarVersion(m, { calendarVersion: n.calendarVersion, businessDate: n.recordDate })) !== 'valid') {
+    console.error(JSON.stringify({ alert: 'entitlement-calendar-mismatch', eventId: n.eventId, calendarVersion: n.calendarVersion, recordDate: n.recordDate }));
+  }
   const { rows } = await db.query<{ id: string }>(
     `INSERT INTO coupon_event (event_id, instance_id, series_code, coupon_date, record_date, calendar_version, status, checkpoint, terms_reference,
                                batch_version, commitment, total, message_id, calculation)
@@ -533,17 +589,8 @@ export async function receiveEntitlementNotification(db: pg.PoolClient, e: Envel
   if (!rows[0]) return;
   for (const x of n.entitlements) {
     await db.query(
-      `INSERT INTO entitlement (coupon_event_id, entitlement_id, organization_id, beneficiary, nominal, amount, status, failure) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [
-        rows[0].id,
-        x.entitlementId,
-        m.organizationId,
-        x.beneficiary.toLowerCase(),
-        x.nominal,
-        x.amount,
-        calendar === 'valid' ? 'APPROVED' : 'DISPUTED',
-        calendar === 'valid' ? null : `The Coupon Event names Business Calendar version ${n.calendarVersion}, not the one in effect on ${n.recordDate}`,
-      ],
+      `INSERT INTO entitlement (coupon_event_id, entitlement_id, organization_id, beneficiary, nominal, amount, status) VALUES ($1, $2, $3, $4, $5, $6, 'APPROVED')`,
+      [rows[0].id, x.entitlementId, m.organizationId, x.beneficiary.toLowerCase(), x.nominal, x.amount],
     );
   }
 }

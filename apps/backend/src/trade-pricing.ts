@@ -1,72 +1,32 @@
 // Secondary DvP amounts (spec §5.8, §2.5, AC-09.1, AC-09.3): what both banks compute off-ledger, each from the Series terms
 // it reads from its own IPFS node, in exact arithmetic. SBN: Settlement Amount = N × P_clean / 100 + AI, accrued interest
 // ACT/ACT ICMA since the last (quasi-)coupon date, rounded half up to whole sen; SRBI: no accrued interest. The principal
-// must be whole sen, never rounded (the §2.5 rule Mock D-ETP applies to Awards). Ledger scale 4 (ADR-0003).
-import { addMonths } from './bdt.ts';
+// must be whole sen, never rounded (the §2.5 rule Mock D-ETP applies to Awards). Ledger scale 4 (ADR-0003). The arithmetic is
+// @rd-v2/convention's, the one Mock D-ETP prices Awards with.
+import { settlementAmount, type Convention } from '@rd-v2/convention';
+import { couponDates } from './bdt.ts';
 import { addBusinessDays, type CalendarVersion } from './business-calendar.ts';
 import { fetchVerified, type IpfsAdapter } from './ipfs.ts';
 
 /** What a trade needs of a Series' approved terms. */
-export interface SeriesTerms {
+export interface SeriesTerms extends Omit<Convention, 'type'> {
   interestType: 'ZERO_COUPON' | 'FIXED';
-  issueDate: string;
-  maturityDate: string;
-  /** Fixed coupon only: annual rate in percent, paid semi-annually from the first coupon date. */
-  couponRate?: string;
-  firstCouponDate?: string;
   recordDateOffsetBusinessDays: number;
 }
 
 const dayMs = 86_400_000;
-const days = (from: string, to: string) => (Date.parse(to) - Date.parse(from)) / dayMs;
-
-/** A decimal string as an integer of 10^-scale units. */
-const units = (value: string, scale: number) => {
-  const [whole, fraction = ''] = value.split('.');
-  return BigInt(whole + fraction.padEnd(scale, '0'));
-};
-const roundHalfUp = (n: bigint, d: bigint) => (2n * n + d) / (2n * d);
-
-/** Semi-annual quasi-coupon dates: back from the first coupon date to the period holding the Issue Date, then on to Maturity. */
-function schedule(t: SeriesTerms): string[] {
-  const first = t.firstCouponDate!;
-  const before: string[] = [];
-  for (let k = 1; before[0] === undefined || before[0] > t.issueDate; k++) before.unshift(addMonths(first, -6 * k));
-  const after = [first];
-  while (after.at(-1)! < t.maturityDate) after.push(addMonths(first, 6 * after.length));
-  return [...before, ...after];
-}
-
-/** The ACT/ACT ICMA accrual fraction from `start` to `end`, exact: per quasi-period, its days in range over its length. */
-function accrual(dates: string[], start: string, end: string): { n: bigint; d: bigint } {
-  let [n, d] = [0n, 1n];
-  for (let i = 1; i < dates.length; i++) {
-    const [from, to] = [dates[i - 1]!, dates[i]!];
-    const accrued = days(from > start ? from : start, to < end ? to : end);
-    if (accrued <= 0) continue;
-    const length = BigInt(days(from, to));
-    [n, d] = [n * length + BigInt(accrued) * d, d * length];
-  }
-  return { n, d };
-}
+const conventionOf = (t: SeriesTerms): Convention => ({ ...t, type: t.interestType === 'FIXED' ? 'fixed-coupon-act-act-icma' : 'true-discount-act-360' });
 
 /**
  * Accrued interest and Settlement Amount in raw ledger units, as decimal strings; null when Nominal × clean price is not
  * whole sen. `nominal` in rupiah, `cleanPrice` in percent with at most four decimals.
  */
 export function tradeAmounts(t: SeriesTerms, settlementDate: string, nominal: string, cleanPrice: string): { accruedInterest: string; settlementAmount: string } | null {
-  const product = BigInt(nominal) * units(cleanPrice, 4); // rupiah × 10^-4 percent: whole sen needs a multiple of 10,000
-  if (product % 10_000n !== 0n) return null;
-  const principal = product / 100n;
-  let accrued = 0n;
-  if (t.interestType === 'FIXED') {
-    const dates = schedule(t);
-    const since = settlementDate < t.firstCouponDate! ? t.issueDate : dates.filter((x) => x >= t.firstCouponDate! && x <= settlementDate).at(-1)!;
-    const { n, d } = accrual(dates, since, settlementDate);
-    // AI in sen = N × rate / 100 / 2 × n / d × 100, the rate in 10^-6 percent.
-    accrued = roundHalfUp(BigInt(nominal) * units(t.couponRate!, 6) * n, 2n * 10n ** 6n * d) * 100n;
-  }
-  return { accruedInterest: accrued.toString(), settlementAmount: (principal + accrued).toString() };
+  const amount = settlementAmount(conventionOf(t), settlementDate, nominal, cleanPrice);
+  if (amount === null) return null;
+  // The discount convention settles for the principal alone.
+  const principal = settlementAmount({ ...conventionOf(t), type: 'true-discount-act-360' }, settlementDate, nominal, cleanPrice)!;
+  return { accruedInterest: (amount - principal).toString(), settlementAmount: amount.toString() };
 }
 
 /**
@@ -76,7 +36,7 @@ export function tradeAmounts(t: SeriesTerms, settlementDate: string, nominal: st
  */
 export function cumCouponBound(t: SeriesTerms, calendar: CalendarVersion, settlementDate: string): { checkpoint: Date } | 'ex-coupon' | null {
   if (t.interestType !== 'FIXED') return null;
-  const coupon = schedule(t).find((x) => x >= t.firstCouponDate! && x >= settlementDate);
+  const coupon = couponDates(t.firstCouponDate!, t.maturityDate).find((x) => x >= settlementDate);
   if (!coupon) return 'ex-coupon';
   const recordDate = addBusinessDays(calendar, coupon, -t.recordDateOffsetBusinessDays);
   if (settlementDate > recordDate) return 'ex-coupon';

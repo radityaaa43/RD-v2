@@ -71,6 +71,8 @@ export function couponEntitlements(terms: CouponTerms, couponDate: string, holdi
       const numerator = nominal * rateUnits(terms.couponRate) * share.n;
       const rupiah = numerator / denominator + (2n * (numerator % denominator) > denominator ? 1n : 0n);
       return { organizationId, nominal: String(nominal), amount: String(rupiah * unitsPerRupiah) };
-    });
+    })
+    // Rp0 is owed to nobody: the Fixed Coupon Module refuses a zero Entitlement.
+    .filter((e) => e.amount !== '0');
   return { entitlements, total: String(entitlements.reduce((sum, e) => sum + BigInt(e.amount), 0n)) };
 }
