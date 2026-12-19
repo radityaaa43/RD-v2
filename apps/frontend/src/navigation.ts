@@ -19,6 +19,8 @@ interface Item {
 
 const biReaders = ['bi.operator', 'bi.approver', 'bi.supervisor'];
 const bankReaders = ['bank.operator', 'bank.approver', 'bank.viewer'];
+/** Who decides what the Approvals page queues. */
+export const approvalRoles = { bi: ['bi.approver', 'bi.issuer-rep'], bank: ['bank.approver'] };
 
 const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
   bi: [
@@ -26,7 +28,7 @@ const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
       label: 'Workspace',
       items: [
         { view: 'dashboard', label: 'Dashboard' },
-        { view: 'approvals', label: 'Approvals', roles: ['bi.approver', 'bi.issuer-rep'] },
+        { view: 'approvals', label: 'Approvals', roles: approvalRoles.bi },
       ],
     },
     {
@@ -51,7 +53,7 @@ const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
       items: [
         { view: 'settlements', label: 'Settlements', roles: biReaders },
         { view: 'reconciliation', label: 'Reconciliation', roles: [...biReaders, 'bi.policy-admin'] },
-        { view: 'recovery', label: 'Recovery console', roles: biReaders },
+        { view: 'recovery', label: 'Recovery Console', roles: biReaders },
       ],
     },
     {
@@ -68,7 +70,7 @@ const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
       label: 'Workspace',
       items: [
         { view: 'dashboard', label: 'Dashboard' },
-        { view: 'approvals', label: 'Approvals', roles: ['bank.approver'] },
+        { view: 'approvals', label: 'Approvals', roles: approvalRoles.bank },
       ],
     },
     {
@@ -91,7 +93,7 @@ const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
       label: 'Operations',
       items: [
         { view: 'settlements', label: 'Settlements', roles: bankReaders },
-        { view: 'recovery', label: 'Recovery console', roles: bankReaders },
+        { view: 'recovery', label: 'Recovery Console', roles: bankReaders },
       ],
     },
   ],

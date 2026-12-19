@@ -24,7 +24,10 @@ const biData: Record<string, unknown> = {
     { id: 'i5', operation: 'rd.policy.change', payload: { change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: true }, status: 'pending', makerId: 'policy-admin', createdAt: '2026-12-18T10:00:00Z' },
     { id: 'i6', operation: 'mirror.correction', payload: { seriesCode: 'RD', reason: 'Callback failed' }, status: 'pending', makerId: 'operator', createdAt: '2026-12-18T11:00:00Z' },
     { id: 'i7', operation: 'dfabi.pause.lift', payload: { seriesCode: 'SRBI-002', reason: 'Mirror corrected' }, status: 'pending', makerId: 'policy-admin', createdAt: '2026-12-18T11:30:00Z' },
+    { id: 'i8', operation: 'settlement-attempt.recover', payload: { attemptId: 'att1' }, status: 'pending', makerId: 'operator', createdAt: '2026-12-18T11:45:00Z' },
   ]),
+  '/v1/organizations': [{ id: 'bri', name: 'Bank BRI' }],
+  '/v1/settlement-attempts/att1': { id: 'att1', operationType: 'dfabi.primary-award', businessReference: 'SRBI-001-T1/bri' },
   '/v1/series?limit=100': page([
     { id: 's1', seriesCode: 'SRBI-001', status: 'PENDING_APPROVAL', termsVersion: 1, terms: { name: 'SRBI 001' } },
     { id: 's2', seriesCode: 'SBN-SIM-001', status: 'PENDING_ISSUER_APPROVAL', termsVersion: 2, terms: { name: 'SBN Simulasi 001' } },
@@ -94,17 +97,20 @@ test('a BI Approver sees every pending decision across modules, oldest first, ea
       ['Inventory burn', 'auctions', undefined],
       ['Redemption Entitlements', 'asset-servicing', 'r1'],
       ['RD policy change', 'approvals', undefined],
-      ['Proceeds sweep', 'asset-servicing', undefined],
+      ['Proceeds Sweep', 'asset-servicing', undefined],
       ['Retirement', 'asset-servicing', 'x1'],
       ['Mirror correction', 'reconciliation', undefined],
       ['Lift of a Series pause', 'reconciliation', undefined],
+      ['Recovery of a Settlement Attempt', 'recovery', undefined],
     ],
   );
+  // Names, never identifiers (CODING_STANDARDS.md Frontend).
+  assert.equal(queue.find((a) => a.what === 'Recovery of a Settlement Attempt')?.subject, 'Primary Award · SRBI-001-T1/bri');
   assert.equal(queue.find((a) => a.what === 'Mirror correction')?.subject, 'RD · Callback failed');
   assert.equal(queue.find((a) => a.what === 'Lift of a Series pause')?.subject, 'SRBI-002 · Mirror corrected');
-  assert.equal(queue.find((a) => a.what === 'Proceeds sweep')?.subject, 'SRBI-001-T1 · Rp 982.500.000');
+  assert.equal(queue.find((a) => a.what === 'Proceeds Sweep')?.subject, 'SRBI-001-T1 · Rp 982.500.000');
   assert.equal(queue.find((a) => a.what === 'Redemption Entitlements')?.subject, 'SBN-SIM-001 Redemption · Rp 4.000.000.000');
-  assert.equal(queue.find((a) => a.what === 'RD policy change')?.subject, 'Freeze Wallet bri.rd.settlement');
+  assert.equal(queue.find((a) => a.what === 'RD policy change')?.subject, 'Freeze Bank BRI · RD Settlement Wallet');
   assert.equal(queue.find((a) => a.what === 'Inventory burn')?.subject, 'SRBI-001-T1 · unsold Nominal Rp 2.000.000.000');
   assert.equal(queue.find((a) => a.what === 'Mint authorization')?.subject, 'SRBI-002-T1 · Nominal Rp 3.000.000.000');
   assert.equal(queue.find((a) => a.what === 'Tranche')?.subject, 'SRBI-002-T1 · cap Rp 5.000.000.000');

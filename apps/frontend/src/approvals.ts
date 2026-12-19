@@ -3,6 +3,8 @@
 import { operationNames, decidesAwards, decidesInstruction, decidesInventoryBurn, decidesMint, decidesSweep, decidesTranche, redemptionEventActions, retirementActions, seriesActions, type User } from './dfabi-actions.ts';
 import { instanceActions } from './asset-instance-actions.ts';
 import { formatDate, formatNominal, formatRupiah } from './format.ts';
+import { flowName } from './recovery-console.ts';
+import { walletName } from './supervision.ts';
 
 export type View =
   | 'dashboard'
@@ -67,7 +69,19 @@ interface PendingInstruction {
   createdAt: string;
 }
 
-function policyChange(p: PendingInstruction['payload']) {
+/** What a subject may need besides the payload: Organization names, and the Settlement Attempt a recovery names. */
+interface Context {
+  names: Record<string, string>;
+  attempt?: { operationType: string; businessReference: string };
+}
+
+const organizationName = (names: Record<string, string>, id: string) => names[id] ?? 'Unknown Organization';
+
+/** A bank's Wallet as people name it: `bri.rd.settlement` is Bank BRI · RD Settlement Wallet. */
+const wallet = (p: PendingInstruction['payload'], { names }: Context) =>
+  `${organizationName(names, p.organizationId ?? '')} · ${walletName({ owner: '', organizationId: p.organizationId ?? null, wallet: p.wallet ?? null }) || 'Unknown Wallet'}`;
+
+function policyChange(p: PendingInstruction['payload'], context: Context) {
   switch (p.change) {
     case 'limits':
       return 'New Garuda limits';
@@ -76,13 +90,13 @@ function policyChange(p: PendingInstruction['payload']) {
     case 'market':
       return p.open ? 'Open the market' : 'Close the market';
     case 'freeze':
-      return `${p.frozen ? 'Freeze' : 'Unfreeze'} Wallet ${p.wallet}`;
+      return `${p.frozen ? 'Freeze' : 'Unfreeze'} ${wallet(p, context)}`;
     default:
-      return `${p.eligible ? 'Make' : 'Stop'} Wallet ${p.wallet} ${p.eligible ? 'eligible' : 'being eligible'} for RD transfers`;
+      return `${p.eligible ? 'Make' : 'Stop'} ${wallet(p, context)} ${p.eligible ? 'eligible' : 'being eligible'} for RD transfers`;
   }
 }
 
-const instructionKinds: Record<string, { view?: View; subject: (p: PendingInstruction['payload']) => string }> = {
+const instructionKinds: Record<string, { view?: View; subject: (p: PendingInstruction['payload'], context: Context) => string }> = {
   'rd.transfer': { view: 'transfers', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
   'rd.issuance': { view: 'conversions', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
   'rd.redemption': { view: 'conversions', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
@@ -94,7 +108,10 @@ const instructionKinds: Record<string, { view?: View; subject: (p: PendingInstru
   'trade.acceptance': { view: 'secondary', subject: (p) => `Version ${p.version}` },
   'trade.rejection': { view: 'secondary', subject: (p) => `Version ${p.version}` },
   'dfabi.market-status': { view: 'policy', subject: (p) => `${p.seriesCode} · ${p.open ? 'open the market' : 'close the market'}` },
-  'dfabi.eligibility': { view: 'policy', subject: (p) => `${p.seriesCode} · ${p.organizationId} DFABI Holding Wallet ${p.eligible ? 'eligible' : 'not eligible'}` },
+  'dfabi.eligibility': {
+    view: 'policy',
+    subject: (p, { names }) => `${p.seriesCode} · ${organizationName(names, p.organizationId ?? '')} DFABI Holding Wallet ${p.eligible ? 'eligible' : 'not eligible'}`,
+  },
   'rd.conversion-pause.lift': { view: 'reconciliation', subject: (p) => p.reason ?? '' },
   // The BI Approver cannot open Policies & limits: the subject names the whole change.
   'rd.policy.change': { view: 'approvals', subject: policyChange },
@@ -103,7 +120,7 @@ const instructionKinds: Record<string, { view?: View; subject: (p: PendingInstru
   'coupon-event.retry': { view: 'asset-servicing', subject: () => 'Manual payment override' },
   'mirror.correction': { view: 'reconciliation', subject: (p) => `${p.seriesCode} · ${p.reason}` },
   'dfabi.pause.lift': { view: 'reconciliation', subject: (p) => `${p.seriesCode} · ${p.reason}` },
-  'settlement-attempt.recover': { view: 'recovery', subject: (p) => `Settlement Attempt ${p.attemptId?.slice(0, 8)}…` },
+  'settlement-attempt.recover': { view: 'recovery', subject: (_, { attempt }) => (attempt ? `${flowName(attempt.operationType)} · ${attempt.businessReference}` : 'Settlement Attempt') },
   'incident.update': { view: 'recovery', subject: (p) => `${p.status === 'RESOLVED' ? 'Resolve' : 'Investigate'} · ${p.note}` },
 };
 
@@ -127,14 +144,19 @@ export async function pendingApprovals(get: Get, organization: { role: 'bi' | 'b
 
   if (has('bi.approver') || has('bank.approver')) {
     sources.push(
-      all<PendingInstruction>(get, '/v1/instructions').then((items) =>
-        items
-          .filter((i) => decidesInstruction(i, user))
-          .map((i) => {
+      all<PendingInstruction>(get, '/v1/instructions').then(async (items) => {
+        const mine = items.filter((i) => decidesInstruction(i, user));
+        const names = mine.some((i) => i.payload.organizationId)
+          ? Object.fromEntries((await get<{ id: string; name: string }[]>('/v1/organizations')).map((o) => [o.id, o.name]))
+          : {};
+        return Promise.all(
+          mine.map(async (i) => {
             const kind = instructionKinds[i.operation]!;
-            return { key: `instruction/${i.id}`, what: operationNames[i.operation]!, subject: kind.subject(i.payload), requestedAt: i.createdAt, view: kind.view ?? 'dashboard' };
+            const attempt = i.payload.attemptId ? await get<Context['attempt']>(`/v1/settlement-attempts/${i.payload.attemptId}`) : undefined;
+            return { key: `instruction/${i.id}`, what: operationNames[i.operation]!, subject: kind.subject(i.payload, { names, attempt }), requestedAt: i.createdAt, view: kind.view ?? 'dashboard' };
           }),
-      ),
+        );
+      }),
     );
   }
 
@@ -286,7 +308,7 @@ export async function pendingApprovals(get: Get, organization: { role: 'bi' | 'b
           .filter((w) => decidesSweep(w, user))
           .map((w) => ({
             key: `proceeds-sweep/${w.id}`,
-            what: 'Proceeds sweep',
+            what: 'Proceeds Sweep',
             subject: `${w.trancheReference} · ${formatRupiah(w.amount)}`,
             requestedAt: w.createdAt,
             view: 'asset-servicing' as const,
