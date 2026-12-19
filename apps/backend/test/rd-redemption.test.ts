@@ -199,6 +199,21 @@ describe('RD Redemption between Bank BRI and BI', { timeout: 60_000 }, () => {
     }
   });
 
+  it('holds the burn when RD becomes COMPROMISED after the step began, before the burn is sent (§5.11, §8.7)', async () => {
+    const mark = (status: string) => env.bi.stack.pool.query(`UPDATE asset_instance SET status = $1 WHERE series_code = 'RD'`, [status]);
+    env.biScript.onTransaction = async (key) => key.endsWith('/spend') && mark('COMPROMISED');
+    const requestId = await requestRedemption('310000000');
+    try {
+      const held = await atBiUntil(requestId, (c) => /COMPROMISED/.test(c.failure ?? '') || c.status === 'REDEEMED');
+      expect(held.status).toBe('DELEGATED');
+      expect(held.attempt!.transactions.spend).toBeUndefined();
+    } finally {
+      delete env.biScript.onTransaction;
+      await mark('ACTIVE');
+    }
+    await atBiUntil(requestId, (c) => c.status === 'REDEEMED');
+  });
+
   it('credits only on the canonical burn: a burn not yet indexed in a confirmed block gets no credit', async () => {
     env.ledger.indexing = false;
     const giroBefore = await env.giro();
