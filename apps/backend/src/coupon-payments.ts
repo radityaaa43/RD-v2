@@ -16,8 +16,8 @@
 //   the Fixed Coupon Module and tells the bank. A freeze or lost eligibility holds it (PAYMENT_BLOCKED) while the others
 //   are paid; a reverted transfer waits for a BI Operator's retry (RETRY_PENDING), under a new Settlement Attempt and
 //   from the same reserve, never a new mint. DISPUTED is held too. None of them removes the obligation.
-// - The Coupon Event closes only when every Entitlement is PAID; only then does the Record Date freeze window move on to
-//   the next coupon (spec §2.6: it ends on the payment date).
+// - The Coupon Event closes only when every Entitlement is PAID. The Record Date freeze window does not wait for it: it
+//   ends on the payment date (spec §2.6), and BI's scheduler then moves it on to the next coupon (coupon-events.ts).
 //
 // ponytail: no escalation past a deadline and no compensation of a funding whose mint cannot land (void-before-compensate,
 // as RD Issuance); add them with the Recovery console (#106).
@@ -25,7 +25,6 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import { auditSystem } from './audit.ts';
-import { couponDates } from './bdt.ts';
 import type { Envelope } from './business-message.ts';
 import { addBusinessDays, isBusinessDay, versionInEffect, wibDate } from './business-calendar.ts';
 import { heldVersions } from './calendar.ts';
@@ -33,13 +32,12 @@ import { conversionReferenceCommitment, couponPaymentKey } from './commitments.t
 import { biOrganizationId } from './config.ts';
 import { confirmationBytes32, withConversionLock } from './conversions.ts';
 import { transaction } from './db.ts';
-import { couponFreezeWindow, dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './deployments.ts';
+import { dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './deployments.ts';
 import { notoTransfersListener } from './ledger-events.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
 import { MockRtgsRefusal, type Confirmation, type MockRtgsAdapter } from './mock-rtgs.ts';
 import type { HookGroup, PaladinAdapter } from './paladin.ts';
 import { Problem } from './problem.ts';
-import type { ProductConfiguration } from './products.ts';
 import { couponPaymentRefusal, currentRdPolicy } from './rd-policy.ts';
 import type { RecoveryEngine } from './recovery.ts';
 
@@ -83,15 +81,12 @@ interface EntitlementRow {
   payment: { transactionHash: string; blockNumber: number; notified: boolean } | null;
 }
 
-/** The Series' Pente group, DFABI hook and Product terms, whatever its lifecycle status: a final coupon is paid at Maturity. */
+/** The Series' Pente group and DFABI hook, whatever its lifecycle status: a final coupon is paid at Maturity. */
 const seriesOf = async (pool: pg.Pool, instanceId: string) =>
   (
-    await pool.query<{ group_id: string; group_address: string; hook_address: string; configuration: ProductConfiguration; terms: { firstCouponDate: string; maturityDate: string } }>(
-      `SELECT g.verification->>'groupId' AS group_id, a.group_address, a.hook_address, p.configuration, st.terms
-         FROM asset_instance a
-         JOIN deployment_step g ON g.asset_instance_id = a.id AND g.step = 'create-hook-group'
-         JOIN series_terms st ON st.series_id = a.series_id AND st.version = a.terms_version
-         JOIN series s ON s.id = a.series_id JOIN product p ON p.id = s.product_id
+    await pool.query<{ group_id: string; group_address: string; hook_address: string }>(
+      `SELECT g.verification->>'groupId' AS group_id, a.group_address, a.hook_address
+         FROM asset_instance a JOIN deployment_step g ON g.asset_instance_id = a.id AND g.step = 'create-hook-group'
         WHERE a.instance_id = $1`,
       [instanceId],
     )
@@ -103,14 +98,13 @@ export interface CouponPaymentOptions {
   paladin?: PaladinAdapter;
   mockRtgs?: MockRtgsAdapter;
   chainId: number;
-  registry?: string;
   /** The conversion settlement time limit: the funding attempt's escalation limit. */
   timeLimitMs: number;
   now?: () => Date;
   log: FastifyBaseLogger;
 }
 
-export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, registry, timeLimitMs, now = () => new Date(), log }: CouponPaymentOptions) {
+export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeLimitMs, now = () => new Date(), log }: CouponPaymentOptions) {
   const fundingSpec = (e: EventRow) => ({
     operationType: fundingOperation,
     businessReference: e.funding!.conversionReference,
@@ -338,17 +332,8 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, regis
     });
   }
 
-  /** Every Entitlement PAID: the Coupon Event closes, and its Record Date freeze window moves on to the next coupon. */
-  async function close(e: EventRow, paladin: PaladinAdapter) {
-    const s = await seriesOf(pool, e.instance_id);
-    if (s.configuration.recordDateFreezeWindow && registry) {
-      const next = couponDates(s.terms.firstCouponDate, s.terms.maturityDate).find((d) => d > e.coupon_date);
-      const window = next ? couponFreezeWindow(s.configuration, next, await heldVersions(pool)) : { freezeWindowStart: 0, freezeWindowEnd: 0 };
-      const { metadata } = await paladin.registryEntry(registry, e.instance_id);
-      if (metadata.freezeWindowStart !== window.freezeWindowStart || metadata.freezeWindowEnd !== window.freezeWindowEnd) {
-        await paladin.updateRegistryMetadata(`coupon-event/${e.id}/freeze-window`, registry, dfabiSigningIdentities.registrar, e.instance_id, { ...metadata, ...window });
-      }
-    }
+  /** Every Entitlement PAID: the Coupon Event closes. */
+  async function close(e: EventRow) {
     await setEvent(pool, e, { payment_status: 'CLOSED' });
     await auditSystem(pool, 'close-coupon-event', 'allowed', `coupon-event ${e.id}`);
   }
@@ -369,7 +354,7 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, regis
             `SELECT count(*)::int AS open FROM entitlement WHERE coupon_event_id = $1 AND (status <> 'PAID' OR NOT (payment->>'notified')::boolean)`,
             [id],
           );
-          if (rows[0]!.open === 0) await close(e, paladin);
+          if (rows[0]!.open === 0) await close(e);
           return;
         } catch (err) {
           await waitEvent(e, `${e.payment_status ?? 'APPROVED'}: ${err instanceof Error ? err.message : String(err)}`);

@@ -199,7 +199,7 @@ describe('a Coupon Event of an SBN Series, run from its approved terms with no h
     // The double's module recomputes the commitment from the list, as the Fixed Coupon Module does.
     const module = s.ledger.modules.get(s.ledger.hooks.get(instance.hook)!.module!)!;
     expect(module.couponEvents.get(event.eventId)).toMatchObject({ checkpoint: checkpointBlock, batchVersion: 1, commitment: event.commitment });
-    // The window runs from the Record Date checkpoint to the payment date (spec §2.6): it moves only once the coupon is paid.
+    // The window runs from the Record Date checkpoint to the payment date (spec §2.6): it moves only once the payment date has come.
     expect(registryEntry().metadata).toMatchObject({ freezeWindowStart: checkpointInstant, freezeWindowEnd: Date.parse('2027-07-14T17:00:00Z') / 1000 });
     // Every automatic step is in the audit trail, as the system (no actor).
     expect(await auditTrail(`coupon-event ${event.id}`)).toEqual(
@@ -324,8 +324,10 @@ describe('paying a Coupon Event', () => {
     // BI records the payment in the Series' Fixed Coupon Module, on its word.
     const module = s.ledger.modules.get(s.ledger.hooks.get(instance.hook)!.module!)!;
     expect(module.paid.has(`${event.eventId}/${entitlementOf(paid, 'bri').entitlementId}`)).toBe(true);
-    // The freeze window still covers this coupon: it is not paid in full.
-    expect(registryEntry().metadata).toMatchObject({ freezeWindowStart: checkpointInstant });
+    // The window ends on the payment date (spec §2.6): it moves on to the next coupon although Mandiri's is still blocked.
+    // Next coupon: Saturday 15 January 2028; its Record Date two business days before is Thursday 13 January.
+    await until(async () => registryEntry().metadata, (m) => m.freezeWindowStart === Date.parse('2028-01-13T17:00:00Z') / 1000);
+    expect(registryEntry().metadata).toMatchObject({ freezeWindowEnd: Date.parse('2028-01-14T17:00:00Z') / 1000 });
   });
 
   it("refuses a COUPON transfer to another beneficiary or of another amount than the Entitlement's authorization", async () => {
@@ -384,8 +386,7 @@ describe('paying a Coupon Event', () => {
     ).rejects.toThrow(/AuthorizationConsumed/);
   });
 
-  it('moves the Record Date freeze window to the next coupon once the Coupon Event is paid in full', async () => {
-    // Next coupon: Saturday 15 January 2028; its Record Date two business days before is Thursday 13 January.
+  it('keeps the Record Date freeze window on the next coupon once the Coupon Event is paid in full', async () => {
     expect(registryEntry().metadata).toMatchObject({ freezeWindowStart: Date.parse('2028-01-13T17:00:00Z') / 1000, freezeWindowEnd: Date.parse('2028-01-14T17:00:00Z') / 1000 });
   });
 

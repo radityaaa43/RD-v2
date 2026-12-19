@@ -23,12 +23,12 @@ import { auditSystem } from './audit.ts';
 import { couponDates } from './bdt.ts';
 import type { BesuAdapter } from './besu.ts';
 import type { Envelope } from './business-message.ts';
-import { addBusinessDays, versionInEffect } from './business-calendar.ts';
+import { addBusinessDays, versionInEffect, type CalendarVersion } from './business-calendar.ts';
 import { checkCalendarVersion, heldVersions } from './calendar.ts';
 import { entitlementBatchCommitment } from './commitments.ts';
 import { biOrganizationId } from './config.ts';
 import { transaction } from './db.ts';
-import { dfabiSigningIdentities } from './deployments.ts';
+import { couponFreezeWindow, dfabiSigningIdentities } from './deployments.ts';
 import { couponPaymentStatuses } from './coupon-payments.ts';
 import { couponEntitlements } from './entitlements.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
@@ -243,6 +243,8 @@ export interface CouponEventOptions {
   besu?: BesuAdapter;
   peers?: PeerDirectory;
   chainId: number;
+  /** The AssetRegistry that holds each Series' Record Date freeze window. */
+  registry?: string;
   /** BI's Custodian Wallet Signing Identity: its holding at the Checkpoint is unsold inventory. */
   custodian?: string;
   /** The Checkpoint instant of a Record Date (AppOptions.recordDateCheckpoint). */
@@ -303,6 +305,7 @@ export function couponEventScheduler({
   besu,
   peers,
   chainId,
+  registry,
   custodian,
   checkpointOf = checkpointInstant,
   reconcile,
@@ -451,6 +454,25 @@ export function couponEventScheduler({
     });
   }
 
+  /**
+   * The Record Date freeze window ends on the payment date (spec §2.6): from then on the AssetRegistry holds the next
+   * coupon's, whatever this coupon's payments still wait on, and none after the last coupon.
+   */
+  const windowSeen = new Map<string, string>();
+  async function moveFreezeWindow(s: CouponSeriesRow, calendars: readonly CalendarVersion[], paladin: PaladinAdapter) {
+    if (!registry || !s.configuration.recordDateFreezeWindow) return;
+    const next = couponDates(s.terms.firstCouponDate!, s.terms.maturityDate).find((d) => Date.parse(`${d}T00:00:00+07:00`) > now().getTime());
+    const window = next ? couponFreezeWindow(s.configuration, next, calendars) : { freezeWindowStart: 0, freezeWindowEnd: 0 };
+    const key = `${window.freezeWindowStart}/${window.freezeWindowEnd}`;
+    if (windowSeen.get(s.instance_id) === key) return;
+    const { metadata } = await paladin.registryEntry(registry, s.instance_id);
+    if (metadata.freezeWindowStart !== window.freezeWindowStart || metadata.freezeWindowEnd !== window.freezeWindowEnd) {
+      await paladin.updateRegistryMetadata(`freeze-window/${s.instance_id}/${key}`, registry, dfabiSigningIdentities.registrar, s.instance_id, { ...metadata, ...window });
+      await auditSystem(pool, 'move-freeze-window', 'allowed', `asset-instance ${s.id}`);
+    }
+    windowSeen.set(s.instance_id, key);
+  }
+
   return {
     async run() {
       if (!paladin || !besu || !custodian) return;
@@ -475,6 +497,13 @@ export function couponEventScheduler({
           } catch (err) {
             log.warn({ errorCategory: 'coupon-snapshot-failed', seriesCode: s.series_code, couponDate, err }, 'A Record Date snapshot could not be taken; it is tried again');
           }
+        }
+      }
+      for (const s of series) {
+        try {
+          await moveFreezeWindow(s, calendars, paladin);
+        } catch (err) {
+          log.warn({ errorCategory: 'freeze-window-not-moved', seriesCode: s.series_code, err }, 'The Record Date freeze window could not be moved; it is tried again');
         }
       }
       for (const e of events.filter((e) => e.status === 'CALCULATED')) {
