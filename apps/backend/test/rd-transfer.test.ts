@@ -204,6 +204,22 @@ describe('RD transfer from Bank BRI to Bank Mandiri', () => {
     await briUntil(id, (t) => t.status === 'SETTLED');
   });
 
+  it('holds a transfer when RD is marked COMPROMISED after the step began, before it is sent (§5.11)', async () => {
+    await eligible('bca', true);
+    const before = transfersOnLedger();
+    const mark = (status: string) => env.bri.stack.pool.query(`UPDATE registry_instance SET integrity_status = $1 WHERE series_code = 'RD'`, [status]);
+    env.briScript.onTransaction = async (key) => key.startsWith('rd-transfer/') && mark('COMPROMISED');
+    try {
+      const id = await pay('bca', RP_100K);
+      const held = await briUntil(id, (t) => /COMPROMISED/.test(t.failure ?? '') || t.status === 'SETTLED');
+      expect(held.status).toBe('PENDING');
+      expect(transfersOnLedger()).toBe(before);
+    } finally {
+      delete env.briScript.onTransaction;
+      await mark('CLEAN');
+    }
+  });
+
   it("records an incoming payment whose states reach the payee's node after the block was processed (#82)", async () => {
     env.ledger.lateNodes.add('bca');
     try {

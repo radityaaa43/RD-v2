@@ -35,6 +35,8 @@ export interface PaladinScript {
   submitted?: string[];
   /** Writes of this method wait in the node's queue, unconfirmed, until `ledger.flush()`; their callers time out. */
   queue?: keyof PaladinAdapter;
+  /** Runs when a backend asks about a key, which it does right before it sends: a change made here lands mid-step. */
+  onTransaction?: (key: string) => Promise<unknown>;
 }
 
 interface Hook {
@@ -758,6 +760,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
 
     async transaction(key): Promise<TransactionState | null> {
       up();
+      await script.onTransaction?.(key);
       if (ledger.receipts.has(key)) {
         const { transactionId, transactionHash, blockNumber } = ledger.receipts.get(key) as LedgerReceipt;
         return { status: 'success', receipt: { transactionId, transactionHash, blockNumber } };

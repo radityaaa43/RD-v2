@@ -21,6 +21,7 @@ import type { Envelope } from './business-message.ts';
 import { conversionReferenceCommitment, conversionTypes } from './commitments.ts';
 import { settlementWallet, type OrganizationConfig } from './config.ts';
 import { rdInstance, rdSigningIdentities } from './deployments.ts';
+import { isCompromised } from './integrity.ts';
 import { ledgerListener, notoTransfersListener } from './ledger-events.ts';
 import { enqueueMessage, markSettlementFinalized, type Messaging } from './messaging.ts';
 import { MockRtgsRefusal, type Confirmation, type MockRtgsAdapter } from './mock-rtgs.ts';
@@ -345,7 +346,7 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
     const rd = await rdInstance(pool, { orCompromised: true });
     if (!rd) throw new Error('RD has no active Asset Instance');
     // Asked only when nothing was sent under the step's key: a registration or mint already sent is still read to its end.
-    const compromised = async () => (rd.compromised ? 'the COMPROMISED RD Asset Instance; void and reversal stay open' : undefined);
+    const compromised = async () => ((await isCompromised(pool, rd.noto)) ? 'the COMPROMISED RD Asset Instance; void and reversal stay open' : undefined);
 
     if (c.status === 'FUNDED') {
       const wallet = await paladin.resolveSigningIdentity(walletOnLedger(c));

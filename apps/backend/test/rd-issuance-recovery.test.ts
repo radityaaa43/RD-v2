@@ -203,6 +203,26 @@ describe('RD Issuance failure handling and recovery', () => {
     await env.bri.process();
   });
 
+  it('holds the mint when RD becomes COMPROMISED after the step began, before the mint is sent (§5.11, §8.7)', async () => {
+    const before = mints();
+    const mark = (status: string) => env.bi.stack.pool.query(`UPDATE asset_instance SET status = $1 WHERE series_code = 'RD'`, [status]);
+    const requestId = await env.requestIssuance('680000000');
+    env.biScript.onTransaction = async (key) => key.endsWith('/mint') && mark('COMPROMISED');
+    try {
+      await env.bri.deliver();
+      await env.bi.process();
+      const held = await env.biUntil(requestId, (c) => /COMPROMISED/.test(c.failure ?? '') || c.status === 'ISSUED');
+      expect(held.status).toBe('MINT_PENDING');
+      expect(mints()).toBe(before);
+    } finally {
+      delete env.biScript.onTransaction;
+      await mark('ACTIVE');
+    }
+    await env.biUntil(requestId, (c) => c.status === 'ISSUED');
+    await env.bi.deliver();
+    await env.bri.process();
+  });
+
   it('escalates an issuance past the conversion settlement time limit without reading it as failure', async () => {
     const stuck = await stuckIssuance('900000000');
     expect(stuck.actions).toEqual([]); // nothing to compensate yet: the mint may still land

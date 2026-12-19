@@ -30,6 +30,7 @@ import {
 } from './conversions.ts';
 import { transaction } from './db.ts';
 import { rdInstance, rdSigningIdentities } from './deployments.ts';
+import { isCompromised } from './integrity.ts';
 import { ledgerListener } from './ledger-events.ts';
 import { enqueueMessage, markSettlementFinalized } from './messaging.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
@@ -301,7 +302,7 @@ export function redemptions({ pool, engine, organization, paladin, mockRtgs, pol
       // A COMPROMISED instance's pending atoms are not presumed safe to execute (§8.7): a burn not yet sent is held, and
       // the bank's cancel stays open (§5.11).
       const spend = await engine.submit(attempt, 'spend', (key) => paladin.spendLock(key, redemptionDelegate, rd.noto, lock.spendCall), {
-        holdWhile: async () => (rd.compromised ? 'the COMPROMISED RD Asset Instance; the bank may cancel' : undefined),
+        holdWhile: async () => ((await isCompromised(pool, rd.noto)) ? 'the COMPROMISED RD Asset Instance; the bank may cancel' : undefined),
       });
       if (spend.status === 'pending' && spend.held) return wait(c, `the burn is ${spend.reason}`);
       if (spend.status === 'pending') return wait(c, `the burn's outcome is unknown: ${spend.reason ?? 'submitted, not confirmed'}`);
@@ -331,15 +332,15 @@ export function redemptions({ pool, engine, organization, paladin, mockRtgs, pol
   async function bankStep(c: ConversionRow, paladin: PaladinAdapter): Promise<boolean> {
     if (c.status !== 'REDEMPTION_REQUESTED' && c.status !== 'LOCKED') return false; // with BI now
     if (!c.reference) return false; // waits for BI's Conversion Reference
-    const { rows } = await pool.query<{ noto_address: string; integrity_status: string }>(
-      `SELECT noto_address, integrity_status FROM registry_instance WHERE series_code = 'RD' AND status = 'ACTIVE'`,
+    const { rows } = await pool.query<{ noto_address: string }>(
+      `SELECT noto_address FROM registry_instance WHERE series_code = 'RD' AND status = 'ACTIVE'`,
     );
     const noto = rows[0]?.noto_address;
     if (!noto) throw new Error('RD is not on the ledger yet');
     const attempt = await openAttempt(c);
     // This bank's own integrity check, or BI's notice, stops a new burn-lock or delegation (§5.11); a lock already made
     // goes back to the bank through recovery after the deadline.
-    const compromised = async () => (rows[0]!.integrity_status === 'COMPROMISED' ? 'the COMPROMISED RD Asset Instance' : undefined);
+    const compromised = async () => ((await isCompromised(pool, noto)) ? 'the COMPROMISED RD Asset Instance' : undefined);
 
     if (c.status === 'REDEMPTION_REQUESTED') {
       let burn: Omit<PreparedLock, 'spendOutputs'> | undefined;

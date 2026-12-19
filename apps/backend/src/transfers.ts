@@ -14,6 +14,7 @@ import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { notoDataCommitment } from './commitments.ts';
 import { settlementWallet, type OrganizationConfig } from './config.ts';
+import { isCompromised } from './integrity.ts';
 import { ledgerListener, notoTransfersListener } from './ledger-events.ts';
 import { pageQuerySchema, pageSchema, keysetPage } from './pagination.ts';
 import type { NotoTransfer, PaladinAdapter } from './paladin.ts';
@@ -103,10 +104,10 @@ export async function approveTransfer(db: pg.PoolClient, instruction: { id: stri
 
 /** RD's Noto as this bank knows it from AssetRegistry, with the block its Noto events are read from. */
 async function rdNoto(db: pg.Pool) {
-  const { rows } = await db.query<{ noto_address: string; registered_block: string; integrity_status: string }>(
-    `SELECT noto_address, registered_block, integrity_status FROM registry_instance WHERE series_code = 'RD' AND status = 'ACTIVE' AND registered_block IS NOT NULL`,
+  const { rows } = await db.query<{ noto_address: string; registered_block: string }>(
+    `SELECT noto_address, registered_block FROM registry_instance WHERE series_code = 'RD' AND status = 'ACTIVE' AND registered_block IS NOT NULL`,
   );
-  return rows[0] && { noto: rows[0].noto_address, startBlock: Number(rows[0].registered_block), compromised: rows[0].integrity_status === 'COMPROMISED' };
+  return rows[0] && { noto: rows[0].noto_address, startBlock: Number(rows[0].registered_block) };
 }
 
 export interface TransfersOptions {
@@ -142,7 +143,7 @@ export function transfers({ pool, engine, paladin, organization, pollMs, log }: 
     ]);
 
   /** Submits the transfer once under its fixed key, or asks the node about it; ends it from canonical state. */
-  async function settle(t: TransferRow & { salt: string }, noto: string, compromised: boolean, paladin: PaladinAdapter) {
+  async function settle(t: TransferRow & { salt: string }, noto: string, paladin: PaladinAdapter) {
     const attempt = await engine.open({
       operationType,
       businessReference: t.id,
@@ -156,7 +157,7 @@ export function transfers({ pool, engine, paladin, organization, pollMs, log }: 
       attempt,
       'transfer',
       (key) => paladin.transferNoto(key, noto, wallet.signingIdentity, `${t.counterparty_wallet}@${t.counterparty}`, t.amount, t.commitment!),
-      { holdWhile: async () => (compromised ? 'the COMPROMISED RD Asset Instance' : undefined) },
+      { holdWhile: async () => ((await isCompromised(pool, noto)) ? 'the COMPROMISED RD Asset Instance' : undefined) },
     );
     if (sent.status === 'pending' && sent.held) return update(pool, t.id, 'PENDING', `the transfer is ${sent.reason}`);
     if (sent.status === 'pending') return update(pool, t.id, 'UNKNOWN', sent.reason ?? 'submitted; the outcome is not known yet');
@@ -240,7 +241,7 @@ export function transfers({ pool, engine, paladin, organization, pollMs, log }: 
             `SELECT *, amount::text AS amount FROM rd_transfer WHERE direction = 'OUTGOING' AND status IN ('PENDING', 'UNKNOWN') ORDER BY created_at`,
           );
           for (const t of rows) {
-            await exclusively(t.id, () => settle(t, rd.noto, rd.compromised, paladin)).catch((err: unknown) => {
+            await exclusively(t.id, () => settle(t, rd.noto, paladin)).catch((err: unknown) => {
               log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'RD transfer step failed; it is retried');
               return pool.query('UPDATE rd_transfer SET failure = $2, updated_at = now() WHERE id = $1', [t.id, String(err instanceof Error ? err.message : err).slice(0, 500)]);
             });

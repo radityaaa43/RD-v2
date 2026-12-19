@@ -200,6 +200,19 @@ export async function receiveInstanceCompromised(db: pg.PoolClient, e: Envelope)
 }
 
 /**
+ * Whether the Asset Instance behind this Noto is COMPROMISED now, by this backend's check, BI's notice or BI's deployment
+ * record. A settlement step asks right before it sends: an answer read earlier in the step may already be stale (§5.11).
+ */
+export async function isCompromised(db: pg.Pool | pg.PoolClient, noto: string) {
+  const { rows } = await db.query<{ compromised: boolean }>(
+    `SELECT EXISTS (SELECT 1 FROM registry_instance WHERE lower(noto_address) = lower($1) AND 'COMPROMISED' IN (integrity_status, status))
+         OR EXISTS (SELECT 1 FROM asset_instance WHERE lower(noto_address) = lower($1) AND status = 'COMPROMISED') AS compromised`,
+    [noto],
+  );
+  return rows[0]!.compromised;
+}
+
+/**
  * Refuses new business on the live Asset Instance of a Series once it is COMPROMISED (§5.11): by this backend's check,
  * BI's notice or the registry; and once it is RETIRED, as the registry shows it. Cancellation and recovery never pass
  * through here.
