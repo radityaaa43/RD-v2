@@ -4,7 +4,7 @@
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { validateBdt } from './bdt.ts';
-import { fetchVerified, type IpfsAdapter } from './ipfs.ts';
+import { fetchVerified, pinVerified, type IpfsAdapter } from './ipfs.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import { pollLoop } from './poll.ts';
@@ -13,7 +13,21 @@ import { errorResponses, Problem, problemResponse } from './problem.ts';
 /** Every tenth poll is a reconciliation: events again from the first block, and the state of every known instance. */
 const reconcileEvery = 10;
 
-export function registryListener({ pool, paladin, registry, pollMs, log }: { pool: pg.Pool; paladin: PaladinAdapter; registry: string; pollMs: number; log: FastifyBaseLogger }) {
+export function registryListener({
+  pool,
+  paladin,
+  ipfs,
+  registry,
+  pollMs,
+  log,
+}: {
+  pool: pg.Pool;
+  paladin: PaladinAdapter;
+  ipfs?: IpfsAdapter;
+  registry: string;
+  pollMs: number;
+  log: FastifyBaseLogger;
+}) {
   let polls = 0;
 
   async function sync() {
@@ -41,12 +55,33 @@ export function registryListener({ pool, paladin, registry, pollMs, log }: { poo
         ],
       );
     }
+    await pinTerms();
     const next = Math.max(fromBlock, ...events.map((e) => e.blockNumber + 1));
     await pool.query(
       `INSERT INTO registry_checkpoint (registry, next_block) VALUES ($1, $2)
        ON CONFLICT (registry) DO UPDATE SET next_block = greatest(registry_checkpoint.next_block, excluded.next_block)`,
       [registry, next],
     );
+  }
+
+  /**
+   * Pins each discovered instance's Terms Manifest and BDT document on this Organization's own IPFS node (spec §2.10),
+   * verified against their CIDs, so it can read and verify them without BI's node. Retried every poll until pinned.
+   */
+  async function pinTerms() {
+    if (!ipfs) return;
+    const { rows } = await pool.query<{ instance_id: string; terms_manifest_cid: string }>('SELECT instance_id, terms_manifest_cid FROM registry_instance WHERE terms_pinned_at IS NULL');
+    for (const r of rows) {
+      try {
+        const manifest = await fetchVerified(ipfs, r.terms_manifest_cid);
+        await pinVerified(ipfs, manifest);
+        const { bdtCid } = JSON.parse(new TextDecoder().decode(manifest)) as { bdtCid?: unknown };
+        if (typeof bdtCid === 'string') await pinVerified(ipfs, await fetchVerified(ipfs, bdtCid));
+        await pool.query('UPDATE registry_instance SET terms_pinned_at = now() WHERE instance_id = $1', [r.instance_id]);
+      } catch (err) {
+        log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown', instanceId: r.instance_id }, 'Terms not pinned yet; tried again next poll');
+      }
+    }
   }
 
   let stop = () => {};

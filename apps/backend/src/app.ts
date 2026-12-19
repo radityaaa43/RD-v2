@@ -150,7 +150,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   app.register(outboxRoutes, { pool });
   app.register(registryRoutes, { pool, ipfs });
   if (paladin && config.assetRegistryAddress) {
-    const listener = registryListener({ pool, paladin, registry: config.assetRegistryAddress, pollMs: config.registryPollMs ?? 5000, log: app.log });
+    const listener = registryListener({ pool, paladin, ipfs, registry: config.assetRegistryAddress, pollMs: config.registryPollMs ?? 5000, log: app.log });
     app.addHook('onReady', async () => listener.start());
     app.addHook('onClose', async () => listener.stop());
   }
