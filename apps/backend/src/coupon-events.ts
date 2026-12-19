@@ -252,12 +252,10 @@ export interface CouponEventOptions {
   registry?: string;
   /** BI's Custodian Wallet Signing Identity: its holding at the Checkpoint is unsold inventory. */
   custodian?: string;
-  /** The Checkpoint instant of a Record Date (AppOptions.recordDateCheckpoint). */
-  checkpointOf?: (recordDate: string) => number;
 }
 
 /** Coupon Events on both stacks: BI's scheduler takes and registers them; a bank reads the ones it was notified of. */
-export async function couponEventRoutes(app: FastifyInstance, { pool, checkpointOf = checkpointInstant }: Pick<CouponEventOptions, 'pool' | 'checkpointOf'>) {
+export async function couponEventRoutes(app: FastifyInstance, { pool }: Pick<CouponEventOptions, 'pool'>) {
   app.get(
     '/v1/coupon-events',
     { config: { access: readers }, schema: { summary: 'Coupon Events, newest first; a bank sees only its own Entitlements', response: { 200: { type: 'array', items: couponEventSchema }, ...errors } } },
@@ -289,7 +287,7 @@ export async function couponEventRoutes(app: FastifyInstance, { pool, checkpoint
             seriesCode: s.series_code,
             couponDate,
             recordDate,
-            checkpointAt: recordDate ? new Date(checkpointOf(recordDate) * 1000).toISOString() : null,
+            checkpointAt: recordDate ? new Date(checkpointInstant(recordDate) * 1000).toISOString() : null,
             couponEvent: event ? { id: event.id, status: event.status } : null,
           };
         }),
@@ -312,7 +310,6 @@ export function couponEventScheduler({
   chainId,
   registry,
   custodian,
-  checkpointOf = checkpointInstant,
   reconcile,
   now = () => new Date(),
   log,
@@ -351,7 +348,7 @@ export function couponEventScheduler({
     try {
       snapshot = await recordSnapshot(
         { paladin, besu },
-        { noto: s.noto_address, group: { id: s.group_id, address: s.group_address }, hook: s.hook_address, instant: checkpointOf(recordDate), holders },
+        { noto: s.noto_address, group: { id: s.group_id, address: s.group_address }, hook: s.hook_address, instant: checkpointInstant(recordDate), holders },
       );
     } catch (err) {
       if (!(err instanceof SnapshotRefusal)) throw err;
@@ -511,7 +508,7 @@ export function couponEventScheduler({
           const calendar = versionInEffect(calendars, couponDate);
           if (!calendar) continue;
           const recordDate = addBusinessDays(calendar, couponDate, -s.configuration.recordDateOffsetBusinessDays);
-          if (now().getTime() < checkpointOf(recordDate) * 1000) continue;
+          if (now().getTime() < checkpointInstant(recordDate) * 1000) continue;
           const mine = events.filter((e) => e.event_id === eventIdOf(s.instance_id, couponDate));
           // Taken once; a failed snapshot is retaken only once an override released it.
           if (mine.some((e) => e.status !== 'SNAPSHOT_FAILED' || !e.released_at)) continue;
