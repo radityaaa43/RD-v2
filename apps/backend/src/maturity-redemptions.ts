@@ -281,6 +281,8 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
     const [series, rd] = [await biSeries(pool, { instanceId: e.instance_id }), await rdInstance(pool)];
     if (!series || !rd) throw new Error('the Series or RD has no active Asset Instance');
     const attempt = await engine.open({ operationType: fundingOperation, businessReference: e.event_id, parties: [biOrganizationId], signingIdentities: [rdSigningIdentities.minter], deadline: new Date(Number(e.maturity_date) * 1000) });
+    // The debit is booked once; a step after it that the ledger refused goes again under a new key, the steps done stay done.
+    const write = <T>(step: string, send: (key: string) => Promise<T>) => ledgerWrite(pool, `${fundingOperation}/${e.event_id}/${attempt.attemptNumber}/${step}`, send);
     const reference = e.conversion_reference ?? `RED-${e.id}`;
     const treasuryAddress = (await paladin.resolveSigningIdentity(treasury!)).toLowerCase();
     if (!e.conversion_reference) {
@@ -304,7 +306,7 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
     }
     if (!funding.mint) {
       const confirmationId = (funding.rtgs as { confirmationId: string }).confirmationId;
-      const registered = await engine.submit(attempt, 'register', (key) =>
+      await write('register', (key) =>
         // Its own reference kind: reserved for the event, outside the per-issuance limit, never swept (spec §5.10, §5.11).
         paladin.sendToHook(key, rd.group, rd.hook, rdSigningIdentities.conversionRegistrar, 'registerRedemptionFundingReference', [
           commitment,
@@ -313,11 +315,9 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
           `0x${confirmationId.replaceAll('-', '').padStart(64, '0')}`,
         ]),
       );
-      if (registered.status !== 'success') throw new Error(`the Conversion Reference is not registered: ${registered.status === 'failed' ? registered.failure : 'submitted, not confirmed'}`);
-      // One mint, under one key: asked again, the node answers with the first.
-      const mint = await engine.submit(attempt, 'mint', (key) => paladin.mintNoto(key, rd.noto, rdSigningIdentities.minter, treasury!, e.total!, commitment), { newOperation: true });
-      if (mint.status !== 'success') throw new Error(`the funding mint is not confirmed: ${mint.status === 'failed' ? mint.failure : (mint.reason ?? 'submitted, not confirmed')}`);
-      const final = (await paladin.notoTransfers(rd.noto, mint.receipt.blockNumber)).find((t) => t.transactionHash === mint.receipt.transactionHash);
+      if (barrier && !barrier.open()) throw new Error('the funding mint is held by the startup barrier');
+      const mint = await write('mint', (key) => paladin.mintNoto(key, rd.noto, rdSigningIdentities.minter, treasury!, e.total!, commitment));
+      const final = (await paladin.notoTransfers(rd.noto, mint.blockNumber)).find((t) => t.transactionHash === mint.transactionHash);
       if (!final) throw new Error('the funding mint is not final on this node yet');
       funding = { ...funding, mint: { transactionHash: final.transactionHash, blockNumber: final.blockNumber } };
       await pool.query('UPDATE redemption_event SET funding = $2 WHERE id = $1', [e.id, funding]);
@@ -329,19 +329,14 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
     for (const x of entitlements) {
       const beneficiary = (await paladin.resolveSigningIdentity(`${x.organizationId}.rd.settlement@${x.organizationId}`)).toLowerCase();
       beneficiaries.set(x.organizationId, beneficiary);
-      const sent = await engine.submit(attempt, `authorize/${x.organizationId}`, (key) =>
+      await write(`authorize/${x.organizationId}`, (key) =>
         paladin.sendToHook(key, rd.group, rd.hook, rdSigningIdentities.policyAdmin, 'registerPaymentAuthorization', [x.entitlementId, paymentTypes.REDEMPTION, e.event_id, beneficiary, x.nominal]),
       );
-      if (sent.status !== 'success') throw new Error(`the Payment Authorization is not registered: ${sent.status === 'failed' ? sent.failure : 'submitted, not confirmed'}`);
     }
     // After the trading cutoff only Redemption remains (spec §5.11): the hook opens the holders' burn-locks.
-    const closed = await engine.submit(attempt, 'trading-closed', (key) => paladin.sendToHook(key, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setStatus', [dfabiStatus.TRADING_CLOSED]));
-    if (closed.status !== 'success') throw new Error(`the Series is not TRADING_CLOSED in its hook: ${closed.status === 'failed' ? closed.failure : 'submitted, not confirmed'}`);
+    await write('trading-closed', (key) => paladin.sendToHook(key, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setStatus', [dfabiStatus.TRADING_CLOSED]));
     // Mirrored in the registry (spec §5.11), which every Organization's backend reflects.
-    if (registry) {
-      const mirrored = await engine.submit(attempt, 'registry-trading-closed', (key) => paladin.setRegistryStatus(key, registry, dfabiSigningIdentities.registrar, e.instance_id, 'TRADING_CLOSED'));
-      if (mirrored.status !== 'success') throw new Error(`the registry does not show TRADING_CLOSED: ${mirrored.status === 'failed' ? mirrored.failure : 'submitted, not confirmed'}`);
-    }
+    if (registry) await write('registry-trading-closed', (key) => paladin.setRegistryStatus(key, registry, dfabiSigningIdentities.registrar, e.instance_id, 'TRADING_CLOSED'));
 
     const reference_ = `RED-${e.instance_id.slice(2, 10)}`;
     await transaction(pool, async (db) => {
