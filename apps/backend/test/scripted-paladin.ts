@@ -190,6 +190,16 @@ export class ScriptedLedger {
   burnsRevert = false;
   /** While set, the lease guard's ledger barrier reverts an RD mint (spec §9.6): a delegated lock's callback is unapplied. */
   ledgerBarrierClosed = false;
+  /** Nodes a transfer's output states reach late: held back until `distributeLateStates`, after the block is confirmed. */
+  readonly lateNodes = new Set<string>();
+  private readonly lateStates: { id: string; node: string }[] = [];
+  /** A late node's output reaches it: Paladin's state distribution caught up. */
+  withholdState(id: string, node: string) {
+    this.lateStates.push({ id, node });
+  }
+  distributeLateStates() {
+    for (const { id, node } of this.lateStates.splice(0)) this.states.get(id)?.holders.push(node);
+  }
   /** RestrictedAtoms by address (executors and cancellers are addresses). */
   readonly atoms = new Map<string, Omit<Atom, 'address' | 'commitment' | 'guard'>>();
   /** What each atom's settlement guard checks, as BI created it, with the trade commitment the atom binds. */
@@ -895,7 +905,9 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         const nodeOf = (name: string) => name.split('@')[1] ?? script.node;
         const [input, output, change] = [hash(`in/${key}`), hash(`out/${key}`), hash(`change/${key}`)];
         ledger.states.set(input, { noto, owner: sender, amount: held, spent: true, holders: [nodeOf(from), 'bi'] });
-        ledger.states.set(output, { noto, owner: recipient, amount: value, spent: false, holders: [nodeOf(to), 'bi'] });
+        const late = ledger.lateNodes.has(nodeOf(to));
+        if (late) ledger.withholdState(output, nodeOf(to));
+        ledger.states.set(output, { noto, owner: recipient, amount: value, spent: false, holders: late ? ['bi'] : [nodeOf(to), 'bi'] });
         ledger.states.set(change, { noto, owner: sender, amount: held - value, spent: false, holders: [nodeOf(from), 'bi'] });
         ledger.notoData.set(receipt.transactionHash, data);
         ledger.transfers.push({ noto, transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber, logIndex: 0, inputs: [input], outputs: [output, change] });

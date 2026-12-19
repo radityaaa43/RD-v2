@@ -26,6 +26,8 @@ const statuses = ['PENDING', 'UNKNOWN', 'SETTLED', 'FAILED'] as const;
 type Status = (typeof statuses)[number];
 /** An escalation limit only: a native transfer has no atom, so no D_trade and execution is never cut off. */
 const escalationLimitMs = 15 * 60_000;
+/** How long a transfer that shows this node no state is examined again for states that reach the node late (#82). */
+const lateStatesWindowMs = 10 * 60_000;
 
 export interface TransferPayload {
   recipient: string;
@@ -184,20 +186,28 @@ export function transfers({ pool, engine, paladin, organization, pollMs, log }: 
     const checkpoint = `rd-incoming:${noto.toLowerCase()}`;
     const { rows: at } = await pool.query<{ next_block: string }>('SELECT next_block FROM ledger_checkpoint WHERE listener = $1', [checkpoint]);
     const fromBlock = Number(at[0]?.next_block ?? 0);
-    const { rows } = await pool.query<{ event: NotoTransfer }>('SELECT event FROM ledger_event WHERE listener = $1 AND block_number >= $2 ORDER BY block_number, log_index', [
-      notoTransfersListener(noto),
-      fromBlock,
-    ]);
+    const { rows } = await pool.query<{ event: NotoTransfer; recent: boolean }>(
+      `SELECT event, received_at > now() - make_interval(secs => $3) AS recent FROM ledger_event
+        WHERE listener = $1 AND block_number >= $2 ORDER BY block_number, log_index`,
+      [notoTransfersListener(noto), fromBlock, lateStatesWindowMs / 1000],
+    );
     if (!rows.length) return;
     const own = (await paladin.resolveSigningIdentity(wallet.signingIdentity)).toLowerCase();
-    // ponytail: a payee's states that reach its node after the block is indexed are not seen again once the checkpoint
-    // passes that block; re-examine a window of recent blocks if Paladin's state distribution ever lags finality.
-    for (const { event: e } of rows) {
+    // A payee's states can reach its node after the block is indexed (Paladin distributes them on its own): a recent
+    // transfer that shows this node nothing keeps the checkpoint at its block, so it is examined again until it is older
+    // than the window. The node cannot tell "not ours" from "not here yet".
+    // ponytail: every other bank's transfer is asked about again for the whole window; a Paladin receipt listener on
+    // received states would avoid that if the event volume grows.
+    let unresolved: number | undefined;
+    for (const { event: e, recent } of rows) {
       if (!e.inputs.length) continue;
       const states = await paladin.notoStates(noto, [...e.inputs, ...e.outputs]);
       if (states.some((s) => e.inputs.includes(s.id) && s.owner === own)) continue;
       const received = states.filter((s) => e.outputs.includes(s.id) && s.owner === own && s.confirmed).reduce((sum, s) => sum + BigInt(s.amount), 0n);
-      if (!received) continue;
+      if (!received) {
+        if (recent) unresolved ??= e.blockNumber;
+        continue;
+      }
       await pool.query(
         `INSERT INTO rd_transfer (id, direction, wallet, amount, business_date, status, finality, transaction_hash)
          VALUES ($1, 'INCOMING', $2, $3, ${today}, 'SETTLED', $4, $5)
@@ -206,7 +216,7 @@ export function transfers({ pool, engine, paladin, organization, pollMs, log }: 
       );
     }
     // The last block is examined again next time, like the listener's checkpoint: an insert is idempotent.
-    const next = Math.max(fromBlock, ...rows.map((r) => r.event.blockNumber));
+    const next = unresolved ?? Math.max(fromBlock, ...rows.map((r) => r.event.blockNumber));
     await pool.query(
       `INSERT INTO ledger_checkpoint (listener, next_block) VALUES ($1, $2)
        ON CONFLICT (listener) DO UPDATE SET next_block = greatest(ledger_checkpoint.next_block, excluded.next_block)`,

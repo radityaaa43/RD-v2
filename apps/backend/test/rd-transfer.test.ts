@@ -203,4 +203,28 @@ describe('RD transfer from Bank BRI to Bank Mandiri', () => {
     }
     await briUntil(id, (t) => t.status === 'SETTLED');
   });
+
+  it("records an incoming payment whose states reach the payee's node after the block was processed (#82)", async () => {
+    env.ledger.lateNodes.add('bca');
+    try {
+      const id = await pay('bca', RP_100K);
+      const settled = await briUntil(id, (t) => t.status === 'SETTLED');
+      const paid = (items: Transfer[]) => items.filter((t) => t.ledger?.transactionHash === settled.ledger!.transactionHash);
+      // A later RD event moves Bank BCA's polls past the block while it holds no state of it.
+      const minted = await env.requestIssuance(String(RP_100K));
+      await env.bri.deliver();
+      await env.bi.process();
+      await env.biUntil(minted, (c) => c.status === 'ISSUED');
+      await new Promise((r) => setTimeout(r, 300));
+      expect(paid(await transfersOf(bca, bcaViewer))).toEqual([]);
+      env.ledger.distributeLateStates();
+      const incoming = await until(
+        async () => paid(await transfersOf(bca, bcaViewer)),
+        (items) => items.length > 0,
+      );
+      expect(incoming).toEqual([expect.objectContaining({ direction: 'INCOMING', amount: String(RP_100K), status: 'SETTLED' })]);
+    } finally {
+      env.ledger.lateNodes.delete('bca');
+    }
+  });
 });
