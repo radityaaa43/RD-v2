@@ -107,6 +107,7 @@ async function settle(awardReference: string, done: (status: string) => boolean)
 /** A deployed SRBI Series (Denomination Rp1 bn) with an approved Tranche of Rp50 bn. */
 async function deployedSeries(n: number) {
   const product = (await biPost('/v1/products', s.biOperator, { name: `SRBI ${n}`, preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' })).json();
+  await biPost(`/v1/products/${product.id}/approve`, s.biApprover);
   const series = (
     await biPost('/v1/series', s.biOperator, { productId: product.id, terms: { name: `SRBI award ${n}`, tokenSymbol: `SRBIW${n}`, issueDate: today(), maturityDate: '2027-07-09' } })
   ).json();

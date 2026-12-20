@@ -138,6 +138,7 @@ export interface Series {
 export async function deployedSeries(u: Users, name: string, tokenSymbol: string): Promise<Series> {
   const product = await u.bi.operator.post('/v1/products', { name: `${name} ${runId}`, preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' });
   expect(product.status, JSON.stringify(product.body)).toBe(201);
+  expect((await u.bi.approver.post(`/v1/products/${product.body.id}/approve`)).status).toBe(200);
   const made = await u.bi.operator.post('/v1/series', { productId: product.body.id, terms: { name: `${name} ${runId}`, tokenSymbol, issueDate: wibDate(new Date()), maturityDate: '2027-07-09' } });
   expect(made.status, JSON.stringify(made.body)).toBe(201);
   expect((await u.bi.operator.post(`/v1/series/${made.body.id}/submit`)).status).toBe(200);

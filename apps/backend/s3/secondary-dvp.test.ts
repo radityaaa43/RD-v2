@@ -139,6 +139,7 @@ describe('Secondary DvP between Bank Mandiri and Bank BRI on their own devnet no
     // The SBN Series through BI's saga, approved by a BI Approver and the Issuer Representative.
     const issuer = await biStack.stack.signIn('bi.issuer-rep');
     const product = (await post(biStack, '/v1/products', biOperator, { name: `SBN DvP ${run}`, preset: 'SBN', contractModule: 'cashflow-module/1.0.0' })).json();
+    await post(biStack, `/v1/products/${product.id}/approve`, biApprover);
     const { id: seriesId } = (await post(biStack, '/v1/series', biOperator, { productId: product.id, terms: sbnTerms })).json();
     await post(biStack, `/v1/series/${seriesId}/submit`, biOperator);
     await post(biStack, `/v1/series/${seriesId}/approve`, biApprover);

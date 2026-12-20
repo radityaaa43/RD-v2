@@ -358,6 +358,7 @@ describe('the compromise response pauses a DFABI Series on its own hook (§5.11,
       await s.bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
       const post = async (url: string, session: Session, payload?: object) => (await s.bi.stack.app.inject({ method: 'POST', url, ...session, payload })).json();
       const product = await post('/v1/products', s.biOperator, { name: 'SRBI', preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' });
+      await post(`/v1/products/${product.id}/approve`, s.biApprover);
       const series = await post('/v1/series', s.biOperator, {
         productId: product.id,
         terms: { name: 'SRBI integrity', tokenSymbol: 'SRBII', issueDate: wibDate(new Date()), maturityDate: '2027-07-09' },

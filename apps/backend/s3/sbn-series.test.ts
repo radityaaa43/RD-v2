@@ -67,6 +67,7 @@ describe('SBN Series with the Cashflow Module on the devnet', () => {
 
   test('deploys after the BI Approver and the Issuer Representative, the Cashflow Module bound to its hook (AC-02.2, AC-N01.1)', async () => {
     const product = (await post('/v1/products', operator, { name: `SBN Ritel ${run}`, preset: 'SBN', contractModule: 'cashflow-module/1.0.0' })).json();
+    await post(`/v1/products/${product.id}/approve`, approver);
     const { id: seriesId } = (await post('/v1/series', operator, { productId: product.id, terms: sbnTerms })).json();
     await post(`/v1/series/${seriesId}/submit`, operator);
     expect((await post(`/v1/series/${seriesId}/approve`, approver)).json()).toMatchObject({ status: 'PENDING_ISSUER_APPROVAL' });

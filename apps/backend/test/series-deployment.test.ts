@@ -43,6 +43,7 @@ async function biStack(ledger = new ScriptedLedger(), swarm = new Map<string, Ui
   await deployRd(stack.app, operator, approver);
   script.submitted = [];
   const product = (await post('/v1/products', operator, { name: 'SRBI', preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' })).json();
+  await post(`/v1/products/${product.id}/approve`, approver);
 
   /** Prepares and approves a Series, so its BDT document and Terms Manifest are pinned and verified. */
   const approvedSeries = async (n: number) => {
@@ -80,6 +81,7 @@ async function sbnStack() {
   const env = await biStack();
   const issuer = await env.stack.signIn('bi.issuer-rep');
   const product = (await env.post('/v1/products', env.operator, { name: 'SBN Simulasi', preset: 'SBN', contractModule: 'cashflow-module/1.0.0' })).json();
+  await env.post(`/v1/products/${product.id}/approve`, env.approver);
   const { id } = (await env.post('/v1/series', env.operator, { productId: product.id, terms: sbnTerms })).json();
   await env.post(`/v1/series/${id}/submit`, env.operator);
   return { ...env, issuer, seriesId: id as string };

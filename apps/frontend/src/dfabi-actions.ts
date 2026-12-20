@@ -40,6 +40,11 @@ export function canProposeTranche(instanceStatus: string, tranches: { status: st
   return user.roles.includes('bi.operator') && instanceStatus === 'ACTIVE' && tranches.every((t) => t.status === 'REJECTED');
 }
 
+/** A BI Approver decides a pending Product, never its maker. */
+export function decidesProduct(product: { status: string; makerId: string }, user: User): boolean {
+  return user.roles.includes('bi.approver') && product.status === 'PENDING_APPROVAL' && product.makerId !== user.id;
+}
+
 export function decidesTranche(tranche: { status: string; makerId: string }, user: User): boolean {
   return user.roles.includes('bi.approver') && tranche.status === 'PENDING_APPROVAL' && tranche.makerId !== user.id;
 }

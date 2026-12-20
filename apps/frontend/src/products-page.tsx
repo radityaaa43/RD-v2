@@ -1,9 +1,9 @@
 // Products & series (DESIGN.md sidebar, DFABI): Products, Series terms under maker-checker (spec §2.5, §5.1 steps 2-3), the
 // documents of the terms in force, the Series' Asset Instance deployment and its Tranche (spec §2.1, §4.3).
-import { useState, type FormEvent } from 'react';
+import { Fragment, useState, type FormEvent } from 'react';
 import { send, usePoll, type AssetInstance, type Page, type Problem, type Product, type Series, type SeriesTermsInput, type Session, type Tranche } from './api.ts';
 import { InstanceDetail } from './asset-instance.tsx';
-import { canDeploySeries, canProposeTranche, decidesTranche, seriesActions, type SeriesAction } from './dfabi-actions.ts';
+import { canDeploySeries, canProposeTranche, decidesProduct, decidesTranche, seriesActions, type SeriesAction } from './dfabi-actions.ts';
 import { formatNominal, nominalFromText } from './format.ts';
 import { businessDate, businessTime, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill } from './ui.tsx';
 
@@ -54,7 +54,7 @@ export function ProductsPage({ session, focus }: { session: Session; focus?: str
       {creating === 'series' && (
         <SeriesTermsForm
           session={session}
-          products={catalog.data?.items ?? []}
+          products={catalog.data?.items.filter((p) => p.status === 'APPROVED') ?? []}
           onDone={(created) => {
             setCreating(null);
             series.reload();
@@ -69,7 +69,7 @@ export function ProductsPage({ session, focus }: { session: Session; focus?: str
         ) : !products.data ? (
           <div className="skeleton" />
         ) : products.data.items.length === 0 && cursors.length === 0 ? (
-          <Empty line="No Products yet" helper="A BI Operator creates a Product from a preset and an approved Contract Module." />
+          <Empty line="No Products yet" helper="A BI Operator submits a Product from a preset and an approved Contract Module; a BI Approver approves it." />
         ) : (
           <>
             <table>
@@ -79,16 +79,43 @@ export function ProductsPage({ session, focus }: { session: Session; focus?: str
                   <th scope="col">Contract Module</th>
                   <th scope="col">Issuer</th>
                   <th scope="col" className="num">Created</th>
+                  <th scope="col">Status</th>
                 </tr>
               </thead>
               <tbody>
                 {products.data.items.map((p) => (
-                  <tr key={p.id}>
-                    <td>{p.name}</td>
-                    <td>{p.contractModuleName}</td>
-                    <td>{p.configuration.issuer === 'BI' ? 'Bank Indonesia' : 'Government (simulated)'}</td>
-                    <td className="num">{businessDate.format(new Date(p.createdAt))}</td>
-                  </tr>
+                  <Fragment key={p.id}>
+                    <tr>
+                      <td>{p.name}</td>
+                      <td>{p.contractModuleName}</td>
+                      <td>{p.configuration.issuer === 'BI' ? 'Bank Indonesia' : 'Government (simulated)'}</td>
+                      <td className="num">{businessDate.format(new Date(p.createdAt))}</td>
+                      <td>
+                        <StatusPill status={p.status} />
+                      </td>
+                    </tr>
+                    {p.rejectionReason && (
+                      <tr>
+                        <td colSpan={5} className="note">
+                          Rejected: {p.rejectionReason}
+                        </td>
+                      </tr>
+                    )}
+                    {decidesProduct(p, session.user) && (
+                      <tr>
+                        <td colSpan={5}>
+                          <ProductDecision
+                            product={p}
+                            session={session}
+                            onDecided={() => {
+                              products.reload();
+                              catalog.reload();
+                            }}
+                          />
+                        </td>
+                      </tr>
+                    )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>
@@ -163,7 +190,38 @@ export function ProductsPage({ session, focus }: { session: Session; focus?: str
   );
 }
 
-/** A BI Operator creates a Product from a preset and an approved Contract Module; nothing is deployed (spec §2.2). */
+/** A BI Approver, never the maker, approves a Product, or rejects it with a reason. */
+function ProductDecision({ product, session, onDecided }: { product: Product; session: Session; onDecided: () => void }) {
+  const [problem, setProblem] = useState<Problem>();
+  const [busy, setBusy] = useState(false);
+
+  const decide = async (decision: 'approve' | 'reject', body?: object) => {
+    setBusy(true);
+    const result = await send('POST', `/v1/products/${product.id}/${decision}`, body, session.csrfToken);
+    setBusy(false);
+    setProblem(result.problem);
+    if (!result.problem) onDecided();
+  };
+  const reject = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void decide('reject', { reason: String(new FormData(event.currentTarget).get('reason')).trim() });
+  };
+
+  return (
+    <form className="actions" onSubmit={reject}>
+      <button type="button" className="quiet" disabled={busy} onClick={() => decide('approve')}>
+        Approve
+      </button>
+      <input name="reason" aria-label={`Reason to reject ${product.name}`} placeholder="Reason to reject" autoComplete="off" maxLength={500} pattern=".*\S.*" required />
+      <button type="submit" className="quiet" disabled={busy}>
+        Reject
+      </button>
+      {problem && <ProblemNotice problem={problem} />}
+    </form>
+  );
+}
+
+/** A BI Operator submits a Product from a preset and an approved Contract Module; nothing is deployed (spec §2.2). */
 function ProductForm({ session, onDone }: { session: Session; onDone: () => void }) {
   const [preset, setPreset] = useState<Product['preset']>('SRBI');
   const [problem, setProblem] = useState<Problem>();
@@ -219,7 +277,7 @@ function ProductForm({ session, onDone }: { session: Session; onDone: () => void
       {problem && <ProblemNotice problem={problem} />}
       <div className="actions">
         <button type="submit" className="primary" disabled={busy}>
-          Create Product
+          Submit for approval
         </button>
         <button type="button" className="quiet" onClick={onDone}>
           Cancel

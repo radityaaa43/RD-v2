@@ -30,7 +30,7 @@ The **Asset Template** for cash: a token minted only against confirmed funding a
 The **Asset Template** for every bond: parameterized by pricing (discount or coupon), cash-flow schedule and lifecycle, so new bond **Products** need configuration, not new design.
 
 **Product**:
-A BI-defined configuration of an **Asset Template**: default terms, eligibility, lifecycle and settlement options, and the **Contract Modules** it uses. New Products need no code while their behavior is covered by existing modules. **SRBI** and **SBN** are the first bond Products; **RD** is the Product of the **Cash Token** template.
+A BI-defined configuration of an **Asset Template**: default terms, eligibility, lifecycle and settlement options, and the **Contract Modules** it uses. New Products need no code while their behavior is covered by existing modules. A BI Operator submits a Product and a BI Approver approves it before any **Series** is prepared from it. **SRBI** and **SBN** are the first bond Products; **RD** is the Product of the **Cash Token** template.
 _Avoid_: template, instrument type
 
 **Contract Module**:

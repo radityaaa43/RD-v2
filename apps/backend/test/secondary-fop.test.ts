@@ -79,6 +79,7 @@ beforeAll(async () => {
   // An SRBI Series through BI's saga; every bank learns of it from AssetRegistry.
   const post = (url: string, session: Session, payload?: object) => s.bi.stack.app.inject({ method: 'POST', url, ...session, payload });
   const product = (await post('/v1/products', s.biOperator, { name: 'SRBI FoP', preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' })).json();
+  await post(`/v1/products/${product.id}/approve`, s.biApprover);
   const created = (await post('/v1/series', s.biOperator, { productId: product.id, terms: { name: 'SRBI FoP', tokenSymbol: 'SRBIF', issueDate: '2027-01-08', maturityDate: '2027-07-09' } })).json();
   await post(`/v1/series/${created.id}/submit`, s.biOperator);
   await post(`/v1/series/${created.id}/approve`, s.biApprover);

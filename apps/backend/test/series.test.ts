@@ -42,14 +42,11 @@ async function biEnvironment() {
     issuer: await stack.signIn('bi.issuer-rep'),
   };
   const post = (url: string, session: Session, payload?: object) => stack.app.inject({ method: 'POST', url, ...session, payload });
-  const product = async (name: string, preset: 'SRBI' | 'SBN') =>
-    (
-      await post('/v1/products', sessions.operator, {
-        name,
-        preset,
-        contractModule: preset === 'SRBI' ? 'cashflow-module/1.0.0' : 'cashflow-module/1.0.0',
-      })
-    ).json() as { id: string; name: string };
+  const product = async (name: string, preset: 'SRBI' | 'SBN') => {
+    const made = (await post('/v1/products', sessions.operator, { name, preset, contractModule: 'cashflow-module/1.0.0' })).json() as { id: string; name: string };
+    await post(`/v1/products/${made.id}/approve`, sessions.approver);
+    return made;
+  };
   return { stack, ledger, swarm, ipfs, paladin, registry, sessions, post, product };
 }
 

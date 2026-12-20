@@ -28,6 +28,10 @@ const biData: Record<string, unknown> = {
   ]),
   '/v1/organizations': [{ id: 'bri', name: 'Bank BRI' }],
   '/v1/settlement-attempts/att1': { id: 'att1', operationType: 'dfabi.primary-award', businessReference: 'SRBI-001-T1/bri' },
+  '/v1/products?limit=100': page([
+    { id: 'p1', name: 'SRBI 2027', preset: 'SRBI', status: 'PENDING_APPROVAL', makerId: 'operator', createdAt: '2026-12-18T01:30:00Z' },
+    { id: 'p2', name: 'SRBI', preset: 'SRBI', status: 'APPROVED', makerId: 'operator', createdAt: '2026-12-17T01:30:00Z' },
+  ]),
   '/v1/series?limit=100': page([
     { id: 's1', seriesCode: 'SRBI-001', status: 'PENDING_APPROVAL', termsVersion: 1, terms: { name: 'SRBI 001' } },
     { id: 's2', seriesCode: 'SBN-SIM-001', status: 'PENDING_ISSUER_APPROVAL', termsVersion: 2, terms: { name: 'SBN Simulasi 001' } },
@@ -84,6 +88,7 @@ test('a BI Approver sees every pending decision across modules, oldest first, ea
     [
       ['Asset Instance deployment', 'supply', 'a1'],
       ['Void of an RD Issuance', 'conversions', undefined],
+      ['Product', 'products', undefined],
       ['Series terms', 'products', 's1'],
       ['Tranche', 'products', 's3'],
       ['Lift of the conversion pause', 'reconciliation', undefined],

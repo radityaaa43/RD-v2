@@ -98,6 +98,7 @@ export async function deploySettlementFixture(nodes: { bi: PaladinAdapter; bri: 
   }
 
   const product = await post('/v1/products', operator, { name: `SRBI ${runId}`, preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' });
+  await post(`/v1/products/${product.id}/approve`, approver);
   const { id: seriesId } = await post('/v1/series', operator, { productId: product.id, terms: { name: `SRBI ${runId}`, tokenSymbol: 'SRBIDVP', issueDate: '2027-01-08', maturityDate: '2027-07-09' } });
   await post(`/v1/series/${seriesId}/submit`, operator);
   await post(`/v1/series/${seriesId}/approve`, approver);

@@ -32,6 +32,7 @@ describe("a Series' terms on the devnet", () => {
     const [operator, approver] = [await biStack.signIn('bi.operator'), await biStack.signIn('bi.approver')];
     const post = (url: string, session: typeof operator, payload?: object) => biStack.app.inject({ method: 'POST', url, ...session, payload });
     const product = (await post('/v1/products', operator, { name: `SRBI ${run}`, preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' })).json();
+    await post(`/v1/products/${product.id}/approve`, approver);
     const terms = { name: `SRBI ${run}`, tokenSymbol: 'SRBIS3', issueDate: '2027-01-08', maturityDate: '2027-07-09' };
     const { id } = (await post('/v1/series', operator, { productId: product.id, terms })).json();
     await post(`/v1/series/${id}/submit`, operator);

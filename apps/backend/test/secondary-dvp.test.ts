@@ -112,6 +112,7 @@ beforeAll(async () => {
   // from AssetRegistry and reads its terms from its own IPFS node.
   const issuer = await s.bi.stack.signIn('bi.issuer-rep');
   const product = (await post(s.bi, '/v1/products', s.biOperator, { name: 'SBN DvP', preset: 'SBN', contractModule: 'cashflow-module/1.0.0' })).json();
+  await post(s.bi, `/v1/products/${product.id}/approve`, s.biApprover);
   const created = (
     await post(s.bi, '/v1/series', s.biOperator, {
       productId: product.id,

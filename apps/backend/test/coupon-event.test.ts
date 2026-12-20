@@ -63,6 +63,7 @@ beforeAll(async () => {
   // No RD may circulate until the funding tests say so.
   await setCirculationLimit(s.bi.stack.app, await s.bi.stack.signIn('bi.policy-admin'), s.biApprover, '100');
   const product = (await biPost('/v1/products', s.biOperator, { name: 'SBN freeze', preset: 'SBN', contractModule: 'cashflow-module/1.0.0', recordDateFreezeWindow: true })).json();
+  await biPost(`/v1/products/${product.id}/approve`, s.biApprover);
   const series = (await biPost('/v1/series', s.biOperator, { productId: product.id, terms: sbnTerms })).json();
   await biPost(`/v1/series/${series.id}/submit`, s.biOperator);
   await biPost(`/v1/series/${series.id}/approve`, s.biApprover);
@@ -577,6 +578,7 @@ describe('a coupon date with nothing to pay', () => {
   let unsold: { id: string; instanceId: string; noto: string; hook: string; status: string };
   beforeAll(async () => {
     const product = (await biPost('/v1/products', s.biOperator, { name: 'SBN unsold', preset: 'SBN', contractModule: 'cashflow-module/1.0.0', recordDateFreezeWindow: true })).json();
+    await biPost(`/v1/products/${product.id}/approve`, s.biApprover);
     const terms = { name: 'SBN coupon 2', tokenSymbol: 'SBNCPN2', issueDate: '2029-03-15', maturityDate: '2030-03-15', couponRate: '6.5', firstCouponDate: '2029-09-15' };
     const series = (await biPost('/v1/series', s.biOperator, { productId: product.id, terms })).json();
     await biPost(`/v1/series/${series.id}/submit`, s.biOperator);

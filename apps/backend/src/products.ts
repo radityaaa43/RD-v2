@@ -1,6 +1,7 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
-import { audit } from './audit.ts';
+import { audit, refuse } from './audit.ts';
+import { assertMayDecide } from './decisions.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import { errorResponses, Problem, problemResponse } from './problem.ts';
 
@@ -67,7 +68,7 @@ export type ProductConfiguration = (typeof productPresets)[keyof typeof productP
 
 const productSchema = {
   type: 'object',
-  required: ['id', 'name', 'preset', 'assetTemplate', 'contractModule', 'configuration', 'makerId', 'createdAt'],
+  required: ['id', 'name', 'preset', 'assetTemplate', 'contractModule', 'configuration', 'status', 'makerId', 'checkerId', 'rejectionReason', 'createdAt', 'decidedAt'],
   properties: {
     id: { type: 'string', format: 'uuid' },
     name: { type: 'string' },
@@ -76,8 +77,12 @@ const productSchema = {
     contractModule: { type: 'string', description: 'Approved Contract Module version' },
     contractModuleName: { type: 'string' },
     configuration: { type: 'object', additionalProperties: true },
+    status: { type: 'string', enum: ['PENDING_APPROVAL', 'APPROVED', 'REJECTED'] },
     makerId: { type: 'string', format: 'uuid' },
+    checkerId: { type: ['string', 'null'], format: 'uuid', description: 'The BI Approver who decided; null for a Product from before Products were approved' },
+    rejectionReason: { type: ['string', 'null'] },
     createdAt: { type: 'string', format: 'date-time' },
+    decidedAt: { type: ['string', 'null'], format: 'date-time' },
   },
 } as const;
 
@@ -88,8 +93,12 @@ export interface ProductRow {
   asset_template: string;
   contract_module: keyof typeof contractModules;
   configuration: ProductConfiguration;
+  status: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
   maker_id: string;
+  checker_id: string | null;
+  rejection_reason: string | null;
   created_at: Date;
+  decided_at: Date | null;
   // created_at as PostgreSQL text: keeps the microseconds a JS Date drops, so the cursor is exact.
   created_at_key: string;
 }
@@ -102,11 +111,16 @@ const toProduct = (r: ProductRow) => ({
   contractModule: r.contract_module,
   contractModuleName: contractModules[r.contract_module].name,
   configuration: r.configuration,
+  status: r.status,
   makerId: r.maker_id,
+  checkerId: r.checker_id,
+  rejectionReason: r.rejection_reason,
   createdAt: r.created_at.toISOString(),
+  decidedAt: r.decided_at?.toISOString() ?? null,
 });
 
 const columns = '*, created_at::text AS created_at_key';
+const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } };
 
 /** Product and Series management, a BI-only module (spec §3.1). */
 export async function productRoutes(app: FastifyInstance, { pool }: { pool: pg.Pool }) {
@@ -115,7 +129,7 @@ export async function productRoutes(app: FastifyInstance, { pool }: { pool: pg.P
     {
       config: { access: ['bi.operator'], module: 'product-series' },
       schema: {
-        summary: 'Create a Product from a preset and an approved Contract Module; deploys nothing (BI Operator)',
+        summary: 'Submit a Product from a preset and an approved Contract Module for approval; deploys nothing (BI Operator)',
         body: {
           type: 'object',
           required: ['name', 'preset', 'contractModule'],
@@ -156,6 +170,45 @@ export async function productRoutes(app: FastifyInstance, { pool }: { pool: pg.P
       await audit(pool, request, 'create-product', 'allowed', `product ${rows[0]!.id}`);
       return reply.code(201).send(toProduct(rows[0]!));
     },
+  );
+
+  /** A BI Approver's decision on a pending Product, never by its maker. */
+  const decide = async (request: FastifyRequest, id: string, status: 'APPROVED' | 'REJECTED', reason: string | null) => {
+    const action = status === 'APPROVED' ? 'approve-product' : 'reject-product';
+    const target = `product ${id}`;
+    const { rows: found } = await pool.query<ProductRow>('SELECT * FROM product WHERE id = $1', [id]);
+    if (!found[0]) throw new Problem(404, 'product-not-found', 'Product not found');
+    await assertMayDecide(pool, request, action, target, { maker: found[0].maker_id, approves: status === 'APPROVED' });
+    const { rows } = await pool.query<ProductRow>(
+      `UPDATE product SET status = $2, checker_id = $3, rejection_reason = $4, decided_at = now() WHERE id = $1 AND status = 'PENDING_APPROVAL' RETURNING ${columns}`,
+      [id, status, request.user!.id, reason],
+    );
+    if (!rows[0]) await refuse(pool, request, action, target, new Problem(409, 'wrong-status', 'The Product is not PENDING_APPROVAL'));
+    await audit(pool, request, action, 'allowed', target);
+    return toProduct(rows[0]!);
+  };
+
+  app.post<{ Params: { id: string } }>(
+    '/v1/products/:id/approve',
+    {
+      config: { access: ['bi.approver'], module: 'product-series' },
+      schema: { summary: 'Approve a Product (BI Approver, never its maker); Series can then be prepared from it', params: idParams, response: { 200: productSchema, ...errorResponses, 404: problemResponse } },
+    },
+    (request) => decide(request, request.params.id, 'APPROVED', null),
+  );
+
+  app.post<{ Params: { id: string }; Body: { reason: string } }>(
+    '/v1/products/:id/reject',
+    {
+      config: { access: ['bi.approver'], module: 'product-series' },
+      schema: {
+        summary: 'Reject a Product with a reason (BI Approver, never its maker); its name is free again',
+        params: idParams,
+        body: { type: 'object', required: ['reason'], additionalProperties: false, properties: { reason: { type: 'string', minLength: 1, maxLength: 500, pattern: '\\S' } } },
+        response: { 200: productSchema, ...errorResponses, 404: problemResponse },
+      },
+    },
+    (request) => decide(request, request.params.id, 'REJECTED', request.body.reason),
   );
 
   app.get<{ Querystring: { limit: number; cursor?: string } }>(

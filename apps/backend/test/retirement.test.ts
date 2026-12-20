@@ -40,6 +40,7 @@ const registryEntry = (i: Instance) => s.ledger.registries.get(s.polling.assetRe
 /** A deployed DFABI Series of `preset`, scripted to MATURED in its hook and the registry, with nothing on the ledger. */
 async function maturedSeries(preset: 'SBN' | 'SRBI', n: number): Promise<Instance> {
   const product = (await post('/v1/products', s.biOperator, { name: `${preset} retirement ${n}`, preset, contractModule: 'cashflow-module/1.0.0' })).json();
+  await post(`/v1/products/${product.id}/approve`, s.biApprover);
   const terms =
     preset === 'SBN'
       ? { name: `SBN retirement ${n}`, tokenSymbol: `SBNRET${n}`, issueDate: '2027-01-15', maturityDate: '2028-01-15', couponRate: '6.5', firstCouponDate: '2027-07-15' }

@@ -164,6 +164,7 @@ describe('Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank
     // RD and the SBN Series through BI's sagas.
     rd = onLedger(await deployInstance(biStack.stack.app, operator, approver, { terms: rdTerms }));
     const { id: productId } = (await post('/v1/products', operator, { name: `SBN redemption ${run}`, preset: 'SBN', contractModule: 'cashflow-module/1.0.0' })).json();
+    await post(`/v1/products/${productId}/approve`, approver);
     const terms = { name: `SBN redemption ${run}`, tokenSymbol: 'SBNRED', issueDate: '2027-01-15', maturityDate: '2029-01-15', couponRate: '6.5', firstCouponDate: '2027-07-15' };
     const { id: seriesId } = (await post('/v1/series', operator, { productId, terms })).json();
     await post(`/v1/series/${seriesId}/submit`, operator);

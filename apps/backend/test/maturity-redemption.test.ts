@@ -86,6 +86,7 @@ async function series(preset: 'SBN' | 'SRBI', n: number, held: bigint) {
   const product = (
     await biPost('/v1/products', s.biOperator, { name: `${preset} redemption ${n}`, preset, contractModule: 'cashflow-module/1.0.0' })
   ).json();
+  await biPost(`/v1/products/${product.id}/approve`, s.biApprover);
   const terms =
     preset === 'SBN'
       ? { name: `SBN redemption ${n}`, tokenSymbol: `SBNRED${n}`, issueDate: '2027-01-15', maturityDate: '2029-01-15', couponRate: '6.5', firstCouponDate: '2027-07-15' }

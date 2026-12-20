@@ -12,6 +12,7 @@ import {
   decidesAwards,
   decidesInstruction,
   decidesMint,
+  decidesProduct,
   decidesSweep,
   canProposeSweep,
   decidesTranche,
@@ -96,6 +97,13 @@ test("a BI Operator proposes a Tranche's mint authorization once all its Auction
   assert.equal(canProposeMint(['AWARDED'], [{ status: 'REJECTED' }, { status: 'PENDING_APPROVAL' }], operator), false);
   assert.equal(canProposeMint(['AWARDED'], [{ status: 'APPROVED' }], operator), false);
   assert.equal(canProposeMint(['AWARDED'], [], approver), false);
+});
+
+test('a BI Approver decides a pending Product, never its maker', () => {
+  assert.equal(decidesProduct({ status: 'PENDING_APPROVAL', makerId: operator.id }, approver), true);
+  assert.equal(decidesProduct({ status: 'PENDING_APPROVAL', makerId: approver.id }, approver), false);
+  assert.equal(decidesProduct({ status: 'APPROVED', makerId: operator.id }, approver), false);
+  assert.equal(decidesProduct({ status: 'PENDING_APPROVAL', makerId: 'x' }, operator), false);
 });
 
 test('a BI Approver decides a pending mint authorization, never its maker', () => {

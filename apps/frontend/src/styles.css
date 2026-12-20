@@ -232,9 +232,15 @@ td {
   white-space: nowrap;
 }
 
-td.wrap {
+td.wrap,
+td.note {
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+td.note {
+  font-size: 13px;
+  color: var(--ink-muted);
 }
 
 tbody tr:hover {

@@ -153,6 +153,7 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
   /** A Series through its saga with an approved Tranche of Rp50 bn; Bank BRI sees it in AssetRegistry. */
   async function deployedSeries(product: object, terms: object, issuerApproval: boolean) {
     const { id: productId } = (await post('/v1/products', operator, product)).json();
+    await post(`/v1/products/${productId}/approve`, approver);
     const { id: seriesId } = (await post('/v1/series', operator, { productId, terms })).json();
     await post(`/v1/series/${seriesId}/submit`, operator);
     await post(`/v1/series/${seriesId}/approve`, approver);

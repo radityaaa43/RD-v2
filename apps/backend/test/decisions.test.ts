@@ -15,11 +15,11 @@ const awardsDecided: string[] = [];
 
 const insert = async (sql: string, values: unknown[]) => (await stack.pool.query<{ id: string }>(`${sql} RETURNING id`, values)).rows[0]!.id;
 const hex = () => `0x${randomUUID().replaceAll('-', '').padStart(64, '0')}`;
-const product = (issuerApprovalRequired = false) =>
+const product = (issuerApprovalRequired = false, maker = operator.user.id) =>
   insert(`INSERT INTO product (name, preset, asset_template, contract_module, configuration, maker_id) VALUES ($1, 'SRBI', 'x', 'cashflow-module/1.0.0', $2, $3)`, [
     `P ${randomUUID()}`,
     { issuerApprovalRequired },
-    operator.user.id,
+    maker,
   ]);
 const instance = (status: string, maker = operator.user.id) =>
   insert('INSERT INTO asset_instance (instance_id, series_code, terms, status, maker_id) VALUES ($1, $2, $3, $4, $5)', [hex(), `S-${randomUUID()}`, {}, status, maker]);
@@ -55,6 +55,7 @@ const records: { name: string; url: string; create: (maker: string, checker: str
   { name: 'instruction', url: '/v1/instructions', create: (m) => insert(`INSERT INTO instruction (operation, payload, maker_id) VALUES ('incident.update', '{}', $1)`, [m]) },
   { name: 'calendar change', url: '/v1/calendar-changes', create: (m) => insert(`INSERT INTO calendar_change (proposal, maker_id) VALUES ('{"businessDays":[1],"holidays":[],"cutOffWarning":"16:00"}', $1)`, [m]) },
   { name: 'Asset Instance', url: '/v1/asset-instances', create: (m) => instance('PENDING_APPROVAL', m) },
+  { name: 'Product', url: '/v1/products', create: (m) => product(false, m) },
   { name: 'Series terms', url: '/v1/series', create: terms, issuerStep: true },
   { name: 'Tranche', url: '/v1/tranches', create: (m) => tranche('PENDING_APPROVAL', m) },
   { name: 'mint authorization', url: '/v1/mint-authorizations', create: async (m) => insert('INSERT INTO mint_authorization (tranche_id, amount, maker_id) VALUES ($1, 1, $2)', [await tranche('APPROVED'), m]) },
@@ -83,7 +84,7 @@ beforeAll(async () => {
 afterAll(() => stack.stop());
 
 const decide = async (url: string, id: string, decision: string, session: Session) => {
-  const res = await stack.app.inject({ method: 'POST', url: `${url}/${id}/${decision}`, ...session });
+  const res = await stack.app.inject({ method: 'POST', url: `${url}/${id}/${decision}`, ...session, payload: decision === 'reject' ? { reason: 'As tested' } : undefined });
   return { status: res.statusCode, type: (res.json().type as string | undefined)?.split(':').at(-1) };
 };
 

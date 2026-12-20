@@ -1,6 +1,6 @@
 // The Approvals queue (DESIGN.md sidebar): every pending maker-checker decision the signed-in User may take, across
 // modules, read from each module's own list. The rules are the ones the record pages offer; the backend still decides.
-import { operationNames, decidesAwards, decidesInstruction, decidesMint, decidesSweep, decidesTranche, redemptionEventActions, retirementActions, seriesActions, type User } from './dfabi-actions.ts';
+import { operationNames, decidesAwards, decidesInstruction, decidesMint, decidesProduct, decidesSweep, decidesTranche, redemptionEventActions, retirementActions, seriesActions, type User } from './dfabi-actions.ts';
 import { instanceActions } from './asset-instance-actions.ts';
 import { formatDate, formatNominal, formatRupiah } from './format.ts';
 import { flowName } from './recovery-console.ts';
@@ -165,6 +165,16 @@ export async function pendingApprovals(get: Get, organization: { role: 'bi' | 'b
           }),
         );
       }),
+    );
+  }
+
+  if (products && has('bi.approver')) {
+    sources.push(
+      all<{ id: string; name: string; preset: string; status: string; makerId: string; createdAt: string }>(get, '/v1/products').then((items) =>
+        items
+          .filter((p) => decidesProduct(p, user))
+          .map((p) => ({ key: `product/${p.id}`, what: 'Product', subject: `${p.name} · ${p.preset}`, requestedAt: p.createdAt, view: 'products' as const })),
+      ),
     );
   }
 

@@ -82,6 +82,7 @@ describe('SRBI Series deployment on the devnet', () => {
     approver = await biStack.signIn('bi.approver');
     await deployInstance(biStack.app, operator, approver, { terms: rdTerms }); // a Series is paid in RD, so RD comes first
     product = (await post('/v1/products', operator, { name: `SRBI ${run}`, preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' })).json();
+    await post(`/v1/products/${product.id}/approve`, approver);
   }, minutes(15));
   afterAll(() => biStack?.stop());
 

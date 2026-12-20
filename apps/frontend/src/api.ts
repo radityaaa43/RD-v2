@@ -21,6 +21,9 @@ export interface Product {
   preset: 'SRBI' | 'SBN';
   contractModuleName: string;
   configuration: { issuer: 'BI' | 'GOVERNMENT'; interestType: 'ZERO_COUPON' | 'FIXED'; defaultDenomination: string };
+  status: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
+  makerId: string;
+  rejectionReason: string | null;
   createdAt: string;
 }
 

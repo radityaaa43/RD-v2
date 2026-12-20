@@ -82,6 +82,7 @@ beforeAll(async () => {
   const post = async (url: string, session: Session, payload?: object) => (await bi.stack.app.inject({ method: 'POST', url, ...session, payload })).json();
   await deployRd(bi.stack.app, biOperator, biApprover);
   const product = await post('/v1/products', biOperator, { name: 'SRBI', preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' });
+  await post(`/v1/products/${product.id}/approve`, biApprover);
   const deployedSeries = async (n: number) => {
     const series = await post('/v1/series', biOperator, {
       productId: product.id,

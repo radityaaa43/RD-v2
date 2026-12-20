@@ -154,6 +154,7 @@ describe('a Coupon Event of an SBN Series held by two banks, run from its approv
 
     // The SBN Series through its saga, from a Product with a Record Date freeze window, and its Tranche of Rp50m.
     const { id: productId } = (await post('/v1/products', operator, { name: `SBN coupon ${run}`, preset: 'SBN', contractModule: 'cashflow-module/1.0.0', recordDateFreezeWindow: true })).json();
+    await post(`/v1/products/${productId}/approve`, approver);
     const { id: seriesId } = (await post('/v1/series', operator, { productId, terms: sbnTerms })).json();
     await post(`/v1/series/${seriesId}/submit`, operator);
     await post(`/v1/series/${seriesId}/approve`, approver);
