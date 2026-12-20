@@ -3,7 +3,8 @@
 // payer's next entry and debits the payer by exactly that one (`transferFrom`). Every poll is also the trigger for a higher
 // balance and for a new entry.
 //
-// - RECEIVED: the payer's signed entry arrived. Urgent only for the purposes BI allows (RD_URGENT_PURPOSES).
+// - RECEIVED: the payer's signed entry arrived. Urgent only for the purposes BI allows (RD_URGENT_PURPOSES), and
+//   never waiting past the RD service hours BI sets (RD_SERVICE_CLOSES).
 // - WAITING: on the ledger. The payer is told why it waits, never what its payee holds or may hold.
 // - SETTLED, REJECTED (its time ended, on Besu) or CANCELLED (with the payer's signature): the payer is told.
 //
@@ -21,7 +22,7 @@ import { isLedgerRevert, type HookMethod, type PaladinAdapter } from './paladin.
 import { pollLoop } from './poll.ts';
 import { errorResponses } from './problem.ts';
 import { currentRdPolicy } from './rd-policy.ts';
-import { purposeBytes, rdDigests, transferKind, type DebitTerms } from './rd-terms.ts';
+import { purposeBytes, rdDigests, serviceEnd, transferKind, type DebitTerms } from './rd-terms.ts';
 
 type Change = { kind: 'CANCEL'; signature: string } | { kind: 'ORDER'; urgent: boolean; priority: number; number: number; signature: string };
 
@@ -52,7 +53,10 @@ export const queueLock = 'rd-debits';
 
 /** What the module answers for good: the same signed bytes are never accepted later. */
 const final = /NotWaiting|InvalidSignature|InvalidTerms|AlreadySubmitted|OutsideTransferLimit|UnknownPurpose/;
-const refusalOf = (err: unknown) => (isLedgerRevert(err) ? final.exec((err as Error).message)?.[0] : undefined);
+const submitRefusals: Record<string, string> = { OutsideTransferLimit: 'Outside the RD transfer limit', InvalidTerms: 'The payee or this bank has no Wallet that BI registered for RD' };
+/** The error's name is in the message or in that of its cause, as the node gave it. */
+const refusalOf = (err: unknown): string | undefined =>
+  err instanceof Error && isLedgerRevert(err) ? (final.exec(err.message)?.[0] ?? refusalOf(err.cause)) : undefined;
 
 const seconds = (at: Date) => Math.floor(at.getTime() / 1000);
 
@@ -80,12 +84,14 @@ export interface RdDebitsOptions {
   chainId: number;
   /** The purpose codes a bank may make urgent; every one when absent. */
   urgentPurposes?: string[];
+  /** When the RD service hours end (WIB, HH:MM), for every bank: no entry is queued past it. */
+  serviceCloses?: string;
   now?: () => Date;
   pollMs: number;
   log: FastifyBaseLogger;
 }
 
-export function rdDebits({ pool, paladin, chainId, urgentPurposes, now = () => new Date(), pollMs, log }: RdDebitsOptions) {
+export function rdDebits({ pool, paladin, chainId, urgentPurposes, serviceCloses, now = () => new Date(), pollMs, log }: RdDebitsOptions) {
   type Rd = NonNullable<Awaited<ReturnType<typeof rdInstance>>>;
   const walletOf = async (bank: string) => (await paladin.resolveSigningIdentity(`${settlementWallet(bank)}@${bank}`)).toLowerCase();
   const mayBeUrgent = (purpose: string) => !urgentPurposes || urgentPurposes.includes(purpose);
@@ -107,6 +113,7 @@ export function rdDebits({ pool, paladin, chainId, urgentPurposes, now = () => n
 
   async function queue(r: Row, rd: Rd) {
     if (r.expiry <= now()) return record(r, { status: 'REJECTED', reason: 'Its time ended before it was queued' });
+    if (r.expiry > serviceEnd(now(), serviceCloses)) return record(r, { status: 'REJECTED', reason: 'Its time ends after the RD service hours' });
     if (r.urgent && !mayBeUrgent(r.purpose_code)) return record(r, { status: 'REJECTED', reason: `BI allows no urgent transfer for purpose ${r.purpose_code}` });
     const terms: DebitTerms = {
       kind: transferKind,
@@ -127,7 +134,7 @@ export function rdDebits({ pool, paladin, chainId, urgentPurposes, now = () => n
     } catch (err) {
       const refusal = refusalOf(err);
       if (!refusal) throw err;
-      return record(r, { status: 'REJECTED', reason: refusal === 'OutsideTransferLimit' ? 'Outside the RD transfer limit' : `The RD obligation module refused it: ${refusal}` });
+      return record(r, { status: 'REJECTED', reason: submitRefusals[refusal] ?? `The RD obligation module refused it: ${refusal}` });
     }
     // The payer hears of it as it is paid or has to wait, in this same run.
     await pool.query(`UPDATE rd_debit SET status = 'WAITING', debit_id = $3, updated_at = now() WHERE payer = $1 AND transfer_id = $2`, [r.payer, r.transfer_id, r.debit_id]);

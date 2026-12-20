@@ -68,7 +68,10 @@ export interface Config {
   awardPaymentsAddress?: string;
   /** How long before its time a module replacement of RD is approved and announced, at least; 24 hours by default. */
   moduleNoticeMs?: number;
-  /** A bank only: when the RD service hours end (WIB, HH:MM), midnight by default. A queued transfer not paid by then is rejected. */
+  /**
+   * When the RD service hours end (WIB, HH:MM), midnight by default: BI's decision, the same on every backend. A bank signs
+   * a queued transfer until then, and BI refuses one that would wait longer.
+   */
   rdServiceCloses?: string;
   /** BI only: the purpose codes of which a bank may make an RD transfer urgent; every one when absent. */
   rdUrgentPurposes?: string[];

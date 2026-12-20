@@ -69,3 +69,12 @@ export function acceptanceData(deadline: number, nonce: string, signature: strin
   const { r, s, v } = Signature.from(hexlify(getBytes(signature)));
   return AbiCoder.defaultAbiCoder().encode(['uint64', 'bytes32', 'bytes32', 'bytes32', 'uint8'], [deadline, nonce, r, s, v]);
 }
+
+/** Today's end of the RD service hours (WIB, HH:MM; midnight when not set), or tomorrow's once it has passed. */
+export function serviceEnd(now: Date, closes = '24:00') {
+  const [h, m] = closes.split(':').map(Number) as [number, number];
+  const wib = 7 * 3_600_000;
+  const day = 24 * 3_600_000;
+  const end = Math.floor((now.getTime() + wib) / day) * day - wib + (h * 60 + m) * 60_000;
+  return new Date(end > now.getTime() ? end : end + day);
+}

@@ -27,7 +27,7 @@ import { pageQuerySchema, pageSchema, keysetPage } from './pagination.ts';
 import type { NotoTransfer, PaladinAdapter } from './paladin.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 import { attemptStatuses, type AttemptStatus, type RecoveryEngine } from './recovery.ts';
-import { debitRank, directTransferData, purposeBytes, rdDigests, transferKind } from './rd-terms.ts';
+import { debitRank, directTransferData, purposeBytes, rdDigests, serviceEnd, transferKind } from './rd-terms.ts';
 import { transaction, tryLocked } from './db.ts';
 
 export const operationType = 'rd.transfer';
@@ -174,15 +174,6 @@ export async function checkQueued(db: pg.Pool | pg.PoolClient, { transferId, urg
 export async function approveChange(db: pg.PoolClient, transferId: string, change: PendingChange) {
   await checkQueued(db, { transferId, urgent: change.kind === 'ORDER' ? change.urgent : undefined }, true);
   await db.query('UPDATE rd_transfer SET pending_change = $2, change_refusal = NULL, updated_at = now() WHERE id = $1', [transferId, change]);
-}
-
-/** Today's end of the RD service hours (WIB, HH:MM; midnight when not set), or tomorrow's once it has passed. */
-export function serviceEnd(now: Date, closes = '24:00') {
-  const [h, m] = closes.split(':').map(Number) as [number, number];
-  const wib = 7 * 3_600_000;
-  const day = 24 * 3_600_000;
-  const end = Math.floor((now.getTime() + wib) / day) * day - wib + (h * 60 + m) * 60_000;
-  return new Date(end > now.getTime() ? end : end + day);
 }
 
 /** RD's Noto as this bank knows it from AssetRegistry, with the block its Noto events are read from. */

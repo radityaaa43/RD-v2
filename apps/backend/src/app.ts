@@ -200,7 +200,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     app.register(rdDebitRoutes, { pool });
     app.register(rdModuleRoutes, { pool, noticeMs: config.moduleNoticeMs });
     if (paladin) {
-      const queueing = rdDebits({ pool, paladin, chainId: config.chainId, urgentPurposes: config.rdUrgentPurposes, now, pollMs: config.ledgerPollMs ?? 2000, log: app.log });
+      const queueing = rdDebits({ pool, paladin, chainId: config.chainId, urgentPurposes: config.rdUrgentPurposes, serviceCloses: config.rdServiceCloses, now, pollMs: config.ledgerPollMs ?? 2000, log: app.log });
       app.addHook('onReady', async () => queueing.start());
       app.addHook('onClose', async () => queueing.stop());
       const replacing = rdModuleReplacements({ pool, paladin, peers, chainId: config.chainId, treasury, now, pollMs: config.ledgerPollMs ?? 2000, log: app.log });

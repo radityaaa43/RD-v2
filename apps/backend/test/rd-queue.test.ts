@@ -2,8 +2,7 @@
 // them when their turn comes. BI and Bank BRI on one scripted ledger that enforces the queue's rules.
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { OrganizationConfig } from '../src/config.ts';
-import { acceptanceData, rdDigests } from '../src/rd-terms.ts';
-import { serviceEnd } from '../src/transfers.ts';
+import { acceptanceData, rdDigests, serviceEnd } from '../src/rd-terms.ts';
 import { retryAtOnce, startIssuanceStacks, until, type IssuanceStacks } from './issuance-stacks.ts';
 import { clock } from './peer-stack.ts';
 import { approvedRdPolicyChange } from './rd-policy-change.ts';
@@ -216,6 +215,17 @@ describe('the RD payment queue', () => {
     expect((await reach(id, () => true)).status).toBe('QUEUED');
     s.ledger.now = () => clock.now().getTime();
     expect(await reach(id, (t) => t.status === 'REJECTED')).toMatchObject({ failure: 'Its time ended before it could be paid' });
+  });
+
+  it('lets no bank wait past the service hours BI keeps', async () => {
+    const id = crypto.randomUUID();
+    await s.bi.stack.pool.query(
+      `INSERT INTO rd_debit (payer, transfer_id, payee, urgent, priority, amount, expiry, purpose_code, contract_ref, nonce, signature)
+       VALUES ('bri', $1, 'mandiri', false, 5, 10000, $2, 'CASH', $3, $3, '0x')`,
+      [id, new Date(serviceEnd(clock.now()).getTime() + 1000), `0x${'8'.repeat(64)}`],
+    );
+    const { rows } = await until(() => s.bi.stack.pool.query('SELECT status, reason FROM rd_debit WHERE transfer_id = $1', [id]), (r) => r.rows[0].status !== 'RECEIVED');
+    expect(rows[0]).toEqual({ status: 'REJECTED', reason: 'Its time ends after the RD service hours' });
   });
 
   it('pays once, though the reply of the payment is lost', async () => {
