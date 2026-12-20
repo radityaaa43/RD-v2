@@ -22,7 +22,7 @@ export function nextStep(c: ConversionState, role: 'bi' | 'bank'): string {
   if (c.actions.includes('request-void')) {
     return c.overdueAt ? 'Overdue: a BI Operator may request a void' : 'The mint reverted: a BI Operator may request a void';
   }
-  if (c.actions.includes('request-reversal')) return 'Void confirmed on the ledger: a BI Operator may request the reversal';
+  if (c.actions.includes('request-reversal')) return 'No mint can land any more: a BI Operator may request the reversal';
   switch (c.status) {
     case 'MINT_PENDING':
       return c.attempt?.status === 'UNKNOWN' ? 'Waiting for the ledger to show the mint' : 'Minting';

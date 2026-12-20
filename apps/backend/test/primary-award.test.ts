@@ -8,7 +8,7 @@ import { wibDate } from '../src/business-calendar.ts';
 import { mockDetpAdapter } from '../src/mock-detp.ts';
 import type { MockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { apiToken, detpClock, startMockDetp } from '../../../services/mock-detp/test/stack.ts';
-import { startIssuanceStacks, until } from './issuance-stacks.ts';
+import { refuseFirstTries, retriedWrites, startIssuanceStacks, until } from './issuance-stacks.ts';
 import { call, clock, signed } from './peer-stack.ts';
 import type { Session } from './stack.ts';
 import { approvedRdPolicyChange } from './rd-policy-change.ts';
@@ -49,6 +49,7 @@ beforeAll(async () => {
   // While `creditsFail` is set, Mock RTGS cannot be reached for a credit: nothing is booked.
   const rtgs = (a: MockRtgsAdapter): MockRtgsAdapter => ({ ...a, move: (r) => (creditsFail && r.type === 'credit' ? Promise.reject(new Error('Mock RTGS unreachable (scripted)')) : a.move(r)) });
   s = await startIssuanceStacks(rtgs, { atomDeadlineMs: hour }, { atomDeadlineMs: hour, reconciliationIntervalMs: 300 }, { mockDetp });
+  await refuseFirstTries(s, '(dfabi-mint|dfabi-eligibility|dfabi-inventory-burn|proceeds-sweep|dfabi-pause)/.+');
   await s.bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   policyAdmin = await s.bi.stack.signIn('bi.policy-admin');
   briViewer = await s.bri.stack.signIn('bank.viewer');
@@ -64,6 +65,7 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
+  expect(await retriedWrites(s)).toEqual(['dfabi-eligibility/bri', 'dfabi-eligibility/custodian', 'dfabi-inventory-burn', 'dfabi-mint', 'dfabi-pause', 'proceeds-sweep/authorize', 'proceeds-sweep/burn']);
   await s.stop();
   await detp.stop();
 });
@@ -258,11 +260,13 @@ describe('a Primary Award settles as one atomic DvP between BI and Bank BRI', ()
     expect(s.ledger.hooks.get(s.hook)!.conversionPaused).toBe(false);
 
     hook.mirror.set(holding, hook.mirror.get(holding)! - 1n);
+    const [held] = (await s.bi.stack.app.inject({ method: 'GET', url: '/v1/dfabi/pauses', cookies: policyAdmin.cookies })).json() as { id: string; seriesCode: string; incidentId: string | null }[];
+    expect(held).toMatchObject({ seriesCode: mirror.subject, incidentId: mirror.incidentId });
     const lift = await s.bi.stack.app.inject({
       method: 'POST',
       url: '/v1/instructions',
       ...policyAdmin,
-      payload: { operation: 'dfabi.pause.lift', payload: { seriesCode: mirror.subject, reason: 'Checked', incidentId: mirror.incidentId } },
+      payload: { operation: 'dfabi.pause.lift', payload: { seriesCode: mirror.subject, reason: 'Checked', pauseId: held!.id } },
     });
     expect(lift.statusCode).toBe(201);
     expect((await s.bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${lift.json().id}/approve`, ...policyAdmin })).statusCode).toBe(403);
@@ -635,7 +639,7 @@ describe('Unsold inventory: BI burns it once distribution is terminal (spec §5.
     expect(s.ledger.balances.get(series.noto)?.get(custodian())).toBe(0n);
     expect((await biGet('/v1/dfabi/balances')).json()).toContainEqual(expect.objectContaining({ noto: series.noto, issuerInventory: '0', circulatingSupply: raw(sold!.nominal).toString() }));
     // Once per Tranche Reference: the burn went out under its own key, and a second proposal is refused.
-    expect(s.ledger.receipts.has(`dfabi-inventory-burn/${burned.id}`)).toBe(true);
+    expect(s.ledger.receipts.has(`dfabi-inventory-burn/${burned.id}/retry-1`)).toBe(true);
     expect((await propose(series.tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:inventory-burn-exists' });
 
     // Reconciliation: M = N_s + N_b holds for the Tranche; a mint around the hook into bi.custodian breaks it.
@@ -823,7 +827,7 @@ describe('Primary Award proceeds sweep: the RD a Tranche received goes to the is
     expect(await credit(made.conversionReference)).toMatchObject({ account: 'bi.monetary-operations', amount: sold.settlementAmount });
     expect(await monetaryOperations()).toBe(issuerBefore + BigInt(sold.settlementAmount));
     // Once per Tranche: the authorization and the burn went out under one key each; a second proposal is refused.
-    expect(s.ledger.receipts.has(`proceeds-sweep/${made.conversionReference}/burn`)).toBe(true);
+    expect(s.ledger.receipts.has(`proceeds-sweep/${made.conversionReference}/burn/retry-1`)).toBe(true);
     expect((await propose(tranche)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:proceeds-sweep-exists' });
 
     // AC-03.4: a run after the sweep finds T = S + I_p + R_p.

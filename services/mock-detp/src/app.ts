@@ -2,7 +2,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import swagger from '@fastify/swagger';
 import Fastify, { type FastifyError, type FastifyRequest } from 'fastify';
 import type pg from 'pg';
-import { conventionProblem, priceFromYield, settlementAmount, type Convention } from '@rd-v2/convention';
+import { conventionProblem, formatPercent, percentUnits, priceFromYield, settlementAmount, type Convention } from '@rd-v2/convention';
 
 export interface AppOptions {
   pool: pg.Pool;
@@ -33,20 +33,11 @@ type Method = 'MULTIPLE_PRICE' | 'UNIFORM_PRICE';
 type Quote = 'PRICE' | 'YIELD';
 
 const rupiah = { type: 'string', pattern: '^[1-9][0-9]{0,17}$', description: 'Nominal in rupiah' } as const;
-/** A price or yield in percent, up to four decimals. */
-const percent = { type: 'string', pattern: '^[0-9]{1,4}(\\.[0-9]{1,4})?$' } as const;
+/** A price or yield in percent, up to five decimals. */
+const percent = { type: 'string', pattern: '^[0-9]{1,4}(\\.[0-9]{1,5})?$' } as const;
 const uuid = { type: 'string', format: 'uuid' } as const;
 const idParams = { type: 'object', required: ['id'], properties: { id: uuid } } as const;
 const actorBody = { type: 'object', required: ['actor'], additionalProperties: false, properties: { actor: { ...uuid, description: 'The BI User acting' } } } as const;
-
-/** Ten-thousandths of a percent back to a percent string. */
-const formatScaled = (units: bigint) => `${units / 10_000n}.${(units % 10_000n).toString().padStart(4, '0')}`;
-
-/** A percent as an integer of ten-thousandths, compared and multiplied exactly. */
-const scaled = (value: string) => {
-  const [whole, fraction = ''] = value.split('.');
-  return BigInt(whole + fraction.padEnd(4, '0'));
-};
 
 interface AuctionRow {
   id: string;
@@ -466,9 +457,9 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
       if (rate === null || (a.quote === 'PRICE' ? yld : price) !== null) {
         throw new Problem(422, 'wrong-quote', `Bids in this Auction name a ${a.quote === 'PRICE' ? 'price' : 'yield'} only`);
       }
-      if (scaled(rate) === 0n) throw new Problem(422, 'invalid-rate', 'A price or yield must be above zero');
+      if (percentUnits(rate) === 0n) throw new Problem(422, 'invalid-rate', 'A price or yield must be above zero');
       // A yield bid is checked at the price its yield gives under the convention, as its Award would be.
-      const priced = price ?? formatScaled(priceFromYield(a.convention, a.settlement_date, yld!));
+      const priced = price ?? formatPercent(priceFromYield(a.convention, a.settlement_date, yld!));
       if (settlementAmount(a.convention, a.settlement_date, nominal, priced) === null) {
         throw new Problem(422, 'settlement-not-whole-sen', 'The settlement amount must be whole sen');
       }
@@ -547,8 +538,8 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
           if ((a.quote === 'YIELD') !== (award.yield !== undefined)) {
             throw new Problem(422, 'wrong-quote', a.quote === 'YIELD' ? 'An Award of a yield Auction names its yield' : 'An Award of a price Auction names no yield');
           }
-          if (scaled(award.price) === 0n) throw new Problem(422, 'invalid-rate', 'A price must be above zero');
-          if (award.yield !== undefined && priceFromYield(a.convention, a.settlement_date, award.yield) !== scaled(award.price)) {
+          if (percentUnits(award.price) === 0n) throw new Problem(422, 'invalid-rate', 'A price must be above zero');
+          if (award.yield !== undefined && priceFromYield(a.convention, a.settlement_date, award.yield) !== percentUnits(award.price)) {
             throw new Problem(422, 'price-not-convention', "The Award price does not follow from its yield under the Series' calculation convention");
           }
           awarded.push({ award, bid });
@@ -645,7 +636,7 @@ export async function buildApp({ pool, apiToken, logLevel, now = () => new Date(
  * earlier receipt.
  */
 function ranking(quote: Quote, bids: BidRow[]) {
-  const rate = (b: BidRow) => scaled((quote === 'PRICE' ? b.price : b.yield)!);
+  const rate = (b: BidRow) => percentUnits((quote === 'PRICE' ? b.price : b.yield)!);
   return [...bids].sort((x, y) => {
     const [rx, ry] = [rate(x), rate(y)];
     if (rx !== ry) return (quote === 'PRICE' ? ry > rx : rx > ry) ? 1 : -1;
@@ -670,12 +661,12 @@ function inRankOrder(quote: Quote, bids: BidRow[], awarded: { award: AwardInput;
  */
 function followsMethod(a: Pick<AuctionRow, 'method' | 'quote'>, awarded: { award: AwardInput; bid: BidRow }[]) {
   const byPrice = a.quote === 'PRICE';
-  const awardRate = (w: AwardInput) => scaled(byPrice ? w.price : w.yield!);
-  const bidRate = (b: BidRow) => scaled((byPrice ? b.price : b.yield)!);
+  const awardRate = (w: AwardInput) => percentUnits(byPrice ? w.price : w.yield!);
+  const bidRate = (b: BidRow) => percentUnits((byPrice ? b.price : b.yield)!);
   if (a.method === 'MULTIPLE_PRICE') return awarded.every(({ award, bid }) => awardRate(award) === bidRate(bid));
   if (!awarded.length) return true;
   const rates = awarded.map(({ bid }) => bidRate(bid));
   const stopOut = rates.reduce((worst, r) => (byPrice ? (r < worst ? r : worst) : r > worst ? r : worst));
-  const price = scaled(awarded[0]!.award.price);
-  return awarded.every(({ award }) => awardRate(award) === stopOut && scaled(award.price) === price);
+  const price = percentUnits(awarded[0]!.award.price);
+  return awarded.every(({ award }) => awardRate(award) === stopOut && percentUnits(award.price) === price);
 }

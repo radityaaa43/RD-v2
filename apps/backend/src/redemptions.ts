@@ -27,21 +27,20 @@ import {
   walletOnLedger,
   withConversionLock,
   type ConversionRow,
-} from './conversions.ts';
+} from './conversion-record.ts';
 import { transaction } from './db.ts';
-import { rdInstance, rdSigningIdentities } from './deployments.ts';
+import { rdInstance, rdSigningIdentities } from './instances.ts';
 import { isCompromised } from './integrity.ts';
 import { ledgerListener } from './ledger-events.ts';
 import { enqueueMessage, markSettlementFinalized } from './messaging.ts';
+import { book } from './giro.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import type { NotoLockEvent, PaladinAdapter, PreparedLock } from './paladin.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 import { currentRdPolicy, redemptionRefusal } from './rd-policy.ts';
-import { currentPause } from './reconciliation.ts';
+import { currentPause } from './pauses.ts';
 import type { Attempt, RecoveryEngine } from './recovery.ts';
 
-export const redemptionStatuses = ['REDEMPTION_REQUESTED', 'LOCKED', 'DELEGATED', 'BURNED', 'CREDIT_PENDING', 'REDEEMED', 'CANCELLED'] as const;
-export type RedemptionStatus = (typeof redemptionStatuses)[number] | 'REJECTED';
 const finalStatuses = ['REDEEMED', 'REJECTED', 'CANCELLED'];
 const finalList = finalStatuses.map((s) => `'${s}'`).join(', ');
 /** Before the burn is final: what a cancel may still return. */
@@ -315,12 +314,8 @@ export function redemptions({ pool, engine, organization, paladin, mockRtgs, pol
       return true;
     }
 
-    // CREDIT_PENDING: status first, so a credit whose reply was lost is found and never booked twice (spec §7.3).
-    const request = { reference: attempt.idempotencyKeys.rtgsCredit!, type: 'credit' as const, account: `giro.${c.organization_id}`, amount: c.amount };
-    const confirmation = (await mockRtgs.find('credit', request.reference)) ?? (await mockRtgs.move(request));
-    if (confirmation.account !== request.account || confirmation.amount !== request.amount || !(await mockRtgs.verify(confirmation))) {
-      throw new Error('the Mock RTGS credit does not verify');
-    }
+    // CREDIT_PENDING
+    const confirmation = await book(pool, mockRtgs, { reference: attempt.idempotencyKeys.rtgsCredit!, type: 'credit', account: `giro.${c.organization_id}`, amount: c.amount });
     await transaction(pool, async (db) => {
       await advance(db, c.id, 'REDEEMED', { credit_confirmation: confirmation });
       await enqueueMessage(db, { ...resultOf(c, { status: 'REDEEMED', conversionReference: c.reference, ledger: c.finality }), recipientOrganizationId: c.organization_id });

@@ -402,7 +402,7 @@ The cutoff and Record Date values are sandbox conventions, not a claim about eve
 
 | | SRBI (true discount, ACT/360) | SBN (fixed coupon, ACT/ACT ICMA) |
 |---|---|---|
-| price from yield | `P = 100 / (1 + y · d / 360)`, `d` the days from the settlement date to Maturity; exact, rounded half up to scale 4 | the coupon flows and redemption discounted at `y / 2` per quasi-coupon period, the first period fractional, long first coupon by quasi-coupon dates; clean price rounded to scale 4 |
+| price from yield | `P = 100 / (1 + y · d / 360)`, `d` the days from the settlement date to Maturity; exact, rounded half up to five decimals | the coupon flows and redemption discounted at `y / 2` per quasi-coupon period, the first period fractional, long first coupon by quasi-coupon dates; clean price rounded half up to five decimals |
 | cash settlement amount | `Nominal × P / 100` | `Nominal × P / 100` plus accrued interest since the last (quasi-)coupon date, ACT/ACT ICMA |
 | rounding | `Nominal × P / 100` must be whole sen: a bid or Award whose amount is not is refused, never rounded | the same for the principal; accrued interest rounded half up to whole sen |
 

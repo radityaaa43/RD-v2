@@ -5,6 +5,7 @@ import type { OrganizationConfig } from './config.ts';
 import type { IpfsAdapter } from './ipfs.ts';
 import type { PeerDirectory } from './peers.ts';
 import { assertOperable } from './integrity.ts';
+import { assertMayDecide } from './decisions.ts';
 import { operations, resolveSigner, type Operation, type OperationName } from './operations.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
@@ -88,9 +89,6 @@ export async function instructionRoutes(
     return rows[0];
   };
 
-  const makerRevoked = async (makerId: string) =>
-    (await pool.query('SELECT 1 FROM app_user WHERE id = $1 AND revoked_at IS NOT NULL', [makerId])).rowCount === 1;
-
   app.post<{ Body: { operation: OperationName; payload: object } }>(
     '/v1/instructions',
     {
@@ -173,12 +171,7 @@ export async function instructionRoutes(
         if (!holdsOne(request, operation.checkers)) {
           await refuse(pool, request, action, target, new Problem(403, 'forbidden', 'Not allowed for your Business Roles'));
         }
-        if (instruction.maker_id === request.user!.id) {
-          await refuse(pool, request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
-        }
-        if (decision === 'approve' && (await makerRevoked(instruction.maker_id))) {
-          await refuse(pool, request, action, target, new Problem(409, 'maker-revoked', 'The maker of this instruction has been revoked'));
-        }
+        await assertMayDecide(pool, request, action, target, { maker: instruction.maker_id, approves: decision === 'approve' });
         if (decision === 'approve' && operation.seriesCode) {
           await assertOperable(pool, operation.seriesCode).catch((problem: Problem) => refuse(pool, request, action, target, problem));
         }

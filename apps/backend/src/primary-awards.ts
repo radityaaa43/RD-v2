@@ -30,16 +30,19 @@ import { checkCalendarVersion, heldVersions } from './calendar.ts';
 import { awardCommitment } from './commitments.ts';
 import { biOrganizationId, ledgerUnitsPerRupiah, type OrganizationConfig } from './config.ts';
 import { transaction } from './db.ts';
-import { dfabiSigningIdentities, rdInstance } from './deployments.ts';
+import { biSeriesInstance, dfabiSigningIdentities, rdInstance } from './instances.ts';
+import { ledgerWrite } from './ledger-writes.ts';
+import { seriesPolicyChange } from './series-policy.ts';
 import { enqueueMessage, markSettlementFinalized, type Messaging } from './messaging.ts';
-import { priceFromYield, settlementAmount } from '@rd-v2/convention';
+import { percentUnits, priceFromYield, settlementAmount } from '@rd-v2/convention';
 import type { Convention, MockDetpAdapter, PricingMethod } from './mock-detp.ts';
 import type { BesuAdapter } from './besu.ts';
-import type { HookGroup, PaladinAdapter, PreparedLock } from './paladin.ts';
+import type { PaladinAdapter, PreparedLock } from './paladin.ts';
 import { audit, refuse } from './audit.ts';
 import { burnInventory } from './inventory-burns.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 import type { Attempt, RecoveryEngine } from './recovery.ts';
+import { awardOperation as operationType, finalAwardStatuses as finalStatuses } from './tranche-distribution.ts';
 
 export const awardStatuses = [
   'AWARDED',
@@ -57,7 +60,6 @@ export const awardStatuses = [
   'FAILED',
 ] as const;
 export type AwardStatus = (typeof awardStatuses)[number];
-const finalStatuses: AwardStatus[] = ['SETTLED', 'CANCELLED', 'FAILED'];
 const finalList = finalStatuses.map((s) => `'${s}'`).join(', ');
 /** Before the atom is final: what recovery may still end without a settlement. */
 const recoverable: AwardStatus[] = ['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'EXECUTING'];
@@ -65,7 +67,6 @@ const recoverable: AwardStatus[] = ['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGA
 const cancellable: AwardStatus[] = ['AWARDED', ...recoverable, 'RECOVERY_PENDING'];
 const cancellableList = cancellable.map((s) => `'${s}'`).join(', ');
 
-const operationType = 'dfabi.primary-award';
 /** The default atom deadline D_trade (spec §6.2). */
 export const defaultAtomDeadlineMs = 30 * 60_000;
 
@@ -77,12 +78,6 @@ interface AuctionAnnouncement {
   method: PricingMethod;
   convention: Convention;
 }
-
-/** A percent (up to four decimals) as an integer of ten-thousandths, as `priceFromYield` returns it. */
-const percentUnits = (value: string) => {
-  const [whole, fraction = ''] = value.split('.');
-  return BigInt(whole! + fraction.padEnd(4, '0'));
-};
 
 interface AwardRow {
   award_reference: string;
@@ -294,53 +289,10 @@ export interface PrimaryAwardsOptions {
   log: FastifyBaseLogger;
 }
 
-/** The Series' Asset Instance on BI: its hook group, hook and Noto. */
-export async function biSeriesInstance(db: pg.Pool, seriesCode: string) {
-  const { rows } = await db.query<{ instance_id: string; group_id: string; group_address: string; hook_address: string; noto_address: string }>(
-    `SELECT a.instance_id, g.verification->>'groupId' AS group_id, a.group_address, a.hook_address, a.noto_address
-       FROM asset_instance a JOIN deployment_step g ON g.asset_instance_id = a.id AND g.step = 'create-hook-group'
-      WHERE a.series_code = $1 AND a.status = 'ACTIVE'`,
-    [seriesCode],
-  );
-  const r = rows[0];
-  return r && { instanceId: r.instance_id.toLowerCase(), group: { id: r.group_id, address: r.group_address } satisfies HookGroup, hook: r.hook_address, noto: r.noto_address };
-}
-
 /** An active Asset Instance as AssetRegistry shows it: how a bank knows a Series and RD. */
 async function registered(db: pg.Pool, seriesCode: string) {
   const { rows } = await db.query<{ instance_id: string; noto_address: string }>(`SELECT instance_id, noto_address FROM registry_instance WHERE series_code = $1 AND status = 'ACTIVE'`, [seriesCode]);
   return rows[0] && { instanceId: rows[0].instance_id.toLowerCase(), noto: rows[0].noto_address };
-}
-
-/**
- * A Tranche's distribution on BI (spec §5.6): its Awards not yet terminal, whether any lock of any Award is still active
- * on the ledger (both legs, and every lock its attempts tracked), and N_s, the settled Nominal in rupiah.
- */
-export async function trancheDistribution(pool: pg.Pool, paladin: PaladinAdapter, trancheReference: string) {
-  const { rows } = await pool.query<AwardRow & { locks: { noto: string; lockId: string }[] | null }>(
-    `SELECT ${columns}, (SELECT jsonb_agg(l) FROM settlement_attempt a, jsonb_array_elements(a.locks) l
-                          WHERE a.operation_type = $2 AND a.business_reference = w.award_reference) AS locks
-       FROM primary_award w WHERE tranche_reference = $1`,
-    [trancheReference, operationType],
-  );
-  const [series, rd] = [await biSeriesInstance(pool, rows[0]?.series_code ?? ''), await rdInstance(pool, { orCompromised: true })];
-  const locks = new Map<string, string>();
-  for (const w of rows) {
-    for (const l of w.locks ?? []) locks.set(l.lockId, l.noto);
-    if (w.dfabi_lock && series) locks.set(w.dfabi_lock.lockId, series.noto);
-    if (w.rd_lock && rd) locks.set(w.rd_lock.lockId, rd.noto);
-  }
-  let locked = false;
-  for (const [lockId, noto] of locks) if ((await paladin.notoLock(noto, lockId)).active) locked = true;
-  return {
-    open: rows.filter((w) => !finalStatuses.includes(w.status)).length,
-    locked,
-    /** The Nominal of every Award BI has discovered for the Tranche, rupiah. */
-    awarded: rows.reduce((sum, w) => sum + BigInt(w.nominal), 0n),
-    settled: rows.filter((w) => w.status === 'SETTLED').reduce((sum, w) => sum + BigInt(w.nominal), 0n),
-    /** The RD the settled Awards paid into bi.rd.treasury, raw units: the Tranche's proceeds (spec §5.11). */
-    received: rows.filter((w) => w.status === 'SETTLED').reduce((sum, w) => sum + BigInt(w.settlement_amount), 0n),
-  };
 }
 
 /** The `dfabi.primary-award` handler of this Organization's Recovery Engine: BI's side or a bank's, by its role. */
@@ -471,24 +423,28 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
         WHERE m.status = 'APPROVED' AND m.minted IS NULL`,
     );
     for (const m of rows) {
-      const series = await biSeriesInstance(pool, m.series_code);
-      if (!series) continue;
-      const custodianAddress = await paladin.resolveSigningIdentity(custodian!);
-      const eligibilityKey = `dfabi-eligibility/${series.instanceId}/custodian`;
-      await paladin.dfabiPolicyChange(eligibilityKey, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setEligible', [custodianAddress, true]);
-      await auditGrant(eligibilityKey, `dfabi-eligibility ${series.instanceId} ${custodian} for Tranche ${m.tranche_reference}`);
-      const receipt = await paladin.mintNoto(
-        `dfabi-mint/${m.id}`,
-        series.noto,
-        dfabiSigningIdentities.minter,
-        custodian!,
-        (BigInt(m.amount) * ledgerUnitsPerRupiah).toString(),
-        keccakText(m.tranche_reference),
-      );
-      // A receipt is progress: the mint is final once its Transfer is in a confirmed block this node indexed (spec §7.4).
-      const final = (await paladin.notoTransfers(series.noto, receipt.blockNumber)).find((t) => t.transactionHash === receipt.transactionHash);
-      if (final) await pool.query('UPDATE mint_authorization SET minted = $2 WHERE id = $1', [m.id, { transactionHash: final.transactionHash, blockNumber: final.blockNumber }]);
+      try {
+        await mintOne(paladin, m);
+      } catch {
+        // One Tranche's refused mint never holds the others, nor the Awards.
+        log.warn({ errorCategory: 'tranche-mint-failed', mintAuthorizationId: m.id }, "A Tranche's mint failed; it is retried");
+      }
     }
+  }
+
+  async function mintOne(paladin: PaladinAdapter, m: { id: string; amount: string; tranche_reference: string; series_code: string }) {
+    const series = await biSeriesInstance(pool, m.series_code);
+    if (!series) return;
+    const custodianAddress = await paladin.resolveSigningIdentity(custodian!);
+    const eligibilityKey = `dfabi-eligibility/${series.instanceId}/custodian`;
+    await ledgerWrite(pool, eligibilityKey, (key) => seriesPolicyChange(pool, paladin, key, series, 'setEligible', [custodianAddress, true]));
+    await auditGrant(eligibilityKey, `dfabi-eligibility ${series.instanceId} ${custodian} for Tranche ${m.tranche_reference}`);
+    const receipt = await ledgerWrite(pool, `dfabi-mint/${m.id}`, (key) =>
+      paladin.mintNoto(key, series.noto, dfabiSigningIdentities.minter, custodian!, (BigInt(m.amount) * ledgerUnitsPerRupiah).toString(), keccakText(m.tranche_reference)),
+    );
+    // A receipt is progress: the mint is final once its Transfer is in a confirmed block this node indexed (spec §7.4).
+    const final = (await paladin.notoTransfers(series.noto, receipt.blockNumber)).find((t) => t.transactionHash === receipt.transactionHash);
+    if (final) await pool.query('UPDATE mint_authorization SET minted = $2 WHERE id = $1', [m.id, { transactionHash: final.transactionHash, blockNumber: final.blockNumber }]);
   }
 
   /** Takes a minted Tranche's approved Awards from Mock D-ETP, all of them at once, as settlement instructions. */
@@ -578,10 +534,13 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
       }
       if (!w.calendar_version) return wait(w, 'BI holds no Business Calendar version in effect on the settlement date');
       const holdingName = `${w.organization_id}.dfabi.holding@${w.organization_id}`;
-      const eligible = await engine.submit(attempt, 'eligibility', async (key) =>
-        paladin.dfabiPolicyChange(key, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setEligible', [await paladin.resolveSigningIdentity(holdingName), true]),
-      );
-      if (eligible.status !== 'success') return wait(w, `the DFABI Holding Wallet is not eligible yet: ${eligible.status === 'failed' ? eligible.failure : 'submitted, not confirmed'}`);
+      try {
+        await ledgerWrite(pool, keyOf(attempt, 'eligibility'), async (key) =>
+          seriesPolicyChange(pool, paladin, key, series, 'setEligible', [await paladin.resolveSigningIdentity(holdingName), true]),
+        );
+      } catch (err) {
+        return wait(w, `the DFABI Holding Wallet is not eligible yet: ${(err as Error).message}`);
+      }
       await auditGrant(keyOf(attempt, 'eligibility'), `dfabi-eligibility ${series.instanceId} ${w.organization_id}.dfabi.holding for Award ${w.award_reference}`);
       let locked: { lockId: string } | undefined;
       const lock = await engine.submit(attempt, 'lock', async (key) => (locked = await paladin.lockNoto(key, series.noto, custodian!, nominalRaw(w))).receipt, { newOperation: true });

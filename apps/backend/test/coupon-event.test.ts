@@ -7,11 +7,11 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { couponPaymentKey } from '../src/commitments.ts';
 import { MockRtgsRefusal, type MockRtgsAdapter } from '../src/mock-rtgs.ts';
 import type { NotoCoinEvent } from '../src/paladin.ts';
-import { startIssuanceStacks, until } from './issuance-stacks.ts';
+import { refuseFirstTries, retriedWrites, startIssuanceStacks, until } from './issuance-stacks.ts';
 import { call, clock, signed } from './peer-stack.ts';
 import { scriptedPaladin } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
-import { approvedRdPolicyChange } from './rd-policy-change.ts';
+import { approvedRdPolicyChange, setCirculationLimit } from './rd-policy-change.ts';
 
 const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
 // The first coupon, Thursday 15 July 2027, has its Record Date two business days before: Tuesday 13 July.
@@ -57,8 +57,11 @@ const events = async (side: 'bi' | 'bri') =>
 
 beforeAll(async () => {
   s = await startIssuanceStacks(faultyRtgs, {}, { settlementGuardAddress: '0x00000000000000000000000000000000000000a1', reconciliationIntervalMs: 50 });
+  await refuseFirstTries(s, 'coupon-event/.+/register|freeze-window/.+');
   await s.bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   issuer = await s.bi.stack.signIn('bi.issuer-rep');
+  // No RD may circulate until the funding tests say so.
+  await setCirculationLimit(s.bi.stack.app, await s.bi.stack.signIn('bi.policy-admin'), s.biApprover, '100');
   const product = (await biPost('/v1/products', s.biOperator, { name: 'SBN freeze', preset: 'SBN', contractModule: 'fixed-coupon-module/1.0.0', recordDateFreezeWindow: true })).json();
   const series = (await biPost('/v1/series', s.biOperator, { productId: product.id, terms: sbnTerms })).json();
   await biPost(`/v1/series/${series.id}/submit`, s.biOperator);
@@ -136,6 +139,7 @@ async function distributed(assetInstanceId: string, instanceId: string, minted: 
 
 afterAll(async () => {
   clock.offsetMs = 0;
+  expect(await retriedWrites(s)).toEqual(['coupon-event/register', 'freeze-window']);
   await s.stop();
 });
 
@@ -323,6 +327,14 @@ describe('paying a Coupon Event', () => {
     event = (await events('bi')).find((e) => e.status === 'REGISTERED') as PaidCouponEvent;
   });
 
+  it('debits nothing while the RD hook would refuse the mint, and funds the event by itself once it would not', async () => {
+    const held = await untilEvent(event.eventId, (e) => !!e.paymentFailure);
+    expect(held).toMatchObject({ paymentStatus: null, paymentFailure: expect.stringMatching(/limit on RD in circulation/) });
+    expect(await government()).toBe(governmentSeed);
+
+    await setCirculationLimit(s.bi.stack.app, policyAdmin, s.biApprover);
+  });
+
   it('funds the approved total once from the Government account and mints it to the Treasury Wallet under one funding Conversion Reference (AC-10.1)', async () => {
     const funded = await untilEvent(event.eventId, (e) => e.paymentStatus === 'SCHEDULED');
 
@@ -490,7 +502,7 @@ describe('paying a Coupon Event', () => {
     s.biScript.queue = undefined;
     s.ledger.flush();
 
-    const held = await untilEvent(funding!.eventId, (e) => e.paymentStatus === 'AUTHORIZATION_PENDING' && /InvalidCommitment/.test(e.paymentFailure ?? ''));
+    const held = await untilEvent(funding!.eventId, (e) => e.held === true && e.paymentStatus === 'AUTHORIZATION_PENDING' && /InvalidCommitment/.test(e.paymentFailure ?? ''));
     expect(held.entitlements.map((n) => n.status)).toEqual(['APPROVED', 'APPROVED']);
     expect(rdBalance('bi', 'bi.rd.treasury')).toBe(raw(162_500));
     // Corrected, it still stays held: nothing resumes without the override.

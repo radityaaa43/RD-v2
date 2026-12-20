@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import swagger from '@fastify/swagger';
-import Fastify, { type FastifyError, type FastifyRequest } from 'fastify';
+import Fastify from 'fastify';
 import type pg from 'pg';
 import { assetInstanceRoutes } from './asset-instances.ts';
 import { auctionRoutes } from './auctions.ts';
@@ -13,6 +13,7 @@ import { conversionRoutes, issuances } from './conversions.ts';
 import { deployments as createDeployments } from './deployments.ts';
 import { integrityMonitor } from './integrity.ts';
 import type { IpfsAdapter } from './ipfs.ts';
+import { loggerOptions } from './logger.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import type { PeerDirectory } from './peers.ts';
 import { registerProblemHandlers } from './problem.ts';
@@ -23,7 +24,7 @@ import { rtgsRoutes, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { primaryAwardRoutes, primaryAwards } from './primary-awards.ts';
 import { couponEventRoutes, couponEventScheduler } from './coupon-events.ts';
 import { couponPayments } from './coupon-payments.ts';
-import { defaultConversionTimeLimitMs } from './conversions.ts';
+import { defaultConversionTimeLimitMs } from './conversion-record.ts';
 import { dfabiPolicy, dfabiPolicyRoutes } from './dfabi-policy.ts';
 import { maturityRedemptionRoutes, maturityRedemptions } from './maturity-redemptions.ts';
 import { productRoutes } from './products.ts';
@@ -66,17 +67,6 @@ export interface AppOptions {
   /** The clock business dates are taken from; the system clock when absent. */
   now?: () => Date;
 }
-
-/** Logger options of every listener of this backend. */
-export const loggerOptions = (level: string, stream?: AppOptions['logStream']) => ({
-  level,
-  stream,
-  // Allow-list only (spec §7.7): never the raw URL, headers, body or error message, which can carry forbidden data.
-  serializers: {
-    req: (req: FastifyRequest) => ({ method: req.method, route: req.routeOptions.url ?? 'unmatched' }),
-    err: (err: FastifyError) => ({ type: err.code ?? err.name, message: '[redacted]', stack: '[redacted]' }),
-  },
-});
 
 export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mockDetp, peers, logStream, now = () => new Date() }: AppOptions) {
   const app = Fastify({

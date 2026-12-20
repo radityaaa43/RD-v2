@@ -19,7 +19,7 @@ const conventionOf = (t: SeriesTerms): Convention => ({ ...t, type: t.interestTy
 
 /**
  * Accrued interest and Settlement Amount in raw ledger units, as decimal strings; null when Nominal × clean price is not
- * whole sen. `nominal` in rupiah, `cleanPrice` in percent with at most four decimals.
+ * whole sen. `nominal` in rupiah, `cleanPrice` in percent with at most five decimals.
  */
 export function tradeAmounts(t: SeriesTerms, settlementDate: string, nominal: string, cleanPrice: string): { accruedInterest: string; settlementAmount: string } | null {
   const amount = settlementAmount(conventionOf(t), settlementDate, nominal, cleanPrice);

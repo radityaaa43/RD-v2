@@ -5,8 +5,10 @@
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { biOrganizationId } from './config.ts';
-import { rdInstance, rdSigningIdentities } from './deployments.ts';
+import { locked } from './db.ts';
+import { rdInstance, rdSigningIdentities } from './instances.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
+import { ledgerWrite } from './ledger-writes.ts';
 import { isLedgerRevert, type HookGroup, type HookMethod, type PaladinAdapter } from './paladin.ts';
 import type { PeerDirectory } from './peers.ts';
 import { errorResponses, Problem } from './problem.ts';
@@ -121,7 +123,9 @@ interface VersionRow {
   changed_by: string | null;
   changed_by_name?: string | null;
   checker_id: string | null;
+  instruction_id: string | null;
   transaction_hash: string | null;
+  ledger_key: string;
   created_at: Date;
 }
 
@@ -206,12 +210,11 @@ export async function currentRdPolicy(db: pg.Pool | pg.PoolClient, instanceId: s
 }
 
 /**
- * BI's pre-check of an RD Issuance against the policy in force (spec §5.2 step 3), so the hook's refusal of the mint
- * never comes after the debit. The circulation cap and maximum balance need the reconciled mirror: the hook alone
- * checks them.
+ * BI's pre-check of an RD mint against the policy in force (spec §5.2 step 3). The circulation cap and the maximum balance
+ * need what the hook holds: `reserveMint` checks them.
  */
-export function issuanceRefusal(current: Awaited<ReturnType<typeof currentRdPolicy>>, c: { organization_id: string; wallet: string; amount: string }) {
-  return conversionRefusal(current, c, 'perIssuance');
+export function mintPolicyRefusal(current: Awaited<ReturnType<typeof currentRdPolicy>>, m: { organizationId: string; wallet: string; amount: string; perIssuance: boolean }) {
+  return conversionRefusal(current, { organization_id: m.organizationId, wallet: m.wallet, amount: m.amount }, m.perIssuance ? 'perIssuance' : null);
 }
 
 /**
@@ -225,14 +228,14 @@ export function redemptionRefusal(current: Awaited<ReturnType<typeof currentRdPo
 function conversionRefusal(
   current: Awaited<ReturnType<typeof currentRdPolicy>>,
   c: { organization_id: string; wallet: string; amount: string },
-  limit: 'perIssuance' | 'perRedemption',
+  limit: 'perIssuance' | 'perRedemption' | null,
 ) {
   if (!current) return 'RD has no recorded policy';
   const { limits, paused, marketOpen, frozenWallets } = current.policy;
   if (paused) return 'RD is paused';
   if (!marketOpen) return 'The RD market is closed';
   if (frozenWallets.some(sameWallet({ organizationId: c.organization_id, wallet: c.wallet }))) return 'The wallet is frozen';
-  if (limits[limit] !== '0' && BigInt(c.amount) > BigInt(limits[limit])) return `The amount is above the ${limit === 'perIssuance' ? 'per-issuance' : 'per-redemption'} limit`;
+  if (limit && limits[limit] !== '0' && BigInt(c.amount) > BigInt(limits[limit])) return `The amount is above the ${limit === 'perIssuance' ? 'per-issuance' : 'per-redemption'} limit`;
   return null;
 }
 
@@ -254,7 +257,7 @@ export function couponPaymentRefusal(current: Awaited<ReturnType<typeof currentR
   return null;
 }
 
-const ledgerFailure = () => new Problem(502, 'ledger-write-failed', 'The RD hook did not confirm the policy change');
+const ledgerFailure = (cause?: unknown) => Object.assign(new Problem(502, 'ledger-write-failed', 'The RD hook did not confirm the policy change'), { cause });
 
 /** An RD instance's hook, as the deployment saga recorded it. */
 export interface RdHook {
@@ -264,29 +267,21 @@ export interface RdHook {
 }
 
 /** Runs `work` holding the RD instance's policy lock (session level: it spans the ledger write). */
-async function policyLocked<T>(pool: pg.Pool, rd: RdHook, work: (client: pg.PoolClient) => Promise<T>) {
-  const client = await pool.connect();
-  const lock = `rd-policy:${rd.instanceId}`;
-  try {
-    await client.query('SELECT pg_advisory_lock(hashtext($1))', [lock]);
-    try {
-      return await work(client);
-    } finally {
-      await client.query('SELECT pg_advisory_unlock(hashtext($1))', [lock]);
-    }
-  } finally {
-    client.release();
-  }
-}
+const policyLocked = <T>(pool: pg.Pool, rd: RdHook, work: (client: pg.PoolClient) => Promise<T>) => locked(pool, `rd-policy:${rd.instanceId}`, work);
 
 /**
  * Sends a PENDING version to the hook under its own idempotency key, so a lost reply is found, not sent twice: APPLIED once
- * it lands. A change the hook refused is dropped; any other failure keeps it PENDING.
+ * it lands. A change the hook refused is dropped; any other failure keeps it PENDING. An approved pause or freeze is never
+ * dropped: it goes again until it lands.
  */
-async function send(client: pg.PoolClient, paladin: PaladinAdapter, rd: RdHook, row: VersionRow) {
-  const [method, args] = await hookCall(paladin, row.version, row.change as RdPolicyChange);
+// ponytail: that refused pause or freeze holds back every later RD policy change; queue changes if a hook ever refuses one alone.
+async function send(pool: pg.Pool, client: pg.PoolClient, paladin: PaladinAdapter, rd: RdHook, row: VersionRow) {
+  const change = row.change as RdPolicyChange;
+  const [method, args] = await hookCall(paladin, row.version, change);
+  const safety = row.instruction_id !== null && ((change.change === 'pause' && change.paused) || (change.change === 'freeze' && change.frozen));
+  const write = (key: string) => paladin.sendToHook(key, rd.group, rd.hook, rdSigningIdentities.policyAdmin, method, args);
   try {
-    const receipt = await paladin.sendToHook(`rd-policy/${rd.instanceId}/${row.version}`, rd.group, rd.hook, rdSigningIdentities.policyAdmin, method, args);
+    const receipt = await (safety ? ledgerWrite(pool, row.ledger_key, write, { safety }) : write(row.ledger_key));
     const { rows } = await client.query<VersionRow>(
       `UPDATE rd_policy_version v SET status = 'APPLIED', transaction_hash = $3 WHERE instance_id = $1 AND version = $2
        RETURNING v.*, (SELECT display_name FROM app_user WHERE id = v.changed_by) AS changed_by_name`,
@@ -294,10 +289,10 @@ async function send(client: pg.PoolClient, paladin: PaladinAdapter, rd: RdHook, 
     );
     return rows[0]!;
   } catch (err) {
-    if (isLedgerRevert(err)) {
+    if (isLedgerRevert(err) && !safety) {
       await client.query('DELETE FROM rd_policy_version WHERE instance_id = $1 AND version = $2', [rd.instanceId, row.version]);
     }
-    throw ledgerFailure();
+    throw ledgerFailure(err);
   }
 }
 
@@ -310,7 +305,7 @@ export async function applyRdPolicy(pool: pg.Pool, paladin: PaladinAdapter) {
   if (!rd) return;
   await policyLocked(pool, rd, async (client) => {
     const pending = await pendingOf(client, rd);
-    if (pending) await send(client, paladin, rd, pending);
+    if (pending) await send(pool, client, paladin, rd, pending);
   });
 }
 
@@ -323,14 +318,14 @@ export async function changeRdPolicy(pool: pg.Pool, paladin: PaladinAdapter, cha
   if (!rd) throw new Problem(409, 'rd-not-active', 'RD has no active Asset Instance');
   return policyLocked(pool, rd, async (client) => {
     const pending = await pendingOf(client, rd);
-    if (pending) await send(client, paladin, rd, pending).catch(() => undefined);
+    if (pending) await send(pool, client, paladin, rd, pending).catch(() => undefined);
     const current = await currentRdPolicy(client, rd.instanceId);
     if (!current || current.pending) throw ledgerFailure();
     const { rows } = await client.query<VersionRow>(
       `INSERT INTO rd_policy_version (instance_id, version, status, change, policy, changed_by) VALUES ($1, $2, 'PENDING', $3, $4, $5) RETURNING *`,
       [rd.instanceId, current.policyVersion + 1, change, applyChange(current.policy, change), actorId],
     );
-    return toVersion(await send(client, paladin, rd, rows[0]!));
+    return toVersion(await send(pool, client, paladin, rd, rows[0]!));
   });
 }
 

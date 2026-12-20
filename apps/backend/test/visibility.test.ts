@@ -91,6 +91,7 @@ describe('BI: who reads what (spec §8.4)', () => {
       'GET /v1/instructions': [...biBusiness, 'bi.policy-admin'],
       'GET /v1/instructions/{id}': [...biBusiness, 'bi.policy-admin'],
       'GET /v1/rd/conversion-pause': [...biBusiness, 'bi.policy-admin'],
+      'GET /v1/dfabi/pauses': [...biBusiness, 'bi.policy-admin'],
       // Per-owner reconciliation detail: the Supervisor only; Operator and Approver see totals, the Policy Administrator no detail (§8.4).
       'GET /v1/reconciliation/runs': [...biBusiness, 'bi.policy-admin'],
       // Mirror correction (spec §9.7): asked for by a BI Operator, checked by a BI Approver, supervised. The plan's per-owner

@@ -24,7 +24,7 @@ const notYet: [RegExp, string][] = [
   [/LeaseLapsed|9f201845/i, 'the lapsed lease'],
   [/ConversionPaused|8be54e1c/i, 'the conversion pause'],
 ];
-const notYetOf = (failure: string) => notYet.find(([revert]) => revert.test(failure))?.[1];
+export const notYetOf = (failure: string) => notYet.find(([revert]) => revert.test(failure))?.[1];
 
 /** The default recovery grace period (spec §6.2): 5 minutes; it triggers recovery and never extends execution rights. */
 export const defaultRecoveryGracePeriodMs = 5 * 60_000;

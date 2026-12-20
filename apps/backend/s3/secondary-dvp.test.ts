@@ -9,7 +9,7 @@ import { id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { besuAdapter } from '../src/besu.ts';
 import type { OrganizationConfig } from '../src/config.ts';
-import { dfabiSigningIdentities, rdSigningIdentities } from '../src/deployments.ts';
+import { dfabiSigningIdentities, rdSigningIdentities } from '../src/instances.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter, type HookGroup, type RegistryMetadata } from '../src/paladin.ts';
 import { credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
@@ -231,6 +231,42 @@ describe('Secondary DvP between Bank Mandiri and Bank BRI on their own devnet no
     await until(() => dfabi(mandiriPaladin, 'mandiri'), (b) => b === 20n * DENOMINATION, minutes(2));
     evidence.policy = changes;
   }, minutes(10));
+
+  test("a frozen bank's transfer and any transfer of a paused Series are refused by the hook, until the release and the lift", async () => {
+    const transfer = (name: string) =>
+      mandiriPaladin.transferNoto(`${run}/dvp/${name}`, sbn.noto, 'mandiri.dfabi.holding', 'bri.dfabi.holding@bri', DENOMINATION.toString(), '0x');
+    const policyChange = async (frozen: boolean) => {
+      const id = await instruct(biStack, policyAdmin, biApprover, 'dfabi.freeze', { seriesCode: sbn.seriesCode, organizationId: 'mandiri', frozen });
+      const applied = await until(
+        async () => (await biStack.stack.pool.query<{ status: string; failure: string | null }>('SELECT status, failure FROM dfabi_policy_change WHERE instruction_id = $1', [id])).rows[0]!,
+        (c) => c.status !== 'PENDING',
+        minutes(3),
+      );
+      expect(applied).toEqual({ status: 'APPLIED', failure: null });
+    };
+    const pauses = async () => (await biStack.stack.app.inject({ method: 'GET', url: '/v1/dfabi/pauses', cookies: policyAdmin.cookies })).json() as { id: string; appliedOnLedger: boolean }[];
+    const before = await balances();
+
+    await policyChange(true);
+    const frozen = await transfer('while-frozen').catch((err: Error) => err.message);
+    expect(frozen).toMatch(/WalletFrozen/);
+    await policyChange(false);
+
+    await instruct(biStack, policyAdmin, biApprover, 'dfabi.pause', { seriesCode: sbn.seriesCode, reason: 'Devnet check' });
+    const [held] = await until(pauses, (ps) => ps.length === 1 && ps[0]!.appliedOnLedger, minutes(3));
+    const paused = await transfer('while-paused').catch((err: Error) => err.message);
+    expect(paused).toMatch(/SeriesPaused/);
+    const lift = await instruct(biStack, policyAdmin, biApprover, 'dfabi.pause.lift', { seriesCode: sbn.seriesCode, reason: 'Checked', pauseId: held!.id });
+    await until(async () => (await biStack.stack.pool.query('SELECT 1 FROM dfabi_pause WHERE instruction_id = $1 AND ledger IS NOT NULL', [lift])).rowCount, (n) => n === 1, minutes(3));
+
+    expect((await balances()).dfabi).toEqual(before.dfabi); // neither refused transfer moved anything
+    await transfer('after-release');
+    await until(() => dfabi(briPaladin, 'bri'), (b) => b === before.dfabi.bri + DENOMINATION, minutes(2));
+    // Back to Bank Mandiri, which sells all of its 20 Denominations below.
+    await briPaladin.transferNoto(`${run}/dvp/back`, sbn.noto, 'bri.dfabi.holding', 'mandiri.dfabi.holding@mandiri', DENOMINATION.toString(), '0x');
+    await until(() => dfabi(mandiriPaladin, 'mandiri'), (b) => b === before.dfabi.mandiri, minutes(2));
+    evidence.freezeAndPause = { frozen, paused };
+  }, minutes(15));
 
   test('a DvP agreed bank to bank settles both legs in one atom: DFABI Mandiri → BRI, RD BRI → Mandiri, the same Settlement Amount on both sides (AC-09.1, AC-09.2)', async () => {
     const before = await balances();

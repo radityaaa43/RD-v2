@@ -11,7 +11,13 @@ export interface Convention {
 /** Why the convention cannot hold, or null. */
 export function conventionProblem(c: Convention): string | null;
 
-/** The clean price in percent, in ten-thousandths (scale 4, half up), that `yieldValue` gives on `settlement`. */
+/** A price or yield in percent as an integer of hundred-thousandths (five decimals); throws on more decimals. */
+export function percentUnits(value: string): bigint;
+
+/** Hundred-thousandths of a percent back to a percent string. */
+export function formatPercent(value: bigint): string;
+
+/** The clean price in percent, in hundred-thousandths (five decimals, half up), that `yieldValue` gives on `settlement`. */
 export function priceFromYield(c: Convention, settlement: string, yieldValue: string): bigint;
 
 /**

@@ -51,6 +51,21 @@ export async function transaction<T>(pool: pg.Pool, work: (db: pg.PoolClient) =>
   }
 }
 
+/** Runs `work` holding the advisory lock `key`, one holder across every replica; waits while another holds it. */
+export async function locked<T>(pool: pg.Pool, key: string, work: (db: pg.PoolClient) => Promise<T>): Promise<T> {
+  const db = await pool.connect();
+  try {
+    await db.query('SELECT pg_advisory_lock(hashtext($1))', [key]);
+    try {
+      return await work(db);
+    } finally {
+      await db.query('SELECT pg_advisory_unlock(hashtext($1))', [key]);
+    }
+  } finally {
+    db.release();
+  }
+}
+
 /** Runs `work` holding the advisory lock `key`, one holder across every replica; `onBusy` answers when another holds it. */
 export async function tryLocked<T>(pool: pg.Pool, key: string, work: (db: pg.PoolClient) => Promise<T>, onBusy: () => T): Promise<T> {
   const db = await pool.connect();

@@ -12,12 +12,16 @@ import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { audit, refuse } from './audit.ts';
 import { conversionReferenceCommitment } from './commitments.ts';
-import { withConversionLock } from './conversions.ts';
+import { withConversionLock } from './conversion-record.ts';
 import { transaction } from './db.ts';
-import { rdInstance, rdSigningIdentities } from './deployments.ts';
+import { rdInstance, rdSigningIdentities } from './instances.ts';
+import { ledgerWrite } from './ledger-writes.ts';
+import { book } from './giro.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
+import { assertMayDecide } from './decisions.ts';
 import type { PaladinAdapter } from './paladin.ts';
-import { biSeriesInstance, trancheDistribution } from './primary-awards.ts';
+import { biSeriesInstance } from './instances.ts';
+import { trancheDistribution } from './tranche-distribution.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 
 const module = 'product-series';
@@ -124,7 +128,7 @@ async function sweepable(pool: pg.Pool, paladin: PaladinAdapter, custodian: stri
   return distribution.received;
 }
 
-/** Each approved sweep, step by step under its fixed keys: authorize, burn to finality, then credit the issuer. */
+/** Each approved sweep, step by step, each under its own key: authorize, burn to finality, then credit the issuer. */
 export function proceedsSweeps({ pool, paladin, mockRtgs, treasury, barrier, log }: { pool: pg.Pool; paladin?: PaladinAdapter; mockRtgs?: MockRtgsAdapter; treasury: string; barrier?: { open(): boolean }; log: FastifyBaseLogger }) {
   const wait = (id: string, why: string) => pool.query('UPDATE proceeds_sweep SET failure = $2 WHERE id = $1', [id, why.slice(0, 500)]);
 
@@ -134,14 +138,12 @@ export function proceedsSweeps({ pool, paladin, mockRtgs, treasury, barrier, log
       const rd = await rdInstance(pool);
       if (!rd) return wait(w.id, 'RD is not deployed');
       if (!w.authorization_receipt) {
-        const receipt = await paladin.sendToHook(keyOf(w.reference, 'authorize'), rd.group, rd.hook, rdSigningIdentities.conversionRegistrar, 'authorizeProceedsSweep', [
-          w.commitment,
-          w.wallet,
-          w.amount,
-        ]);
+        const receipt = await ledgerWrite(pool, keyOf(w.reference, 'authorize'), (key) =>
+          paladin.sendToHook(key, rd.group, rd.hook, rdSigningIdentities.conversionRegistrar, 'authorizeProceedsSweep', [w.commitment, w.wallet, w.amount]),
+        );
         await pool.query('UPDATE proceeds_sweep SET authorization_receipt = $2 WHERE id = $1', [w.id, { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber }]);
       }
-      const receipt = await paladin.burnNoto(keyOf(w.reference, 'burn'), rd.noto, treasury, w.amount, w.commitment);
+      const receipt = await ledgerWrite(pool, keyOf(w.reference, 'burn'), (key) => paladin.burnNoto(key, rd.noto, treasury, w.amount, w.commitment));
       const final = (await paladin.notoTransfers(rd.noto, receipt.blockNumber)).find((t) => t.transactionHash === receipt.transactionHash);
       if (!final) return wait(w.id, 'the burn is submitted; waiting for it in a confirmed block');
       await pool.query(`UPDATE proceeds_sweep SET status = 'CREDIT_PENDING', burned = $2, failure = NULL WHERE id = $1`, [
@@ -149,12 +151,8 @@ export function proceedsSweeps({ pool, paladin, mockRtgs, treasury, barrier, log
         { transactionHash: final.transactionHash, blockNumber: final.blockNumber },
       ]);
     }
-    // CREDIT_PENDING: the burn is final. Status query first, so a credit whose reply was lost is never booked twice (spec §7.3).
-    const request = { reference: w.reference, type: 'credit' as const, account: w.issuer_account, amount: w.amount };
-    const confirmation = (await mockRtgs.find('credit', request.reference)) ?? (await mockRtgs.move(request));
-    if (confirmation.account !== request.account || confirmation.amount !== request.amount || !(await mockRtgs.verify(confirmation))) {
-      throw new Error('the Mock RTGS credit does not verify');
-    }
+    // CREDIT_PENDING: the burn is final.
+    const confirmation = await book(pool, mockRtgs, { reference: w.reference, type: 'credit', account: w.issuer_account, amount: w.amount });
     await pool.query(`UPDATE proceeds_sweep SET status = 'SWEPT', credit = $2, failure = NULL WHERE id = $1`, [w.id, confirmation]);
   }
 
@@ -262,7 +260,7 @@ export async function proceedsSweepRoutes(
         const action = `${decision}-proceeds-sweep`;
         const sweep = await find(request.params.id);
         const target = `proceeds-sweep ${sweep.id}`;
-        if (sweep.maker_id === request.user!.id) await refuse(pool, request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+        await assertMayDecide(pool, request, action, target, { maker: sweep.maker_id, approves: decision === 'approve' });
         // The decision and its audit record commit together; a refusal is audited on its own connection, so it stays.
         await transaction(pool, async (db) => {
           const { rowCount } = await db.query(`UPDATE proceeds_sweep SET status = $2, checker_id = $3, decided_at = now() WHERE id = $1 AND status = 'PENDING_APPROVAL'`, [

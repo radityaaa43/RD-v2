@@ -1,18 +1,19 @@
-// DFABI market status and DvP eligibility (spec §6.1 rows 5 and 6, §6.5, decisions item 3): a BI Policy Administrator
-// opens or closes a Series' market, or makes a bank's DFABI Holding Wallet eligible or not, as an Instruction a BI Approver
-// checks. On approval the change is recorded; BI's Recovery Engine poll then applies it to the Series' DFABI core hook
-// as `bi.policy.admin`, under the Instruction's own key, so a retry never applies it twice.
+// DFABI market status, DvP eligibility and freezes (spec §6.1 rows 5 and 6, §6.5, decisions item 3): a BI Policy
+// Administrator opens or closes a Series' market, makes a bank's DFABI Holding Wallet eligible or not, or freezes it, as an
+// Instruction a BI Approver checks. On approval the change is recorded; BI's Recovery Engine poll then applies it to the Series' DFABI core hook
+// as `bi.policy.admin`, under keys of the Instruction's own, so a retry never applies it twice.
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { biOrganizationId } from './config.ts';
-import { dfabiSigningIdentities } from './deployments.ts';
 import { assertOperable } from './integrity.ts';
+import { ledgerWrite } from './ledger-writes.ts';
 import { isLedgerRevert, type PaladinAdapter } from './paladin.ts';
-import { biSeriesInstance } from './primary-awards.ts';
+import { biSeriesInstance } from './instances.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 import type { RecoveryEngine } from './recovery.ts';
+import { isStaleVersion, seriesPolicyChange } from './series-policy.ts';
 
-type Change = { change: 'market'; open: boolean } | { change: 'eligibility'; organizationId: string; eligible: boolean };
+type Change = { change: 'market'; open: boolean } | { change: 'eligibility'; organizationId: string; eligible: boolean } | { change: 'freeze'; organizationId: string; frozen: boolean };
 export type DfabiPolicyChange = { seriesCode: string } & Change;
 
 const seriesCode = { type: 'string', minLength: 1, maxLength: 100, description: 'A Series with an active Asset Instance' } as const;
@@ -33,20 +34,62 @@ export const eligibilityPayload = {
   },
 } as const;
 
-/** Refuses a change no active Series of BI can take. */
-export async function checkDfabiPolicyChange(db: pg.Pool | pg.PoolClient, p: DfabiPolicyChange) {
-  if (p.seriesCode === 'RD') throw new Problem(409, 'not-a-dfabi-series', 'RD policy changes through the RD policy');
-  if (p.change === 'eligibility' && p.organizationId === biOrganizationId) throw new Problem(409, 'not-a-bank', "Only a bank's DFABI Holding Wallet takes DvP eligibility");
-  const { rowCount } = await db.query(`SELECT 1 FROM asset_instance WHERE series_code = $1 AND status = 'ACTIVE'`, [p.seriesCode]);
+export const freezePayload = {
+  type: 'object',
+  required: ['seriesCode', 'organizationId', 'frozen'],
+  additionalProperties: false,
+  properties: {
+    seriesCode,
+    organizationId: { type: 'string', pattern: '^[a-z0-9-]+$', maxLength: 50, description: 'The bank whose DFABI Holding Wallet is frozen or released' },
+    frozen: { type: 'boolean' },
+  },
+} as const;
+export const pausePayload = {
+  type: 'object',
+  required: ['seriesCode', 'reason'],
+  additionalProperties: false,
+  properties: { seriesCode, reason: { type: 'string', minLength: 1, maxLength: 500 } },
+} as const;
+
+async function assertActiveSeries(db: pg.Pool | pg.PoolClient, code: string) {
+  if (code === 'RD') throw new Problem(409, 'not-a-dfabi-series', 'RD policy changes through the RD policy');
+  const { rowCount } = await db.query(`SELECT 1 FROM asset_instance WHERE series_code = $1 AND status = 'ACTIVE'`, [code]);
   if (!rowCount) throw new Problem(409, 'series-not-active', 'The Series has no active Asset Instance');
-  await assertOperable(db, p.seriesCode);
+  await assertOperable(db, code);
 }
 
-/** On approval: the change to apply, in the approval's transaction. */
-export async function approveDfabiPolicyChange(db: pg.PoolClient, instruction: { id: string; payload: object }, change: 'market' | 'eligibility') {
+/** Refuses a change no active Series of BI can take. */
+export async function checkDfabiPolicyChange(db: pg.Pool | pg.PoolClient, p: DfabiPolicyChange) {
+  await assertActiveSeries(db, p.seriesCode);
+  if (p.change !== 'market' && p.organizationId === biOrganizationId) throw new Problem(409, 'not-a-bank', "Only a bank's DFABI Holding Wallet takes DvP eligibility or a freeze");
+}
+
+/** Refuses a second pause by a BI Policy Administrator; an incident's pause in force never stands in for this one. */
+export async function checkDfabiPause(db: pg.Pool | pg.PoolClient, p: { seriesCode: string }) {
+  await assertActiveSeries(db, p.seriesCode);
+  const { rowCount } = await db.query('SELECT 1 FROM dfabi_pause WHERE series_code = $1 AND paused AND lift_id IS NULL AND incident_id IS NULL', [p.seriesCode]);
+  if (rowCount) throw new Problem(409, 'already-paused', 'A BI Policy Administrator already paused this Series');
+}
+
+/** On approval: the pause, in the approval's transaction; reconciliation's poll applies it to the hook until it lands. */
+export async function approveDfabiPause(db: pg.PoolClient, instruction: { id: string; payload: object }) {
+  const p = instruction.payload as { seriesCode: string; reason: string };
+  await db.query('LOCK TABLE dfabi_pause IN SHARE ROW EXCLUSIVE MODE');
+  await checkDfabiPause(db, p);
+  await db.query('INSERT INTO dfabi_pause (series_code, paused, reason, instruction_id) VALUES ($1, true, $2, $3)', [p.seriesCode, p.reason, instruction.id]);
+}
+
+/** On approval: the change to apply, in the approval's transaction. An earlier one still waiting is never applied after it. */
+export async function approveDfabiPolicyChange(db: pg.PoolClient, instruction: { id: string; payload: object }, change: Change['change']) {
   const p = { ...instruction.payload, change } as DfabiPolicyChange;
   await checkDfabiPolicyChange(db, p);
   const { seriesCode: code, ...rest } = p;
+  await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [`dfabi-policy:${code}`]);
+  await db.query(
+    `UPDATE dfabi_policy_change SET status = 'FAILED', failure = 'A later change took its place', updated_at = now()
+      WHERE status = 'PENDING' AND series_code = $1 AND change->>'change' = $2 AND change->>'organizationId' IS NOT DISTINCT FROM $3`,
+    [code, rest.change, 'organizationId' in rest ? rest.organizationId : null],
+  );
   await db.query(`INSERT INTO dfabi_policy_change (instruction_id, series_code, change, status) VALUES ($1, $2, $3, 'PENDING')`, [instruction.id, code, rest]);
 }
 
@@ -61,19 +104,25 @@ export function dfabiPolicy({ pool, engine, paladin, log }: { pool: pg.Pool; eng
       try {
         if (!series) throw new Error('the Series has no active Asset Instance');
         const c = r.change;
+        const holding = (organizationId: string) => paladin.resolveSigningIdentity(`${organizationId}.dfabi.holding@${organizationId}`);
         const [method, args] =
           c.change === 'market'
             ? (['setMarketOpen', [c.open]] as const)
-            : (['setEligible', [await paladin.resolveSigningIdentity(`${c.organizationId}.dfabi.holding@${c.organizationId}`), c.eligible]] as const);
-        const receipt = await paladin.dfabiPolicyChange(`dfabi-policy/${r.instruction_id}`, series.group, series.hook, dfabiSigningIdentities.policyAdmin, method, [...args]);
+            : c.change === 'eligibility'
+              ? (['setEligible', [await holding(c.organizationId), c.eligible]] as const)
+              : (['setFrozen', [await holding(c.organizationId), c.frozen]] as const);
+        const receipt = await ledgerWrite(pool, `dfabi-policy/${r.instruction_id}`, (key) => seriesPolicyChange(pool, paladin, key, series, method, [...args]), {
+          safety: c.change === 'freeze' && c.frozen,
+        });
         await pool.query(`UPDATE dfabi_policy_change SET status = 'APPLIED', transaction_hash = $2, failure = NULL, updated_at = now() WHERE instruction_id = $1`, [r.instruction_id, receipt.transactionHash]);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        // A revert is final for this change; anything else (node down, no receipt yet) is tried again under the same key.
+        // A revert is final for this change, unless another change took its version; anything else (node down, no receipt yet)
+        // is tried again under the same key. A freeze goes again until it lands; its release too, up to the fifth refusal.
         await pool.query(`UPDATE dfabi_policy_change SET status = CASE WHEN $3 THEN 'FAILED' ELSE status END, failure = $2, updated_at = now() WHERE instruction_id = $1`, [
           r.instruction_id,
           message.slice(0, 500),
-          isLedgerRevert(err),
+          isLedgerRevert(err) && !isStaleVersion(err) && r.change.change !== 'freeze',
         ]);
         log.warn({ errorCategory: 'dfabi-policy-change-failed' }, 'DFABI policy change not applied');
       }
@@ -98,7 +147,7 @@ export async function dfabiPolicyRoutes(app: FastifyInstance, { pool }: { pool: 
     {
       config: { access: ['bi.supervisor', 'bi.policy-admin'] },
       schema: {
-        summary: "DFABI policy changes (market status, DvP eligibility) approved by a BI Approver, newest first, with the hook's outcome",
+        summary: "DFABI policy changes (market status, DvP eligibility, freezes) approved by a BI Approver, newest first, with the hook's outcome",
         response: {
           200: {
             type: 'array',

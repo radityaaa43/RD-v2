@@ -6,7 +6,9 @@ import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { BesuAdapter } from './besu.ts';
 import type { Envelope } from './business-message.ts';
-import { dfabiSigningIdentities, rdSigningIdentities } from './deployments.ts';
+import { rdSigningIdentities } from './instances.ts';
+import { ledgerWrite } from './ledger-writes.ts';
+import { seriesPolicyChange } from './series-policy.ts';
 import { enqueueMessage } from './messaging.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import type { NotoBaseline } from './config.ts';
@@ -88,47 +90,56 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi, baseline }: Inte
     }
     log.error({ alert: 'implementation-integrity', instanceId: row.instance_id, reasons }, 'unauthorized Noto implementation change');
     const compromise: Compromise = { source: 'integrity-check', reasons, implementation: seen.implementation, codeHash: seen.codeHash, blockNumber: seen.block, upgrades };
-    if (await markCompromised(pool, row, compromise, bi && (bi.peers?.organizationIds() ?? []))) await pauseHook(row);
+    await markCompromised(pool, row, compromise, bi && (bi.peers?.organizationIds() ?? []));
   }
 
-  /** Best effort only (§8.7): a compromised group may ignore it. Its outcome joins the evidence. */
-  async function pauseHook({ instance_id: instanceId, series_code: seriesCode }: Pick<Row, 'instance_id' | 'series_code'>) {
+  /**
+   * BI pauses each COMPROMISED instance on its own hook, retried every poll until it lands (§5.11); a compromised group may
+   * ignore it (§8.7). The outcome joins the evidence.
+   */
+  async function pauseHooks() {
     if (!bi) return;
-    let outcome = 'failed';
-    try {
-      const { rows } = await pool.query<{ group_address: string; hook_address: string; group_id: string }>(
-        `SELECT a.group_address, a.hook_address, s.verification->>'groupId' AS group_id
-           FROM asset_instance a JOIN deployment_step s ON s.asset_instance_id = a.id AND s.step = 'create-hook-group'
-          WHERE a.instance_id = $1`,
-        [instanceId],
-      );
-      const found = rows[0];
-      if (found) {
-        const target = { instanceId, group: { id: found.group_id, address: found.group_address }, hook: found.hook_address };
-        if (seriesCode === 'RD') {
-          // The RD policy pause, as the next policy version: audited like every policy change, with no User behind it.
-          await changeRdPolicy(pool, bi.paladin, { change: 'pause', paused: true }, null, target);
-        } else {
-          // A DFABI Series' own hook, from its policy administrator.
-          await bi.paladin.dfabiPolicyChange(`integrity-pause/${instanceId}`, target.group, target.hook, dfabiSigningIdentities.policyAdmin, 'setPaused', [true]);
-        }
-        outcome = 'paused';
+    const { paladin } = bi;
+    const { rows } = await pool.query<{ instance_id: string; series_code: string; group_address: string; hook_address: string; group_id: string }>(
+      `SELECT a.instance_id, a.series_code, a.group_address, a.hook_address, s.verification->>'groupId' AS group_id
+         FROM registry_instance r JOIN asset_instance a ON a.instance_id = r.instance_id
+         JOIN deployment_step s ON s.asset_instance_id = a.id AND s.step = 'create-hook-group'
+        WHERE r.integrity_status = 'COMPROMISED' AND a.status = 'COMPROMISED' AND r.compromise->>'hookPause' IS DISTINCT FROM 'paused' ORDER BY a.instance_id`,
+    );
+    for (const r of rows) {
+      const target = { instanceId: r.instance_id, group: { id: r.group_id, address: r.group_address }, hook: r.hook_address };
+      const pause = (key: string): Promise<unknown> =>
+        r.series_code === 'RD'
+          ? // The RD policy pause, as the next policy version: audited like every policy change, with no User behind it.
+            changeRdPolicy(pool, paladin, { change: 'pause', paused: true }, null, target)
+          : // A DFABI Series' own hook, from its policy administrator.
+            seriesPolicyChange(pool, paladin, key, target, 'setPaused', [true]);
+      let outcome = 'paused';
+      try {
+        await ledgerWrite(pool, `integrity-pause/${r.instance_id}`, pause, { safety: true });
+      } catch (err) {
+        outcome = 'failed';
+        log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown', instanceId: r.instance_id }, 'The hook did not take the pause; it is retried');
       }
-    } catch (err) {
-      log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown', instanceId }, 'hook pause failed');
+      await pool.query(`UPDATE registry_instance SET compromise = compromise || jsonb_build_object('hookPause', $2::text) WHERE instance_id = $1`, [r.instance_id, outcome]);
     }
-    await pool.query(`UPDATE registry_instance SET compromise = compromise || jsonb_build_object('hookPause', $2::text) WHERE instance_id = $1`, [instanceId, outcome]);
   }
 
   /** BI mirrors COMPROMISED on the registry, where the public settlement guard reads it; retried every poll until done. */
   async function mirrorOnRegistry() {
     if (!bi) return;
     const { rows } = await pool.query<{ instance_id: string }>(
-      `SELECT instance_id FROM registry_instance WHERE integrity_status = 'COMPROMISED' AND status NOT IN ('COMPROMISED', 'RETIRED')`,
+      `SELECT instance_id FROM registry_instance WHERE integrity_status = 'COMPROMISED' AND status NOT IN ('COMPROMISED', 'RETIRED') ORDER BY instance_id`,
     );
     for (const { instance_id } of rows) {
-      await bi.paladin.setRegistryStatus(`integrity/${instance_id}/compromised`, bi.registry, rdSigningIdentities.registrar, instance_id, 'COMPROMISED');
-      await pool.query(`UPDATE registry_instance SET status = 'COMPROMISED' WHERE instance_id = $1`, [instance_id]);
+      const { paladin, registry } = bi;
+      try {
+        await ledgerWrite(pool, `integrity/${instance_id}/compromised`, (key) => paladin.setRegistryStatus(key, registry, rdSigningIdentities.registrar, instance_id, 'COMPROMISED'), { safety: true });
+        await pool.query(`UPDATE registry_instance SET status = 'COMPROMISED' WHERE instance_id = $1`, [instance_id]);
+      } catch (err) {
+        // One instance's refused mark never holds the others.
+        log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown', instanceId: instance_id }, 'The registry did not take the COMPROMISED mark; it is retried');
+      }
     }
   }
 
@@ -142,6 +153,7 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi, baseline }: Inte
       }
     }
     await mirrorOnRegistry();
+    await pauseHooks();
   }
 
   let stop: (() => Promise<void>) | undefined;
@@ -157,8 +169,8 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi, baseline }: Inte
  * Marks an instance COMPROMISED, once. On BI's backend (`banks` given) the deployment record follows and every bank is notified, in the
  * same transaction. Nothing is deleted or reset: supply, history and the last clean check stay as they are (§5.11).
  */
-async function markCompromised(pool: pg.Pool, row: Pick<Row, 'instance_id' | 'series_code'>, compromise: Compromise, banks?: string[]): Promise<boolean> {
-  return transaction(pool, async (client) => {
+async function markCompromised(pool: pg.Pool, row: Pick<Row, 'instance_id' | 'series_code'>, compromise: Compromise, banks?: string[]) {
+  await transaction(pool, async (client) => {
     const { rowCount } = await client.query(
       `UPDATE registry_instance SET integrity_status = 'COMPROMISED', compromise = $2, compromised_at = now()
         WHERE instance_id = $1 AND integrity_status <> 'COMPROMISED'`,
@@ -177,7 +189,6 @@ async function markCompromised(pool: pg.Pool, row: Pick<Row, 'instance_id' | 'se
         });
       }
     }
-    return rowCount === 1;
   });
 }
 

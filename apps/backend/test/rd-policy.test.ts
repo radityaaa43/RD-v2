@@ -6,7 +6,7 @@ import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinSc
 import { createPeerDirectory } from '../src/peers.ts';
 import { credentials, peerEntry } from './peer-stack.ts';
 import { startStack, type Session } from './stack.ts';
-import { leaseGuardAddress } from './issuance-stacks.ts';
+import { leaseGuardAddress, retryAtOnce } from './issuance-stacks.ts';
 import { approvedRdPolicyChange } from './rd-policy-change.ts';
 
 const rdTerms = {
@@ -181,9 +181,30 @@ describe('RD policy administration (FR-13)', () => {
 
   it('drops a change the hook refused, so the next change takes its version', async () => {
     env.hook.policyVersion = 11; // the hook moved on outside this backend: its next version is 12, not 11
-    expect(await change({ change: 'pause', paused: true })).toBeNull();
+    expect(await change({ change: 'market', open: false })).toBeNull();
     expect((await policy(admin)).json()).toMatchObject({ policyVersion: 10, pending: false });
     env.hook.policyVersion = 10;
+  });
+
+  it('never drops an approved pause or freeze the hook refuses: it goes again until it lands, however often', async () => {
+    await retryAtOnce(env.stack.pool);
+    for (const [on, off] of [
+      [{ change: 'pause', paused: true }, { change: 'pause', paused: false }],
+      [{ change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: true }, { change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: false }],
+    ]) {
+      const before = env.hook.policyVersion!;
+      Object.assign(env.script, { refuse: /^(?!.*\/retry-[7-9]).*$/, refusal: 'Scripted' });
+      try {
+        expect(await change(on!)).toMatchObject({ version: before + 1 }); // after the seventh refusal
+      } finally {
+        Object.assign(env.script, { refuse: undefined, refusal: undefined });
+      }
+      expect(await change(off!)).toMatchObject({ version: before + 2 });
+    }
+    const { rows } = await env.stack.pool.query("SELECT status FROM incident WHERE kind = 'ledger-write-refused'");
+    expect(rows).toHaveLength(2); // raised at the fifth refusal, and the write went on
+    env.hook.policyVersion = 10;
+    await env.stack.pool.query('DELETE FROM rd_policy_version WHERE version > 10');
   });
 
   it('makes a Wallet eligible for RD transfers, and no longer eligible, as the next version on the hook (spec §6.1 rule 3)', async () => {

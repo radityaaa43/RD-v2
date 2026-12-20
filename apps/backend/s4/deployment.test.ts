@@ -118,8 +118,9 @@ describe('the nodes the stacks use', () => {
     const call = async (path: string) => JSON.parse((await fromBackend(namespaceOf(org), `${nodeUrls(org).ipfs}${path}`, {})).body!) as Record<string, unknown>;
     expect((await call('/api/v0/bootstrap/list')).Peers ?? []).toEqual([]);
     expect((await call('/api/v0/config?arg=Addresses.Gateway')).Value).toEqual([]);
-    const peers = ((await call('/api/v0/swarm/peers')).Peers ?? []) as { Addr: string }[];
-    expect(peers).toHaveLength(orgs.length - 1);
+    const peers = ((await call('/api/v0/swarm/peers')).Peers ?? []) as { Addr: string; Peer: string }[];
+    // It lists connections: two nodes that dialled each other at once hold two.
+    expect(new Set(peers.map((p) => p.Peer)).size).toBe(orgs.length - 1);
     for (const { Addr } of peers) expect(Addr).toMatch(/^\/ip4\/10\.\d+\.\d+\.\d+\/tcp\/4001$/);
   });
 

@@ -1,7 +1,7 @@
 // S1: an approved SRBI Series deploys through the deployment saga as its own Asset Instance (#91, spec §2.2, §4.2, §5.1),
 // against a scripted Paladin node and IPFS swarm.
 import { id as keccakText } from 'ethers';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { scriptedIpfs } from './scripted-ipfs.ts';
 import { scriptedBesu } from './scripted-besu.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
@@ -328,6 +328,62 @@ describe('the first Tranche of a deployed Series under maker-checker', () => {
     expect(reopening.statusCode).toBe(409);
     expect(reopening.json()).toMatchObject({ type: 'urn:rd-v2:problem:tranche-exists' });
     expect([...capOnLedger().values()]).toEqual([500000000000000n]);
+  });
+});
+
+describe('a Tranche approval whose answer from the ledger is missing or a refusal', () => {
+  let env: Awaited<ReturnType<typeof biStack>>;
+  let n = 0;
+  beforeAll(async () => {
+    env = await biStack();
+  });
+  afterAll(() => env.stack.stop());
+  afterEach(() => Object.assign(env.script, { refuse: undefined, queue: undefined, down: undefined }));
+
+  const pendingTranche = async () => {
+    const series = await env.approvedSeries(++n);
+    await env.until(await env.deploy(series.id), (i) => i.status === 'ACTIVE');
+    return (await env.post(`/v1/series/${series.id}/tranches`, env.operator, { cap: '50000000000' })).json().id as string;
+  };
+  const decide = async (id: string, decision: 'approve' | 'reject') => {
+    const res = await env.post(`/v1/tranches/${id}/${decision}`, env.approver);
+    return res.statusCode === 200 ? res.json().status : res.json().type.replace('urn:rd-v2:problem:', '');
+  };
+
+  it('is unknown, not refused, when the reply is lost: it cannot be rejected, and approving again records it without a second write', async () => {
+    const id = await pendingTranche();
+    env.script.submitted = [];
+    env.script.interrupt = { method: 'sendToHook', after: true };
+
+    expect(await decide(id, 'approve')).toBe('approval-outcome-unknown');
+    expect(await decide(id, 'reject')).toBe('approval-sent');
+    expect(await decide(id, 'approve')).toBe('APPROVED');
+
+    expect(env.script.submitted).toEqual(['sendToHook']);
+  });
+
+  it('cannot be rejected while it is pending on the ledger or the node does not answer', async () => {
+    const id = await pendingTranche();
+    env.script.queue = 'sendToHook';
+    expect(await decide(id, 'approve')).toBe('approval-outcome-unknown');
+    expect(await decide(id, 'reject')).toBe('approval-sent');
+    env.script.down = true;
+    expect(await decide(id, 'reject')).toBe('approval-outcome-unknown');
+    env.script.down = false;
+    env.script.queue = undefined;
+    env.ledger.flush();
+
+    expect(await decide(id, 'approve')).toBe('APPROVED');
+  });
+
+  it('can be rejected once the hook refused it, or approved again once the cause is gone', async () => {
+    const [rejected, approved] = [await pendingTranche(), await pendingTranche()];
+    env.script.refuse = /approve-tranche$/;
+    for (const id of [rejected, approved]) expect(await decide(id, 'approve')).toBe('tranche-not-approved');
+
+    expect(await decide(rejected, 'reject')).toBe('REJECTED');
+    await env.stack.pool.query('UPDATE ledger_write SET next_attempt_at = now()');
+    expect(await decide(approved, 'approve')).toBe('APPROVED');
   });
 });
 

@@ -11,9 +11,11 @@ import type pg from 'pg';
 import { audit, auditSystem, refuse } from './audit.ts';
 import { couponDates } from './bdt.ts';
 import { transaction } from './db.ts';
-import { dfabiSigningIdentities } from './deployments.ts';
+import { dfabiSigningIdentities } from './instances.ts';
+import { ledgerWrite } from './ledger-writes.ts';
+import { assertMayDecide } from './decisions.ts';
 import type { HookGroup, PaladinAdapter, RegistryStatus } from './paladin.ts';
-import { trancheDistribution } from './primary-awards.ts';
+import { trancheDistribution } from './tranche-distribution.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 import type { ProductConfiguration } from './products.ts';
 import type { Trigger } from './reconciliation.ts';
@@ -182,12 +184,14 @@ export function retirements({
       if (!runId) return wait(r.id, 'No reconciliation run could be made');
       const after = unmet(await check(pool, paladin, custodian, s, runId));
       if (after.length) return wait(r.id, after.map((c) => c.detail).join('; '));
-      const receipt = await paladin.sendToHook(keyOf(r.id, 'hook'), { id: s.group_id, address: s.group_address }, s.hook_address, dfabiSigningIdentities.policyAdmin, 'setStatus', [retired]);
+      const receipt = await ledgerWrite(pool, keyOf(r.id, 'hook'), (key) =>
+        paladin.sendToHook(key, { id: s.group_id, address: s.group_address }, s.hook_address, dfabiSigningIdentities.policyAdmin, 'setStatus', [retired]),
+      );
       r.hook_receipt = { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber };
       await pool.query('UPDATE retirement SET hook_receipt = $2, reconciliation_run_id = $3 WHERE id = $1', [r.id, r.hook_receipt, runId]);
     }
-    // The registry mirrors the hook (spec §5.11); retried under the same key until it does.
-    const receipt = await paladin.setRegistryStatus(keyOf(r.id, 'registry'), registry, dfabiSigningIdentities.registrar, s.instance_id, 'RETIRED');
+    // The registry mirrors the hook (spec §5.11); retried until it does.
+    const receipt = await ledgerWrite(pool, keyOf(r.id, 'registry'), (key) => paladin.setRegistryStatus(key, registry, dfabiSigningIdentities.registrar, s.instance_id, 'RETIRED'));
     await pool.query(`UPDATE retirement SET status = 'RETIRED', registry_receipt = $2, failure = NULL, retired_at = now() WHERE id = $1`, [
       r.id,
       { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber },
@@ -362,7 +366,7 @@ export async function retirementRoutes(app: FastifyInstance, { pool, paladin, re
     if (decision === 'approve' && r.status !== 'PENDING_APPROVAL') await wrong('PENDING_APPROVAL');
     if (decision === 'issuer-approve' && r.status !== 'PENDING_ISSUER_APPROVAL') await wrong('PENDING_ISSUER_APPROVAL');
     if (decision === 'reject' && (!awaiting || !request.user!.roles.includes(awaiting))) await wrong('awaiting your decision');
-    if ([r.maker_id, r.checker_id].includes(request.user!.id)) await refuse(pool, request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+    await assertMayDecide(pool, request, action, target, { maker: r.maker_id, deciders: [r.checker_id], approves: decision !== 'reject' });
     let to: Status = 'REJECTED';
     if (decision === 'approve') to = (await series(r.asset_instance_id)).configuration.issuerApprovalRequired ? 'PENDING_ISSUER_APPROVAL' : 'APPROVED';
     else if (decision === 'issuer-approve') to = 'APPROVED';

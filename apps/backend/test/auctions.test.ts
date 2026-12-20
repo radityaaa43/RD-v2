@@ -11,7 +11,7 @@ import { until, leaseGuardAddress } from './issuance-stacks.ts';
 import { call, credentials, peerEntry, signed, startPeerStack } from './peer-stack.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
 import { scriptedBesu } from './scripted-besu.ts';
-import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger } from './scripted-paladin.ts';
+import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
 
 type PeerStack = Awaited<ReturnType<typeof startPeerStack>>;
@@ -41,13 +41,15 @@ let unapprovedTranche: { id: string };
 let mintTranche: { id: string; trancheReference: string };
 let raceTranche: { id: string; trancheReference: string };
 let scriptedLedger: ScriptedLedger;
+let biScript: PaladinScript;
 let mockDetp: MockDetpAdapter;
 
 beforeAll(async () => {
   creds = { bi: credentials('bi'), bri: credentials('bri'), mandiri: credentials('mandiri'), bca: credentials('bca') };
   const ledger = new ScriptedLedger();
   scriptedLedger = ledger;
-  const script = { node: 'bi', blockHeight: 1, submitted: [] };
+  const script: PaladinScript = { node: 'bi', blockHeight: 1, submitted: [] };
+  biScript = script;
   const paladin = scriptedPaladin(script, ledger);
   const registry = deployScriptedRegistry(script, ledger, 'bi.asset.registrar');
   detp = await startMockDetp();
@@ -376,6 +378,11 @@ describe('mint authorization for a Tranche waits until all its Awards are final 
     const proposed = await authorize(biOperator);
     const twice = await authorize(biOperator);
     const byMaker = await decideMint(proposed.json().id, biOperator, 'approve');
+    // The reply to the first approval is lost: its outcome is unknown, so it cannot be rejected, only approved again.
+    biScript.submitted = [];
+    biScript.interrupt = { method: 'sendToHook', after: true };
+    const unknown = await decideMint(proposed.json().id, biApprover, 'approve');
+    const rejected = await decideMint(proposed.json().id, biApprover, 'reject');
     const approved = await decideMint(proposed.json().id, biApprover, 'approve');
     detpClock.offsetMs = 0;
     const laterAuction = await bi.stack.app.inject({
@@ -393,6 +400,8 @@ describe('mint authorization for a Tranche waits until all its Awards are final 
     expect(proposed.json()).toMatchObject({ trancheId: mintTranche.id, amount: '4000000000', status: 'PENDING_APPROVAL', makerId: biOperator.user.id });
     expect(twice.json().type).toBe('urn:rd-v2:problem:mint-authorization-exists');
     expect(byMaker.statusCode).toBe(403);
+    expect([unknown.json().type, rejected.json().type]).toEqual(['urn:rd-v2:problem:approval-outcome-unknown', 'urn:rd-v2:problem:approval-sent']);
+    expect(biScript.submitted).toEqual(['sendToHook']);
     expect(approved.json()).toMatchObject({ status: 'APPROVED', checkerId: biApprover.user.id });
     // bi.policy.admin fixed the amount on the Series' hook in raw ledger units: Rp4 bn.
     expect([...scriptedLedger.modules.values()].find((m) => m.authorized.size)?.authorized.get(keccakText(mintTranche.trancheReference))).toBe(40_000_000_000_000n);

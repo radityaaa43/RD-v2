@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type paladinSdk from '@lfdecentralizedtrust/paladin-sdk';
-import { rdSigningIdentities } from '../src/deployments.ts';
+import { rdSigningIdentities } from '../src/instances.ts';
 import { leaseKeeper } from '../src/startup-barrier.ts';
 
 const require = createRequire(import.meta.url);

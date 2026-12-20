@@ -10,6 +10,7 @@ import type { Envelope } from './business-message.ts';
 import { versionInEffect } from './business-calendar.ts';
 import { checkCalendarVersion, heldVersions } from './calendar.ts';
 import { biOrganizationId, type OrganizationConfig } from './config.ts';
+import { assertMayDecide } from './decisions.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
 import { MockDetpRefusal, type AwardInput, type Convention, type MockDetpAdapter } from './mock-detp.ts';
 import type { PeerDirectory } from './peers.ts';
@@ -21,7 +22,7 @@ const module = 'mock-detp';
 const uuid = { type: 'string', format: 'uuid' } as const;
 const idParams = { type: 'object', required: ['id'], properties: { id: uuid } } as const;
 const rupiah = { type: 'string', pattern: '^[1-9][0-9]{0,17}$', description: 'Nominal in rupiah' } as const;
-const percent = { type: 'string', pattern: '^[0-9]{1,4}(\\.[0-9]{1,4})?$' } as const;
+const percent = { type: 'string', pattern: '^[0-9]{1,4}(\\.[0-9]{1,5})?$' } as const;
 const nullable = { type: ['string', 'null'] } as const;
 
 const auctionFields = {
@@ -121,7 +122,7 @@ type BidPayload = { auctionId: string; nominal: string; price?: string; yield?: 
 
 /** A refusal Mock D-ETP may give a User: its rule, as a Problem. Anything else is Mock D-ETP not answering properly. */
 const asProblem = (err: unknown) =>
-  err instanceof MockDetpRefusal && err.status >= 400 && err.status < 500 && err.status !== 401
+  err instanceof MockDetpRefusal && err.status < 500 && err.status !== 401 && err.problemType.startsWith('urn:rd-v2:problem:')
     ? new Problem(err.status, err.problemType.replace(/^urn:rd-v2:problem:/, ''), err.title)
     : new Problem(502, 'mock-detp-unavailable', 'Mock D-ETP did not answer');
 
@@ -322,10 +323,15 @@ export async function auctionRoutes(
           response: { 200: awardsSchema, ...errors, 422: problemResponse, 502: problemResponse },
         },
       },
-      async (request) =>
-        relay(request, `${decision}-awards`, `auction ${request.params.id}`, (d) =>
-          decision === 'approve' ? d.approveAwards(request.params.id, request.user!.id) : d.rejectAwards(request.params.id, request.user!.id),
-        ),
+      async (request) => {
+        const [action, target] = [`${decision}-awards`, `auction ${request.params.id}`];
+        return relay(request, action, target, async (d) => {
+          // Mock D-ETP keeps the Awards and their maker, but does not know who has been revoked here.
+          const { makerId } = await d.awards(request.params.id);
+          await assertMayDecide(pool, request, action, target, { maker: makerId, approves: decision === 'approve' });
+          return decision === 'approve' ? d.approveAwards(request.params.id, request.user!.id) : d.rejectAwards(request.params.id, request.user!.id);
+        });
+      },
     );
   }
 }

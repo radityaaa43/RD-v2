@@ -30,9 +30,11 @@ import { checkCalendarVersion, heldVersions } from './calendar.ts';
 import { entitlementBatchCommitment } from './commitments.ts';
 import { biOrganizationId } from './config.ts';
 import { transaction } from './db.ts';
-import { couponFreezeWindow, dfabiSigningIdentities } from './deployments.ts';
+import { couponFreezeWindow } from './deployments.ts';
+import { dfabiSigningIdentities } from './instances.ts';
 import { couponPaymentStatuses, heldColumn } from './coupon-payments.ts';
 import { couponEntitlements } from './entitlements.ts';
+import { ledgerWrite } from './ledger-writes.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
 import type { PaladinAdapter } from './paladin.ts';
 import type { PeerDirectory } from './peers.ts';
@@ -411,20 +413,22 @@ export function couponEventScheduler({
     let registration;
     try {
       // The key makes a repeated registration the same transaction; the module refuses a second batch version 1.
-      const receipt = await paladin.sendToHook(`coupon-event/${event.id}/register`, { id: s.group_id, address: s.group_address }, s.hook_address, dfabiSigningIdentities.couponServicer, 'registerCouponEvent', [
-        {
-          eventId: event.event_id,
-          checkpoint: event.checkpoint!.blockNumber,
-          termsReference: event.terms_reference,
-          batchVersion: event.batch_version,
-          commitment: event.commitment,
-          salt: event.salt,
-        },
-        [...event.entitlements].sort(byId).map((e) => ({ entitlementId: e.entitlementId, beneficiary: e.beneficiary, amount: e.amount })),
-      ]);
+      const receipt = await ledgerWrite(pool, `coupon-event/${event.id}/register`, (key) =>
+        paladin.sendToHook(key, { id: s.group_id, address: s.group_address }, s.hook_address, dfabiSigningIdentities.couponServicer, 'registerCouponEvent', [
+          {
+            eventId: event.event_id,
+            checkpoint: event.checkpoint!.blockNumber,
+            termsReference: event.terms_reference,
+            batchVersion: event.batch_version,
+            commitment: event.commitment,
+            salt: event.salt,
+          },
+          [...event.entitlements].sort(byId).map((e) => ({ entitlementId: e.entitlementId, beneficiary: e.beneficiary, amount: e.amount })),
+        ]),
+      );
       registration = { transactionId: receipt.transactionId, transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber };
     } catch (err) {
-      // Held: nothing is funded or paid while the module has not registered it. Retried with the same key.
+      // Held: nothing is funded or paid while the module has not registered it. Retried.
       const message = err instanceof Error ? err.message : String(err);
       if (event.failure?.message !== message) {
         await pool.query('UPDATE coupon_event SET failure = $2 WHERE id = $1', [event.id, { code: 'not-registered', message: message.slice(0, 500) }]);
@@ -489,7 +493,7 @@ export function couponEventScheduler({
     if (windowSeen.get(s.instance_id) === key) return;
     const { metadata } = await paladin.registryEntry(registry, s.instance_id);
     if (metadata.freezeWindowStart !== window.freezeWindowStart || metadata.freezeWindowEnd !== window.freezeWindowEnd) {
-      await paladin.updateRegistryMetadata(`freeze-window/${s.instance_id}/${key}`, registry, dfabiSigningIdentities.registrar, s.instance_id, { ...metadata, ...window });
+      await ledgerWrite(pool, `freeze-window/${s.instance_id}/${key}`, (k) => paladin.updateRegistryMetadata(k, registry, dfabiSigningIdentities.registrar, s.instance_id, { ...metadata, ...window }));
       await auditSystem(pool, 'move-freeze-window', 'allowed', `asset-instance ${s.id}`);
     }
     windowSeen.set(s.instance_id, key);

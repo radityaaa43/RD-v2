@@ -5,7 +5,7 @@
 import { id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import type { OrganizationConfig } from '../src/config.ts';
-import { rdSigningIdentities } from '../src/deployments.ts';
+import { rdSigningIdentities } from '../src/instances.ts';
 import { besuAdapter } from '../src/besu.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter } from '../src/paladin.ts';

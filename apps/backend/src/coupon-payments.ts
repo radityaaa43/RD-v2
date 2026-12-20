@@ -30,11 +30,14 @@ import { addBusinessDays, isBusinessDay, versionInEffect, wibDate } from './busi
 import { heldVersions } from './calendar.ts';
 import { conversionReferenceCommitment, couponPaymentKey } from './commitments.ts';
 import { biOrganizationId } from './config.ts';
-import { confirmationBytes32, withConversionLock } from './conversions.ts';
+import { withConversionLock } from './conversion-record.ts';
+import { confirmationBytes32 } from './conversions.ts';
 import { transaction } from './db.ts';
-import { dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './deployments.ts';
+import { dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './instances.ts';
 import { notoTransfersListener } from './ledger-events.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
+import { reserveMint } from './mint-room.ts';
+import { book } from './giro.ts';
 import { MockRtgsRefusal, type Confirmation, type MockRtgsAdapter } from './mock-rtgs.ts';
 import type { HookGroup, PaladinAdapter } from './paladin.ts';
 import { Problem } from './problem.ts';
@@ -156,8 +159,13 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeL
       const conversionReference = `CR-${randomUUID()}`;
       const salt = `0x${randomBytes(32).toString('hex')}`;
       const commitment = conversionReferenceCommitment(chainId, { reference: conversionReference, conversionType: 'COUPON_FUNDING', wallet: treasury, amount: e.total, salt });
-      await setEvent(pool, e, { payment_status: 'FUNDING_PENDING', funding: { conversionReference, salt, commitment, rtgsConfirmation: null, mint: null } });
-      return true;
+      const rd = await rdInstance(pool);
+      if (!rd) throw new Error('RD has no active Asset Instance');
+      // Nothing is debited while the RD hook would refuse the mint: asked again every poll.
+      const refusal = await reserveMint(pool, paladin, rd, { organizationId: biOrganizationId, wallet: treasury, amount: e.total, perIssuance: true }, (db) =>
+        setEvent(db, e, { payment_status: 'FUNDING_PENDING', funding: { conversionReference, salt, commitment, rtgsConfirmation: null, mint: null } }),
+      );
+      return refusal ? waitEvent(e, `not funded yet: ${refusal}`) : true;
     }
     if (e.payment_status === 'SCHEDULED') {
       if (wibDate(now()) < (await paymentDate(e.coupon_date))) return false;
@@ -177,11 +185,9 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeL
     }
 
     if (e.payment_status === 'FUNDING_PENDING') {
-      // Status first: a debit whose reply was lost is found, never booked twice (spec §7.3).
-      const request = { reference: f.conversionReference, type: 'debit' as const, account: governmentAccount, amount: e.total };
-      let confirmation = await mockRtgs.find('debit', request.reference);
+      let confirmation;
       try {
-        confirmation ??= await mockRtgs.move(request);
+        confirmation = await book(pool, mockRtgs, { reference: f.conversionReference, type: 'debit', account: governmentAccount, amount: e.total });
       } catch (err) {
         if (err instanceof MockRtgsRefusal) {
           // Funding not available holds the whole Coupon Event until the manual payment override (spec §5.9): never retried by itself.
@@ -190,9 +196,6 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeL
           return waitEvent(e, `Mock RTGS refused the Government account's debit: ${err.problemType}`);
         }
         throw err;
-      }
-      if (confirmation.account !== request.account || confirmation.amount !== request.amount || !(await mockRtgs.verify(confirmation))) {
-        throw new Error('the Mock RTGS confirmation does not verify');
       }
       await setEvent(pool, e, { payment_status: 'FUNDED', funding: { ...f, rtgsConfirmation: confirmation } });
       await auditSystem(pool, 'fund-coupon-event', 'allowed', target);

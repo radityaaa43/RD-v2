@@ -2,9 +2,12 @@
 // peer listeners, the real Mock RTGS, and scripted Paladin nodes on one shared ledger that enforces the RD core hook.
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { rdInstance } from '../src/instances.ts';
+import { reserveMint } from '../src/mint-room.ts';
 import { call } from './peer-stack.ts';
 import { startIssuanceStacks, until } from './issuance-stacks.ts';
 import { approvedRdPolicyChange } from './rd-policy-change.ts';
+import { scriptedPaladin } from './scripted-paladin.ts';
 
 describe('RD Issuance between BI and Bank BRI', () => {
   let env: Awaited<ReturnType<typeof startIssuanceStacks>>;
@@ -119,7 +122,66 @@ describe('RD Issuance between BI and Bank BRI', () => {
     expect(res.statusCode).toBe(400);
   });
 
+  const setLimits = async (limits: object) =>
+    expect(
+      await approvedRdPolicyChange(env.bi.stack.app, await env.bi.stack.signIn('bi.policy-admin'), env.biApprover, {
+        change: 'limits',
+        limits: { totalCirculation: '0', perIssuance: '0', perRedemption: '0', perTransfer: '0', maximumBalance: '0', minimumBalance: '0', ...limits },
+      }),
+    ).not.toBeNull();
+  const circulating = () => [...env.ledger.balances.get(env.noto)!.values()].reduce((a, b) => a + b, 0n);
+  const requestTwo = async () => {
+    const ids = [randomUUID(), randomUUID()];
+    for (const requestId of ids) await env.sendRequest({ requestId, conversionType: 'ISSUANCE', wallet: 'bri.rd.settlement', amount: '500000000' });
+    return ids;
+  };
+
+  it.each([
+    ['the limit on RD in circulation', 'totalCirculation', /limit on RD in circulation/],
+    ["the Wallet's maximum balance", 'maximumBalance', /maximum balance/],
+  ])('debits only one of two requests at once that together pass %s, counting a debit whose mint has not landed', async (_, limit, reason) => {
+    const held = limit === 'totalCirculation' ? circulating() : BigInt((await env.balance()).balance);
+    await setLimits({ [limit]: String(held + 900_000_000n) });
+    env.biScript.queue = 'mintNoto';
+    const giroBefore = await env.giro();
+    try {
+      const ids = await requestTwo();
+      await env.bi.process();
+
+      const ended = await Promise.all(ids.map((id) => env.biUntil(id, (c) => c.status === 'MINT_PENDING' || c.status === 'REJECTED')));
+      expect(ended.map((c) => c.status).sort()).toEqual(['MINT_PENDING', 'REJECTED']);
+      expect(ended.find((c) => c.status === 'REJECTED')!.failure).toMatch(reason);
+      expect(await env.giro()).toBe(giroBefore - 500_000_000n);
+
+      env.biScript.queue = undefined;
+      env.ledger.flush();
+      await env.biUntil(ended.find((c) => c.status === 'MINT_PENDING')!.requestId, (c) => c.status === 'ISSUED');
+    } finally {
+      env.biScript.queue = undefined;
+      await setLimits({ totalCirculation: '100000000000000000' });
+      await env.bi.deliver();
+      await env.bri.process();
+    }
+  });
+
+  it('checks one mint at a time, across every replica', async () => {
+    const rd = (await rdInstance(env.bi.stack.pool))!;
+    let running = 0;
+    const overlaps: number[] = [];
+    const reserve = async () => {
+      overlaps.push(++running);
+      await new Promise((r) => setTimeout(r, 20));
+      running--;
+    };
+    const mint = { organizationId: 'bri', wallet: 'bri.rd.settlement', amount: '100', perIssuance: true };
+
+    await Promise.all([1, 2, 3].map(() => reserveMint(env.bi.stack.pool, scriptedPaladin(env.biScript, env.ledger), rd, mint, reserve)));
+
+    expect(overlaps).toEqual([1, 1, 1]);
+  });
+
   it('mints nothing when Mock RTGS refuses the funding, and reports the refusal to the bank', async () => {
+    await setLimits({});
     env.biScript.submitted = [];
     const requestId = await env.requestIssuance('200000000000000000'); // more than the Giro Account holds
     await env.bri.deliver();
@@ -133,6 +195,7 @@ describe('RD Issuance between BI and Bank BRI', () => {
     expect((await env.bi.deliver()).delivered).toHaveLength(1);
     await env.bri.process();
     expect(await env.atBri(requestId)).toMatchObject({ status: 'REJECTED', failure: refused.failure });
+    await setLimits({ totalCirculation: '100000000000000000' });
   });
 
   it('takes no receipt as finality; after a node outage the listener reconnects and recovers the event it missed', async () => {

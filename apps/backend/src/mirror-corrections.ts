@@ -10,12 +10,13 @@
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { auditSystem } from './audit.ts';
-import { rdSigningIdentities } from './deployments.ts';
+import { rdSigningIdentities } from './instances.ts';
 import { isLedgerRevert, type PaladinAdapter } from './paladin.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 import type { OrganizationConfig } from './config.ts';
 import type { PeerDirectory } from './peers.ts';
-import { currentDfabiPause, currentPause, reconciledInstances, type Trigger } from './reconciliation.ts';
+import { currentDfabiPause, currentPause } from './pauses.ts';
+import { reconciledInstances, type Trigger } from './reconciliation.ts';
 import type { RecoveryEngine } from './recovery.ts';
 import { walletsByAddress } from './supervision.ts';
 

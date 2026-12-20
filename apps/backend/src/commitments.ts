@@ -175,7 +175,7 @@ export interface TradeProposalPreimage {
   settlementMode: string;
   /** DFABI, raw ledger units. */
   nominal: string;
-  /** Percent of face in ten-thousandths (scale 4); 0 for FoP. */
+  /** Percent of face in hundred-thousandths (five decimals); 0 for FoP. */
   cleanPrice: string;
   /** RD, raw ledger units; 0 for FoP and SRBI. */
   accruedInterest: string;

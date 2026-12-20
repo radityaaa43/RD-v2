@@ -5,6 +5,7 @@ import { Agent, createServer, request } from 'node:https';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { signEnvelope, type Envelope, type UnsignedEnvelope } from '../src/business-message.ts';
+import { messageHandlers, peerRoutes } from '../src/message-flows.ts';
 import { buildPeerApp, deliverOutbox, processInbox, type Messaging } from '../src/messaging.ts';
 import type { AppOptions } from '../src/app.ts';
 import type { Config } from '../src/config.ts';
@@ -67,7 +68,7 @@ export async function startPeerStack(role: 'bi' | 'bank', creds: Credentials, op
     mockDetp: options.mockDetp,
     ipfs: options.ipfs,
   };
-  const peer = await buildPeerApp(messaging, { logLevel: 'silent' });
+  const peer = await buildPeerApp(messaging, peerRoutes, { logLevel: 'silent' });
   await peer.app.listen({ host: '127.0.0.1', port: 0 });
   const address = peer.app.server.address();
   if (!address || typeof address === 'string') throw new Error('no peer listener address');
@@ -77,7 +78,7 @@ export async function startPeerStack(role: 'bi' | 'bank', creds: Credentials, op
     url: `https://127.0.0.1:${address.port}`,
     reloadPeers: peer.reloadPeers,
     deliver: () => deliverOutbox(messaging),
-    process: () => processInbox(messaging),
+    process: () => processInbox(messaging, messageHandlers),
     async stop() {
       await peer.app.close();
       await stack.stop();

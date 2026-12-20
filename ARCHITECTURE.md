@@ -263,7 +263,7 @@ call starts on the bank's node and needs BI's node to finish. A Besu-public call
 | register an instance, set its metadata | Besu, `AssetRegistry` | BI | `bi.asset.registrar` | `deployments.ts`, `coupon-events.ts` (freeze window) |
 | mirror a status in the registry | Besu, `AssetRegistry` | BI | `bi.asset.registrar` | `maturity-redemptions.ts`, `retirements.ts`, `integrity.ts` |
 | change RD policy or the conversion pause | Pente, `RdCoreHook` | BI | `bi.policy.admin` | `rd-policy.ts` |
-| change DFABI eligibility, market status, pause | Pente, `DfabiCoreHook` | BI | `bi.policy.admin` | `dfabi-policy.ts`, `primary-awards.ts`, `reconciliation.ts`, `integrity.ts` |
+| change DFABI eligibility, market status, freeze, pause | Pente, `DfabiCoreHook` | BI | `bi.policy.admin` | `dfabi-policy.ts`, `primary-awards.ts`, `reconciliation.ts`, `integrity.ts` |
 | approve a Tranche, authorize its mint | Pente, `DfabiCoreHook` → module | BI | `bi.policy.admin` | `tranches.ts` |
 | move a Series' status | Pente, `DfabiCoreHook` | BI | `bi.policy.admin` | `maturity-redemptions.ts`, `retirements.ts` |
 | register or void a Conversion Reference | Pente, `RdCoreHook` | BI | `bi.rd.conversion.registrar` | `conversions.ts`, `coupon-payments.ts`, `maturity-redemptions.ts` |
@@ -378,6 +378,10 @@ a `…Routes` function. The header comment of each file is its detailed descript
 | Module | Interface | Notes |
 |---|---|---|
 | `recovery.ts` | `recoveryEngine`: `open`, `next`, `submit`, `register`, `recoverNow`; `decide` | the deepest module: attempts, fixed keys, escalation and recovery for every flow. `decide` is the §9.3 table as a pure function |
+| `ledger-writes.ts` | `ledgerWrite`: a write outside a Settlement Attempt, sent again under a new key after a refusal; the fifth refusal raises an incident, and resolving it starts the write again |
+| `series-policy.ts` | `seriesPolicyChange`: every policy change on a Series' DFABI hook, one at a time under a database lock, since the hook takes only the next version |
+| `giro.ts` | `book`: every Mock RTGS movement, once per reference. It answers a confirmation, throws `MockRtgsRefusal` when nothing was booked for certain, and any other error means the outcome is unknown |
+| `mint-room.ts` | `reserveMint`: whether the RD hook would take a mint, asked under one database lock before the debit that funds it; debits whose mint has not landed count |
 | `atoms.ts` | `atomSigningIdentity`, `verifyAtom`, `atomCommitment` | per-atom identities and the check before delegation |
 | `commitments.ts` | EIP-712 hash functions (§2.8) | a commitment binds data and grants no authority |
 | `ledger-events.ts` | event intake with a saved checkpoint (§7.4) | gives confirmed blocks to the flows |
@@ -387,6 +391,7 @@ a `…Routes` function. The header comment of each file is its detailed descript
 
 | Module | Owns | Runs on |
 |---|---|---|
+| `conversion-record.ts` | the record of one conversion, its moves and its lock, shared by the two flows below | both |
 | `conversions.ts` | RD Issuance, and void-before-compensate (§5.2) | both |
 | `transfers.ts` | RD transfer and a bank's own limits (§5.3) | bank |
 | `redemptions.ts` | RD Redemption (§5.4) | both |
@@ -398,13 +403,15 @@ a `…Routes` function. The header comment of each file is its detailed descript
 |---|---|---|
 | `products.ts`, `series.ts`, `bdt.ts` | Products, Series terms with approval, the BDT document (§2.5) | BI |
 | `asset-instances.ts`, `deployments.ts` | the request and the resumable deployment saga, for RD and every Series (§5.1) | BI |
+| `instances.ts` | BI's Asset Instances as deployed, and the Signing Identities that act on them; imports no flow | BI |
 | `registry.ts` | discovery of Asset Instances, pinning of their documents (§4.4) | both |
 | `tranches.ts` | Tranche cap and the single mint authorization | BI |
 | `auctions.ts` | Auctions, bids, Awards through Mock D-ETP (§5.5) | both |
 | `primary-awards.ts` | inventory mint and the Primary Award DvP (§5.6) | both |
+| `tranche-distribution.ts` | what became of a Tranche's Awards, asked by the burn, the sweep and Retirement | BI |
 | `inventory-burns.ts`, `proceeds-sweeps.ts` | burn of unsold inventory; Proceeds Sweep (§5.6, §5.11) | BI |
 | `secondary-trades.ts`, `trade-pricing.ts` | Trade Proposals, FoP and DvP, exact pricing (§5.7, §5.8) | bank |
-| `dfabi-policy.ts` | market status and eligibility of a Series | BI |
+| `dfabi-policy.ts` | market status, eligibility, freezes and requested pauses of a Series | BI |
 
 **Servicing**
 
@@ -422,6 +429,7 @@ a `…Routes` function. The header comment of each file is its detailed descript
 | Module | Owns | Runs on |
 |---|---|---|
 | `reconciliation.ts` | supply invariant, mirrors, trades, attempts; findings, incidents and pauses (§9.5) | BI in full; a bank for its own trades and attempts |
+| `pauses.ts` | which pauses are in force on RD conversions and each Series, and their lifts | BI |
 | `mirror-corrections.ts` | Mirror correction (§9.7) | BI |
 | `integrity.ts` | Noto implementation monitoring and **Compromised** (§8.7) | both |
 | `startup-barrier.ts` | lease renewal and the barrier after a BI outage (§9.6) | BI |
@@ -435,18 +443,20 @@ a `…Routes` function. The header comment of each file is its detailed descript
 | `users.ts`, `roles.ts`, `auth.ts` | Users, **Business Roles** and their segregation of duties, sessions. Every route declares `access`; `auth.ts` enforces it |
 | `operations.ts` | the operation allowlist: who makes, who checks, which Signing Identity signs, which ledger method |
 | `instructions.ts` | generic maker-checker over that allowlist (§6.5) |
+| `decisions.ts` | the maker-checker rule every decision keeps, whatever its record: not by its maker, and no approval of what a revoked User submitted |
 | `audit.ts` | the audit log: who, what, outcome; never amounts |
 
 Maker-checker has two forms. A new one-shot operation is an entry in `operations.ts` and becomes an **Instruction**. A record
 with its own lifecycle (Series terms, Asset Instance, Tranche, mint authorization, Awards, inventory burn, Proceeds Sweep,
-Redemption Event, Retirement, calendar change) keeps maker and checker on its own routes.
+Redemption Event, Retirement, calendar change) keeps maker and checker on its own routes. Both ask `decisions.ts`.
 
 **Between Organizations**
 
 | Module | Owns |
 |---|---|
 | `business-message.ts` | envelope signing and verification (§7.2, ADR-0019) |
-| `messaging.ts` | the mTLS listener, inbox, outbox, resend; `handlers` maps each message type to its flow module |
+| `messaging.ts` | the mTLS listener, inbox, outbox, resend; it never imports a flow |
+| `message-flows.ts` | `messageHandlers` maps each message type to its flow module; `peerRoutes` adds what a flow serves to peers |
 | `peers.ts` | the peer directory: pinned certificates and signing keys, no shared CA (§8.8) |
 | `business-calendar.ts`, `calendar.ts` | business-day arithmetic; BI's versions and their distribution (§7.9) |
 
@@ -773,6 +783,9 @@ distribution, Payment Authorization and attempt. Only an unexplained `MISMATCH` 
 | mirror behind Noto for good | none; new operations stay blocked | Mirror correction, under maker-checker (§9.7) |
 | BI node down or mirror behind | lease lapses; barrier closed; new operations wait | the startup barrier walk reaching `READY` (§9.6) |
 
+Each pause needs a lift of its own: the asset opens once none is left. A BI Policy Administrator may also pause RD conversions,
+and, with a BI Approver, a Series. Setting a pause or a freeze is retried until the hook takes it, however often it refuses.
+
 Cancellation, callbacks and recovery stay open under every pause, freeze, lease lapse and status.
 
 ### 8.5 Compromised
@@ -831,7 +844,7 @@ Write a test at the highest seam that can prove the point (§11.2).
 | add or change a ledger call | [`paladin.ts`](apps/backend/src/paladin.ts) and [`scripted-paladin.ts`](apps/backend/test/scripted-paladin.ts) |
 | change a contract | [`contracts/src/`](contracts/src/), its test, then `contracts/export-artifacts.sh`; a deployed instance keeps its old code |
 | add a bond behaviour | a new Contract Module version: [`IContractModule.sol`](contracts/src/IContractModule.sol), [`products.ts`](apps/backend/src/products.ts), ADR-0001 |
-| add a Business Message type | [`message-types.json`](packages/business-messages/message-types.json), `handlers` in [`messaging.ts`](apps/backend/src/messaging.ts) |
+| add a Business Message type | [`message-types.json`](packages/business-messages/message-types.json), `messageHandlers` in [`message-flows.ts`](apps/backend/src/message-flows.ts) |
 | add a multi-step flow | a `RecoveryHandler` in [`recovery.ts`](apps/backend/src/recovery.ts); copy the shape of [`transfers.ts`](apps/backend/src/transfers.ts) |
 | debug a stuck settlement | the Recovery Console; then the attempt's `locks`, `atom` and `decide` in [`recovery.ts`](apps/backend/src/recovery.ts) |
 | debug a held coupon | [`coupon-events.ts`](apps/backend/src/coupon-events.ts), [`coupon-payments.ts`](apps/backend/src/coupon-payments.ts) |

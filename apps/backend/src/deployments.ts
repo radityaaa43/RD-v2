@@ -10,40 +10,14 @@ import type { BesuAdapter } from './besu.ts';
 import { addBusinessDays, versionInEffect, type CalendarVersion } from './business-calendar.ts';
 import { ledgerUnitsPerRupiah, type NotoBaseline } from './config.ts';
 import { fetchVerified, pinVerified, type IpfsAdapter } from './ipfs.ts';
+import { dfabiSigningIdentities, rdSigningIdentities } from './instances.ts';
+import { currentLedgerKey, ledgerWrite } from './ledger-writes.ts';
 import type { HookGroup, HookKind, LedgerReceipt, PaladinAdapter, RegistryMetadata } from './paladin.ts';
 import { Problem } from './problem.ts';
 import { contractModules, type ProductConfiguration } from './products.ts';
 import { defaultRdPolicy, recordInitialPolicy } from './rd-policy.ts';
 import { checkpointInstant } from './record-snapshot.ts';
 import { tryLocked } from './db.ts';
-
-/**
- * BI's Signing Identities for RD deployment (spec §2.3). Names in BI's key manager; the keys never leave the node. The
- * notary is the Asset Instance's own (`instanceNotary`).
- */
-export const rdSigningIdentities = {
-  deployment: 'bi.deployment',
-  minter: 'bi.rd.minter',
-  conversionRegistrar: 'bi.rd.conversion.registrar',
-  redemption: 'bi.rd.redemption',
-  policyAdmin: 'bi.policy.admin',
-  registrar: 'bi.asset.registrar',
-  /** Coupon servicing only: the Payment Authorizations of a Coupon Event (spec §4.3, §5.9). */
-  couponServicer: 'bi.coupon.servicer',
-  /** The recovery identity: mirror correction only, under maker-checker (spec §2.3, §9.7). */
-  recovery: 'bi.recovery',
-} as const;
-
-/** BI's Signing Identities for a DFABI Series (spec §2.3); the notary is the Asset Instance's own, the custodian a configured Wallet. */
-export const dfabiSigningIdentities = {
-  deployment: 'bi.deployment',
-  minter: 'bi.dfabi.minter',
-  policyAdmin: 'bi.policy.admin',
-  registrar: 'bi.asset.registrar',
-  /** Coupon servicing only: registers Coupon Events and records Entitlement payments (spec §4.3, §5.9). */
-  couponServicer: 'bi.coupon.servicer',
-  recovery: 'bi.recovery',
-} as const;
 
 /**
  * The dedicated notary Signing Identity of one Asset Instance, RD's or a Series', such as `srbi-001.<instance id>.notary`
@@ -173,6 +147,8 @@ interface StepRow {
   verification: Record<string, unknown>;
 }
 
+const stepKey = (id: string, step: string) => `asset-instance/${id}/${step}`;
+
 /** What a step hands back: its reference, its ledger receipt if it wrote, what it verified, and the instance columns it fills. */
 interface StepResult {
   reference: string;
@@ -231,7 +207,9 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
     const done = new Map(
       (await db.query<StepRow>('SELECT * FROM deployment_step WHERE asset_instance_id = $1', [id])).rows.map((s) => [s.step, s]),
     );
-    const key = (step: string) => `asset-instance/${instance.id}/${step}`;
+    const keys = new Map<string, string>();
+    /** The idempotency key of a step's current try. */
+    const key = (step: string) => keys.get(step)!;
     const group = (): HookGroup => ({ id: done.get('create-hook-group')!.verification.groupId as string, address: contract('create-hook-group') });
     const contract = (step: string) => done.get(step)!.contract_address!;
 
@@ -489,7 +467,10 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
       if (done.has(step)) continue;
       let result: StepResult;
       try {
-        result = await perform();
+        result = await ledgerWrite(pool, stepKey(instance.id, step), (k) => {
+          keys.set(step, k);
+          return perform();
+        });
       } catch (err) {
         const failure = `${step}: ${err instanceof Error ? err.message : String(err)}`.slice(0, 500);
         await db.query('UPDATE asset_instance SET failure = $2, updated_at = now() WHERE id = $1', [id, failure]);
@@ -555,7 +536,7 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
           const registered =
             paladin && registry
               ? (await paladin.registryEntry(registry, instance.instance_id)).status !== 'NONE' ||
-                ['pending', 'success'].includes((await paladin.transaction(`asset-instance/${instance.id}/register-instance`))?.status ?? '')
+                ['pending', 'success'].includes((await paladin.transaction(await currentLedgerKey(pool, stepKey(instance.id, 'register-instance'))))?.status ?? '')
               : false;
           if (!['APPROVED', 'DEPLOYING'].includes(instance.status) || registered) {
             throw new Problem(409, 'not-abandonable', 'Only a deployment not yet registered can be abandoned');
@@ -566,33 +547,6 @@ export function deployments({ pool, paladin, besu, ipfs, registry, notoBaseline,
       );
     },
   };
-}
-
-/**
- * BI's active RD Asset Instance, as its deployment saga recorded it. `orCompromised`: also a COMPROMISED one, for the work
- * a COMPROMISED instance keeps open (spec §5.11): cancel, recovery, the credit of a final burn, void, reversal, and
- * reconciliation of its canonical supply.
- */
-export async function rdInstance(db: pg.Pool | pg.PoolClient, { orCompromised = false } = {}) {
-  const { rows } = await db.query<{ instance_id: string; status: string; group_id: string; group_address: string; hook_address: string; noto_address: string; noto_block: string }>(
-    `SELECT a.instance_id, a.status, g.verification->>'groupId' AS group_id, a.group_address, a.hook_address, a.noto_address, n.receipt->>'blockNumber' AS noto_block
-       FROM asset_instance a
-       JOIN deployment_step g ON g.asset_instance_id = a.id AND g.step = 'create-hook-group'
-       JOIN deployment_step n ON n.asset_instance_id = a.id AND n.step = 'deploy-noto'
-      WHERE a.series_code = 'RD' AND (a.status = 'ACTIVE' OR ($1 AND a.status = 'COMPROMISED'))`,
-    [orCompromised],
-  );
-  const r = rows[0];
-  return (
-    r && {
-      instanceId: r.instance_id,
-      group: { id: r.group_id, address: r.group_address } satisfies HookGroup,
-      hook: r.hook_address,
-      noto: r.noto_address,
-      notoBlock: Number(r.noto_block),
-      compromised: r.status === 'COMPROMISED',
-    }
-  );
 }
 
 /** The approved terms version a Series' Asset Instance is bound to, with its pinned documents and its Product. */

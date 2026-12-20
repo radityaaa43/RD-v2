@@ -113,6 +113,11 @@ const instructionKinds: Record<string, { view?: View; subject: (p: PendingInstru
     view: 'policy',
     subject: (p, { names }) => `${p.seriesCode} · ${organizationName(names, p.organizationId ?? '')} DFABI Holding Wallet ${p.eligible ? 'eligible' : 'not eligible'}`,
   },
+  'dfabi.freeze': {
+    view: 'policy',
+    subject: (p, { names }) => `${p.seriesCode} · ${p.frozen ? 'freeze' : 'release'} ${organizationName(names, p.organizationId ?? '')} DFABI Holding Wallet`,
+  },
+  'dfabi.pause': { view: 'policy', subject: (p) => `${p.seriesCode} · ${p.reason}` },
   'rd.conversion-pause.lift': { view: 'reconciliation', subject: (p) => p.reason ?? '' },
   // The BI Approver cannot open Policies & limits: the subject names the whole change.
   'rd.policy.change': { view: 'approvals', subject: policyChange },

@@ -20,7 +20,7 @@ import { ZeroHash, id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { besuAdapter, type BesuAdapter } from '../src/besu.ts';
 import { couponPaymentKey } from '../src/commitments.ts';
-import { dfabiSigningIdentities, rdSigningIdentities } from '../src/deployments.ts';
+import { dfabiSigningIdentities, rdSigningIdentities } from '../src/instances.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { mockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { paladinAdapter, type HookGroup } from '../src/paladin.ts';

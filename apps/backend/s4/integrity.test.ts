@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import type paladinSdk from '@lfdecentralizedtrust/paladin-sdk';
 import { Interface, type InterfaceAbi } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { rdSigningIdentities } from '../src/deployments.ts';
+import { rdSigningIdentities } from '../src/instances.ts';
 import { hostNodes, minutes, psql, runId, until, users, type User, type Users, fourOrganizations } from './api.ts';
 import { cutRoute, restoreRoutes } from './faults.ts';
 import { saveEvidence } from './orgs.ts';

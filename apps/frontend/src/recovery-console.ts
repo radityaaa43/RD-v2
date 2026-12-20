@@ -34,6 +34,8 @@ export function actionName(action: { kind: string; reason?: string }) {
 const kindNames: Record<string, string> = {
   'settlement-attempt-escalated': 'Settlement Attempt escalated',
   'rd-supply-mismatch': 'Unexplained RD supply difference',
+  'ledger-write-refused': 'Ledger write refused repeatedly',
+  'giro-reference-conflict': 'Mock RTGS reference held by another movement',
   'dfabi-mirror-mismatch': 'Unexplained Series mirror difference',
   'dfabi-series-mismatch': 'Unexplained Series supply difference',
   'payment-authorization-mismatch': 'Unexplained Payment Authorization difference',

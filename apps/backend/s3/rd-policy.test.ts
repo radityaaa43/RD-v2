@@ -4,7 +4,8 @@
 import { readFileSync } from 'node:fs';
 import { id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { instanceNotary, rdSigningIdentities } from '../src/deployments.ts';
+import { instanceNotary } from '../src/deployments.ts';
+import { rdSigningIdentities } from '../src/instances.ts';
 import { besuAdapter } from '../src/besu.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter, type HookGroup } from '../src/paladin.ts';
@@ -48,6 +49,8 @@ describe('RD policy administration on the devnet', () => {
   let hook: string;
   let noto: string;
   let notary: string;
+  let registry: string;
+  let instanceId: string;
 
   /** A view of the hook's private state, read on BI's node. */
   const view = async (name: string) =>
@@ -55,7 +58,7 @@ describe('RD policy administration on the devnet', () => {
   const change = (payload: object) => approvedRdPolicyChange(stack.app, admin, approver, payload, minutes(2));
 
   beforeAll(async () => {
-    const registry = await deployAssetRegistry('bi', `${run}/rd-policy/asset-registry`, rdSigningIdentities.registrar);
+    registry = await deployAssetRegistry('bi', `${run}/rd-policy/asset-registry`, rdSigningIdentities.registrar);
     stack = await startStack(
       'bi',
       // BI's peer directory: the banks of the approved Organization configuration.
@@ -74,6 +77,7 @@ describe('RD policy administration on the devnet', () => {
     );
     expect(instance).toMatchObject({ status: 'ACTIVE' });
     hook = instance.hook;
+    instanceId = instance.instanceId;
     noto = instance.noto;
     notary = instanceNotary('RD', instance.id);
     const groupStep = instance.steps.find((s: { step: string }) => s.step === 'create-hook-group');
@@ -137,6 +141,21 @@ describe('RD policy administration on the devnet', () => {
       reverted('TokenPaused'),
     );
     expect(await change({ change: 'pause', paused: false })).not.toBeNull();
+    // The pause is lifted, but a key whose transaction reverted stays bound to that revert: only a new key mints.
+    for (const refused of [
+      () => paladin.mintNoto(`${run}/rd-policy/mint-paused`, noto, rdSigningIdentities.minter, 'bri.rd.settlement@bri', '1000000000', within),
+      () =>
+        paladin.sendToHook(`${run}/rd-policy/register-paused`, group, hook, rdSigningIdentities.conversionRegistrar, 'registerConversionReference', [
+          keccakText(`${run}/rd-policy/paused`),
+          0,
+          wallet,
+          '1000000000',
+          keccakText(`${run}/rd-policy/rtgs-paused`),
+        ]),
+    ]) {
+      await expect(refused()).rejects.toThrow(reverted('TokenPaused'));
+    }
+    expect(await paladin.transaction(`${run}/rd-policy/mint-paused`)).toMatchObject({ status: 'failed' });
     const minted = await paladin.mintNoto(`${run}/rd-policy/mint-within`, noto, rdSigningIdentities.minter, 'bri.rd.settlement@bri', '1000000000', within);
 
     const history = (await stack.app.inject({ method: 'GET', url: '/v1/rd/policy/versions', cookies: admin.cookies })).json().items;
@@ -173,6 +192,19 @@ describe('RD policy administration on the devnet', () => {
 
     expect(await change({ change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: false })).toMatchObject({ version: 6 });
   }, minutes(10));
+
+  test('a public write refused at its gas estimate leaves its idempotency key unused', async () => {
+    const key = `${run}/rd-policy/registry-not-matured`;
+    const refused = () => paladin.setRegistryStatus(key, registry, rdSigningIdentities.registrar, instanceId, 'MATURED');
+    const failure = await refused().then(
+      () => null,
+      (err: Error) => err.message,
+    );
+    const known = await paladin.transaction(key);
+    saveEvidence('refused-public-write', { runId: run, failure, known });
+    expect(failure).toMatch(reverted('InvalidStatus'));
+    expect(known).toBeNull();
+  }, minutes(5));
 
   test('every other BI Signing Identity is refused a policy change on the hook (T31 subset)', async () => {
     const others = [notary, rdSigningIdentities.minter, rdSigningIdentities.conversionRegistrar, rdSigningIdentities.deployment, rdSigningIdentities.registrar];

@@ -5,7 +5,8 @@
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { besuAdapter } from '../src/besu.ts';
-import { instanceNotary, rdSigningIdentities } from '../src/deployments.ts';
+import { instanceNotary } from '../src/deployments.ts';
+import { rdSigningIdentities } from '../src/instances.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { mockRtgsAdapter, type MockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { buildApp } from '../src/app.ts';
@@ -292,6 +293,8 @@ describe('RD Redemption between BI and Bank BRI on the devnet', () => {
       expect(await supply()).toBe(supplyBefore);
       expect(await mirror()).toBe(supplyBefore);
       expect((await biPaladin.hookMirror(group, hook, [owner])).balances[owner]).toBe((await biPaladin.notoSupply(noto)).balances[owner] ?? '0');
+      // What a mint is checked against before its debit: no RD is on its way to this Wallet.
+      expect(await biPaladin.rdHoldings(group, hook, owner)).toEqual({ totalSupply: String(supplyBefore), held: (await biPaladin.notoSupply(noto)).balances[owner] ?? '0' });
       const runs = (await restarted.inject({ method: 'GET', url: '/v1/reconciliation/runs?limit=20', cookies: viewer.cookies })).json().items as (Run & { id: string; trigger: string })[];
       const rerun = runs.find((r) => r.id === applied.rerunId)!;
       expect(rerun).toMatchObject({ trigger: 'CORRECTION', failure: null });
@@ -300,9 +303,9 @@ describe('RD Redemption between BI and Bank BRI on the devnet', () => {
       // Bank Mandiri's node is no party: it sees nothing of the correction.
       expect(await mandiri.notoSupply(noto)).toEqual({ total: '0', balances: {} });
 
-      // The pause stays until a lift names its incident.
+      // The pause stays until a lift names it.
       expect((await pause(restarted, viewer)).paused).toBe(true);
-      const lift = await restarted.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Mirror corrected', incidentId: paused.incidentId } } });
+      const lift = await restarted.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Mirror corrected', pauseId: paused.id } } });
       expect((await restarted.inject({ method: 'POST', url: `/v1/instructions/${lift.json().id}/approve`, ...approver })).statusCode).toBe(200);
       await until(() => pause(restarted, viewer), (p) => !p.paused && p.appliedOnLedger, minutes(3));
       saveEvidence('105-mirror-correction', { runId: run, noto, hook, plan, applied, rerun, eventsRebuilt: eventsBefore.length });

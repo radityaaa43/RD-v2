@@ -11,10 +11,13 @@ import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { audit } from './audit.ts';
 import { biOrganizationId, ledgerUnitsPerRupiah, type Role } from './config.ts';
-import { rdInstance } from './deployments.ts';
+import { rdInstance } from './instances.ts';
+import { isCompromised } from './integrity.ts';
+import { ledgerWrite } from './ledger-writes.ts';
+import { conversionsLock, currentPause, inForce, type PauseRow } from './pauses.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import { decodeCursor, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
-import { dfabiSigningIdentities } from './deployments.ts';
+import { seriesPolicyChange } from './series-policy.ts';
 import type { HookGroup, PaladinAdapter, Supply } from './paladin.ts';
 import { changeRdPolicy } from './rd-policy.ts';
 import { lockEventsOf } from './redemptions.ts';
@@ -81,69 +84,6 @@ interface Evaluation {
   iP: bigint | null;
   rP: bigint | null;
   findings: Finding[];
-}
-
-interface PauseRow {
-  id: string;
-  paused: boolean;
-  reason: string;
-  incident_id: string | null;
-  ledger: { transactionHash: string; policyVersion: number } | null;
-  failure: string | null;
-  created_at: Date;
-}
-
-/** The hook pause in force on a Series: its latest change. */
-export async function currentDfabiPause(db: pg.Pool | pg.PoolClient, seriesCode: string): Promise<PauseRow | undefined> {
-  const { rows } = await db.query<PauseRow>('SELECT * FROM dfabi_pause WHERE series_code = $1 ORDER BY created_at DESC LIMIT 1', [seriesCode]);
-  return rows[0];
-}
-
-export interface DfabiPauseLift extends PauseLift {
-  seriesCode: string;
-}
-
-/** Refuses a lift unless the Series' pause in force is the one it names. */
-export async function checkDfabiPauseLift(db: pg.Pool | pg.PoolClient, lift: DfabiPauseLift) {
-  const pause = await currentDfabiPause(db, lift.seriesCode);
-  if (!pause?.paused) throw new Problem(409, 'not-paused', "The Series' hook pause is not in force");
-  if (pause.incident_id !== lift.incidentId) throw new Problem(409, 'pause-incident-changed', "The Series' pause in force is not the one this lift names", `In force: incident ${pause.incident_id}`);
-}
-
-/** Lifts a Series' hook pause on approval of a `dfabi.pause.lift` Instruction, in its transaction. */
-export async function liftDfabiPause(db: pg.PoolClient, instruction: { id: string; payload: DfabiPauseLift }) {
-  await checkDfabiPauseLift(db, instruction.payload);
-  await db.query('INSERT INTO dfabi_pause (series_code, paused, reason, instruction_id) VALUES ($1, false, $2, $3)', [instruction.payload.seriesCode, instruction.payload.reason, instruction.id]);
-}
-
-/** Taken exclusively by a run while it reads, and shared by every RD conversion step: no step moves money mid-read. */
-export const conversionsLock = 'rd-conversions';
-
-/** The conversion pause in force: the latest change. */
-export async function currentPause(db: pg.Pool | pg.PoolClient): Promise<PauseRow | undefined> {
-  const { rows } = await db.query<PauseRow>('SELECT * FROM conversion_pause ORDER BY created_at DESC LIMIT 1');
-  return rows[0];
-}
-
-export interface PauseLift {
-  reason: string;
-  /** The incident whose pause this lifts; null for a pause a BI Policy Administrator set. */
-  incidentId: string | null;
-}
-
-/** Refuses a lift unless the pause in force is the one it names: a newer incident's pause is never lifted by it. */
-export async function checkPauseLift(db: pg.Pool | pg.PoolClient, lift: PauseLift) {
-  const pause = await currentPause(db);
-  if (!pause?.paused) throw new Problem(409, 'not-paused', 'The conversion pause is not in force');
-  if (pause.incident_id !== lift.incidentId) {
-    throw new Problem(409, 'pause-incident-changed', 'The conversion pause in force is not the one this lift names', `In force: ${pause.incident_id ? `incident ${pause.incident_id}` : 'set by a BI Policy Administrator'}`);
-  }
-}
-
-/** Lifts the pause on approval of an `rd.conversion-pause.lift` Instruction, in its transaction. */
-export async function liftConversionPause(db: pg.PoolClient, instruction: { id: string; payload: PauseLift }) {
-  await checkPauseLift(db, instruction.payload);
-  await db.query('INSERT INTO conversion_pause (paused, reason, instruction_id) VALUES (false, $1, $2)', [instruction.payload.reason, instruction.id]);
 }
 
 /**
@@ -298,8 +238,9 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     }
 
     // A final burn's mirror callback runs after the burn: within the conversion settlement time limit it may lag. A mint in
-    // flight never explains a Noto ↔ mirror difference: a hooked mint moves both in one transition (N2).
-    const recentBurns = redemptions.filter((c) => c.burn_final && now().getTime() - c.created_at.getTime() <= settlementLimitMs).map((c) => BigInt(c.amount));
+    // flight never explains a Noto ↔ mirror difference: a hooked mint moves both in one transition (N2). A burn may have
+    // landed before its event is indexed, as for S above.
+    const recentBurns = redemptions.filter((c) => (c.burn_final || c.status === 'DELEGATED') && now().getTime() - c.created_at.getTime() <= settlementLimitMs).map((c) => BigInt(c.amount));
     const rdExplains = (lag: bigint) => lag > 0n && someSumTo(recentBurns, lag);
     const instances = await reconciledInstances(pool);
     findings.push(...(await mirrors(paladin, instances, rdExplains, rd ? supply : undefined)));
@@ -545,8 +486,11 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       const mismatches = findings.filter((f) => unexplained(f) && (f.scope === 'RD_SUPPLY' || f.scope === 'RD_MIRROR'));
       let incidentId: string | null = null;
       if (mismatches.length > 0) {
-        // One incident per difference until a lift: after it, the same difference is a new incident that pauses again.
-        const lift = (await db.query<{ id: string }>('SELECT id FROM conversion_pause WHERE paused = false ORDER BY created_at DESC LIMIT 1')).rows[0];
+        // One incident per difference until the lift of an incident's pause: after it, the same difference is a new incident
+        // that pauses again.
+        const lift = (
+          await db.query<{ id: string }>('SELECT l.id FROM conversion_pause p JOIN conversion_pause l ON l.id = p.lift_id WHERE p.incident_id IS NOT NULL ORDER BY l.created_at DESC LIMIT 1')
+        ).rows[0];
         const key = [
           `since:${lift?.id ?? 'start'}`,
           ...mismatches.map((f) => `${f.scope}:${f.scope === 'RD_SUPPLY' ? f.detail.difference : BigInt(f.detail.canonical as string) - BigInt(f.detail.mirror as string)}`),
@@ -571,8 +515,13 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
           const kind = evidence(f) ? 'compromised-instance-evidence' : `${f.scope.toLowerCase().replaceAll('_', '-')}-mismatch`;
           let key = `${f.scope}:${f.subject}:${f.key ?? ''}`;
           if (f.scope === 'DFABI_MIRROR' && !evidence(f)) {
-            // As for RD: one incident per difference until a lift of the Series' pause.
-            const lift = (await db.query<{ id: string }>('SELECT id FROM dfabi_pause WHERE series_code = $1 AND paused = false ORDER BY created_at DESC LIMIT 1', [f.subject])).rows[0];
+            // As for RD: one incident per difference until the lift of an incident's pause of the Series.
+            const lift = (
+              await db.query<{ id: string }>(
+                'SELECT l.id FROM dfabi_pause p JOIN dfabi_pause l ON l.id = p.lift_id WHERE p.series_code = $1 AND p.incident_id IS NOT NULL ORDER BY l.created_at DESC LIMIT 1',
+                [f.subject],
+              )
+            ).rows[0];
             key = `since:${lift?.id ?? 'start'}|${key}`;
           }
           const raised = await db.query<{ id: string }>(`INSERT INTO incident (kind, key, detail) VALUES ($1, $2, $3) ON CONFLICT (kind, key) WHERE status <> 'RESOLVED' DO NOTHING RETURNING id`, [kind, key, { finding: f }]);
@@ -623,28 +572,57 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     return { clean: !('failure' in evaluation) && !evaluation.findings.some(unexplained), runId };
   }
 
-  /** Applies the pause in force to the hook as the next RD policy version (spec §6.2), once per change; retried until it lands. */
-  async function applyPause(paladin: PaladinAdapter) {
-    const pause = await currentPause(pool);
-    if (!pause || pause.ledger) return;
+  /**
+   * The changes the hooks still have to take: each pause in force, and the latest lift once no pause is. A lift of one
+   * pause of several changes nothing on the hook.
+   */
+  const unapplied = async <T extends PauseRow>(table: 'conversion_pause' | 'dfabi_pause') => {
+    const sameSeries = table === 'dfabi_pause' ? 'AND o.series_code = p.series_code' : '';
+    return (
+      await pool.query<T>(
+        `SELECT * FROM ${table} p
+          WHERE ledger IS NULL AND CASE WHEN paused THEN lift_id IS NULL
+                ELSE NOT EXISTS (SELECT 1 FROM ${table} o WHERE (o.paused AND o.lift_id IS NULL OR NOT o.paused AND o.created_at > p.created_at) ${sameSeries}) END
+          ORDER BY created_at`,
+      )
+    ).rows;
+  };
+
+  /** Applies the conversion pauses to the hook as the next RD policy version (spec §6.2), once per change; retried until it lands. */
+  async function applyPauses(paladin: PaladinAdapter) {
     if (!(await rdInstance(pool))) return;
-    try {
-      const applied = await changeRdPolicy(pool, paladin, { change: 'conversion-pause', paused: pause.paused }, null);
-      await pool.query('UPDATE conversion_pause SET ledger = $2, failure = NULL WHERE id = $1', [pause.id, { transactionHash: applied.transactionHash, policyVersion: applied.version }]);
-    } catch (err) {
-      await pool.query('UPDATE conversion_pause SET failure = $2 WHERE id = $1', [pause.id, (err instanceof Error ? err.message : String(err)).slice(0, 500)]);
-      log.warn({ errorCategory: 'conversion-pause-not-applied' }, 'The conversion pause did not reach the hook; it is retried');
+    for (const pause of await unapplied('conversion_pause')) {
+      try {
+        // Each try is a policy version with a key of its own.
+        const applied = await ledgerWrite(pool, `conversion-pause/${pause.id}`, () => changeRdPolicy(pool, paladin, { change: 'conversion-pause', paused: pause.paused }, null), { safety: pause.paused });
+        await pool.query('UPDATE conversion_pause SET ledger = $2, failure = NULL WHERE id = $1', [pause.id, { transactionHash: applied.transactionHash, policyVersion: applied.version }]);
+      } catch (err) {
+        await pool.query('UPDATE conversion_pause SET failure = $2 WHERE id = $1', [pause.id, (err instanceof Error ? err.message : String(err)).slice(0, 500)]);
+        log.warn({ errorCategory: 'conversion-pause-not-applied' }, 'The conversion pause did not reach the hook; it is retried');
+      }
     }
   }
 
-  /** Applies each Series' hook pause in force to its DFABI core hook, once per change; retried until it lands. */
+  /**
+   * Applies the Series' hook pauses to their DFABI core hooks, once per change; retried until they land. A COMPROMISED
+   * instance is left out: integrity monitoring pauses it, and nothing opens it again.
+   */
   async function applyDfabiPauses(paladin: PaladinAdapter) {
-    const { rows } = await pool.query<PauseRow & { series_code: string }>('SELECT DISTINCT ON (series_code) * FROM dfabi_pause ORDER BY series_code, created_at DESC');
-    for (const p of rows.filter((r) => !r.ledger)) {
-      const instance = (await reconciledInstances(pool)).find((i) => i.seriesCode === p.series_code && !i.compromised);
+    const instances = await reconciledInstances(pool);
+    for (const p of await unapplied<PauseRow & { series_code: string }>('dfabi_pause')) {
+      const instance = instances.find((i) => i.seriesCode === p.series_code && !i.compromised);
       if (!instance) continue;
+      // Asked under the hook's lock: an instance found COMPROMISED meanwhile keeps its pause.
+      const operable = async () => {
+        if (!p.paused && (await isCompromised(pool, instance.noto))) throw new Error('the Asset Instance is COMPROMISED; its pause stays');
+      };
       try {
-        const receipt = await paladin.dfabiPolicyChange(`dfabi-pause/${p.id}`, instance.group, instance.hook, dfabiSigningIdentities.policyAdmin, 'setPaused', [p.paused]);
+        const receipt = await ledgerWrite(
+          pool,
+          `dfabi-pause/${p.id}`,
+          (key) => seriesPolicyChange(pool, paladin, key, instance, 'setPaused', [p.paused], operable),
+          { safety: p.paused },
+        );
         await pool.query('UPDATE dfabi_pause SET ledger = $2, failure = NULL WHERE id = $1', [p.id, { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber }]);
       } catch (err) {
         await pool.query('UPDATE dfabi_pause SET failure = $2 WHERE id = $1', [p.id, (err instanceof Error ? err.message : String(err)).slice(0, 500)]);
@@ -677,7 +655,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
         pollLoop(
           async () => {
             if (!paladin || bank) return;
-            await applyPause(paladin);
+            await applyPauses(paladin);
             await applyDfabiPauses(paladin);
           },
           pollMs,
@@ -753,8 +731,9 @@ const runSchema = {
 } as const;
 const pauseSchema = {
   type: 'object',
-  required: ['paused', 'reason', 'incidentId', 'changedAt', 'appliedOnLedger', 'failure'],
+  required: ['id', 'paused', 'reason', 'incidentId', 'changedAt', 'appliedOnLedger', 'failure'],
   properties: {
+    id: { type: ['string', 'null'], format: 'uuid', description: 'What a lift of this pause names' },
     paused: { type: 'boolean' },
     reason: { type: ['string', 'null'] },
     incidentId: { type: ['string', 'null'], description: 'Set automatically on this incident' },
@@ -764,7 +743,15 @@ const pauseSchema = {
   },
 } as const;
 
+const pauseInForceSchema = { ...pauseSchema, required: [...pauseSchema.required, 'seriesCode'], properties: { ...pauseSchema.properties, seriesCode: { type: 'string' } } } as const;
+const conversionPauseSchema = {
+  ...pauseSchema,
+  required: [...pauseSchema.required, 'inForce'],
+  properties: { ...pauseSchema.properties, inForce: { type: 'array', items: pauseInForceSchema, description: 'Every pause in force, newest first; conversions open once each is lifted' } },
+} as const;
+
 const toPause = (p: PauseRow | undefined) => ({
+  id: p?.id ?? null,
   paused: p?.paused ?? false,
   reason: p?.reason ?? null,
   incidentId: p?.incident_id ?? null,
@@ -838,8 +825,18 @@ export async function reconciliationRoutes(app: FastifyInstance, { pool, role = 
   if (role !== 'bi') return;
   app.get(
     '/v1/rd/conversion-pause',
-    { config: { access: viewers }, schema: { summary: 'The RD conversion pause in force', response: { 200: pauseSchema, ...errors } } },
-    async () => toPause(await currentPause(pool)),
+    { config: { access: viewers }, schema: { summary: 'The newest RD conversion pause in force, or the latest lift when none is', response: { 200: conversionPauseSchema, ...errors } } },
+    async () => ({
+      ...toPause(await currentPause(pool)),
+      inForce: (await pool.query<PauseRow>(`SELECT * FROM conversion_pause WHERE ${inForce} ORDER BY created_at DESC`)).rows.map((p) => ({ ...toPause(p), seriesCode: 'RD' })),
+    }),
+  );
+
+  app.get(
+    '/v1/dfabi/pauses',
+    { config: { access: viewers }, schema: { summary: "The Series' hook pauses in force, newest first; a Series opens once every one is lifted", response: { 200: { type: 'array', items: pauseInForceSchema }, ...errors } } },
+    async () =>
+      (await pool.query<PauseRow & { series_code: string }>(`SELECT * FROM dfabi_pause WHERE ${inForce} ORDER BY created_at DESC`)).rows.map((p) => ({ ...toPause(p), seriesCode: p.series_code })),
   );
 
   app.post<{ Body: { reason: string } }>(
@@ -855,7 +852,9 @@ export async function reconciliationRoutes(app: FastifyInstance, { pool, role = 
     async (request) => {
       await transaction(pool, async (db) => {
         await db.query('LOCK TABLE conversion_pause IN EXCLUSIVE MODE');
-        if ((await currentPause(db))?.paused) throw new Problem(409, 'already-paused', 'RD conversions are already paused');
+        // An incident's pause in force never stands in for this one: its lift would open what is paused here.
+        const { rowCount } = await db.query(`SELECT 1 FROM conversion_pause WHERE ${inForce} AND actor_id IS NOT NULL`);
+        if (rowCount) throw new Problem(409, 'already-paused', 'A BI Policy Administrator already paused RD conversions');
         await db.query('INSERT INTO conversion_pause (paused, reason, actor_id) VALUES (true, $1, $2)', [request.body.reason, request.user!.id]);
         await audit(db, request, 'set-conversion-pause', 'allowed', 'rd.conversion-pause');
       });

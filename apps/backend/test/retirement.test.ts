@@ -3,7 +3,7 @@
 // scripted to MATURED with nothing left on the ledger; each test breaks one of the §5.11 conditions on purpose.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { couponDates } from '../src/bdt.ts';
-import { startIssuanceStacks, until } from './issuance-stacks.ts';
+import { refuseFirstTries, retriedWrites, startIssuanceStacks, until } from './issuance-stacks.ts';
 import type { Session } from './stack.ts';
 
 type Stacks = Awaited<ReturnType<typeof startIssuanceStacks>>;
@@ -63,12 +63,16 @@ const cleanRun = () => sql(`INSERT INTO reconciliation_run (organization_id, tri
 
 beforeAll(async () => {
   s = await startIssuanceStacks();
+  await refuseFirstTries(s, 'retirement/.+');
   await sql('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [{ identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] }]);
   issuer = await s.bi.stack.signIn('bi.issuer-rep');
   policyAdmin = await s.bi.stack.signIn('bi.policy-admin');
 }, 60_000);
 
-afterAll(() => s.stop());
+afterAll(async () => {
+  expect(await retriedWrites(s)).toEqual(expect.arrayContaining(['retirement/hook', 'retirement/registry']));
+  await s.stop();
+});
 
 describe('the conditions of a Retirement (AC-12.1)', () => {
   let srbi: Instance;

@@ -35,6 +35,10 @@ export interface PaladinScript {
   submitted?: string[];
   /** Writes of this method wait in the node's queue, unconfirmed, until `ledger.flush()`; their callers time out. */
   queue?: keyof PaladinAdapter;
+  /** The ledger refuses every write whose key matches. */
+  refuse?: RegExp;
+  /** The revert it refuses them with. */
+  refusal?: string;
   /** Runs when a backend asks about a key, which it does right before it sends: a change made here lands mid-step. */
   onTransaction?: (key: string) => Promise<unknown>;
 }
@@ -269,6 +273,14 @@ export class ScriptedLedger {
   }
 }
 
+/**
+ * Public transactions (s3/rd-policy.test.ts): the node refuses one whose gas estimate reverts before it takes the key, so the
+ * same key may be sent again. A private one that reverts, or a public one that reverts once sent, keeps its key.
+ */
+const publicWrites = new Set<keyof PaladinAdapter>([
+  'registerInstance', 'updateRegistryMetadata', 'setRegistryStatus', 'renewLease', 'spendLock', 'createAtom', 'executeAtom', 'cancelAtom', 'retryRelease',
+]);
+
 const address = (seed: string) => `0x${createHash('sha256').update(seed).digest('hex').slice(0, 40)}`;
 /** The settlement guard and RestrictedAtomFactory of the scripted ledger: what an S1 stack configures. */
 export const scriptedGuard = '0x00000000000000000000000000000000000000a1';
@@ -328,11 +340,14 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     }
     if (interrupt) script.interrupt = undefined;
     if (interrupt && !interrupt.after) throw new Error(`${method} interrupted (scripted)`);
+    // A key whose transaction reverted stays bound to it: the node answers the same revert and runs nothing again.
+    const failure = ledger.failures.get(key);
+    if (failure) throw new Error(failure);
     const land = () => {
       const receipt: LedgerReceipt = { transactionId: hash(`tx/${key}`).slice(0, 34), transactionHash: hash(key), blockNumber: ++ledger.block };
       try {
+        if (script.refuse?.test(key)) refuse(script.refusal ?? 'Scripted');
         ledger.receipts.set(key, apply(receipt));
-        ledger.failures.delete(key);
       } catch (err) {
         ledger.failures.set(key, (err as Error).message);
         throw err;
@@ -346,7 +361,13 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       throw new Error(`${key}: no receipt within 120s (scripted)`);
     }
     if (!ledger.receipts.has(key)) {
-      land();
+      try {
+        land();
+      } catch (err) {
+        if (!publicWrites.has(method)) throw err;
+        ledger.failures.delete(key);
+        throw new Error(`${key}: PD012216: Transaction reverted ${(err as Error).message.replace(/^reverted: /, '')}()`, { cause: err });
+      }
       script.submitted?.push(method);
     }
     if (interrupt) throw new Error(`${method} reply lost (scripted)`);
@@ -538,8 +559,10 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       return { name, symbol, notary };
     },
 
-    dfabiPolicyChange(key, group, hookAddress, from, method, args) {
-      return this.sendToHook(key, group, hookAddress, from, method, [(ledger.hooks.get(hookAddress)?.policyVersion ?? 0) + 1, ...args]);
+    async dfabiPolicyChange(key, group, hookAddress, from, method, args) {
+      const version = (ledger.hooks.get(hookAddress)?.policyVersion ?? 0) + 1;
+      await new Promise((r) => setTimeout(r, 5)); // between the node's answer and the write, another change may land
+      return this.sendToHook(key, group, hookAddress, from, method, [version, ...args]);
     },
 
     sendToHook: (key, group, hookAddress, from, method, args) =>
@@ -995,6 +1018,12 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         totalSupply: String([...hook.mirror.values()].reduce((sum, b) => sum + b, 0n)),
         balances: Object.fromEntries(owners.map((o) => [o, String(hook.mirror.get(o) ?? 0n)])),
       };
+    },
+
+    async rdHoldings(_group, hookAddress, wallet) {
+      up();
+      const balances = ledger.balances.get(hookAt(hookAddress).noto!) ?? new Map<string, bigint>();
+      return { totalSupply: String([...balances.values()].reduce((a, b) => a + b, 0n)), held: String(balances.get(wallet) ?? 0n) };
     },
 
     async delegatedLocks(_group, hookAddress) {

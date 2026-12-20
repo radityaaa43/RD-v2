@@ -7,6 +7,7 @@ import {
   type AssetInstance,
   type Conversion,
   type ConversionPause,
+  type PauseInForce,
   type Instruction,
   type Organization,
   type Page,
@@ -41,7 +42,7 @@ import { SettlementsPage } from './settlements-page.tsx';
 import { AssetServicingPage } from './asset-servicing-page.tsx';
 import { SupervisionPage } from './supervision-page.tsx';
 import { RecoveryConsolePage } from './recovery-console-page.tsx';
-import { MirrorCorrectionCard, SeriesPauseCard } from './mirror-correction-section.tsx';
+import { MirrorCorrectionCard, PausesInForce, SeriesPauseCard } from './mirror-correction-section.tsx';
 import {
   bankMarkLetters,
   Bank,
@@ -762,7 +763,7 @@ function ReconciliationPage({ session }: { session: Session }) {
     <>
       <PageHeader crumb="Operations" title="Reconciliation" />
       <ConversionPauseCard session={session} />
-      <SeriesPauseCard session={session} runs={runs.data?.items ?? []} />
+      <SeriesPauseCard session={session} />
       {['bi.operator', 'bi.approver', 'bi.supervisor'].some((r) => session.user.roles.includes(r)) && <MirrorCorrectionCard session={session} runs={runs.data?.items ?? []} />}
       <section className="card" aria-live="polite">
         <h2>Findings</h2>
@@ -855,8 +856,8 @@ function ReconciliationPage({ session }: { session: Session }) {
 }
 
 /**
- * The conversion pause: a BI Policy Administrator sets it or asks to lift it; a lift waits for a BI Approver, who is
- * never offered Approve on their own request.
+ * The conversion pauses: a BI Policy Administrator sets one or asks to lift one; a lift waits for a BI Approver, who is
+ * never offered Approve on their own request. RD conversions open once every pause is lifted.
  */
 function ConversionPauseCard({ session }: { session: Session }) {
   const pause = usePoll<ConversionPause>('/v1/rd/conversion-pause');
@@ -871,13 +872,16 @@ function ConversionPauseCard({ session }: { session: Session }) {
     const form = event.currentTarget;
     const reason = String(new FormData(form).get('reason')).trim();
     setBusy(true);
-    const result = pause.data?.paused
-      ? await send('POST', '/v1/instructions', { operation: 'rd.conversion-pause.lift', payload: { reason, incidentId: pause.data.incidentId } }, session.csrfToken)
-      : await send('POST', '/v1/rd/conversion-pause', { reason }, session.csrfToken);
+    const result = await send('POST', '/v1/rd/conversion-pause', { reason }, session.csrfToken);
     setBusy(false);
     setProblem(result.problem);
     if (!result.problem) form.reset();
     pause.reload();
+    instructions.reload();
+  };
+  const askLift = async ({ id: pauseId }: PauseInForce, reason: string) => {
+    const result = await send('POST', '/v1/instructions', { operation: 'rd.conversion-pause.lift', payload: { reason, pauseId } }, session.csrfToken);
+    setProblem(result.problem);
     instructions.reload();
   };
   const decided = (next?: Problem) => {
@@ -897,22 +901,12 @@ function ConversionPauseCard({ session }: { session: Session }) {
         <dl className="facts">
           <dt>RD Issuance and RD Redemption</dt>
           <dd>{pause.data.paused ? 'Paused; transfers continue' : 'Open'}</dd>
-          {pause.data.reason && (
+          {!pause.data.paused && pause.data.reason && pause.data.changedAt && (
             <>
-              <dt>{pause.data.paused ? 'Reason' : 'Lifted because'}</dt>
+              <dt>Lifted because</dt>
               <dd>{pause.data.reason}</dd>
-            </>
-          )}
-          {pause.data.changedAt && (
-            <>
               <dt>Since</dt>
               <dd>{businessTime.format(new Date(pause.data.changedAt))}</dd>
-            </>
-          )}
-          {pause.data.incidentId && (
-            <>
-              <dt>Incident</dt>
-              <dd className="mono">{pause.data.incidentId}</dd>
             </>
           )}
           {!pause.data.appliedOnLedger && (
@@ -923,16 +917,16 @@ function ConversionPauseCard({ session }: { session: Session }) {
           )}
         </dl>
       )}
-      {pause.data && roles.includes('bi.policy-admin') && (pause.data.paused ? lifts.length === 0 : true) && (
+      {pause.data && <PausesInForce pauses={pause.data.inForce} proposes={roles.includes('bi.policy-admin')} onLift={askLift} />}
+      {pause.data && roles.includes('bi.policy-admin') && pause.data.inForce.every((p) => p.incidentId) && (
         <form className="request-form" onSubmit={submit}>
           <label>
-            Reason
+            Reason to pause
             <input name="reason" autoComplete="off" maxLength={500} required />
           </label>
           <button type="submit" className="primary" disabled={busy}>
-            {pause.data.paused ? 'Request lift' : 'Pause RD conversions'}
+            Pause RD conversions
           </button>
-          {pause.data.paused && <p className="helper">A BI Approver must approve the lift.</p>}
         </form>
       )}
       {lifts.length > 0 && (

@@ -4,13 +4,12 @@
 // deployed; their ownership at the trading cutoff is scripted (Bank BRI holds Rp4 bn of the SBN, the custodian the rest).
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { NotoCoinEvent } from '../src/paladin.ts';
-import { startIssuanceStacks, until } from './issuance-stacks.ts';
-// After the stacks: reconciliation.ts sits in an import cycle that app.ts resolves.
+import { refuseFirstTries, retriedWrites, startIssuanceStacks, until } from './issuance-stacks.ts';
 import { reconciliation } from '../src/reconciliation.ts';
 import { clock } from './peer-stack.ts';
 import { scriptedPaladin } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
-import { approvedRdPolicyChange } from './rd-policy-change.ts';
+import { approvedRdPolicyChange, setCirculationLimit } from './rd-policy-change.ts';
 
 const minute = 60_000;
 const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
@@ -26,6 +25,7 @@ const maturity = now() + 3600;
 type Stacks = Awaited<ReturnType<typeof startIssuanceStacks>>;
 interface RedemptionEvent {
   id: string;
+  eventId: string;
   status: string;
   issuerAccount: string;
   total: string | null;
@@ -140,6 +140,7 @@ async function series(preset: 'SBN' | 'SRBI', n: number, holdings: { custodian: 
 beforeAll(async () => {
   const config = { atomDeadlineMs: 30 * minute, recoveryGracePeriodMs: 1000 };
   s = await startIssuanceStacks((a) => a, config, config);
+  await refuseFirstTries(s, 'dfabi.redemption-funding/.+');
   await s.bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   issuer = await s.bi.stack.signIn('bi.issuer-rep');
   const policyAdmin = await s.bi.stack.signIn('bi.policy-admin');
@@ -150,7 +151,11 @@ beforeAll(async () => {
   s.ledger.now = () => clock.now().getTime();
 }, 60_000);
 
-afterAll(() => s.stop());
+afterAll(async () => {
+  const steps = (await retriedWrites(s)).map((w) => w.split('/').at(-1));
+  expect(new Set(steps)).toEqual(new Set(['register', 'mint', 'bri', 'trading-closed', 'registry-trading-closed', 'matured', 'registry-matured']));
+  await s.stop();
+});
 afterEach(() => {
   clock.offsetMs = 0;
 });
@@ -178,6 +183,10 @@ describe('the Redemption of an SBN Series at Maturity', () => {
     expect((await biPost('/v1/redemption-events', s.biOperator, { assetInstanceId: instance.id })).statusCode).toBe(409);
   });
 
+  const hours = async (open: boolean) => expect((await s.rtgs.app.inject({ method: 'PUT', url: '/v1/service-hours', headers: s.rtgs.auth, payload: { open } })).statusCode).toBe(200);
+  const fundingFailure = (expected: RegExp) =>
+    until(async () => (await s.bi.stack.pool.query<{ message: string | null }>(`SELECT failure->>'message' AS message FROM redemption_event WHERE id = $1`, [event.id])).rows[0]!.message, (m) => expected.test(m ?? ''));
+
   it("needs the BI Approver's then the Issuer Representative's approval, never its maker's", async () => {
     expect((await biPost(`/v1/redemption-events/${event.id}/issuer-approve`, issuer)).statusCode).toBe(409);
     const approved = await biPost(`/v1/redemption-events/${event.id}/approve`, s.biApprover);
@@ -185,7 +194,34 @@ describe('the Redemption of an SBN Series at Maturity', () => {
     // Nothing moves before the Issuer's approval.
     expect(await rtgs('government.rkun')).toBe(100_000_000_000_000_000n);
     mintsBefore = mints();
+    const policyAdmin = await s.bi.stack.signIn('bi.policy-admin');
+    await setCirculationLimit(s.bi.stack.app, policyAdmin, s.biApprover, '100');
     expect((await biPost(`/v1/redemption-events/${event.id}/issuer-approve`, issuer)).json()).toMatchObject({ status: 'APPROVED' });
+    // Nothing is debited while the RD hook would refuse the mint; once it would not, the event is funded by itself.
+    await fundingFailure(/limit on RD in circulation/);
+    expect(await rtgs('government.rkun')).toBe(100_000_000_000_000_000n);
+    await hours(false);
+    await setCirculationLimit(s.bi.stack.app, policyAdmin, s.biApprover);
+    await fundingFailure(/outside/i);
+  });
+
+  it('goes on after the hook refused the mint of a debit already booked: the limit raised, the event is funded without a second debit', async () => {
+    const policyAdmin = await s.bi.stack.signIn('bi.policy-admin');
+    // Lowered between the check and the mint, which no check before the debit can see.
+    await setCirculationLimit(s.bi.stack.app, policyAdmin, s.biApprover, '100');
+    await hours(true);
+    await fundingFailure(/stopped after 5 refusals.*CirculationLimitExceeded/);
+    expect(await rtgs('government.rkun')).toBe(100_000_000_000_000_000n - held);
+    expect(mints()).toBe(mintsBefore);
+    // Nobody ends the funding's attempt by hand, deadline passed or not: it holds no lock or atom, and its mint may still land.
+    const attempt = (await s.bi.stack.pool.query<{ id: string }>(`SELECT id FROM settlement_attempt WHERE operation_type = 'dfabi.redemption-funding' AND business_reference = $1`, [event.eventId])).rows[0]!;
+    clock.offsetMs = 10 * 365 * 24 * 60 * minute;
+    const recovery = await biPost('/v1/instructions', s.biOperator, { operation: 'settlement-attempt.recover', payload: { attemptId: attempt.id } });
+    clock.offsetMs = 0;
+    expect(recovery.json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:nothing-to-recover' });
+
+    await setCirculationLimit(s.bi.stack.app, policyAdmin, s.biApprover);
+    await s.bi.stack.pool.query(`UPDATE incident SET status = 'RESOLVED' WHERE kind = 'ledger-write-refused'`);
   });
 
   it('funds the event once: the Government is debited, BI mints the total to the Treasury Wallet once and reserves it (AC-11.1)', async () => {

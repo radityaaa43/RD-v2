@@ -4,7 +4,8 @@
 import { TransactionType } from '@lfdecentralizedtrust/paladin-sdk';
 import { id as keccakText, Interface, randomBytes, hexlify } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
-import { assertGroupOpenForDeployment, instanceNotary, rdSigningIdentities } from '../src/deployments.ts';
+import { assertGroupOpenForDeployment, instanceNotary } from '../src/deployments.ts';
+import { rdSigningIdentities } from '../src/instances.ts';
 import { besuAdapter } from '../src/besu.ts';
 import { documentCid, ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter, type PaladinAdapter } from '../src/paladin.ts';

@@ -11,7 +11,7 @@ test('BI sees an UNKNOWN mint as waiting on the ledger, never as failed', () => 
 
 test('BI is offered the void once compensation is allowed, and the reversal once the void is confirmed', () => {
   assert.equal(nextStep({ ...base, overdueAt: '2026-12-18T05:00:00Z', actions: ['request-void'] }, 'bi'), 'Overdue: a BI Operator may request a void');
-  assert.equal(nextStep({ ...base, status: 'VOIDED', actions: ['request-reversal'] }, 'bi'), 'Void confirmed on the ledger: a BI Operator may request the reversal');
+  assert.equal(nextStep({ ...base, status: 'VOIDED', actions: ['request-reversal'] }, 'bi'), 'No mint can land any more: a BI Operator may request the reversal');
 });
 
 test('a bank sees what BI is doing and that it has nothing to do until the outcome', () => {

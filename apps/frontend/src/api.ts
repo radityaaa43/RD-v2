@@ -371,7 +371,7 @@ export interface SecondaryTrade {
   settlementMode: 'FOP' | 'DVP';
   /** Whole rupiah. */
   nominal: string;
-  /** DvP: percent of Nominal, four decimals; accrued interest and Settlement Amount in raw ledger units (spec §5.8). */
+  /** DvP: percent of Nominal, five decimals; accrued interest and Settlement Amount in raw ledger units (spec §5.8). */
   cleanPrice: string | null;
   accruedInterest: string | null;
   settlementAmount: string | null;
@@ -463,6 +463,10 @@ export interface RegistryInstance {
   /** Bond Series only, as an instant. */
   tradingCutoff: string | null;
   maturityDate: string | null;
+  integrityStatus: 'UNVERIFIED' | 'CLEAN' | 'COMPROMISED';
+  /** BI only: `hookPause` is what the hook answered to the pause BI sends for good. */
+  compromise: { reasons: ('upgraded' | 'implementation-changed' | 'bytecode-changed')[]; hookPause?: 'paused' | 'failed' } | null;
+  compromisedAt: string | null;
   discoveredAt: string;
 }
 
@@ -606,7 +610,18 @@ export interface ReconciliationRun {
   }[];
 }
 
-/** The RD conversion pause in force. */
+/** A pause in force; a Series, or the RD conversions, open once every pause of it is lifted. */
+export interface PauseInForce {
+  id: string;
+  seriesCode: string;
+  reason: string;
+  incidentId: string | null;
+  changedAt: string;
+  appliedOnLedger: boolean;
+  failure: string | null;
+}
+
+/** The newest RD conversion pause in force, or the latest lift when none is. */
 export interface ConversionPause {
   paused: boolean;
   reason: string | null;
@@ -614,6 +629,7 @@ export interface ConversionPause {
   changedAt: string | null;
   appliedOnLedger: boolean;
   failure: string | null;
+  inForce: PauseInForce[];
 }
 
 export interface Session {

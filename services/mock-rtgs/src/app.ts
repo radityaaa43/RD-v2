@@ -144,6 +144,20 @@ export async function buildApp({ pool, apiToken, logLevel }: AppOptions) {
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) throw new Problem(401, 'unauthenticated', 'API token required');
   });
 
+  // ponytail: one flag in this process, open again after a restart; a table if the mock ever runs as several replicas.
+  let open = true;
+  app.put<{ Body: { open: boolean } }>(
+    '/v1/service-hours',
+    {
+      schema: {
+        summary: 'Open or close the service, to simulate a movement asked for outside service hours',
+        body: { type: 'object', required: ['open'], additionalProperties: false, properties: { open: { type: 'boolean' } } },
+        response: { 200: { type: 'object', required: ['open'], properties: { open: { type: 'boolean' } } }, 400: problem, 401: problem },
+      },
+    },
+    async (request) => ({ open: (open = request.body.open) }),
+  );
+
   app.get('/v1/openapi.json', { schema: { hide: true } }, async () => app.swagger());
 
   app.get(
@@ -161,7 +175,7 @@ export async function buildApp({ pool, apiToken, logLevel }: AppOptions) {
           'debit: the account pays the RD technical account (RD Issuance funding). credit: the RD technical account pays the account ' +
           '(RD Redemption). reversal: undoes the debit of the same reference (compensation). A repeated request with the same ' +
           'reference and type has one effect and answers the original confirmation; the same reference and type with another ' +
-          'account or amount is refused.',
+          'account or amount is refused. Outside service hours nothing new is booked; a movement already booked still answers.',
         body: {
           type: 'object',
           required: ['reference', 'type', 'account', 'amount'],
@@ -198,6 +212,7 @@ export async function buildApp({ pool, apiToken, logLevel }: AppOptions) {
           await client.query('COMMIT'); // wrote nothing
           return reply.code(200).send(toMovement(found));
         }
+        if (!open) throw new Problem(409, 'outside-service-hours', 'Outside service hours');
         if (type === 'reversal') {
           const debit = await client.query<MovementRow>(`SELECT * FROM movement WHERE reference = $1 AND type = 'debit'`, [reference]);
           const d = debit.rows[0];

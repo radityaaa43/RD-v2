@@ -113,7 +113,7 @@ describe("BI's Business Calendar", () => {
       const both = await bi.signIn('bi.operator');
       const { id } = (await propose(undefined, both)).json();
 
-      expect((await decide(id, 'approve', both)).json()).toMatchObject({ status: 403, type: 'urn:rd-v2:problem:own-calendar-change' });
+      expect((await decide(id, 'approve', both)).json()).toMatchObject({ status: 403, type: 'urn:rd-v2:problem:own-instruction' });
     } finally {
       await bi.pool.query(`DELETE FROM user_role WHERE user_id = $1 AND role = 'bi.approver'`, [operator.user.id]);
     }

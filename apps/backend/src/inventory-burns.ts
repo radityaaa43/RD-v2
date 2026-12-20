@@ -8,8 +8,11 @@ import type pg from 'pg';
 import { ledgerUnitsPerRupiah } from './config.ts';
 import { audit, refuse } from './audit.ts';
 import { transaction, tryLocked } from './db.ts';
+import { currentLedgerKey, ledgerWrite } from './ledger-writes.ts';
+import { assertMayDecide } from './decisions.ts';
 import type { PaladinAdapter } from './paladin.ts';
-import { biSeriesInstance, trancheDistribution } from './primary-awards.ts';
+import { biSeriesInstance } from './instances.ts';
+import { trancheDistribution } from './tranche-distribution.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 
 const module = 'product-series';
@@ -102,7 +105,7 @@ async function burnable(pool: pg.Pool, paladin: PaladinAdapter, custodian: strin
   return { settled: distribution.settled, unsold, noto: series!.noto };
 }
 
-/** Burns each approved inventory burn once, under its own key; final once its Noto Transfer is in a confirmed block. */
+/** Burns each approved inventory burn once, retried after a refusal; final once its Noto Transfer is in a confirmed block. */
 export async function burnInventory({ pool, paladin, custodian, barrier, log }: { pool: pg.Pool; paladin: PaladinAdapter; custodian: string; barrier?: { open(): boolean }; log: FastifyBaseLogger }) {
   if (barrier && !barrier.open()) return; // a new operation: held until BI's mirror is reconciled (spec §9.6)
   const { rows } = await pool.query<BurnRow>(`SELECT ${burnColumns} WHERE b.status = 'APPROVED' AND b.burned IS NULL`);
@@ -111,21 +114,20 @@ export async function burnInventory({ pool, paladin, custodian, barrier, log }: 
   }
 
   async function burnOne(b: BurnRow) {
-    const key = burnKey(b.id);
     try {
       // A void may have landed since the select: it holds the same lock, so this read is final for this run.
       if (!(await pool.query(`SELECT 1 FROM inventory_burn WHERE id = $1 AND status = 'APPROVED'`, [b.id])).rowCount) return;
       const series = await biSeriesInstance(pool, b.series_code);
       if (!series) return;
       // Checked again before anything is sent; once sent, the node's answer under the key is the burn.
-      if (!(await paladin.transaction(key))) {
+      if (!(await paladin.transaction(await currentLedgerKey(pool, burnKey(b.id))))) {
         const now = await burnable(pool, paladin, custodian, b.tranche_reference, b.series_code);
         if (now instanceof Problem || now.unsold !== BigInt(b.amount)) {
           await pool.query('UPDATE inventory_burn SET failure = $2 WHERE id = $1', [b.id, now instanceof Problem ? now.title : 'The unsold inventory changed since the burn was approved']);
           return;
         }
       }
-      const receipt = await paladin.burnNoto(key, series.noto, custodian, (BigInt(b.amount) * ledgerUnitsPerRupiah).toString(), keccakText(b.tranche_reference));
+      const receipt = await ledgerWrite(pool, burnKey(b.id), (key) => paladin.burnNoto(key, series.noto, custodian, (BigInt(b.amount) * ledgerUnitsPerRupiah).toString(), keccakText(b.tranche_reference)));
       const final = (await paladin.notoTransfers(series.noto, receipt.blockNumber)).find((t) => t.transactionHash === receipt.transactionHash);
       if (final) await pool.query('UPDATE inventory_burn SET burned = $2, failure = NULL WHERE id = $1', [b.id, { transactionHash: final.transactionHash, blockNumber: final.blockNumber }]);
     } catch (err) {
@@ -208,7 +210,7 @@ export async function inventoryBurnRoutes(app: FastifyInstance, { pool, paladin,
         const action = `${decision}-inventory-burn`;
         const burn = await find(request.params.id);
         const target = `inventory-burn ${burn.id}`;
-        if (burn.maker_id === request.user!.id) await refuse(pool, request, action, target, new Problem(403, 'own-instruction', 'Nobody decides their own submission'));
+        await assertMayDecide(pool, request, action, target, { maker: burn.maker_id, approves: decision === 'approve' });
         const { rowCount } = await pool.query(`UPDATE inventory_burn SET status = $2, checker_id = $3, decided_at = now() WHERE id = $1 AND status = 'PENDING_APPROVAL'`, [
           burn.id,
           decision === 'approve' ? 'APPROVED' : 'REJECTED',
@@ -239,8 +241,9 @@ export async function inventoryBurnRoutes(app: FastifyInstance, { pool, paladin,
       // Waits for a burner run in progress on the same lock; the burner skips this burn while the void holds it.
       const refusal = await transaction(pool, async (db) => {
         await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [burnLock(burn.id)]);
-        // Only before anything was sent under its key: once sent, the node's answer is the burn.
-        if (await paladin.transaction(burnKey(burn.id))) return new Problem(409, 'burn-sent', 'The burn was sent to the ledger: its outcome decides');
+        // Only while nothing sent can still land: once sent, the node's answer is the burn, unless the ledger refused it.
+        const sent = await paladin.transaction(await currentLedgerKey(pool, burnKey(burn.id)));
+        if (sent && sent.status !== 'failed') return new Problem(409, 'burn-sent', 'The burn was sent to the ledger: its outcome decides');
         const { rowCount } = await db.query(`UPDATE inventory_burn SET status = 'VOIDED' WHERE id = $1 AND status = 'APPROVED' AND burned IS NULL`, [burn.id]);
         return rowCount ? undefined : new Problem(409, 'wrong-status', 'Only an approved burn not yet final is voided');
       });

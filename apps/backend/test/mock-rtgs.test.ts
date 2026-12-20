@@ -1,6 +1,8 @@
+import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { mockRtgsAdapter, type MockRtgsAdapter } from '../src/mock-rtgs.ts';
+import { mockDetpAdapter, MockDetpRefusal } from '../src/mock-detp.ts';
+import { MockRtgsConflict, MockRtgsRefusal, mockRtgsAdapter, type MockRtgsAdapter } from '../src/mock-rtgs.ts';
 // The real Mock RTGS service, on its own database: the adapter is tested against the service it calls.
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { startStack, type Session } from './stack.ts';
@@ -28,9 +30,46 @@ describe('Mock RTGS adapter', () => {
   it('refuses a Conversion Reference reused with another amount', async () => {
     await adapter.move({ reference: 'CR-ADAPTER-2', type: 'debit', account: 'giro.bri', amount: '100' });
 
-    await expect(adapter.move({ reference: 'CR-ADAPTER-2', type: 'debit', account: 'giro.bri', amount: '200' })).rejects.toThrow(
-      /reference-reused/,
-    );
+    const reused = adapter.move({ reference: 'CR-ADAPTER-2', type: 'debit', account: 'giro.bri', amount: '200' });
+    await expect(reused).rejects.toThrow(/reference-reused/);
+    await expect(reused).rejects.toBeInstanceOf(MockRtgsConflict);
+    await expect(adapter.move({ reference: 'CR-ADAPTER-2', type: 'reversal', account: 'giro.bri', amount: '200' })).rejects.toBeInstanceOf(MockRtgsConflict);
+  });
+
+  it('reads a refusal only from an answer that says for certain nothing was booked', async () => {
+    const hours = (open: boolean) => rtgs.app.inject({ method: 'PUT', url: '/v1/service-hours', headers: rtgs.auth, payload: { open } });
+    const debit = (reference: string, account: string, amount: string) => adapter.move({ reference, type: 'debit', account, amount });
+
+    await expect(debit('CR-REFUSED-1', 'giro.bri', '9000000000000000000')).rejects.toBeInstanceOf(MockRtgsRefusal);
+    await expect(debit('CR-REFUSED-2', 'giro.unknown', '100')).rejects.toBeInstanceOf(MockRtgsRefusal);
+    await hours(false);
+    await expect(debit('CR-REFUSED-3', 'giro.bri', '100')).rejects.toBeInstanceOf(MockRtgsRefusal);
+    await hours(true);
+  });
+
+  it('takes every other answer, and none in time, as unknown: never as a refusal, nor as "never booked"', async () => {
+    let status: number | null = 500;
+    const gateway = createServer((_req, res) => {
+      if (status) res.writeHead(status, { 'content-type': 'application/json' }).end('{}');
+    });
+    await new Promise<void>((r) => gateway.listen(0, '127.0.0.1', r));
+    const url = `http://127.0.0.1:${(gateway.address() as AddressInfo).port}`;
+    const [rtgsBehind, detpBehind] = [mockRtgsAdapter(url, apiToken, 100), mockDetpAdapter(url, 'token', 100)];
+    try {
+      for (status of [401, 404, 408, 409, 429, 500, 503, null]) {
+        for (const call of [() => rtgsBehind.move({ reference: 'CR-UNKNOWN', type: 'debit', account: 'giro.bri', amount: '100' }), () => rtgsBehind.find('debit', 'CR-UNKNOWN')]) {
+          const err = await call().then(() => 'answered', (e: unknown) => e);
+          expect(err, String(status)).toBeInstanceOf(Error);
+          expect(err instanceof MockRtgsRefusal || err instanceof MockRtgsConflict, String(status)).toBe(false);
+        }
+      }
+      const late = await detpBehind.auctions().catch((e: unknown) => e);
+      expect(late).toMatchObject({ name: 'TimeoutError' });
+      expect(late).not.toBeInstanceOf(MockDetpRefusal);
+    } finally {
+      gateway.closeAllConnections();
+      gateway.close();
+    }
   });
 
   it('verifies a confirmation against Mock RTGS, apart from the call that produced it', async () => {

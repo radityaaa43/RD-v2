@@ -6,6 +6,12 @@ import type { Session } from './stack.ts';
  * Makes `change` as an rd.policy.change Instruction, approves it, and resolves once the hook has it: with the version it
  * became, or null when the hook refused it and it was dropped.
  */
+/** Sets the limit on RD in circulation, raw units, and no other; the default is BI's at deployment. */
+export const setCirculationLimit = async (app: FastifyInstance, admin: Session, approver: Session, totalCirculation = '100000000000000000') => {
+  const limits = { totalCirculation, perIssuance: '0', perRedemption: '0', perTransfer: '0', maximumBalance: '0', minimumBalance: '0' };
+  if (!(await approvedRdPolicyChange(app, admin, approver, { change: 'limits', limits }))) throw new Error('the RD hook refused the limits');
+};
+
 export async function approvedRdPolicyChange(app: FastifyInstance, admin: Session, approver: Session, change: object, timeoutMs = 30_000) {
   const before = await versions(app, admin);
   const made = await app.inject({ method: 'POST', url: '/v1/instructions', ...admin, payload: { operation: 'rd.policy.change', payload: change } });

@@ -27,6 +27,24 @@ describe('Mock RTGS', () => {
     ]);
   });
 
+  it('books nothing new outside service hours, and still answers a movement already booked', async () => {
+    const hours = (open: boolean) => rtgs.app.inject({ method: 'PUT', url: '/v1/service-hours', headers: rtgs.auth, payload: { open } });
+    const booked = { reference: 'CR-HOURS-1', type: 'debit', account: 'giro.bca', amount: '100' };
+    const first = await move(booked);
+    const before = await balance('giro.bca');
+    expect((await hours(false)).json()).toEqual({ open: false });
+
+    const refused = await move({ ...booked, reference: 'CR-HOURS-2' });
+    const repeated = await move(booked);
+
+    expect(refused.json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:outside-service-hours' });
+    expect(repeated.json()).toEqual(first.json());
+    expect(await balance('giro.bca')).toBe(before);
+    await hours(true);
+    expect((await move({ ...booked, reference: 'CR-HOURS-2' })).statusCode).toBe(201);
+    await move({ ...booked, type: 'credit', reference: 'CR-HOURS-3', amount: '200' });
+  });
+
   it('refuses a caller without the API token: only BI backend holds it', async () => {
     const res = await rtgs.app.inject({ method: 'GET', url: '/v1/accounts', headers: { authorization: 'Bearer wrong' } });
 

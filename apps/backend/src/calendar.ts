@@ -1,11 +1,12 @@
 import messageTypes from '@rd-v2/business-messages/message-types.json' with { type: 'json' };
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
-import { audit, refuse } from './audit.ts';
+import { audit } from './audit.ts';
 import type { Access } from './auth.ts';
 import { canonicalize, payloadProblem, type Envelope } from './business-message.ts';
 import { biOrganizationId } from './config.ts';
 import { addBusinessDays, versionInEffect, wibDate, type CalendarVersion } from './business-calendar.ts';
+import { assertMayDecide } from './decisions.ts';
 import { enqueueMessage, peerGet, type Messaging } from './messaging.ts';
 import type { PeerDirectory } from './peers.ts';
 import { decodeCursor, keysetPage, pageQuerySchema, pageSchema, rethrowInvalidCursor, toPage } from './pagination.ts';
@@ -207,12 +208,7 @@ export async function calendarChangeRoutes(app: FastifyInstance, { pool, now, pe
         const { rows: found } = await pool.query<ChangeRow>(`SELECT ${columns} FROM calendar_change WHERE id = $1`, [request.params.id]);
         const change = found[0];
         if (!change) throw new Problem(404, 'calendar-change-not-found', 'Business Calendar change not found');
-        if (change.maker_id === request.user!.id) {
-          await refuse(pool, request, action, change.id, new Problem(403, 'own-calendar-change', 'Nobody decides their own proposal'));
-        }
-        if (decision === 'approve' && (await pool.query('SELECT 1 FROM app_user WHERE id = $1 AND revoked_at IS NOT NULL', [change.maker_id])).rowCount) {
-          await refuse(pool, request, action, change.id, new Problem(409, 'maker-revoked', 'The maker of this change has been revoked'));
-        }
+        await assertMayDecide(pool, request, action, change.id, { maker: change.maker_id, approves: decision === 'approve' });
 
         const client = await pool.connect();
         try {

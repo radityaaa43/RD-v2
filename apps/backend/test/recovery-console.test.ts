@@ -12,6 +12,7 @@ import { scriptedBesu } from './scripted-besu.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
+import { conversionsLock } from '../src/pauses.ts';
 
 const rd = `0x${'d1'.repeat(20)}`;
 const minutes = (m: number) => m * 60_000;
@@ -190,13 +191,13 @@ describe('Recovery Console (BI): an incident that raised a pause', { timeout: 30
     // As reconciliation raises it: the incident and the conversion pause it sets.
     const { rows } = await stack.pool.query<{ id: string }>(`INSERT INTO incident (kind, key, detail) VALUES ('rd-supply-mismatch', 'since:start|RD_SUPPLY:5', '{}') RETURNING id`);
     const incidentId = rows[0]!.id;
-    await stack.pool.query('INSERT INTO conversion_pause (paused, reason, incident_id) VALUES (true, $1, $2)', ['Unexplained RD supply difference', incidentId]);
+    const paused = await stack.pool.query<{ id: string }>('INSERT INTO conversion_pause (paused, reason, incident_id) VALUES (true, $1, $2) RETURNING id', ['Unexplained RD supply difference', incidentId]);
     await run(incidentId);
     await approve((await submit('incident.update', { incidentId, status: 'INVESTIGATING', note: 'Mock RTGS shows 5 units more' })).json().id);
     const resolve = () => submit('incident.update', { incidentId, status: 'RESOLVED', note: 'explained' });
 
     expect((await resolve()).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:pause-in-force' });
-    const lift = await submit('rd.conversion-pause.lift', { reason: 'explained', incidentId }, policyAdmin);
+    const lift = await submit('rd.conversion-pause.lift', { reason: 'explained', pauseId: paused.rows[0]!.id }, policyAdmin);
     expect((await approve(lift.json().id)).statusCode).toBe(200);
     expect((await resolve()).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:incident-still-found' });
     await run(null);
@@ -265,14 +266,12 @@ describe('Recovery Console (BI): a difference that recurs after its incident was
     await approve(await submit('incident.update', { incidentId, status: 'INVESTIGATING', note: 'looked into it' }));
     await approve(await submit('incident.update', { incidentId, status: 'RESOLVED', note: 'the difference is gone' }));
   };
-  const pause = async () => (await stack.app.inject({ method: 'GET', url: '/v1/rd/conversion-pause', cookies: supervisor.cookies })).json() as { paused: boolean; incidentId: string | null };
+  const pause = async () => (await stack.app.inject({ method: 'GET', url: '/v1/rd/conversion-pause', cookies: supervisor.cookies })).json() as { id: string; paused: boolean; incidentId: string | null };
   /**
    * Moves RD supply the way every RD conversion step does: holding the lock a reconciliation run takes exclusively while it
    * reads, so no run sees the supply before the change and the mirror after it (which would be a different difference).
    */
   async function betweenRuns(change: () => void) {
-    // Read after the app has loaded every module: reconciliation.ts sits in an import cycle with the flows.
-    const { conversionsLock } = await import('../src/reconciliation.ts');
     const client = await stack.pool.connect();
     try {
       await client.query('SELECT pg_advisory_lock_shared(hashtext($1))', [conversionsLock]);
@@ -295,7 +294,7 @@ describe('Recovery Console (BI): a difference that recurs after its incident was
     const unmint = () => ledger.balances.get(noto)!.set(owner, ledger.balances.get(noto)!.get(owner)! - bypassed);
     await betweenRuns(unmint);
     await nextRun((fs) => !fs.some((f) => f.class === 'MISMATCH'));
-    await approve(await submit('rd.conversion-pause.lift', { reason: 'explained', incidentId: first }, policyAdmin));
+    await approve(await submit('rd.conversion-pause.lift', { reason: 'explained', pauseId: (await pause()).id }, policyAdmin));
     await resolve(first);
 
     // The same difference again: a new incident that pauses, never the resolved one.

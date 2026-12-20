@@ -11,7 +11,6 @@ import { scriptedBesu } from './scripted-besu.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
 import { leaseGuardAddress } from './issuance-stacks.ts';
-// After the stacks: the app's own module order, which the reconciliation ↔ conversions import cycle depends on.
 import { inFlightExplains } from '../src/reconciliation.ts';
 
 const rdTerms = {
@@ -48,10 +47,12 @@ interface Run {
   findings: Finding[];
 }
 interface Pause {
+  id: string | null;
   paused: boolean;
   reason: string | null;
   incidentId: string | null;
   appliedOnLedger: boolean;
+  inForce: { id: string }[];
 }
 
 async function until<T>(read: () => Promise<T>, done: (value: T) => boolean): Promise<T> {
@@ -289,7 +290,8 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     expect(refused.failure).toMatch(/paused/);
     expect(await mockRtgs.find('debit', refused.conversionReference)).toBeNull();
 
-    const lift = await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Checked', incidentId: null } } });
+    const pauseId = (await pause()).id;
+    const lift = await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Checked', pauseId } } });
     expect(lift.statusCode).toBe(201);
     expect((await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${lift.json().id}/approve`, ...policyAdmin })).statusCode).toBe(403);
     expect((await pause()).paused).toBe(true);
@@ -306,8 +308,37 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     ]);
 
     // Lifting a pause that is not in force has no effect and is refused.
-    const again = await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Twice', incidentId: null } } });
+    const again = await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Twice', pauseId } } });
     expect(again.statusCode).toBe(409);
+  });
+
+  it("a BI Policy Administrator's pause outlives the lift of an incident's pause, and the other way round", async () => {
+    const lift = async (pauseId: string) => {
+      const made = await bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Checked', pauseId } } });
+      expect((await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...biApprover })).statusCode).toBe(200);
+    };
+    for (const order of ['incident first', 'administrator first']) {
+      const { rows } = await bi.stack.pool.query<{ id: string }>(
+        `WITH i AS (INSERT INTO incident (kind, key, detail) VALUES ('rd-supply-mismatch', $1, '{}') RETURNING id)
+         INSERT INTO conversion_pause (paused, reason, incident_id) SELECT true, 'Difference', id FROM i RETURNING id`,
+        [order],
+      );
+      // An incident's pause in force does not keep a BI Policy Administrator from setting their own.
+      const set = await bi.stack.app.inject({ method: 'POST', url: '/v1/rd/conversion-pause', ...policyAdmin, payload: { reason: 'Supply check' } });
+      expect(set.statusCode).toBe(200);
+      const both = await until(pause, (p) => p.id === set.json().id && p.appliedOnLedger);
+      expect(both.inForce.map((p) => p.id)).toEqual([set.json().id, rows[0]!.id]);
+      const [one, other] = order === 'incident first' ? [rows[0]!.id, set.json().id] : [set.json().id, rows[0]!.id];
+
+      await lift(one);
+      await new Promise((r) => setTimeout(r, 300));
+      expect(await pause()).toMatchObject({ id: other, paused: true });
+      expect(ledger.hooks.get(hook)!.conversionPaused).toBe(true);
+
+      await lift(other);
+      await until(pause, (p) => !p.paused && p.appliedOnLedger);
+      expect(ledger.hooks.get(hook)!.conversionPaused).toBe(false);
+    }
   });
 
   it('never takes a mint in flight for the reason of a Noto ↔ mirror difference: a hooked mint moves both at once (N2)', async () => {
@@ -331,7 +362,7 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
       method: 'POST',
       url: '/v1/instructions',
       ...policyAdmin,
-      payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Investigated', incidentId: paused.incidentId } },
+      payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Investigated', pauseId: paused.id } },
     });
     expect((await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...biApprover })).statusCode).toBe(200);
     await until(pause, (p) => !p.paused && p.appliedOnLedger);
@@ -377,26 +408,28 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     expect((await until(() => atBi(requestId), (c) => c?.status === 'REJECTED'))!.failure).toMatch(/paused/);
   });
 
-  it('raises a new incident and pause for a mismatch that remains after a lift; a lift lifts only the incident it names (C5)', async () => {
+  it('raises a new incident and pause for a mismatch that remains after a lift; a lift ends only the pause it names (C5)', async () => {
     const first = await until(pause, (p) => p.paused && !!p.incidentId);
-    const lift = (incidentId: string | null) =>
-      bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Investigated', incidentId } } });
-    expect((await lift(null)).statusCode).toBe(409); // names no incident while an incident's pause is in force
-    const made = await lift(first.incidentId);
+    const lift = (pauseId: string | null) =>
+      bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.conversion-pause.lift', payload: { reason: 'Investigated', pauseId } } });
+    expect((await lift(null)).statusCode).toBe(400); // a lift always names its pause
+    const made = await lift(first.id);
     expect(made.statusCode).toBe(201);
     expect((await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...biApprover })).statusCode).toBe(200);
 
     // The same difference is still there after the lift: a new incident, and the pause again.
     const again = await until(pause, (p) => p.paused && !!p.incidentId && p.incidentId !== first.incidentId);
-    const stale = await lift(again.incidentId);
+    const stale = await lift(again.id);
     expect(stale.statusCode).toBe(201);
 
     // A newer mismatch while the lift waits: approving the older lift does not end the newer incident's pause.
     ledger.bypassMint(noto, ledger.addressOf('bri', 'bri.rd.settlement'), 700n * 10_000n);
     const newer = await until(pause, (p) => p.paused && !!p.incidentId && p.incidentId !== again.incidentId);
-    const refused = await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${stale.json().id}/approve`, ...biApprover });
-    expect(refused.statusCode).toBe(409);
-    expect(await pause()).toMatchObject({ paused: true, incidentId: newer.incidentId });
+    expect((await bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${stale.json().id}/approve`, ...biApprover })).statusCode).toBe(200);
+    const { rows } = await bi.stack.pool.query('SELECT 1 FROM conversion_pause WHERE id = $1 AND lift_id IS NULL', [newer.id]);
+    expect(rows).toHaveLength(1);
+    expect((await pause()).paused).toBe(true);
+    expect(ledger.hooks.get(hook)!.conversionPaused).toBe(true);
   });
 
   it('a bank serves only its own runs, of its trades and Settlement Attempts (D4), and no conversion pause', async () => {
