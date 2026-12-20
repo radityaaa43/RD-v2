@@ -128,7 +128,8 @@ describe('the nodes the stacks use', () => {
     const peers = ((await call('/api/v0/swarm/peers')).Peers ?? []) as { Addr: string; Peer: string }[];
     // It lists connections: two nodes that dialled each other at once hold two.
     expect(new Set(peers.map((p) => p.Peer)).size).toBe(orgs.length - 1);
-    for (const { Addr } of peers) expect(Addr).toMatch(/^\/ip4\/10\.\d+\.\d+\.\d+\/tcp\/4001$/);
+    // Any port: a peer that dialled this node shows the port it dialled from.
+    for (const { Addr } of peers) expect(Addr).toMatch(/^\/ip4\/10\.\d+\.\d+\.\d+\/tcp\/\d+$/);
   });
 
   test('every Organization pins the devnet chart\'s Noto implementation as its local baseline, by address and bytecode hash (spec §3.6)', async () => {
