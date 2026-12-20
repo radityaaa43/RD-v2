@@ -218,15 +218,16 @@ describe('RD policy administration (FR-13)', () => {
   });
 });
 
-describe('RD hook policy functions (AC-13.2)', () => {
+describe('RD policy module functions (AC-13.2)', () => {
   it('are exactly the limits, the four flags and eligibility: none reaches ledger scale or a Denomination', () => {
-    const { abi } = JSON.parse(readFileSync(new URL('../contracts/RdCoreHook.json', import.meta.url), 'utf8')) as {
+    const { abi } = JSON.parse(readFileSync(new URL('../contracts/RdPolicy.json', import.meta.url), 'utf8')) as {
       abi: { type: string; name?: string; stateMutability?: string; inputs?: { name: string }[] }[];
     };
     const writes = abi.filter((e) => e.type === 'function' && e.stateMutability !== 'view' && e.stateMutability !== 'pure');
-    const policy = writes.filter((f) => /^(set|initialize)/.test(f.name!));
 
-    expect(policy.map((f) => f.name).sort()).toEqual(['initializePolicy', 'setConversionPaused', 'setEligible', 'setFrozen', 'setLimits', 'setMarketOpen', 'setPaused']);
+    expect(writes.map((f) => f.name).sort()).toEqual([
+      'initializePolicy', 'setConversionPaused', 'setEligible', 'setFrozen', 'setLimit', 'setMarketOpen', 'setPaused', 'setWalletLimit', 'takeOver',
+    ]);
     expect(JSON.stringify(writes)).not.toMatch(/scale|decimals|denomination/i);
   });
 });

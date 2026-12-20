@@ -158,9 +158,11 @@ library TransferLocks {
         return supply;
     }
 
-    /// @dev Drops a settled lock from `delegated`, moving the last entry into its place.
+    /// @dev Drops a settled lock from `delegated`, moving the last entry into its place. A lock the hook's own group spent
+    ///      was never there.
     function _undelegated(Book storage book, bytes32 lockId) private {
         uint256 slot = book.delegatedSlot[lockId];
+        if (slot == 0) return;
         bytes32 last = book.delegated[book.delegated.length - 1];
         book.delegated[slot - 1] = last;
         book.delegatedSlot[last] = slot;

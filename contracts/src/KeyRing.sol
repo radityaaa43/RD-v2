@@ -40,9 +40,14 @@ abstract contract KeyRing {
 
     /// @dev Gives a role its first key. One key holds one role, so no two roles are ever the same key.
     function _setKey(bytes32 role, address key) internal {
-        if (key == address(0) || roleOf[key] != bytes32(0)) revert InvalidKey();
+        _reserveKey(role, key);
         keyOf[role] = key;
-        roleOf[key] = role;
+    }
+
+    /// @dev Names a key that is fixed elsewhere, so it takes no role here.
+    function _reserveKey(bytes32 name, address key) internal {
+        if (key == address(0) || roleOf[key] != bytes32(0)) revert InvalidKey();
+        roleOf[key] = name;
     }
 
     /// @notice A governing key agrees that `next` takes over `role`. It replaces its own earlier agreement on the role;

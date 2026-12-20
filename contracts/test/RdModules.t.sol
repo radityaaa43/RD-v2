@@ -1,0 +1,281 @@
+// SPDX-License-Identifier: Apache-2.0
+pragma solidity ^0.8.28;
+
+import {ILockableCapability} from "paladin/domains/interfaces/ILockableCapability.sol";
+import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
+import {Debit, DebitApproval, IRdObligation, IRdPolicy, Movement} from "../src/IRdModules.sol";
+import {AssetRegistry} from "../src/AssetRegistry.sol";
+import {KeyRing} from "../src/KeyRing.sol";
+import {MandateGuard} from "../src/MandateGuard.sol";
+import {RdCoreHook} from "../src/RdCoreHook.sol";
+import {ISSUANCE} from "../src/RdKinds.sol";
+import {RdModule} from "../src/RdModule.sol";
+import {RdObligation} from "../src/RdObligation.sol";
+import {RdPolicy} from "../src/RdPolicy.sol";
+import {AtomList, RdCoreHookBase} from "./RdCoreHookBase.sol";
+
+bytes32 constant COLLATERAL = "COLLATERAL";
+bytes32 constant RETAIL_LOAD = "RETAIL_LOAD";
+
+/// A later policy: it knows two kinds the first one does not, and keeps a count per movement.
+contract LaterPolicy is IRdPolicy {
+    uint256 public policyVersion;
+    bool public paused;
+    bool public conversionPaused;
+    uint256 public movements;
+
+    function takeOver(address previous) external {
+        policyVersion = RdPolicy(previous).policyVersion() + 1;
+    }
+
+    function check(Movement calldata m) external {
+        require(m.kind == COLLATERAL || m.kind == RETAIL_LOAD || m.kind == ISSUANCE, "unknown kind");
+        movements++;
+    }
+
+    function checkDelegation(bytes32 kind, address) external pure {
+        require(kind == COLLATERAL, "unknown kind");
+    }
+}
+
+/// A later obligation module: a lock purpose of its own, a burn by BI that the bank agreed to, and payouts of locks the
+/// hook's group still holds.
+contract LaterObligation is IRdObligation {
+    RdCoreHook immutable core;
+    address public replaced;
+
+    constructor(RdCoreHook core_) {
+        core = core_;
+    }
+
+    function takeOver(address previous) external {
+        replaced = previous;
+    }
+
+    function authorizeDebit(Debit calldata d) external pure returns (DebitApproval memory a) {
+        if (d.sender == d.from) {
+            require(d.lockId != 0 && bytes32(d.data) == COLLATERAL, "unknown purpose");
+            a.kind = COLLATERAL;
+            return a;
+        }
+        require(d.to.length == 0 && d.lockId == 0, "only burns");
+        (a.batchId, a.expiry) = abi.decode(d.data, (bytes32, uint64));
+        a.kind = RETAIL_LOAD;
+    }
+
+    function payOut(bytes32 lockId, INotoHooks.UnlockRecipient[] calldata to, bytes calldata call) external {
+        core.spendHeldLock(lockId, to, call);
+    }
+}
+
+contract UnreadyModule {
+    function takeOver(address) external pure {
+        revert("entries still wait");
+    }
+}
+
+/// A module is replaced while RD circulates (two keys, a set time), and the hook already carries what later uses need: a
+/// new kind of payment, a new purpose of a lock, a new settlement factory and a burn by BI.
+contract RdModulesTest is RdCoreHookBase {
+    uint256 constant AMOUNT = 1_000_000 * RP;
+    bytes32 policySlot;
+    bytes32 obligationSlot;
+
+    function setUp() public override {
+        super.setUp();
+        _deployActive();
+        _fund(bri, AMOUNT);
+        (policySlot, obligationSlot) = (hook.POLICY(), hook.OBLIGATION());
+    }
+
+    function _agree(bytes32 slot, address module, uint64 notBefore) internal {
+        vm.prank(policyAdmin);
+        hook.proposeModule(slot, module, notBefore, INSTRUCTION);
+        vm.prank(approver);
+        hook.confirmModule(slot, module, notBefore);
+    }
+
+    function _replaceCall(bytes32 slot) internal pure returns (bytes memory) {
+        return abi.encodeCall(RdCoreHook.replaceModule, (slot));
+    }
+
+    function _replace(bytes32 slot, address module) internal {
+        _agree(slot, module, 0);
+        _transition(policyAdmin, _replaceCall(slot));
+        assertEq(hook.moduleOf(slot), module);
+    }
+
+    function _later() internal returns (LaterPolicy p, LaterObligation o) {
+        (p, o) = (new LaterPolicy(), new LaterObligation(hook));
+        _replace(policySlot, address(p));
+        _replace(obligationSlot, address(o));
+    }
+
+    // ---- Replacing a module ----
+
+    function test_aModuleIsReplacedByTwoKeysFromASetTimeOn() public {
+        LaterPolicy later = new LaterPolicy();
+        uint64 time = uint64(block.timestamp + 100);
+        vm.prank(policyAdmin);
+        hook.proposeModule(policySlot, address(later), time, INSTRUCTION);
+        _refused(policyAdmin, _replaceCall(policySlot), _err(RdCoreHook.InvalidModule.selector)); // not confirmed
+        vm.startPrank(approver);
+        vm.expectRevert(RdCoreHook.InvalidModule.selector);
+        hook.confirmModule(policySlot, address(policy), time);
+        vm.expectRevert(RdCoreHook.InvalidModule.selector);
+        hook.confirmModule(policySlot, address(later), time + 1);
+        hook.confirmModule(policySlot, address(later), time);
+        vm.stopPrank();
+        _refused(policyAdmin, _replaceCall(policySlot), _err(MandateGuard.NotYetValid.selector));
+        assertEq(hook.moduleOf(policySlot), address(policy));
+
+        vm.warp(time);
+        _transition(policyAdmin, _replaceCall(policySlot));
+        assertEq(hook.moduleOf(policySlot), address(later));
+        assertEq(later.policyVersion(), policy.policyVersion() + 1);
+        assertEq(hook.balanceOf(bri), AMOUNT);
+        _refused(policyAdmin, _replaceCall(policySlot), _err(RdCoreHook.InvalidModule.selector)); // used once
+    }
+
+    function test_neitherKeyReplacesAModuleAlone() public {
+        LaterPolicy later = new LaterPolicy();
+        address[3] memory others = [approver, deployer, operator];
+        for (uint256 i; i < others.length; i++) {
+            vm.startPrank(others[i]);
+            vm.expectRevert(KeyRing.Unauthorized.selector);
+            hook.proposeModule(policySlot, address(later), 0, INSTRUCTION);
+            vm.expectRevert(KeyRing.Unauthorized.selector);
+            hook.replaceModule(policySlot);
+            vm.stopPrank();
+        }
+        vm.startPrank(policyAdmin);
+        hook.proposeModule(policySlot, address(later), 0, INSTRUCTION);
+        vm.expectRevert(KeyRing.Unauthorized.selector);
+        hook.confirmModule(policySlot, address(later), 0);
+        vm.stopPrank();
+    }
+
+    /// A new proposal needs its own confirmation.
+    function test_aConfirmationIsForOneProposal() public {
+        _agree(policySlot, address(new LaterPolicy()), 0);
+        address other = address(new LaterPolicy());
+        vm.prank(policyAdmin);
+        hook.proposeModule(policySlot, other, 0, INSTRUCTION);
+        _refused(policyAdmin, _replaceCall(policySlot), _err(RdCoreHook.InvalidModule.selector));
+    }
+
+    function test_aModuleThatIsNotReadyLeavesTheOneInPlace() public {
+        _agree(obligationSlot, address(new UnreadyModule()), 0);
+        vm.expectRevert("entries still wait");
+        this.transitionThroughPente(address(hook), policyAdmin, _replaceCall(obligationSlot));
+        assertEq(hook.moduleOf(obligationSlot), address(obligations));
+        // This version's own modules take over from none.
+        _agree(obligationSlot, address(new RdObligation(hook, chainId)), 0);
+        _refused(policyAdmin, _replaceCall(obligationSlot), _err(RdModule.Unsupported.selector));
+    }
+
+    function test_aModuleIsAContractInAKnownSlot() public {
+        vm.startPrank(policyAdmin);
+        vm.expectRevert(RdCoreHook.InvalidModule.selector);
+        hook.proposeModule(policySlot, makeAddr("no code"), 0, INSTRUCTION);
+        address later = address(new LaterPolicy());
+        vm.expectRevert(RdCoreHook.InvalidModule.selector);
+        hook.proposeModule("another slot", later, 0, INSTRUCTION);
+        vm.stopPrank();
+    }
+
+    function test_aReplacedModuleTakesNoNewOperation() public {
+        _later();
+        uint256 version = _next();
+        vm.prank(policyAdmin);
+        vm.expectRevert(RdModule.NotInstalled.selector);
+        policy.setPaused(version, INSTRUCTION, true);
+        vm.prank(operator);
+        vm.expectRevert(RdModule.NotInstalled.selector);
+        obligations.reject(new bytes32[](0), INSTRUCTION);
+    }
+
+    // ---- What later modules find ready ----
+
+    function _collateralLock(bytes32 id, uint256 amount) internal {
+        _transition(notary, _lockCall(id, bri, mandiri, amount, abi.encode(COLLATERAL)));
+        _onNoto(id, true);
+    }
+
+    /// A new purpose of a lock, under a new kind, handed to a contract of a factory admitted later.
+    function test_aNewPurposeAndANewFactoryNeedNoNewHook() public {
+        (LaterPolicy p,) = _later();
+        _collateralLock(LOCK, SEN);
+        assertEq(p.movements(), 1);
+
+        address agreement = makeAddr("agreement");
+        _refused(
+            notary,
+            _delegateCall(bri, LOCK, agreement),
+            abi.encodeWithSelector(AssetRegistry.UnknownSettlementContract.selector, agreement)
+        );
+        AtomList agreements = new AtomList();
+        agreements.add(agreement);
+        _admit(registry, address(agreements));
+        _transition(notary, _delegateCall(bri, LOCK, agreement));
+        _settle(LOCK, mandiri, SEN);
+        assertEq(hook.balanceOf(mandiri), SEN);
+    }
+
+    /// BI burns a bank's RD if the module finds the bank agreed, and Besu accepts the agreement once.
+    function test_aBurnByBiIsTheModulesAnswerAndSingleUse() public {
+        _later();
+        bytes memory burn = _burnCall(operator, bri, SEN, abi.encode(bytes32(uint256(7)), uint64(block.timestamp + 1)));
+        _transition(notary, burn);
+        assertEq(hook.totalSupply(), AMOUNT - SEN);
+        assertEq(hook.balanceOf(bri), AMOUNT - SEN);
+        _refused(notary, burn, _err(MandateGuard.AlreadyUsed.selector));
+        _refused(
+            notary,
+            _burnCall(operator, bri, SEN, abi.encode(bytes32(0), uint64(block.timestamp + 1))),
+            _err(KeyRing.Unauthorized.selector)
+        );
+        _refused(
+            notary,
+            _burnCall(minter, bri, SEN, abi.encode(bytes32(uint256(8)), uint64(block.timestamp + 1))),
+            _err(KeyRing.Unauthorized.selector)
+        );
+    }
+
+    function _spend(bytes32 id) internal pure returns (bytes memory) {
+        return abi.encodeCall(ILockableCapability.spendLock, (id, "", ""));
+    }
+
+    /// Several held locks paid out in one transaction, each to exactly whom it was prepared for.
+    function test_theModulePaysOutHeldLocksOnlyAsPrepared() public {
+        (, LaterObligation o) = _later();
+        _collateralLock(LOCK, 2 * SEN);
+        _collateralLock("lock 2", SEN);
+        vm.startPrank(operator);
+        vm.expectRevert(RdCoreHook.InvalidDelegate.selector);
+        o.payOut(LOCK, _to(bca, 2 * SEN), _spend(LOCK));
+        vm.expectRevert(RdCoreHook.InvalidDelegate.selector);
+        o.payOut(LOCK, _to(bri, 2 * SEN), _spend(LOCK));
+        vm.expectRevert(RdCoreHook.WrongNotoCall.selector);
+        o.payOut(LOCK, _to(mandiri, 2 * SEN), _spend("lock 2"));
+        vm.expectRevert(RdCoreHook.WrongNotoCall.selector);
+        o.payOut(LOCK, _to(mandiri, 2 * SEN), abi.encodeCall(ILockableCapability.cancelLock, (LOCK, "", "")));
+        vm.stopPrank();
+
+        _transitionOn(address(o), operator, abi.encodeCall(o.payOut, (LOCK, _to(mandiri, 2 * SEN), _spend(LOCK))));
+        _transitionOn(address(o), operator, abi.encodeCall(o.payOut, ("lock 2", _to(mandiri, SEN), _spend("lock 2"))));
+        assertEq(hook.balanceOf(mandiri), 3 * SEN);
+        assertEq(hook.incomingOf(mandiri), 0);
+        assertEq(hook.lockedBalanceOf(bri), 0);
+        assertEq(hook.totalSupply(), AMOUNT);
+    }
+
+    function test_aLockHandedOverIsNoLongerTheModulesToSpend() public {
+        (, LaterObligation o) = _later();
+        _collateralLock(LOCK, SEN);
+        _transition(notary, _delegateCall(bri, LOCK, atom));
+        vm.prank(operator);
+        vm.expectRevert(RdCoreHook.InvalidDelegate.selector);
+        o.payOut(LOCK, _to(mandiri, SEN), _spend(LOCK));
+    }
+}

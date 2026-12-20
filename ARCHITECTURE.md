@@ -141,12 +141,15 @@ flowchart TB
     REG[AssetRegistry]
     GUARD[SettlementDeadlineGuard]
     LEASE[LeaseGuard]
+    MAND[MandateGuard]
+    PAYM[AwardPayments]
     FACT[RestrictedAtomFactory] -->|creates one per settlement| ATOM[RestrictedAtom]
     ATOM -->|1: check| GUARD
     GUARD -->|status, dates| REG
   end
   subgraph RDG["Pente group of RD: BI only"]
-    RDH["RdCoreHook<br/>uses TransferLocks, EntitlementBatch"]
+    RDH["RdCoreHook<br/>uses TransferLocks"]
+    RDH -->|"asks before every operation"| RDM["RdPolicy, RdObligation, RdServicing<br/>replaceable"]
   end
   subgraph SG["Pente group of one Series: BI only"]
     DH["DfabiCoreHook<br/>uses TransferLocks, SeriesLifecycle"]
@@ -158,6 +161,8 @@ flowchart TB
   DH <-->|"hook calls, then the Noto call"| DN
   RDH & DH -->|"PenteExternalCall: new operation"| LEASE
   RDH & DH -->|"PenteExternalCall: activate"| REG
+  RDH -->|"PenteExternalCall: a debit by BI"| MAND
+  RDH -->|"PenteExternalCall: an Award's payment"| PAYM
   DH -->|"PenteExternalCall: mint, FoP"| GUARD
   ATOM -->|2: DFABI spendLock| DN
   ATOM -->|3: RD spendLock| RDN
@@ -175,12 +180,14 @@ Contracts document their own rules in NatSpec; §4 is the specification and §4.
 |---|---|---|---|
 | [`AssetRegistry`](contracts/src/AssetRegistry.sol) | directory of Asset Instances: addresses, Terms Manifest CID, cutoff, Maturity, freeze window, status (§4.4); the admitted settlement factories | `bi.asset.registrar` | `bi.asset.registrar` writes, and `bi.approver` confirms a factory; a hook activates its own entry; every backend reads |
 | [`RestrictedAtomFactory`](contracts/src/RestrictedAtomFactory.sol) and [`RestrictedAtom`](contracts/src/RestrictedAtom.sol) | one atom per settlement: the guard check, then one `spendLock` per leg, all or nothing (§4.5) | factory: `bi.deployment`; atoms: the factory | the creating party (BI, or the seller); executors and cancellers through per-atom identities |
-| [`AwardPayments`](contracts/src/AwardPayments.sol) | which RD lock pays which Award, by fingerprint: the RD hook records it, a Series' hook asks before it hands its own lock over | not deployed yet | no hook calls it yet |
+| [`AwardPayments`](contracts/src/AwardPayments.sol) | which RD lock pays which Award, by fingerprint: the RD hook records it, a Series' hook asks before it hands its own lock over | not deployed yet | `RdCoreHook` records; no Series asks yet |
+| [`MandateGuard`](contracts/src/MandateGuard.sol) | Besu's part of a debit under a bank's permission: its period, and one use per identifier (ADR-0025) | not deployed yet | `RdCoreHook` |
 | [`SettlementDeadlineGuard`](contracts/src/SettlementDeadlineGuard.sol) | Besu-time checks: deadline, trading cutoff, freeze window, Maturity, instance status (§4.6) | `bi.deployment` | every atom as operation 0; the DFABI hook on a mint and an FoP transfer |
 | [`LeaseGuard`](contracts/src/LeaseGuard.sol) | fail-closed lease and startup barrier around a BI outage (§9.6) | `bi.lease.keeper` | `bi.lease.keeper` renews; `AssetRegistry` names that key; every core hook checks it before a new operation |
 
 `AssetRegistry` cannot be replaced, so its keys can ([`KeyRing`](contracts/src/KeyRing.sol)): two of the registrar, the
-approver and the recovery key agree on a new key for any role, and the new key accepts the role itself.
+approver and the recovery key agree on a new key for any role, and the new key accepts the role itself. `RdCoreHook` uses
+the same rule, led by `bi.policy.admin`; its modules read their keys from it.
 
 In S4, [`apps/backend/s4/ledger-contracts.ts`](apps/backend/s4/ledger-contracts.ts) deploys these four from BI's node, once
 per chain. S3 files deploy their own.
@@ -189,7 +196,10 @@ per chain. S3 files deploy their own.
 
 | Contract | Role | Instances |
 |---|---|---|
-| [`RdCoreHook`](contracts/src/RdCoreHook.sol) | RD's only policy entry point: **Conversion References**, limits, conversion pause, **Payment Authorizations**, mirror (§4.3) | 1 |
+| [`RdCoreHook`](contracts/src/RdCoreHook.sol) | RD's only entry point: supply, mirror, locks, **Conversion References**, keys (§4.3). It asks its three modules before every operation (ADR-0025) | 1 |
+| [`RdPolicy`](contracts/src/RdPolicy.sol) | RD's rules: limits for all and for one **Wallet**, eligibility, pauses, market, frozen **Wallets** | 1, replaceable |
+| [`RdObligation`](contracts/src/RdObligation.sol) | who may debit a **Wallet** and for what; the entries a bank signed for BI to debit, in order | 1, replaceable |
+| [`RdServicing`](contracts/src/RdServicing.sol) | RD set aside per **Coupon Event** or **Redemption Event**, and its **Payment Authorizations** | 1, replaceable |
 | [`DfabiCoreHook`](contracts/src/DfabiCoreHook.sol) | a Series' only policy entry point: eligibility, **Denomination**, lifecycle status, mirror (§4.3) | 1 per Series |
 | [`FixedCouponModule`](contracts/src/FixedCouponModule.sol) | SBN Contract Module: Tranche caps plus **Coupon Events** | 1 per SBN Series |
 | [`DiscountModule`](contracts/src/DiscountModule.sol) | SRBI Contract Module: Tranche caps | 1 per SRBI Series |
@@ -232,13 +242,14 @@ backend never sees it (§3.4). BI uses one identity per function, so no single i
 | `<series>.<instance>.notary` | Notary of one Asset Instance |
 | `bi.deployment` | deploys into hook groups, binds, activates |
 | `bi.asset.registrar` | writes `AssetRegistry`; proposes a settlement factory and withdraws one |
-| `bi.approver` | admits a proposed settlement factory |
+| `bi.approver` | admits a proposed settlement factory; confirms a replacement RD module |
 | `bi.key.recovery` | agrees on the replacement of a key, and nothing else; kept off the daily node |
-| `bi.policy.admin` | policy parameters, Tranche and mint authorization, Series status, `REDEMPTION` Payment Authorizations |
+| `bi.policy.admin` | policy parameters, Tranche and mint authorization, Series status; proposes and installs a replacement RD module |
 | `bi.rd.conversion.registrar` | registers and voids Conversion References; authorizes the **Proceeds Sweep** |
 | `bi.rd.minter`, `bi.dfabi.minter` | mint RD; mint DFABI to `bi.custodian` |
 | `bi.rd.redemption` | the delegate that burns RD in an RD Redemption |
-| `bi.coupon.servicer` | Coupon Event registration, coupon Payment Authorizations, payment records |
+| `bi.coupon.servicer` | Coupon Event registration, every **Payment Authorization** of a coupon or a Redemption, payment records |
+| `bi.rd.operator` | relays what a bank signed for BI to debit, and starts those debits |
 | `bi.recovery` | Mirror correction |
 | `bi.lease.keeper` | renews the lease |
 | `bi.rd.treasury`, `bi.custodian` | the **Treasury Wallet** and the **Custodian Wallet** |
@@ -269,7 +280,7 @@ call starts on the bank's node and needs BI's node to finish. A Besu-public call
 | deploy the token | Noto, new instance | BI | `bi.deployment` | `deployments.ts` |
 | register an instance, set its metadata | Besu, `AssetRegistry` | BI | `bi.asset.registrar` | `deployments.ts`, `coupon-events.ts` (freeze window) |
 | mirror a status in the registry | Besu, `AssetRegistry` | BI | `bi.asset.registrar` | `maturity-redemptions.ts`, `retirements.ts`, `integrity.ts` |
-| change RD policy or the conversion pause | Pente, `RdCoreHook` | BI | `bi.policy.admin` | `rd-policy.ts` |
+| change RD policy or the conversion pause | Pente, `RdPolicy` | BI | `bi.policy.admin` | `rd-policy.ts` |
 | change DFABI eligibility, market status, freeze, pause | Pente, `DfabiCoreHook` | BI | `bi.policy.admin` | `dfabi-policy.ts`, `primary-awards.ts`, `reconciliation.ts`, `integrity.ts` |
 | approve a Tranche, authorize its mint | Pente, `DfabiCoreHook` → module | BI | `bi.policy.admin` | `tranches.ts` |
 | move a Series' status | Pente, `DfabiCoreHook` | BI | `bi.policy.admin` | `maturity-redemptions.ts`, `retirements.ts` |
@@ -287,9 +298,9 @@ call starts on the bank's node and needs BI's node to finish. A Besu-public call
 | cancel an atom, retry a release | Besu, `RestrictedAtom` | a canceller | `<org>.atom.<atomRef>` | `recovery.ts` |
 | cancel a lock delegated to its owner | Besu, Noto `cancelLock` | the lock's delegate | the owner's Wallet, or `bi.rd.redemption` | `recovery.ts` |
 | register a Coupon Event, record a payment | Pente, `DfabiCoreHook` → `FixedCouponModule` | BI | `bi.coupon.servicer` | `coupon-events.ts`, `coupon-payments.ts` |
-| authorize coupon payments | Pente, `RdCoreHook` | BI | `bi.coupon.servicer` | `coupon-payments.ts` |
+| authorize coupon payments | Pente, `RdServicing` | BI | `bi.coupon.servicer` | `coupon-payments.ts` |
 | pay a coupon | Noto RD + its hook | BI | `bi.rd.treasury` | `coupon-payments.ts` |
-| authorize Redemption payments | Pente, `RdCoreHook` | BI | `bi.policy.admin` | `maturity-redemptions.ts` |
+| authorize Redemption payments | Pente, `RdServicing` | BI | `bi.coupon.servicer` | `maturity-redemptions.ts` |
 | authorize a Proceeds Sweep, then burn | Pente, `RdCoreHook`; then Noto RD + its hook | BI | `bi.rd.conversion.registrar`; `bi.rd.treasury` | `proceeds-sweeps.ts` |
 | correct a mirror | Pente, the instance's core hook | BI | `bi.recovery` | `mirror-corrections.ts` |
 | renew the lease | Besu, `LeaseGuard` | BI | `bi.lease.keeper` | `startup-barrier.ts` |
