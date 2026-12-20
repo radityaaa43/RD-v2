@@ -753,7 +753,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           only(hook, from, to === 'COMPROMISED' || wasCompromised ? 'approver' : 'policyAdmin');
           if (!lifecycleAllows(hook.status!, to) || (to === 'COMPROMISED' && !hook.paused)) refuse('InvalidStatus');
           if (to === 'RETIRED' && !wasCompromised) {
-            if ([...hook.mirror.values()].some((b) => b > 0n)) refuse('SupplyOutstanding');
+            if ([...hook.mirror.values()].some((b) => b > 0n) || hook.delegated.length) refuse('SupplyOutstanding');
             // The PenteExternalCall to AssetRegistry.retire, in the same transition.
             const registry = ledger.registries.get(hook.registry)!;
             const entry = registry.entries.get(hook.instanceId)!;

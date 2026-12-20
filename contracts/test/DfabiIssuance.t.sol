@@ -71,6 +71,24 @@ contract DfabiIssuanceTest is DfabiCoreHookBase {
         _refused(notary, _mintLockCall("again", AWARD, bri, NOMINAL), _badState(DfabiCoreHook.AwardState.ISSUED));
     }
 
+    function test_aSeriesDoesNotRetireWhileAnIssueIsNotYetMirrored() public {
+        _locked();
+        _transition(notary, _delegateCall(minter, LOCK, _paidAtom(terms.cash, briRd, treasury, AWARD)));
+        _onNoto(LOCK, false); // the atom has run: the units exist on Noto, and the hook does not know yet
+        _setStatus(AssetRegistry.Status.TRADING_CLOSED);
+        _setStatus(AssetRegistry.Status.MATURED);
+        vm.startPrank(registrar);
+        registry.setStatus(SERIES, AssetRegistry.Status.TRADING_CLOSED);
+        registry.setStatus(SERIES, AssetRegistry.Status.MATURED);
+        vm.stopPrank();
+        assertEq(hook.totalSupply(), 0);
+        _refused(
+            policyAdmin,
+            abi.encodeCall(hook.setStatus, (AssetRegistry.Status.RETIRED, INSTRUCTION)),
+            _err(DfabiCoreHook.SupplyOutstanding.selector)
+        );
+    }
+
     function test_nothingIsMintedDirectly() public {
         vm.prank(notary);
         vm.expectRevert(CoreHook.Unsupported.selector);

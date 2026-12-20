@@ -115,8 +115,8 @@ describe('AC-N06.1: provenance record on the devnet', () => {
         noto: { deployment: deployed, implementationBytecodeHash: expect.stringMatching(/^0x[0-9a-f]{64}$/) },
         hook: { address: expect.stringMatching(/^0x[0-9a-f]{40}$/), group: b.group.deployment.address },
       });
-      // A COMPROMISED instance may be one whose implementation changed (spec §8.7): the record shows the change.
-      if (b.status !== 'COMPROMISED') expect(b.noto.implementation, b.instanceId).toBe(notoImplementation);
+      // A suspended or COMPROMISED instance may be one whose implementation changed (spec §8.7): the record shows the change.
+      if (b.status !== 'COMPROMISED' && !b.suspended) expect(b.noto.implementation, b.instanceId).toBe(notoImplementation);
     }
   }, 5 * WAIT_MS);
 });

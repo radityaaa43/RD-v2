@@ -1092,7 +1092,7 @@ Status is set by BI in the hook's private state and mirrored in the registry; th
 8. maker-checker approval;
 9. for SBN, Issuer Representative approval.
 
-Zero supply is necessary but not sufficient. Retirement changes status and deletes nothing: the Asset Instance, BDT versions, transaction history and registry entry remain for audit.
+Zero supply is necessary but not sufficient. The hook itself refuses to retire a Series while it counts a unit or holds a delegated lock, whose atom may have issued units it does not know yet. Retirement changes status and deletes nothing: the Asset Instance, BDT versions, transaction history and registry entry remain for audit.
 
 **`COMPROMISED`** is distinct from `RETIRED` (ADR-0006). It refuses new business operations in every backend; the public settlement guard refuses pending atoms of that instance; legitimate cancellation and recovery stay allowed; supply may be non-zero; the last clean reconciliation snapshot is investigation evidence, never a substitute for canonical Noto ownership; there is no forced transfer or forced burn; resolution is a manual incident process outside v2; the instance becomes `RETIRED` only if supply is proven zero. If the hook or notary itself is compromised, a hook pause gives no guaranteed protection.
 

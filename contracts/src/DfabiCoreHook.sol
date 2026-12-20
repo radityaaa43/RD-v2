@@ -244,7 +244,8 @@ contract DfabiCoreHook is CoreHook {
     }
 
     /// @notice BI's lifecycle status changes (spec §5.11), by the rule the registry mirrors (`SeriesLifecycle`). Only a
-    ///         Series without a unit left retires, and the registry learns it from this transition alone. `COMPROMISED` is
+    ///         Series without a unit left retires, and the registry learns it from this transition alone. A delegated lock
+    ///         may have issued units already, on Noto, whose callback the mirror still waits for. `COMPROMISED` is
     ///         for good, so it needs two keys: one paused the Series, the approver declares it. The approver also retires a
     ///         `COMPROMISED` Series, whose holders a new instance serves, here and in the registry.
     function setStatus(AssetRegistry.Status to, bytes32 instructionCommitment) external onlyActive {
@@ -253,7 +254,7 @@ contract DfabiCoreHook is CoreHook {
         _onlyRole(compromised || wasCompromised ? APPROVER : POLICY_ADMIN);
         if (!SeriesLifecycle.allows(_status, to) || (compromised && !paused)) revert InvalidStatus();
         if (to == AssetRegistry.Status.RETIRED && !wasCompromised) {
-            if (totalSupply != 0) revert SupplyOutstanding();
+            if (totalSupply != 0 || _locks.delegated.length != 0) revert SupplyOutstanding();
             _onBesu(registry, abi.encodeCall(AssetRegistry.retire, (instanceId)));
         }
         emit StatusChanged(_status, to, instructionCommitment);
