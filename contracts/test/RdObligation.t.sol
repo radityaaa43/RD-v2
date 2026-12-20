@@ -408,6 +408,49 @@ contract RdObligationTest is RdCoreHookBase {
         vm.revertToState(state);
     }
 
+    /// The queue repeats the policy's rules for a payee: should one of the two change, this fails.
+    function test_theQueueAndThePolicyAgreeOnThePayee() public {
+        _fund(mandiri, 2 * SEN);
+        bytes32 id = _submit(_terms(SEN, "to mandiri"));
+        RdObligation.Terms memory t = _terms(SEN, "to BI");
+        t.payee = treasury;
+        bytes32 toBi = _submit(t);
+
+        _agree(id, mandiri, true);
+        _setFrozen(mandiri, true);
+        _agree(id, mandiri, false);
+        _setFrozen(mandiri, false);
+        _setEligible(mandiri, false);
+        _agree(id, mandiri, false);
+        _setEligible(mandiri, true);
+        _setLimit(RdPolicy.LimitType.HOLDING, 0, 3 * SEN); // what it holds then, exactly
+        _agree(id, mandiri, true);
+        _setLimit(RdPolicy.LimitType.HOLDING, 0, 3 * SEN - 1);
+        _agree(id, mandiri, false);
+        _setLimit(RdPolicy.LimitType.HOLDING, 0, 1);
+        _agree(toBi, treasury, true);
+    }
+
+    function _agree(bytes32 id, address payee, bool takes) internal {
+        assertEq(obligations.payeeTakes(id), takes, "queue");
+        uint256 state = vm.snapshotState();
+        // Alone in the queue, so that only the policy can refuse it.
+        _transitionOn(address(obligations), operator, _cancelOther(id));
+        try this.transitionThroughPente(address(hook), notary, _debit(id, payee, SEN)) {
+            assertTrue(takes, "policy");
+        } catch {
+            assertFalse(takes, "policy");
+        }
+        vm.revertToState(state);
+    }
+
+    function _cancelOther(bytes32 id) internal view returns (bytes memory) {
+        bytes32[] memory waiting = obligations.waitingOf(bri);
+        bytes32 other = waiting[0] == id ? waiting[1] : waiting[0];
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(walletKeys[bri], obligations.cancellationDigest(other));
+        return abi.encodeCall(RdObligation.cancel, (other, abi.encodePacked(r, s, v), keccak256("commitment")));
+    }
+
     /// RD on its way and RD no longer expected count as the policy counts them.
     function test_whatAPayeeExpectsTakesItsRoom() public {
         _fund(bca, 4 * SEN);
