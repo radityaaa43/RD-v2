@@ -7,23 +7,31 @@
 // timeout is UNKNOWN, the node is asked about the key on every poll, and canonical state decides the outcome. It is never
 // sent again under a new key. SETTLED needs the transfer's Noto event in a confirmed block, never a receipt alone.
 //
+// A transfer that cannot be paid at once goes to the payment queue (ADR-0025, src/rd-debits.ts): the bank signs it with its
+// RD Settlement Wallet, and BI debits the bank when its turn comes (QUEUED). That holds when RD is short, or when the bank
+// has another transfer waiting that goes first; the ledger refuses a direct transfer that would pass one. "Settle or
+// reject" never queues. A waiting transfer is moved or cancelled by two persons and a signature, like the transfer itself.
+//
 // The payee bank records the RD it received from canonical Noto state on its own node, after finality: the Noto events
 // of RD in confirmed blocks, and the output states its node holds for its RD Settlement Wallet.
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { notoDataCommitment } from './commitments.ts';
-import { settlementWallet, type OrganizationConfig } from './config.ts';
+import type { Envelope } from './business-message.ts';
+import { biOrganizationId, settlementWallet, type OrganizationConfig } from './config.ts';
 import { isCompromised } from './integrity.ts';
 import { ledgerListener, notoTransfersListener } from './ledger-events.ts';
+import { enqueueMessage } from './messaging.ts';
 import { pageQuerySchema, pageSchema, keysetPage } from './pagination.ts';
 import type { NotoTransfer, PaladinAdapter } from './paladin.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 import { attemptStatuses, type AttemptStatus, type RecoveryEngine } from './recovery.ts';
+import { debitRank, directTransferData, purposeBytes, rdDigests, transferKind } from './rd-terms.ts';
 import { transaction, tryLocked } from './db.ts';
 
 export const operationType = 'rd.transfer';
-const statuses = ['PENDING', 'UNKNOWN', 'SETTLED', 'FAILED'] as const;
+const statuses = ['PENDING', 'UNKNOWN', 'QUEUED', 'SETTLED', 'FAILED', 'REJECTED', 'CANCELLED'] as const;
 type Status = (typeof statuses)[number];
 /** An escalation limit only: a native transfer has no atom, so no D_trade and execution is never cut off. */
 const escalationLimitMs = 15 * 60_000;
@@ -33,7 +41,47 @@ const lateStatesWindowMs = 10 * 60_000;
 export interface TransferPayload {
   recipient: string;
   amount: string;
+  urgent?: boolean;
+  /** 1 goes first. */
+  priority?: number;
+  purposeCode?: string;
+  /** Never queued: paid at once, or not at all. */
+  settleOrReject?: boolean;
 }
+
+const placeFields = {
+  urgent: { type: 'boolean', description: 'Ahead of every transfer that is not; BI sets which purposes may be' },
+  priority: { type: 'integer', minimum: 1, maximum: 9, description: '1 goes first among the urgent, or among the others' },
+} as const;
+
+export const transferPayload = {
+  type: 'object',
+  required: ['recipient', 'amount'],
+  additionalProperties: false,
+  properties: {
+    recipient: { type: 'string', pattern: '^[a-z0-9-]+$', maxLength: 50, description: 'The payee bank (Organization id); its RD Settlement Wallet receives' },
+    amount: { type: 'string', pattern: '^[1-9][0-9]*00$', maxLength: 78, description: 'Raw ledger units (scale 4), decimal string, whole sen' },
+    ...placeFields,
+    purposeCode: { type: 'string', pattern: '^[A-Z0-9]{4}$', description: 'CASH when absent' },
+    settleOrReject: { type: 'boolean', description: 'Never wait in the payment queue: paid at once, or rejected' },
+  },
+} as const;
+
+export const reorderPayload = {
+  type: 'object',
+  required: ['transferId', 'urgent', 'priority'],
+  additionalProperties: false,
+  properties: { transferId: { type: 'string', format: 'uuid', description: 'A queued transfer of this bank' }, ...placeFields },
+} as const;
+
+export const cancelTransferPayload = {
+  type: 'object',
+  required: ['transferId', 'reason'],
+  additionalProperties: false,
+  properties: { transferId: { type: 'string', format: 'uuid', description: 'A queued transfer of this bank' }, reason: { type: 'string', minLength: 1, maxLength: 500 } },
+} as const;
+
+type PendingChange = ({ kind: 'CANCEL' } | { kind: 'ORDER'; urgent: boolean; priority: number }) & { sent?: boolean };
 
 interface TransferRow {
   id: string;
@@ -46,6 +94,16 @@ interface TransferRow {
   status: Status;
   failure: string | null;
   finality: { transactionHash: string; blockNumber: number } | null;
+  urgent: boolean;
+  priority: number;
+  purpose_code: string;
+  settle_or_reject: boolean;
+  debit_id: string | null;
+  debit_expiry: Date | null;
+  order_changes: number;
+  pending_change: PendingChange | null;
+  change_refusal: string | null;
+  transaction_hash: string | null;
   created_at: Date;
   created_at_key: string;
   updated_at: Date;
@@ -54,11 +112,11 @@ interface TransferRow {
 const walletOf = (organization: OrganizationConfig) => organization.wallets.find((w) => w.function === 'rd.settlement')!;
 const today = `(now() AT TIME ZONE 'Asia/Jakarta')::date`;
 
-/** What the bank paid today (WIB business date), in all and to one counterparty; a FAILED transfer moved nothing. */
+/** What the bank paid today (WIB business date), in all and to one counterparty; one that failed, was rejected or cancelled moved nothing. */
 async function paidToday(db: pg.Pool | pg.PoolClient, counterparty: string | null) {
   const { rows } = await db.query<{ total: string; counterparty: string }>(
     `SELECT coalesce(sum(amount), 0)::text AS total, coalesce(sum(amount) FILTER (WHERE counterparty = $1), 0)::text AS counterparty
-       FROM rd_transfer WHERE direction = 'OUTGOING' AND status <> 'FAILED' AND business_date = ${today}`,
+       FROM rd_transfer WHERE direction = 'OUTGOING' AND status NOT IN ('FAILED', 'REJECTED', 'CANCELLED') AND business_date = ${today}`,
     [counterparty],
   );
   return { total: BigInt(rows[0]!.total), counterparty: BigInt(rows[0]!.counterparty) };
@@ -96,10 +154,35 @@ export async function approveTransfer(db: pg.PoolClient, instruction: { id: stri
   const salt = `0x${randomBytes(32).toString('hex')}`;
   const commitment = notoDataCommitment(chainId, { operationType, reference: instruction.id, wallet: counterpartyWallet, amount: payload.amount, salt });
   await db.query(
-    `INSERT INTO rd_transfer (id, direction, wallet, counterparty, counterparty_wallet, amount, business_date, salt, commitment, status)
-     VALUES ($1, 'OUTGOING', $2, $3, $4, $5, ${today}, $6, $7, 'PENDING')`,
-    [instruction.id, walletOf(organization).id, payload.recipient, counterpartyWallet, payload.amount, salt, commitment],
+    `INSERT INTO rd_transfer (id, direction, wallet, counterparty, counterparty_wallet, amount, business_date, salt, commitment, status, urgent, priority, purpose_code, settle_or_reject)
+     VALUES ($1, 'OUTGOING', $2, $3, $4, $5, ${today}, $6, $7, 'PENDING', $8, $9, $10, $11)`,
+    [instruction.id, walletOf(organization).id, payload.recipient, counterpartyWallet, payload.amount, salt, commitment, payload.urgent ?? false, payload.priority ?? 5, payload.purposeCode ?? 'CASH', payload.settleOrReject ?? false],
   );
+}
+
+/** A transfer in the queue that no earlier change is still under way for; an urgent one stays urgent. */
+export async function checkQueued(db: pg.Pool | pg.PoolClient, { transferId, urgent }: { transferId: string; urgent?: boolean }, lock = false) {
+  const { rows } = await db.query<TransferRow>(`SELECT * FROM rd_transfer WHERE id = $1 AND direction = 'OUTGOING'${lock ? ' FOR UPDATE' : ''}`, [transferId]);
+  const t = rows[0];
+  if (!t) throw new Problem(404, 'transfer-not-found', 'No such RD transfer of this bank');
+  if (t.status !== 'QUEUED' || t.transaction_hash) throw new Problem(409, 'transfer-not-queued', 'Only a transfer that waits in the payment queue is changed');
+  if (t.pending_change) throw new Problem(409, 'change-pending', 'BI has not answered the last change of this transfer yet');
+  if (t.urgent && urgent === false) throw new Problem(409, 'transfer-stays-urgent', 'An urgent transfer stays urgent');
+}
+
+/** On approval, in its transaction: the handler signs the change and sends it to BI. */
+export async function approveChange(db: pg.PoolClient, transferId: string, change: PendingChange) {
+  await checkQueued(db, { transferId, urgent: change.kind === 'ORDER' ? change.urgent : undefined }, true);
+  await db.query('UPDATE rd_transfer SET pending_change = $2, change_refusal = NULL, updated_at = now() WHERE id = $1', [transferId, change]);
+}
+
+/** Today's end of the RD service hours (WIB, HH:MM; midnight when not set), or tomorrow's once it has passed. */
+export function serviceEnd(now: Date, closes = '24:00') {
+  const [h, m] = closes.split(':').map(Number) as [number, number];
+  const wib = 7 * 3_600_000;
+  const day = 24 * 3_600_000;
+  const end = Math.floor((now.getTime() + wib) / day) * day - wib + (h * 60 + m) * 60_000;
+  return new Date(end > now.getTime() ? end : end + day);
 }
 
 /** RD's Noto as this bank knows it from AssetRegistry, with the block its Noto events are read from. */
@@ -115,12 +198,16 @@ export interface TransfersOptions {
   engine: RecoveryEngine;
   paladin?: PaladinAdapter;
   organization: OrganizationConfig;
+  chainId: number;
+  /** When the RD service hours end (WIB, HH:MM): a queued transfer not paid by then is rejected. */
+  serviceCloses?: string;
+  now?: () => Date;
   pollMs: number;
   log: FastifyBaseLogger;
 }
 
 /** A bank's RD transfers: the Recovery Engine's `rd.transfer` handler and the listener for RD's Noto events. */
-export function transfers({ pool, engine, paladin, organization, pollMs, log }: TransfersOptions) {
+export function transfers({ pool, engine, paladin, organization, chainId, serviceCloses, now = () => new Date(), pollMs, log }: TransfersOptions) {
   const wallet = walletOf(organization);
   const listener = paladin
     ? ledgerListener<NotoTransfer>({
@@ -142,27 +229,112 @@ export function transfers({ pool, engine, paladin, organization, pollMs, log }: 
       finality,
     ]);
 
+  const addressOf = async (signingIdentity: string, paladin: PaladinAdapter) => (await paladin.resolveSigningIdentity(signingIdentity)).toLowerCase();
+
+  /** Signs the transfer for the payment queue and sends it to BI. From here on this bank never pays it itself. */
+  async function enqueue(t: TransferRow, noto: string, paladin: PaladinAdapter, why: string) {
+    const expiry = serviceEnd(now(), serviceCloses);
+    const entry = {
+      urgent: t.urgent,
+      priority: t.priority,
+      amount: t.amount,
+      expiry: Math.floor(expiry.getTime() / 1000),
+      contractRef: t.commitment!,
+      nonce: `0x${randomBytes(32).toString('hex')}`,
+    };
+    const debit = rdDigests(noto, chainId).debit({
+      ...entry,
+      kind: transferKind,
+      payer: await addressOf(wallet.signingIdentity, paladin),
+      payee: await addressOf(`${t.counterparty_wallet}@${t.counterparty}`, paladin),
+      notBefore: 0,
+      purposeCode: purposeBytes(t.purpose_code),
+    });
+    const signature = await paladin.signDigest(wallet.signingIdentity, debit);
+    await transaction(pool, async (db) => {
+      await db.query(`UPDATE rd_transfer SET status = 'QUEUED', failure = $2, debit_id = $3, debit_expiry = $4, updated_at = now() WHERE id = $1`, [t.id, why, debit, expiry]);
+      await enqueueMessage(db, {
+        messageType: 'rd.debit.submitted',
+        recipientOrganizationId: biOrganizationId,
+        correlationId: t.id,
+        schemaVersion: 1,
+        payload: { transferId: t.id, payee: t.counterparty!, purposeCode: t.purpose_code, signature, ...entry },
+      });
+    });
+  }
+
+  /** What a transfer not sent yet has to wait for, if anything. The ledger decides again when it is paid directly. */
+  async function waitsFor(t: TransferRow, noto: string, paladin: PaladinAdapter) {
+    if (BigInt(t.amount) > BigInt(await paladin.notoBalance(noto, wallet.signingIdentity))) return 'Not enough RD';
+    const { rows } = await pool.query<TransferRow>(`SELECT urgent, priority FROM rd_transfer WHERE status = 'QUEUED'`);
+    if (!t.settle_or_reject && rows.some((q) => debitRank(q.urgent, q.priority) <= debitRank(t.urgent, t.priority))) return 'Behind another transfer of this bank';
+    return undefined;
+  }
+
+  /** Signs an approved change of a queued transfer and sends it to BI. */
+  async function sendChange(t: TransferRow, noto: string, paladin: PaladinAdapter) {
+    const change = t.pending_change!;
+    const digests = rdDigests(noto, chainId);
+    const number = t.order_changes + 1;
+    const digest = change.kind === 'CANCEL' ? digests.cancellation(t.debit_id!) : digests.order(t.debit_id!, change.urgent, change.priority, number);
+    const signature = await paladin.signDigest(wallet.signingIdentity, digest);
+    await transaction(pool, async (db) => {
+      const { rowCount } = await db.query(`UPDATE rd_transfer SET pending_change = pending_change || '{"sent": true}' WHERE id = $1 AND status = 'QUEUED' AND pending_change IS NOT NULL`, [t.id]);
+      if (!rowCount) return;
+      await enqueueMessage(db, {
+        messageType: change.kind === 'CANCEL' ? 'rd.debit.cancelled' : 'rd.debit.reordered',
+        recipientOrganizationId: biOrganizationId,
+        correlationId: t.id,
+        schemaVersion: 1,
+        payload: { transferId: t.id, signature, ...(change.kind === 'ORDER' ? { urgent: change.urgent, priority: change.priority, number } : {}) },
+      });
+    });
+  }
+
+  /** BI says it debited this bank: SETTLED once this bank's own node shows the payment in a confirmed block, for the signed amount. */
+  async function confirmDebit(t: TransferRow, noto: string, paladin: PaladinAdapter) {
+    const { rows } = await pool.query<{ event: NotoTransfer }>('SELECT event FROM ledger_event WHERE listener = $1 AND transaction_hash = $2', [notoTransfersListener(noto), t.transaction_hash]);
+    const e = rows[0]?.event;
+    if (!e) return;
+    const own = await addressOf(wallet.signingIdentity, paladin);
+    const states = (await paladin.notoStates(noto, [...e.inputs, ...e.outputs])).filter((s) => s.owner === own);
+    const sum = (ids: string[]) => states.filter((s) => ids.includes(s.id)).reduce((total, s) => total + BigInt(s.amount), 0n);
+    const paid = sum(e.inputs) - sum(e.outputs);
+    if (paid !== BigInt(t.amount)) return update(pool, t.id, 'QUEUED', `BI's payment took ${paid} from this bank's Wallet as its node shows it, not the amount signed`);
+    await update(pool, t.id, 'SETTLED', null, { transactionHash: e.transactionHash, blockNumber: e.blockNumber });
+  }
+
   /** Submits the transfer once under its fixed key, or asks the node about it; ends it from canonical state. */
   async function settle(t: TransferRow & { salt: string }, noto: string, paladin: PaladinAdapter) {
+    const key = `rd-transfer/${t.id}`;
+    if (t.status === 'PENDING' && !(await paladin.transaction(key)) && !(await isCompromised(pool, noto))) {
+      const why = await waitsFor(t, noto, paladin);
+      if (why) return t.settle_or_reject ? update(pool, t.id, 'REJECTED', why) : enqueue(t, noto, paladin, why);
+    }
     const attempt = await engine.open({
       operationType,
       businessReference: t.id,
       parties: [organization.id, t.counterparty!],
       signingIdentities: [wallet.signingIdentity],
-      idempotencyKeys: { transfer: `rd-transfer/${t.id}` },
+      idempotencyKeys: { transfer: key },
       deadline: new Date(t.created_at.getTime() + escalationLimitMs),
     });
     // This bank's own integrity check, or BI's notice, holds a transfer not yet sent (§5.11); one already sent is read to its end.
+    const { rowCount: queued } = await pool.query(`SELECT 1 FROM rd_transfer WHERE status = 'QUEUED' LIMIT 1`);
+    // Its place is named only while the bank has others waiting: the payee reads the data too.
+    const data = queued ? directTransferData(t.commitment!, t.urgent, t.priority) : t.commitment!;
     const sent = await engine.submit(
       attempt,
       'transfer',
-      (key) => paladin.transferNoto(key, noto, wallet.signingIdentity, `${t.counterparty_wallet}@${t.counterparty}`, t.amount, t.commitment!),
+      (key) => paladin.transferNoto(key, noto, wallet.signingIdentity, `${t.counterparty_wallet}@${t.counterparty}`, t.amount, data),
       { holdWhile: async () => ((await isCompromised(pool, noto)) ? 'the COMPROMISED RD Asset Instance' : undefined) },
     );
     if (sent.status === 'pending' && sent.held) return update(pool, t.id, 'PENDING', `the transfer is ${sent.reason}`);
     if (sent.status === 'pending') return update(pool, t.id, 'UNKNOWN', sent.reason ?? 'submitted; the outcome is not known yet');
     if (sent.status === 'failed') {
       await engine.mark(attempt, 'FAILED');
+      // Refused for what changed since it was looked at: another transfer goes first, or the RD is gone.
+      if (/NotNext|PD200005/.test(sent.failure)) return t.settle_or_reject ? update(pool, t.id, 'REJECTED', sent.failure) : enqueue(t, noto, paladin, sent.failure);
       return update(pool, t.id, 'FAILED', sent.failure);
     }
     const { rows } = await pool.query<{ block_number: string }>('SELECT block_number FROM ledger_event WHERE listener = $1 AND transaction_hash = $2', [
@@ -238,10 +410,11 @@ export function transfers({ pool, engine, paladin, organization, pollMs, log }: 
           const rd = paladin && (await rdNoto(pool));
           if (!paladin || !rd) return;
           const { rows } = await pool.query<TransferRow & { salt: string }>(
-            `SELECT *, amount::text AS amount FROM rd_transfer WHERE direction = 'OUTGOING' AND status IN ('PENDING', 'UNKNOWN') ORDER BY created_at`,
+            `SELECT *, amount::text AS amount FROM rd_transfer WHERE direction = 'OUTGOING' AND (status IN ('PENDING', 'UNKNOWN')
+                OR (status = 'QUEUED' AND (transaction_hash IS NOT NULL OR (pending_change IS NOT NULL AND NOT pending_change ? 'sent')))) ORDER BY created_at`,
           );
           for (const t of rows) {
-            await exclusively(t.id, () => settle(t, rd.noto, paladin)).catch((err: unknown) => {
+            await exclusively(t.id, () => (t.status !== 'QUEUED' ? settle : t.transaction_hash ? confirmDebit : sendChange)(t, rd.noto, paladin)).catch((err: unknown) => {
               log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown' }, 'RD transfer step failed; it is retried');
               return pool.query('UPDATE rd_transfer SET failure = $2, updated_at = now() WHERE id = $1', [t.id, String(err instanceof Error ? err.message : err).slice(0, 500)]);
             });
@@ -256,9 +429,27 @@ export function transfers({ pool, engine, paladin, organization, pollMs, log }: 
   };
 }
 
+/** rd.debit.status on the payer: why its transfer waits, or how it ended. One that ended, or that BI paid, changes no more. */
+export async function receiveDebitStatus(db: pg.PoolClient, e: Envelope) {
+  if (e.senderOrganizationId !== biOrganizationId) {
+    console.error(JSON.stringify({ alert: 'debit-status-not-from-bi', senderOrganizationId: e.senderOrganizationId }));
+    return;
+  }
+  const p = e.payload as { transferId: string; status: 'WAITING' | 'SETTLED' | 'REJECTED' | 'CANCELLED'; urgent: boolean; priority: number; reason: string | null; change?: 'APPLIED' | 'REFUSED'; changeReason?: string; transactionHash?: string };
+  await db.query(
+    `UPDATE rd_transfer SET status = $2, failure = $3, transaction_hash = $4, urgent = $5, priority = $6, updated_at = now(),
+            order_changes = order_changes + CASE WHEN $7 = 'APPLIED' AND pending_change->>'kind' = 'ORDER' THEN 1 ELSE 0 END,
+            pending_change = CASE WHEN $7::text IS NULL AND $2 = 'QUEUED' THEN pending_change END,
+            change_refusal = CASE WHEN $7::text IS NULL THEN change_refusal ELSE $8 END
+      WHERE id = $1 AND status = 'QUEUED' AND transaction_hash IS NULL`,
+    // SETTLED waits for this bank's own node.
+    [p.transferId, p.status === 'WAITING' || p.status === 'SETTLED' ? 'QUEUED' : p.status, p.reason, p.transactionHash?.toLowerCase() ?? null, p.urgent, p.priority, p.change ?? null, p.changeReason ?? null],
+  );
+}
+
 const transferSchema = {
   type: 'object',
-  required: ['id', 'direction', 'counterparty', 'wallet', 'counterpartyWallet', 'amount', 'commitment', 'status', 'failure', 'ledger', 'attempt', 'createdAt', 'updatedAt'],
+  required: ['id', 'direction', 'counterparty', 'wallet', 'counterpartyWallet', 'amount', 'commitment', 'status', 'failure', 'ledger', 'attempt', 'urgent', 'priority', 'purposeCode', 'settleOrReject', 'expiresAt', 'changePending', 'changeRefusal', 'createdAt', 'updatedAt'],
   properties: {
     id: { type: 'string', format: 'uuid' },
     direction: { type: 'string', enum: ['OUTGOING', 'INCOMING'] },
@@ -268,7 +459,7 @@ const transferSchema = {
     amount: { type: 'string', description: 'Raw ledger units (scale 4), decimal string' },
     commitment: { type: ['string', 'null'], description: 'The NotoData commitment, the only data the transfer carries on the ledger' },
     status: { type: 'string', enum: statuses },
-    failure: { type: ['string', 'null'], description: 'Why the transfer failed, or why the last step stopped' },
+    failure: { type: ['string', 'null'], description: 'Why the transfer waits or ended unpaid, or why the last step stopped' },
     ledger: {
       type: ['object', 'null'],
       description: 'The transfer in a confirmed block: finality evidence',
@@ -280,6 +471,13 @@ const transferSchema = {
       required: ['status', 'idempotencyKeys'],
       properties: { status: { type: 'string', enum: attemptStatuses }, idempotencyKeys: { type: 'object', additionalProperties: { type: 'string' } } },
     },
+    urgent: { type: 'boolean' },
+    priority: { type: 'integer', description: '1 goes first' },
+    purposeCode: { type: 'string' },
+    settleOrReject: { type: 'boolean', description: 'Never queued' },
+    expiresAt: { type: ['string', 'null'], format: 'date-time', description: 'Of a transfer that was queued: rejected when not paid by then' },
+    changePending: { type: 'boolean', description: 'BI has not answered a change of order or a cancellation yet' },
+    changeRefusal: { type: ['string', 'null'], description: 'Why BI refused the last change' },
     createdAt: { type: 'string', format: 'date-time' },
     updatedAt: { type: 'string', format: 'date-time' },
   },
@@ -299,6 +497,14 @@ const toTransfer = (t: Listed) => ({
   failure: t.failure,
   ledger: t.finality,
   attempt: t.attempt_status && { status: t.attempt_status, idempotencyKeys: t.idempotency_keys! },
+  urgent: t.urgent,
+  priority: t.priority,
+  purposeCode: t.purpose_code,
+  settleOrReject: t.settle_or_reject,
+  expiresAt: t.debit_expiry?.toISOString() ?? null,
+  // Paid while a change was on its way, it is answered by the payment.
+  changePending: t.status === 'QUEUED' && t.pending_change !== null,
+  changeRefusal: t.change_refusal,
   createdAt: t.created_at.toISOString(),
   updatedAt: t.updated_at.toISOString(),
 });

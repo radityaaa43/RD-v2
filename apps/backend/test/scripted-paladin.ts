@@ -3,6 +3,7 @@ import { AbiCoder, dataSlice, hexlify, Interface, keccak256, toUtf8Bytes, toUtf8
 import { atomCommitment, restrictedAtomCodeHash } from '../src/atoms.ts';
 import { entitlementBatchCommitment, paymentKey, type Entitlement } from '../src/commitments.ts';
 import { rdSigningIdentities } from '../src/instances.ts';
+import { debitRank, rdDigests, type AcceptanceTerms, type DebitTerms } from '../src/rd-terms.ts';
 import { limitTypes, type RdLimits } from '../src/rd-policy.ts';
 import {
   cashflowKinds,
@@ -121,7 +122,18 @@ interface Module {
   authorizations: Map<string, { eventId: string; beneficiary: string; amount: bigint; status: AuthorizationStatus; lockId: string }>;
   /** RD servicing: the Entitlement each payment key stands for. */
   paymentKeys: Map<string, string>;
+  /** RD obligations: the payment queue, and what each payee agreed to have on its way to it. */
+  queue: Queue;
 }
+
+interface Queue {
+  reached: number;
+  sequence: number;
+  entries: Map<string, { terms: DebitTerms; state: 'WAITING' | 'SETTLED' | 'CANCELLED' | 'REJECTED'; sequence: number; orderChanges: number }>;
+  acceptances: Map<string, { terms: AcceptanceTerms; lockId: string; withdrawn: boolean }>;
+}
+/** The scripted signature: by this address, over this digest; its s in the lower half of the curve, as a real one's. */
+export const scriptedSignature = (signer: string, digest: string) => `${hash(`r/${signer.toLowerCase()}/${digest}`)}0${hash(`s/${digest}`).slice(3)}1b`;
 
 /** What a policy module of RD keeps; the scripted hook holds it for the module in use. */
 const policyState = ['policyVersion', 'paused', 'conversionPaused', 'marketOpen', 'limits', 'frozen', 'suspended', 'eligible', 'registered', 'biWallets'] as const;
@@ -211,6 +223,8 @@ export class ScriptedLedger {
   burnsRevert = false;
   /** Modules that refuse to take over from the one in use. */
   readonly refusedModules = new Set<string>();
+  /** Queue modules that take over nothing. */
+  readonly lostQueues = new Set<string>();
   /** Modules that take over with another policy version than the one in use has. */
   readonly misversionedModules = new Set<string>();
   /** The next this many reads of a policy module's state are wrong. */
@@ -526,6 +540,83 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     if (funding.wallet !== from || to.length !== 1 || to[0] !== authorization.beneficiary || amount !== authorization.amount) refuse('AuthorizationMismatch');
     return { id, authorization, funding };
   }
+  /** RdObligation: the entries of a payer that go before `rank` and hold it up at `time`. */
+  const queueOf = (hook: Hook) => moduleOf(hook, 'RdObligation').queue;
+  const digestsOf = (hook: Hook) => rdDigests(hook.noto!, 1337);
+  const payeeTakes = (hook: Hook, t: DebitTerms) => {
+    const max = hook.limits!.maximumBalance;
+    if (hook.frozen.has(t.payee) || !hook.eligible.has(t.payee)) return false;
+    return max === '0' || ledger.held(hook.noto!, t.payee) + BigInt(t.amount) <= BigInt(max);
+  };
+  const ahead = (hook: Hook, payer: string, rank: number, sequence: number, time: number, ofOwn?: string) =>
+    [...queueOf(hook).entries].filter(([id, e]) => {
+      const own = debitRank(e.terms.urgent, e.terms.priority);
+      return e.state === 'WAITING' && e.terms.payer === payer && id !== ofOwn && e.terms.expiry > time && (own < rank || (own === rank && e.sequence < sequence)) && payeeTakes(hook, e.terms);
+    });
+  const signedBy = (signer: string, digest: string, signature: string) => {
+    if (signature !== scriptedSignature(signer, digest)) refuse('InvalidSignature');
+  };
+  const reach = (queue: Queue, time: number) => {
+    if (time <= queue.reached) return;
+    if (besuNow() < time) refuse('NotYetValid');
+    queue.reached = time;
+  };
+  /** The BI operator's writes to the payment queue. */
+  function queueWrite(hook: Hook, method: string, args: unknown[]) {
+    const queue = queueOf(hook);
+    const entry = (id: string) => {
+      const e = queue.entries.get(id);
+      return e?.state === 'WAITING' ? e : refuse('NotWaiting');
+    };
+    if (method === 'submitDebit') {
+      const [terms, signature] = args as [DebitTerms, string];
+      const id = digestsOf(hook).debit(terms);
+      if (!hook.registered.has(terms.payer) || !hook.registered.has(terms.payee) || terms.payer === terms.payee) refuse('InvalidTerms');
+      signedBy(terms.payer, id, signature);
+      if (queue.entries.has(id)) refuse('AlreadySubmitted');
+      if (hook.limits!.perTransfer !== '0' && BigInt(terms.amount) > BigInt(hook.limits!.perTransfer)) refuse('OutsideTransferLimit');
+      queue.entries.set(id, { terms: { ...terms }, state: 'WAITING', sequence: ++queue.sequence, orderChanges: 0 });
+    } else if (method === 'reorderDebit') {
+      const [id, urgent, priority, signature] = args as [string, boolean, number, string];
+      const e = entry(id);
+      if (e.terms.urgent && !urgent) refuse('InvalidTerms');
+      signedBy(e.terms.payer, digestsOf(hook).order(id, urgent, priority, e.orderChanges + 1), signature);
+      e.orderChanges++;
+      Object.assign(e.terms, { urgent, priority });
+    } else if (method === 'cancelDebit') {
+      const [id, signature] = args as [string, string];
+      const e = entry(id);
+      signedBy(e.terms.payer, digestsOf(hook).cancellation(id), signature);
+      e.state = 'CANCELLED';
+    } else if (method === 'rejectDebits') {
+      const [time, ids] = args as [number, string[]];
+      reach(queue, time);
+      for (const id of ids) {
+        const e = entry(id);
+        if (e.terms.expiry > queue.reached) refuse('NotEnded');
+        e.state = 'REJECTED';
+      }
+    } else {
+      const [id, signature] = args as [string, string];
+      const a = queue.acceptances.get(id) ?? refuse('InvalidSignature');
+      signedBy(a.terms.payee.toLowerCase(), digestsOf(hook).withdrawal(id), signature);
+      const lock = ledger.locks.get(a.lockId);
+      if (a.withdrawn || !lock?.active || lock.spender !== notaryOf(lock.noto)) refuse('NotWaiting');
+      reach(queue, a.terms.deadline);
+      a.withdrawn = true;
+    }
+  }
+  /** A DvP lock's data: the payee's acceptance, used once, before its deadline. */
+  function accept(hook: Hook, payer: string, payee: string, amount: bigint, data: string) {
+    if (data === '0x') refuse('NotAccepted');
+    const [deadline, nonce, r_, s_, v] = AbiCoder.defaultAbiCoder().decode(['uint64', 'bytes32', 'bytes32', 'bytes32', 'uint8'], data) as unknown as [bigint, string, string, string, bigint];
+    const terms: AcceptanceTerms = { payer, payee, amount: String(amount), deadline: Number(deadline), nonce };
+    const id = digestsOf(hook).acceptance(terms);
+    signedBy(payee, id, `${r_}${s_.slice(2)}${v.toString(16)}`);
+    if (queueOf(hook).acceptances.has(id)) refuse('AlreadyUsed');
+    if (besuNow() >= terms.deadline) refuse('Expired');
+    return (lockId: string) => queueOf(hook).acceptances.set(id, { terms, lockId, withdrawn: false });
+  }
   const isIdentity = (hook: Hook, account: string) => Object.values(hook.keys).includes(account);
   function rdRecipients(hook: Hook, from: string, recipients: { to: string; amount: bigint }[]) {
     if (!recipients.length) refuse('InvalidRecipient');
@@ -595,6 +686,59 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     ledger.locks.set(lockId, { noto, owner, amount: paid.reduce((sum, r) => sum + r.amount, 0n), spender: notaryOf(noto), recipients: paid, outputs, active: true, ...more });
     return { noto, lockId, spendCall: lockCall('spend', lockId), cancelCall: lockCall('cancel', lockId), spendOutputs: outputs };
   };
+
+  function moveNoto(receipt: LedgerReceipt, key: string, noto: string, by: string, from: string, to: string, amount: string, data: string) {
+    const hook = hookOf(noto) ?? refuse('no hook for this Noto');
+    const [sender, recipient, value] = [resolve(from), resolve(to), BigInt(amount)];
+    if (!hook.active) refuse('NotActive');
+    const held = balance(noto, sender);
+    if (hook.kind === 'dfabi') {
+      if (by !== from) refuse('Unauthorized');
+      // Then the public settlement guard's checkTransfer on Besu time (§5.7).
+      dfabiTrade(hook, sender, [{ to: recipient, amount: value }], data);
+      const metadata = inService(hook.instanceId);
+      beforeCutoff(metadata);
+      if (besuNow() >= metadata.freezeWindowStart && besuNow() < metadata.freezeWindowEnd) refuse('InsideFreezeWindow');
+    } else {
+      rdRecipients(hook, sender, [{ to: recipient, amount: value }]);
+      // #100: a payment of an event consumes its Payment Authorization.
+      const pays = by === from ? payment(hook, sender, [recipient], value, data) : undefined;
+      const { entries, reached } = queueOf(hook);
+      let entry: ReturnType<typeof entries.get>;
+      if (by !== from) {
+        only(hook, by, 'operator');
+        entry = entries.get(data);
+        if (entry?.state !== 'WAITING' || entry.terms.payer !== sender) refuse('NotWaiting');
+        if (ahead(hook, sender, debitRank(entry!.terms.urgent, entry!.terms.priority), entry!.sequence, reached, data).length) refuse('NotNext');
+        if (entry!.terms.payee !== recipient || entry!.terms.amount !== amount) refuse('NotAsAgreed');
+        if (besuNow() >= entry!.terms.expiry) refuse('Expired');
+      } else if (!pays) {
+        const rank = data.length === 2 + 2 * 64 ? Number(AbiCoder.defaultAbiCoder().decode(['bytes32', 'uint256'], data)[1]) : 511;
+        if (ahead(hook, sender, rank, Infinity, reached).length) refuse('NotNext');
+      }
+      const fromAfter = spendable(hook, sender, value, pays && value);
+      rdPolicy(hook, pays?.funding.kind ?? 'TRANSFER', { from: sender, to: recipient, total: value, fromAfter, toAfter: ledger.held(noto, recipient) + value });
+      if (entry) entry.state = 'SETTLED';
+      if (pays) {
+        pays.authorization.status = 'CONSUMED';
+        pays.funding.reserved -= value;
+      }
+    }
+    ledger.fund(noto, sender, -value);
+    ledger.fund(noto, recipient, value);
+    hook.mirror.set(sender, (hook.mirror.get(sender) ?? 0n) - value);
+    hook.mirror.set(recipient, (hook.mirror.get(recipient) ?? 0n) + value);
+    const nodeOf = (name: string) => name.split('@')[1] ?? script.node;
+    const [input, output, change] = [hash(`in/${key}`), hash(`out/${key}`), hash(`change/${key}`)];
+    ledger.states.set(input, { noto, owner: sender, amount: held, spent: true, holders: [nodeOf(from), 'bi'] });
+    const late = ledger.lateNodes.has(nodeOf(to));
+    if (late) ledger.withholdState(output, nodeOf(to));
+    ledger.states.set(output, { noto, owner: recipient, amount: value, spent: false, holders: late ? ['bi'] : [nodeOf(to), 'bi'] });
+    ledger.states.set(change, { noto, owner: sender, amount: held - value, spent: false, holders: [nodeOf(from), 'bi'] });
+    ledger.notoData.set(receipt.transactionHash, data);
+    ledger.transfers.push({ noto, transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber, logIndex: 0, inputs: [input], outputs: [output, change] });
+    return receipt;
+  }
 
   const sortedEntitlements = (list: Entitlement[]) => list.length && list.every((e, i) => i === 0 || BigInt(e.entitlementId) > BigInt(list[i - 1]!.entitlementId));
   /** Both hooks' versioned policy changes: `args` is the version, the commitment, then the change. */
@@ -674,13 +818,39 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         if (hookAt(hook).group.id !== group.id) refuse('not in this group');
         if (isIdentity(hookAt(hook), resolve(treasury))) refuse('InvalidTreasury');
         const module = address(`module/${key}`);
-        ledger.modules.set(module, { name, wallets: wallets.map((w) => w.toLowerCase()), group, hook, treasury: resolve(treasury), tranches: new Map(), payees: new Map(), events: new Map(), fundings: new Map(), authorizations: new Map(), paymentKeys: new Map() });
+        ledger.modules.set(module, { name, wallets: wallets.map((w) => w.toLowerCase()), group, hook, treasury: resolve(treasury), tranches: new Map(), payees: new Map(), events: new Map(), fundings: new Map(), authorizations: new Map(), paymentKeys: new Map(), queue: { reached: 0, sequence: 0, entries: new Map(), acceptances: new Map() } });
         return { ...receipt, contractAddress: module };
       }),
 
     async installedModule(_group, hook, name) {
       up();
       return hookAt(hook).installed.get(name) ?? `0x${'0'.repeat(40)}`;
+    },
+
+    async signDigest(signingIdentity, digest) {
+      up();
+      return scriptedSignature(resolve(signingIdentity), digest);
+    },
+
+    async rdObligationState(_group, address, wallets) {
+      up();
+      const { reached, sequence, entries } = ledger.modules.get(address)!.queue;
+      const waiting = (w: string) => [...entries].filter(([, e]) => e.state === 'WAITING' && e.terms.payer === w).map((e) => JSON.stringify(e)).sort();
+      return { reached: String(reached), lastSequence: String(sequence), waiting: Object.fromEntries(wallets.map((w) => [w, waiting(w)] as const).filter(([, ids]) => ids.length)) };
+    },
+
+    async rdDebitTurn(_group, hookAddress, payer, time, ids) {
+      up();
+      const hook = hookAt(hookAddress);
+      const [first] = ahead(hook, payer, Infinity, Infinity, time).sort(([, a], [, b]) => debitRank(a.terms.urgent, a.terms.priority) - debitRank(b.terms.urgent, b.terms.priority) || a.sequence - b.sequence);
+      return { next: first?.[0] ?? null, refusedPayee: ids.filter((id) => !payeeTakes(hook, queueOf(hook).entries.get(id)!.terms)) };
+    },
+
+    async rdAcceptance(_group, hookAddress, acceptance) {
+      up();
+      const a = queueOf(hookAt(hookAddress)).acceptances.get(acceptance);
+      const lock = a && ledger.locks.get(a.lockId);
+      return lock?.active ? { openAmount: a!.terms.amount, delegated: lock.spender !== notaryOf(lock.noto) } : { openAmount: '0', delegated: false };
     },
 
     async rdPolicyState(_group, address, wallets) {
@@ -777,9 +947,14 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (besuNow() < proposal!.notBefore) refuse('NotYetValid');
           const module = ledger.modules.get(proposal!.module)!;
           if (ledger.refusedModules.has(proposal!.module)) refuse('NotCarriedOver');
-          moduleOf(hook, module.name).replaced = structuredClone(Object.fromEntries(policyState.map((k) => [k, hook[k]]))) as PolicyState;
-          // It knows only the Wallets it was deployed with.
-          for (const list of [hook.frozen, hook.suspended, hook.eligible, hook.registered, hook.biWallets]) for (const w of list) if (!module.wallets.includes(w)) list.delete(w);
+          if (module.name === 'RdPolicy') {
+            moduleOf(hook, module.name).replaced = structuredClone(Object.fromEntries(policyState.map((k) => [k, hook[k]]))) as PolicyState;
+            // It knows only the Wallets it was deployed with.
+            for (const list of [hook.frozen, hook.suspended, hook.eligible, hook.registered, hook.biWallets]) for (const w of list) if (!module.wallets.includes(w)) list.delete(w);
+          } else {
+            module.queue = structuredClone(moduleOf(hook, module.name).queue);
+            if (ledger.lostQueues.has(proposal!.module)) module.queue.entries.clear();
+          }
           if (ledger.misversionedModules.has(proposal!.module)) hook.policyVersion! += 1;
           hook.installed.set(module.name, proposal!.module);
           hook.proposals.delete(args[0] as string);
@@ -889,6 +1064,9 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           if (event?.kind !== cashflowKinds.INTEREST || !event.entitlements.some((e) => e.entitlementId === entitlementId)) refuse('UnknownEntitlement');
           if (event!.paid.has(entitlementId)) refuse('EntitlementAlreadyPaid');
           event!.paid.add(entitlementId);
+        } else if (hook.kind === 'rd' && ['submitDebit', 'reorderDebit', 'cancelDebit', 'rejectDebits', 'withdrawAcceptance'].includes(method)) {
+          only(hook, from, 'operator');
+          queueWrite(hook, method, args);
         } else if (hook.kind === 'rd' && method === 'authorize') {
           only(hook, from, 'couponServicer');
           const { fundings, authorizations, paymentKeys } = moduleOf(hook, 'RdServicing');
@@ -1070,44 +1248,10 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       }),
 
     // Each core hook's onTransfer: the sender's own units, within what the hook allows. A refusal reverts the whole transfer.
-    transferNoto: (key, noto, from, to, amount, data) =>
-      write('transferNoto', key, (receipt) => {
-        const hook = hookOf(noto) ?? refuse('no hook for this Noto');
-        const [sender, recipient, value] = [resolve(from), resolve(to), BigInt(amount)];
-        if (!hook.active) refuse('NotActive');
-        const held = balance(noto, sender);
-        if (hook.kind === 'dfabi') {
-          // Then the public settlement guard's checkTransfer on Besu time (§5.7).
-          dfabiTrade(hook, sender, [{ to: recipient, amount: value }], data);
-          const metadata = inService(hook.instanceId);
-          beforeCutoff(metadata);
-          if (besuNow() >= metadata.freezeWindowStart && besuNow() < metadata.freezeWindowEnd) refuse('InsideFreezeWindow');
-        } else {
-          rdRecipients(hook, sender, [{ to: recipient, amount: value }]);
-          // #100: a payment of an event consumes its Payment Authorization.
-          const pays = payment(hook, sender, [recipient], value, data);
-          const fromAfter = spendable(hook, sender, value, pays && value);
-          rdPolicy(hook, pays?.funding.kind ?? 'TRANSFER', { from: sender, to: recipient, total: value, fromAfter, toAfter: ledger.held(noto, recipient) + value });
-          if (pays) {
-            pays.authorization.status = 'CONSUMED';
-            pays.funding.reserved -= value;
-          }
-        }
-        ledger.fund(noto, sender, -value);
-        ledger.fund(noto, recipient, value);
-        hook.mirror.set(sender, (hook.mirror.get(sender) ?? 0n) - value);
-        hook.mirror.set(recipient, (hook.mirror.get(recipient) ?? 0n) + value);
-        const nodeOf = (name: string) => name.split('@')[1] ?? script.node;
-        const [input, output, change] = [hash(`in/${key}`), hash(`out/${key}`), hash(`change/${key}`)];
-        ledger.states.set(input, { noto, owner: sender, amount: held, spent: true, holders: [nodeOf(from), 'bi'] });
-        const late = ledger.lateNodes.has(nodeOf(to));
-        if (late) ledger.withholdState(output, nodeOf(to));
-        ledger.states.set(output, { noto, owner: recipient, amount: value, spent: false, holders: late ? ['bi'] : [nodeOf(to), 'bi'] });
-        ledger.states.set(change, { noto, owner: sender, amount: held - value, spent: false, holders: [nodeOf(from), 'bi'] });
-        ledger.notoData.set(receipt.transactionHash, data);
-        ledger.transfers.push({ noto, transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber, logIndex: 0, inputs: [input], outputs: [output, change] });
-        return receipt;
-      }),
+    transferNoto: (key, noto, from, to, amount, data) => write('transferNoto', key, (receipt) => moveNoto(receipt, key, noto, from, from, to, amount, data)),
+
+    // RdObligation.authorizeDebit: BI's operator pays the entry named in `data`, whose turn it is, exactly as signed.
+    transferNotoFrom: (key, noto, operator, from, to, amount, data) => write('transferNotoFrom', key, (receipt) => moveNoto(receipt, key, noto, operator, from, to, amount, data)),
 
     // The RD core hook's onBurn (#95): a Wallet burns its own RD only against a matching proceeds sweep reference keyed by
     // `data`, used up with the burn, and never RD reserved for an event.
@@ -1237,6 +1381,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         if (hook && !hook.active) refuse('NotActive');
         let more: { kind?: string; authorization?: string; fingerprint?: string } = {};
         let pays: ReturnType<typeof payment>;
+        let accepted: ReturnType<typeof accept> | undefined;
         if (hook?.kind === 'dfabi') {
           dfabiTrade(hook, from, to, data);
           if (dataSlice(data, 0, 32) !== lockPurposes.DVP) refuse('UnknownPurpose');
@@ -1244,7 +1389,11 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           rdRecipients(hook, from, to);
           pays = payment(hook, from, to.map((r) => r.to), amount, data);
           const four = data.length === 2 + 4 * 64;
-          const kind = pays?.funding.kind ?? (data === '0x' ? 'DVP_CASH' : four && dataSlice(data, 0, 32) === rdKinds.AWARD_PAYMENT ? rdKinds.AWARD_PAYMENT : refuse('UnknownPurpose'));
+          const award = four && dataSlice(data, 0, 32) === rdKinds.AWARD_PAYMENT;
+          // An Award is paid to BI; any other payee signs that it expects the RD.
+          if (!pays && award && !hook.biWallets.has(to[0]!.to)) refuse('NotAccepted');
+          if (!pays && !award) accepted = accept(hook, from, to[0]!.to, amount, data);
+          const kind = pays?.funding.kind ?? (award ? rdKinds.AWARD_PAYMENT : 'DVP_CASH');
           const fromAfter = spendable(hook, from, amount, pays && amount);
           for (const r of to) rdPolicy(hook, kind, { from, to: r.to, total: amount, fromAfter, toAfter: ledger.held(noto, r.to) + r.amount });
           more = { kind, authorization: pays?.id };
@@ -1256,6 +1405,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         if (balance(noto, from) < amount) refuse('insufficient funds');
         ledger.fund(noto, from, -amount);
         const lock = newLock(key, noto, from, recipients, more);
+        accepted?.(lock.lockId);
         if (pays) {
           Object.assign(pays.authorization, { status: 'RESERVED', lockId: lock.lockId });
           pays.funding.reserved -= amount;

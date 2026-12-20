@@ -15,7 +15,7 @@ import { checkDfabiPauseLift, checkPauseLift, liftConversionPause, liftDfabiPaus
 import { requestRedemption } from './redemptions.ts';
 import { approveIncidentUpdate, approveRecovery, checkIncidentUpdate, checkRecovery, incidentPayload, recoveryPayload, type IncidentUpdate } from './recovery-console.ts';
 import { approveProposal, approveResponse, checkProposal, checkResponse, proposalPayload, responsePayload, type ProposalPayload } from './secondary-trades.ts';
-import { approveTransfer, checkTransfer, type TransferPayload } from './transfers.ts';
+import { approveChange, approveTransfer, cancelTransferPayload, checkQueued, checkTransfer, reorderPayload, transferPayload, type TransferPayload } from './transfers.ts';
 import type { BusinessRole } from './roles.ts';
 
 /**
@@ -73,18 +73,32 @@ export const operations = {
     walletFunction: 'rd.settlement',
     method: 'transfer',
     seriesCode: 'RD',
-    payload: {
-      type: 'object',
-      required: ['recipient', 'amount'],
-      additionalProperties: false,
-      properties: {
-        recipient: { type: 'string', pattern: '^[a-z0-9-]+$', maxLength: 50, description: 'The payee bank (Organization id); its RD Settlement Wallet receives' },
-        amount: { type: 'string', pattern: '^[1-9][0-9]*00$', maxLength: 78, description: 'Raw ledger units (scale 4), decimal string, whole sen' },
-      },
-    },
+    payload: transferPayload,
     // Arrow functions: transfers.ts is read at call time, like the other modules this one names.
     check: (db, payload, organization) => checkTransfer(db, payload as TransferPayload, organization),
     approved: (db, instruction, organization, chainId) => approveTransfer(db, instruction, organization, chainId),
+  },
+  // A transfer that waits in the payment queue (ADR-0025): another place in it, or out of it. The same Wallet signs the change.
+  'rd.transfer.reorder': {
+    makers: ['bank.operator'],
+    checkers: ['bank.approver'],
+    walletFunction: 'rd.settlement',
+    method: 'rd.debit.reordered',
+    payload: reorderPayload,
+    check: (db, payload) => checkQueued(db, payload as { transferId: string; urgent: boolean }),
+    approved: (db, instruction) => {
+      const { transferId, urgent, priority } = instruction.payload as { transferId: string; urgent: boolean; priority: number };
+      return approveChange(db, transferId, { kind: 'ORDER', urgent, priority });
+    },
+  },
+  'rd.transfer.cancel': {
+    makers: ['bank.operator'],
+    checkers: ['bank.approver'],
+    walletFunction: 'rd.settlement',
+    method: 'rd.debit.cancelled',
+    payload: cancelTransferPayload,
+    check: (db, payload) => checkQueued(db, payload as { transferId: string }),
+    approved: (db, instruction) => approveChange(db, (instruction.payload as { transferId: string }).transferId, { kind: 'CANCEL' }),
   },
   // RD Issuance (spec §5.2): on approval the bank sends conversion.request to BI. BI's bi.rd.minter signs the mint; the
   // Wallet named here is the one that receives it.

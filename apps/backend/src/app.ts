@@ -29,6 +29,7 @@ import { dfabiPolicy, dfabiPolicyRoutes } from './dfabi-policy.ts';
 import { maturityRedemptionRoutes, maturityRedemptions } from './maturity-redemptions.ts';
 import { productRoutes } from './products.ts';
 import { pollLoop } from './poll.ts';
+import { rdDebitRoutes, rdDebits } from './rd-debits.ts';
 import { moduleNoticeRoutes, rdModuleReplacements, rdModuleRoutes } from './rd-modules.ts';
 import { applyRdPolicy, rdPolicyRoutes } from './rd-policy.ts';
 import { mirrorCorrectionRoutes, mirrorCorrections } from './mirror-corrections.ts';
@@ -196,8 +197,12 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     });
     app.register(assetInstanceRoutes, { pool, deployments });
     app.register(rdPolicyRoutes, { pool });
+    app.register(rdDebitRoutes, { pool });
     app.register(rdModuleRoutes, { pool, noticeMs: config.moduleNoticeMs });
     if (paladin) {
+      const queueing = rdDebits({ pool, paladin, chainId: config.chainId, urgentPurposes: config.rdUrgentPurposes, now, pollMs: config.ledgerPollMs ?? 2000, log: app.log });
+      app.addHook('onReady', async () => queueing.start());
+      app.addHook('onClose', async () => queueing.stop());
       const replacing = rdModuleReplacements({ pool, paladin, peers, chainId: config.chainId, treasury, now, pollMs: config.ledgerPollMs ?? 2000, log: app.log });
       app.addHook('onReady', async () => replacing.start());
       app.addHook('onClose', async () => replacing.stop());
@@ -268,7 +273,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   }
   if (config.organization.role === 'bank') {
     app.register(moduleNoticeRoutes, { pool });
-    const paying = transfers({ pool, engine, paladin, organization: config.organization, pollMs: config.ledgerPollMs ?? 2000, log: app.log });
+    const paying = transfers({ pool, engine, paladin, organization: config.organization, chainId: config.chainId, serviceCloses: config.rdServiceCloses, now, pollMs: config.ledgerPollMs ?? 2000, log: app.log });
     app.addHook('onReady', async () => paying.start());
     app.addHook('onClose', async () => paying.stop());
     // The bank's own reconciler (D4, spec §9.5 items 3 and 5): its trades and Settlement Attempts against its node.
@@ -323,6 +328,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       besu,
       factory: config.atomFactoryAddress,
       guard: config.settlementGuardAddress,
+      recoveryGracePeriodMs: config.recoveryGracePeriodMs,
       now,
       log: app.log,
     });

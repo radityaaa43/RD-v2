@@ -3,9 +3,9 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import type paladinSdk from '@lfdecentralizedtrust/paladin-sdk';
-import { Algorithms, notoConstructorABI, TransactionType, Verifiers } from '@lfdecentralizedtrust/paladin-sdk';
+import { Algorithms, notoConstructorABI, SignPayloads, TransactionType, Verifiers } from '@lfdecentralizedtrust/paladin-sdk';
 import type { ITransactionInput } from '@lfdecentralizedtrust/paladin-sdk';
-import { AbiCoder, dataSlice, encodeBytes32String, id as eventTopic, Interface, keccak256, type JsonFragment, ZeroAddress } from 'ethers';
+import { AbiCoder, dataSlice, encodeBytes32String, id as eventTopic, Interface, keccak256, type JsonFragment, Signature, ZeroAddress } from 'ethers';
 
 // The SDK is CommonJS exporting its client as `exports.default`. Node and Vitest disagree on what a default import of it
 // gives; require gives the same everywhere.
@@ -124,6 +124,11 @@ const hookMethods = {
   setEligible: 'RdPolicy',
   setSuspended: 'RdPolicy',
   authorize: 'RdServicing',
+  submitDebit: 'RdObligation',
+  reorderDebit: 'RdObligation',
+  cancelDebit: 'RdObligation',
+  rejectDebits: 'RdObligation',
+  withdrawAcceptance: 'RdObligation',
   installModule: 'DfabiCoreHook',
   initializeSeriesPolicy: 'DfabiCoreHook',
   setStatus: 'DfabiCoreHook',
@@ -137,8 +142,15 @@ const hookMethods = {
   recordEntitlementPayment: 'CashflowModule',
 } as const;
 export type HookMethod = keyof typeof hookMethods;
-/** Methods of a Series that share their name with one of RD. */
-const named: Partial<Record<HookMethod, string>> = { initializeSeriesPolicy: 'initializePolicy', setSeriesSuspended: 'setSuspended' };
+/** Methods the contract calls something else. */
+const named: Partial<Record<HookMethod, string>> = {
+  initializeSeriesPolicy: 'initializePolicy',
+  setSeriesSuspended: 'setSuspended',
+  submitDebit: 'submit',
+  reorderDebit: 'reorder',
+  cancelDebit: 'cancel',
+  rejectDebits: 'reject',
+};
 
 /** An event's funding in the RD hook (RdServicing.Funding): raw units; `commitment` zero until authorized. */
 export interface EventFunding {
@@ -339,6 +351,14 @@ export interface Atom {
 /** What the ledger says about a write submitted under an idempotency key. */
 export type WriteOutcome = { status: 'pending' } | { status: 'success'; receipt: LedgerReceipt } | { status: 'failed'; failure: string };
 
+/** What an obligation module keeps of each payer's queue: each waiting entry as one text, in a fixed order. */
+export interface RdObligationState {
+  /** The latest time Besu confirmed to it. */
+  reached: string;
+  lastSequence: string;
+  waiting: Record<string, string[]>;
+}
+
 /** A policy module's values, as its views give them: amounts raw, Wallets by lowercase address. */
 export interface RdPolicyState {
   policyVersion: number;
@@ -355,6 +375,8 @@ export interface PaladinAdapter {
   health(): Promise<NodeHealth>;
   /** The ledger (Ethereum) address of a Signing Identity held in the node's key manager; the key never leaves the node. */
   resolveSigningIdentity(signingIdentity: string): Promise<string>;
+  /** Signs a digest with a Signing Identity of this node: r, s and v (27 or 28), as `ecrecover` takes them. */
+  signDigest(signingIdentity: string, digest: string): Promise<string>;
   /** Creates a Pente group whose only member is the notary, with external calls enabled. */
   createHookGroup(key: string, notary: string): Promise<HookGroup & { receipt: LedgerReceipt }>;
   /** Deploys the RD core hook into a group, inactive. */
@@ -367,6 +389,12 @@ export interface PaladinAdapter {
   installedModule(group: HookGroup, hook: string, module: HookModule): Promise<string>;
   /** Everything a policy module of RD says: in all, and of each given Wallet. Two modules that say the same are equal here. */
   rdPolicyState(group: HookGroup, module: string, wallets: string[]): Promise<RdPolicyState>;
+  /** The payment queue an obligation module of RD holds for the given Wallets. */
+  rdObligationState(group: HookGroup, module: string, wallets: string[]): Promise<RdObligationState>;
+  /** Whose turn it is in a payer's queue at `time` (seconds), and which of `ids` policy does not let their payee receive now. */
+  rdDebitTurn(group: HookGroup, hook: string, payer: string, time: number, ids: string[]): Promise<{ next: string | null; refusedPayee: string[] }>;
+  /** What a lock made under an acceptance still keeps on its way to the payee, and whether it was handed to an atom. */
+  rdAcceptance(group: HookGroup, hook: string, acceptance: string): Promise<{ openAmount: string; delegated: boolean }>;
   /** Deploys a Noto in hooks mode whose notary authority on Besu is the group. */
   deployNoto(key: string, args: NotoArguments): Promise<LedgerReceipt>;
   inspectNoto(noto: string): Promise<NotoInspection>;
@@ -407,6 +435,8 @@ export interface PaladinAdapter {
   mintNoto(key: string, noto: string, from: string, to: string, amount: string, data: string): Promise<LedgerReceipt>;
   /** A Noto transfer from a local Signing Identity to an owner (`name@node`), with 32 bytes of `data` for the hook. The receipt is progress only. */
   transferNoto(key: string, noto: string, from: string, to: string, amount: string, data: string): Promise<LedgerReceipt>;
+  /** `operator` pays from a Wallet that is not its own: the RD hook allows it only for what the Wallet's owner signed for. */
+  transferNotoFrom(key: string, noto: string, operator: string, from: string, to: string, amount: string, data: string): Promise<LedgerReceipt>;
   /**
    * BI burns `amount` of a holder's balance (`name@node`), with `data` for the hook, which allows it only as the redemption
    * of a listed holding in the transaction that pays the holder. The receipt is progress only.
@@ -589,6 +619,9 @@ const burnSpend = keccak256(AbiCoder.defaultAbiCoder().encode(['tuple(address to
 /** The SDK's ABI type, from its CommonJS copy of ethers. */
 type SdkAbi = NonNullable<ITransactionInput['abi']>;
 
+/** The obligation module's first version asked for no time. */
+const firstQueueAbi = [{ type: 'function', name: 'next', stateMutability: 'view', inputs: [{ name: 'payer', type: 'address' }], outputs: [{ name: '', type: 'bytes32' }] }];
+
 /** Calls never sign; they still name a sender, which the node resolves like any other. */
 const caller = 'rd-v2.query';
 const receiptWaitMs = 120_000;
@@ -713,6 +746,13 @@ export function paladinAdapter(url: string): PaladinAdapter {
       }
     },
 
+    async signDigest(signingIdentity, digest) {
+      const signature = await client.keymgr.sign(signingIdentity, Algorithms.ECDSA_SECP256K1, Verifiers.ETH_ADDRESS, SignPayloads.OPAQUE_TO_RSV, digest).catch((err: unknown) => {
+        throw new Error(`${signingIdentity} could not sign: ${problemOf(err)}`);
+      });
+      return Signature.from(hex(signature)).serialized;
+    },
+
     async createHookGroup(key, notary) {
       // The group's name is the key (in the characters a name allows): a group created before a lost reply is found by
       // it, never created twice.
@@ -770,6 +810,44 @@ export function paladinAdapter(url: string): PaladinAdapter {
         state.wallets[lower(wallet)] = { frozen: frozen!, suspended: suspended!, eligible: eligible!, registered: registered!, biWallet: biWallet!, limits: await limits(wallet) };
       }
       return state;
+    },
+
+    async rdObligationState(group, module, wallets) {
+      const read = (name: string, input: unknown[] = []) => callGroup(group, module, modules.RdObligation.abi, name, input);
+      const known = await read('knowsAcceptances').catch(() => false);
+      const state: RdObligationState = { reached: '0', lastSequence: '0', waiting: {} };
+      if (String(known) !== 'true') {
+        // The first version, which is replaced only while nothing waits in it.
+        for (const wallet of wallets) {
+          const first = hex(await callGroup(group, module, firstQueueAbi, 'next', [wallet]));
+          if (BigInt(first) !== 0n) state.waiting[lower(wallet)] = [first];
+        }
+        return state;
+      }
+      state.reached = String(BigInt(String(await read('reached'))));
+      state.lastSequence = String(BigInt(String(await read('lastSequence'))));
+      for (const wallet of wallets) {
+        const ids = ((await read('waitingOf', [wallet])) as string[]).map(lower);
+        if (!ids.length) continue;
+        const entries = await Promise.all(ids.map(async (id) => JSON.stringify([id, await read('obligation', [id]), String(await read('orderChanges', [id]))])));
+        state.waiting[lower(wallet)] = entries.sort();
+      }
+      return state;
+    },
+
+    async rdDebitTurn(group, hook, payer, time, ids) {
+      const queue = await moduleAddress(group, hook, 'RdObligation');
+      const read = (name: string, input: unknown[]) => callGroup(group, queue, modules.RdObligation.abi, name, input);
+      const [next, takes] = await Promise.all([read('next', [payer, time]), Promise.all(ids.map((id) => read('payeeTakes', [id])))]);
+      return { next: BigInt(hex(next)) ? lower(next) : null, refusedPayee: ids.filter((_, i) => String(takes[i]) !== 'true') };
+    },
+
+    async rdAcceptance(group, hook, acceptance) {
+      const openAmount = BigInt(String(await callModule(group, hook, 'RdObligation', 'openAmount', [acceptance]))).toString();
+      if (openAmount === '0') return { openAmount, delegated: false };
+      const { lockId } = (await callModule(group, hook, 'RdObligation', 'acceptanceOf', [acceptance])) as { lockId: string };
+      const { delegate } = (await callGroup(group, hook, coreHook.abi, 'lockOf', [hex(lockId)])) as { delegate: string };
+      return { openAmount, delegated: BigInt(hex(delegate)) !== 0n };
     },
 
     async deployNoto(key, args) {
@@ -1015,6 +1093,11 @@ export function paladinAdapter(url: string): PaladinAdapter {
 
     async transferNoto(key, noto, from, to, amount, data) {
       const { id, receipt } = await sendNoto(key, noto, from, 'transfer', { to, amount, data });
+      return ledgerReceipt(id, receipt);
+    },
+
+    async transferNotoFrom(key, noto, operator, from, to, amount, data) {
+      const { id, receipt } = await sendNoto(key, noto, operator, 'transferFrom', { from, to, amount, data });
       return ledgerReceipt(id, receipt);
     },
 

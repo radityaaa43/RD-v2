@@ -3,6 +3,8 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { moduleSlot } from '../src/paladin.ts';
 import { startIssuanceStacks, until, retryAtOnce, type IssuanceStacks } from './issuance-stacks.ts';
 import { clock } from './peer-stack.ts';
+import { purposeBytes, rdDigests, transferKind } from '../src/rd-terms.ts';
+import { scriptedPaladin, scriptedSignature } from './scripted-paladin.ts';
 import { approvedRdPolicyChange } from './rd-policy-change.ts';
 import type { Session } from './stack.ts';
 
@@ -145,6 +147,58 @@ describe('replacing a module of the RD hook', () => {
     expect((await modules()).modules.find((m) => m.module === 'RdPolicy')).toEqual({ module: 'RdPolicy', version: toVersion, replaceable: false });
     expect((await prepare()).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:module-up-to-date' });
     expect(await approvedRdPolicyChange(app(), admin, s.biApprover, eligible('bca'))).not.toBeNull();
+  });
+
+  describe('the payment queue', () => {
+    const queueSlot = moduleSlot('RdObligation');
+    const entry = (digit: string) => ({
+      kind: transferKind,
+      urgent: false,
+      priority: 5,
+      payer: s.ledger.addressOf('bri', 'bri.rd.settlement'),
+      payee: s.ledger.addressOf('bi', 'bi.rd.treasury'),
+      amount: '10000',
+      notBefore: 0,
+      expiry: Math.floor(clock.now().getTime() / 1000) + 7200,
+      purposeCode: purposeBytes('CASH'),
+      contractRef: `0x${digit.repeat(64)}`,
+      nonce: `0x${digit.repeat(64)}`,
+    });
+    const replaceQueue = async () => {
+      await s.bi.stack.pool.query(`UPDATE deployment_step SET verification = verification || $1 WHERE step = 'deploy-obligation-module'`, [{ moduleVersion: `RdObligation@0x${'1'.repeat(64)}` }]);
+      await s.bi.stack.pool.query(`UPDATE module_replacement SET to_version = $1 WHERE module = 'RdObligation'`, [`RdObligation@0x${'1'.repeat(64)}`]);
+      const made = await app().inject({ method: 'POST', url: '/v1/rd/modules/replacements', ...admin, payload: { module: 'RdObligation' } });
+      expect(made.statusCode, made.body).toBe(201);
+      return schedule((await latest((r) => r.status === 'READY')).id);
+    };
+    const operator = (key: string, method: 'submitDebit', args: unknown[]) => scriptedPaladin(s.biScript, s.ledger).sendToHook(key, s.ledger.hooks.get(s.hook)!.group, s.hook, 'bi.rd.operator', method, args);
+    const submit = async (digit: string) => {
+      const terms = entry(digit);
+      const id = rdDigests(s.noto, 1337).debit(terms);
+      await operator(`queue-${digit}`, 'submitDebit', [terms, scriptedSignature(terms.payer, id)]);
+      return id;
+    };
+
+    it('is replaced with every waiting entry', async () => {
+      const id = await submit('a');
+      const { address } = await replaceQueue();
+      clock.offsetMs = 21 * minute;
+      expect(await latest((r) => r.status === 'INSTALLED')).toMatchObject({ module: 'RdObligation', failure: null });
+      expect(hook().installed.get('RdObligation')).toBe(address);
+      expect(hook().proposals.get(queueSlot)).toBeUndefined();
+      expect([...s.ledger.modules.get(address!)!.queue.entries.keys()]).toEqual([id]);
+      expect(hook().paused).toBe(false);
+    });
+
+    it('that came over without its entries pauses RD', async () => {
+      const { id, address } = await replaceQueue();
+      s.ledger.lostQueues.add(address!);
+      clock.offsetMs = 21 * minute;
+      expect((await latest((r) => r.status === 'INSTALLED')).failure).toBe('The new module says something else than the one it replaced: RD is paused');
+      expect(hook().paused).toBe(true);
+      expect((await s.bi.stack.pool.query(`SELECT 1 FROM incident WHERE kind = 'module-replacement-differs' AND key = $1`, [id])).rowCount).toBe(1);
+      expect(await approvedRdPolicyChange(app(), admin, s.biApprover, { change: 'pause', paused: false })).not.toBeNull();
+    });
   });
 
   /** Replaces the module by one that `spoil` made wrong: RD is paused, an incident raised. */

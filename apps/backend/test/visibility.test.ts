@@ -105,6 +105,8 @@ describe('BI: who reads what (spec §8.4)', () => {
       'GET /v1/startup-barrier': ['bi.operator', 'bi.supervisor'],
       'GET /v1/rd/policy': ['bi.supervisor', 'bi.policy-admin'],
       'GET /v1/rd/policy/versions': ['bi.supervisor', 'bi.policy-admin'],
+      // The payment queue of every bank; a bank sees its own among its transfers.
+      'GET /v1/rd/queue': ['bi.operator', 'bi.approver', 'bi.supervisor'],
       // The modules of the RD hook: who replaces them, who approves it and who supervises.
       'GET /v1/rd/modules': ['bi.approver', 'bi.supervisor', 'bi.policy-admin'],
       'GET /v1/dfabi/policy/changes': ['bi.supervisor', 'bi.policy-admin'],
