@@ -128,7 +128,7 @@ export function App() {
           ) : view === 'supply' && can('supply') ? (
             <SupplyPage key={focus} session={session.data} focus={focus} />
           ) : view === 'settlements' && can('settlements') ? (
-            <SettlementsPage isBank={organization.role === 'bank'} session={session.data} />
+            <SettlementsPage isBank={organization.role === 'bank'} />
           ) : view === 'asset-servicing' && can('asset-servicing') ? (
             <AssetServicingPage key={focus} session={session.data} isBank={organization.role === 'bank'} focus={focus} />
           ) : view === 'reconciliation' && can('reconciliation') ? (

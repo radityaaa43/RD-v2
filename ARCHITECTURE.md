@@ -645,6 +645,7 @@ sequenceDiagram
 
 Both parties may execute and cancel. The Award, its mint-lock and its atom share one deadline, the start of the settlement
 date's cut-off warning in the Business Calendar; until then BI cannot take the mint-lock back, and Besu checks the time.
+No User cancels an Award: one that nobody pays ends after that deadline.
 After every Award of the Tranche ends, BI returns the proceeds to the **Issuer** by Proceeds Sweep (§5.11).
 
 ### 7.4 Secondary DvP (§5.8, ADR-0009)
@@ -784,8 +785,7 @@ Maker and checker are always two Users, and nobody decides their own submission.
 maker, checker, user administration and audit (`roles.ts`, §6.5). Judge a privilege by the person behind it: a role that can
 set passwords controls the accounts it touches ([`CODING_STANDARDS.md`](CODING_STANDARDS.md)).
 
-**The one exception, ADR-0024.** A single Bank Operator may cancel a Primary Award, an RD Redemption or a secondary DvP
-before it settles, when five conditions hold: the status allows it, settlement is not final, assets return only to their
+**The one exception, ADR-0024.** A single Bank Operator may cancel an RD Redemption or a secondary DvP before it settles, when five conditions hold: the status allows it, settlement is not final, assets return only to their
 owner, no obligation binds another party, and any needed consent exists. The ADR shows how each route meets them. A new
 single-Operator route meets all five or goes through the Recovery Console.
 

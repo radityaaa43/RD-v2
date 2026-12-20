@@ -90,11 +90,6 @@ export function decidesSweep(sweep: { status: string; makerId: string }, user: U
   return user.roles.includes('bi.approver') && sweep.status === 'PENDING_APPROVAL' && sweep.makerId !== user.id;
 }
 
-/** A Bank Operator cancels its Primary Award while its atom is not final and it is not already stopping (T16-B). */
-export function cancelsAward(award: { status: string }, user: User): boolean {
-  return user.roles.includes('bank.operator') && ['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'RECOVERY_PENDING'].includes(award.status);
-}
-
 /** Awards are set once the bid window has ended, and changed until a BI Approver approves them. */
 export function canSetAwards(auctionStatus: string, user: User): boolean {
   return user.roles.includes('bi.operator') && (auctionStatus === 'CLOSED' || auctionStatus === 'AWARDS_PROPOSED');

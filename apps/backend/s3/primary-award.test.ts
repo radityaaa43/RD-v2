@@ -75,7 +75,7 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
   let rdNoto: string;
   /** The Tranches whose Awards settled, for their proceeds sweep: SRBI and SBN. */
   const distributed: { tranche: { id: string }; award: { settlementAmount: string }; issuerAccount: string }[] = [];
-  let cancelledTranche: { id: string } | undefined;
+  let unsettledTranche: { id: string } | undefined;
   const evidence: Record<string, unknown> = {};
 
   const post = (url: string, session: Session, payload?: object) => biStack.stack.app.inject({ method: 'POST', url, ...session, payload });
@@ -288,10 +288,10 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
     distributed.push({ tranche: series.tranche, award, issuerAccount: 'government.rkun' });
   }, minutes(40));
 
-  test("T16-B at S3: before anything is delegated Bank BRI's Operator cancels and has its RD back at once; BI takes the issuance back only after the cut-off, on Besu time, and no unit ever existed (spec §5.6, AC-07.3)", async () => {
+  test("T16-B at S3: an Award that does not settle by the cut-off ends by itself on Besu time: Bank BRI has its RD back, BI takes the issuance back, and no unit ever existed (spec §5.6, AC-07.3)", async () => {
     const series = await deployedSeries(
-      { name: `SRBI cancel ${run}`, preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' },
-      { name: `SRBI cancel ${run}`, tokenSymbol: 'SRBICX', issueDate: today(), maturityDate: '2027-07-09' },
+      { name: `SRBI unpaid ${run}`, preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' },
+      { name: `SRBI unpaid ${run}`, tokenSymbol: 'SRBICX', issueDate: today(), maturityDate: '2027-07-09' },
       false,
     );
     const award = await awarded(series.tranche, today());
@@ -326,19 +326,14 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
     const [dfabiHeld, rdHeld] = await Promise.all([biPaladin.notoLock(series.noto, held!.dfabiLockId!), biPaladin.notoLock(rdNoto, held!.rdLockId!)]);
     for (const lock of [dfabiHeld, rdHeld]) expect(lock.active && !same(lock.spender, held!.atom)).toBe(true);
 
-    const cancelled = await briStack.stack.app.inject({ method: 'POST', url: `/v1/primary-awards/${award.awardReference}/cancel`, ...briOperator });
-    expect(cancelled.statusCode).toBe(202);
-    await until(() => biPaladin.notoLock(rdNoto, held!.rdLockId!), (lock) => !lock.active, minutes(3));
-    expect((await biPaladin.notoLock(series.noto, held!.dfabiLockId!)).active).toBe(true);
     expect(Date.now()).toBeLessThan(cutOff.getTime());
     const { bi: atBi, bri: atBri } = await settled(award.awardReference);
 
     expect(Date.now()).toBeGreaterThan(cutOff.getTime());
     expect(atBi).toMatchObject({ status: 'CANCELLED' });
     expect(atBri).toMatchObject({ status: 'CANCELLED' });
-    expect(atBi!.history.map((h) => h.status)).toContain('CANCELLING');
-    expect(atBi!.history.map((h) => h.status)).not.toContain('LEDGER_SETTLED');
-    expect(atBri!.history.map((h) => h.status)).toEqual(['NOTIFIED', 'PREPARING', 'PREPARED', 'CANCELLING', 'CANCELLED']);
+    for (const w of [atBi!, atBri!]) expect(w.history.map((h) => h.status)).not.toContain('LEDGER_SETTLED');
+    expect(atBri!.history.map((h) => h.status).slice(0, 3)).toEqual(['NOTIFIED', 'PREPARING', 'PREPARED']);
     // Each side took its own lock back, from canonical state. No lock was ever handed to the atom: nothing to cancel there, and
     // it can never execute.
     expect(await biPaladin.atom(held!.atom!)).toMatchObject({ status: 'PENDING' });
@@ -353,7 +348,7 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
       expect(await outsider.notoSupply(rdNoto)).toEqual({ total: '0', balances: {} });
     }
     evidence.t16b = { award, held: { atom: held!.atom, dfabiLockId: held!.dfabiLockId, rdLockId: held!.rdLockId }, atBi, atBri };
-    cancelledTranche = series.tranche;
+    unsettledTranche = series.tranche;
   }, minutes(45));
 
   test('AC-12.2 at S3: per distributed Tranche, the RD its settled Award paid is burned from bi.rd.treasury under ISSUANCE_PROCEEDS_SWEEP to finality, then credited to the issuer (SRBI: BI Monetary Operations, SBN: Government); T = S + I_p + R_p (AC-03.4)', async () => {
@@ -365,8 +360,8 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
     // Nothing pending: T = S before the sweeps.
     expect(await t()).toBe(await supply());
 
-    // A Tranche whose only Award was cancelled has no proceeds.
-    expect((await post(`/v1/tranches/${cancelledTranche!.id}/proceeds-sweeps`, operator)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:nothing-to-sweep' });
+    // A Tranche whose only Award never settled has no proceeds.
+    expect((await post(`/v1/tranches/${unsettledTranche!.id}/proceeds-sweeps`, operator)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:nothing-to-sweep' });
 
     const swept = [];
     for (const { tranche, award, issuerAccount } of distributed) {

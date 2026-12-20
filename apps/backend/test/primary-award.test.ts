@@ -4,12 +4,14 @@
 // the mint authorization then lets BI settle each Award atomically: its units come into being against the bank's payment.
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { atomSigningIdentity } from '../src/atoms.ts';
 import { wibDate } from '../src/business-calendar.ts';
 import { mockDetpAdapter } from '../src/mock-detp.ts';
 import type { MockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { apiToken, detpClock, startMockDetp } from '../../../services/mock-detp/test/stack.ts';
 import { refuseFirstTries, retriedWrites, startIssuanceStacks, until } from './issuance-stacks.ts';
 import { call, clock, signed } from './peer-stack.ts';
+import { scriptedPaladin } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
 
 const hour = 3_600_000;
@@ -331,7 +333,8 @@ describe('BI holds a Primary Award until its settlement date (spec §5.6)', () =
 describe('Primary Award recovery by lock state (spec §5.6, §9.3, AC-07.3, T16-B)', () => {
   const briRd = () => s.ledger.balances.get(s.noto)?.get(s.ledger.addressOf('bri', 'bri.rd.settlement')) ?? 0n;
   const at = async (side: 'bi' | 'bri', ref: string) => (await awardsAt(side)).find((w) => w.awardReference === ref);
-  const cancel = (ref: string, session = s.briOperator) => s.bri.stack.app.inject({ method: 'POST', url: `/v1/primary-awards/${ref}/cancel`, ...session });
+  /** Bank BRI's atom identity cancels on Besu by itself: the backend offers no such route, but the atom names it a canceller. */
+  const cancelOnBesu = (ref: string, atom: string) => scriptedPaladin({ ...s.briScript, queue: undefined }, s.ledger).cancelAtom(`test/cancel/${ref}`, atom, atomSigningIdentity('bri', `${ref}-1`));
   /** Exchanges messages until `done` holds for both sides' views of the Award. */
   async function reach(ref: string, done: (bi?: PrimaryAward, bri?: PrimaryAward) => boolean) {
     for (let i = 0; i < 400; i++) {
@@ -403,7 +406,7 @@ describe('Primary Award recovery by lock state (spec §5.6, §9.3, AC-07.3, T16-
     expect(briRd()).toBe(rdBefore);
   }, 60_000);
 
-  it('one leg delegated (T16-B): the bank cancels the atom, which returns its RD at once; BI takes the issuance back after the cut-off', async () => {
+  it("one leg delegated (T16-B): the bank's key cancels the atom on Besu, which returns its RD at once; BI takes the issuance back after the cut-off", async () => {
     const series = await deployedSeries(5);
     const award = await awarded(series.tranche, '1000000000');
     const rdBefore = briRd();
@@ -412,9 +415,7 @@ describe('Primary Award recovery by lock state (spec §5.6, §9.3, AC-07.3, T16-
     const delegated = await reach(award.awardReference, (_bi, bri) => s.ledger.queued.size > 0 && !!bri?.atom && !!bri.attempt && s.ledger.locks.get(bri.attempt.locks.find((l) => s.ledger.locks.get(l.lockId)?.owner === s.ledger.addressOf('bri', 'bri.rd.settlement'))?.lockId ?? '')?.spender === bri.atom);
     expect(delegated.bri.status).toBe('DELEGATING');
 
-    expect((await cancel(award.awardReference)).statusCode).toBe(202);
-    const cancelled = await until(async () => s.ledger.atoms.get(delegated.bri.atom!)!.status, (status) => status === 'CANCELLED');
-    expect(cancelled).toBe('CANCELLED');
+    await cancelOnBesu(award.awardReference, delegated.bri.atom!);
     // BI's leg is still prepared and undelegated: the bank's Award does not end while it is locked.
     for (let i = 0; i < 3; i++) await exchange();
     expect((await at('bri', award.awardReference))!.status).toBe('CANCELLING');
@@ -430,13 +431,12 @@ describe('Primary Award recovery by lock state (spec §5.6, §9.3, AC-07.3, T16-
     expect(done.bri.status).toBe('CANCELLED');
     expect(statuses(done.bri)).toContain('CANCELLING');
     const recovered = (w: PrimaryAward) => Object.keys((w.attempt as unknown as { transactions: object }).transactions);
-    expect(recovered(done.bri)).toContain('recover/cancel-atom');
     expect(recovered(done.bi)).toContainEqual(expect.stringMatching(/^recover\/release\//));
     expect(supply(series.noto)).toBe(0n);
     expect(briRd()).toBe(rdBefore);
   }, 60_000);
 
-  it('both legs delegated: the bank cancels the atom, which returns both legs; BI ends once its execution is refused', async () => {
+  it("both legs delegated: the bank's key cancels the atom on Besu, which returns both legs; BI ends once its execution is refused", async () => {
     const series = await deployedSeries(6);
     const award = await awarded(series.tranche, '1000000000');
     const rdBefore = briRd();
@@ -444,7 +444,7 @@ describe('Primary Award recovery by lock state (spec §5.6, §9.3, AC-07.3, T16-
     await authorizeMint(series.tranche);
     const delegated = await reach(award.awardReference, (bi, bri) => bi?.status === 'EXECUTING' && bri?.status === 'DELEGATED' && s.ledger.queued.size > 0);
 
-    expect((await cancel(award.awardReference)).statusCode).toBe(202);
+    await cancelOnBesu(award.awardReference, delegated.bi.atom!);
     const bank = await reach(award.awardReference, (_bi, bri) => bri?.status === 'CANCELLED');
     expect(s.ledger.atoms.get(delegated.bi.atom!)!.status).toBe('CANCELLED');
     expect(briRd()).toBe(rdBefore);
@@ -476,24 +476,6 @@ describe('Primary Award recovery by lock state (spec §5.6, §9.3, AC-07.3, T16-
     expect(s.ledger.atoms.get(delegated.bi.atom!)!.status).toBe('CANCELLED');
     expect(supply(series.noto)).toBe(0n);
     expect(briRd()).toBe(rdBefore);
-  }, 60_000);
-
-  it('atom final: a cancellation that comes too late never ends the Award CANCELLED or FAILED; it settles', async () => {
-    const series = await deployedSeries(8);
-    const award = await awarded(series.tranche, '1000000000');
-    s.biScript.queue = 'executeAtom';
-    await authorizeMint(series.tranche);
-    await reach(award.awardReference, (bi, bri) => bi?.status === 'EXECUTING' && bri?.status === 'DELEGATED' && s.ledger.queued.size > 0);
-    // The atom executes while Bank BRI's node is unreachable; its Operator cancels before the bank has seen it.
-    s.briScript.down = true;
-    s.biScript.queue = undefined;
-    s.ledger.flush();
-    expect((await cancel(award.awardReference)).statusCode).toBe(202);
-    s.briScript.down = false;
-    const done = await reach(award.awardReference, (bi, bri) => bi?.status === 'SETTLED' && bri?.status === 'SETTLED');
-    expect(statuses(done.bri)).toEqual(['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'CANCELLING', 'LEDGER_SETTLED', 'SETTLED']);
-    // Once final, there is nothing left to cancel.
-    expect((await cancel(award.awardReference)).statusCode).toBe(409);
   }, 60_000);
 
   it('the bank never answers: after the cut-off BI takes the issuance back, and the late notification locks no RD', async () => {

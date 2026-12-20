@@ -4,7 +4,6 @@ import {
   awardsFrom,
   bidWindow,
   canDeploySeries,
-  cancelsAward,
   canProposeMint,
   canProposeTranche,
   canSetAwards,
@@ -202,13 +201,6 @@ test('a BI Operator asks to release a Coupon Event the backend reports held; not
   assert.equal(canRequestCouponOverride({ held: true }, approver), false);
   // A blocked beneficiary, a step still waiting on the ledger or the happy path: not held.
   assert.equal(canRequestCouponOverride({ held: false }, operator), false);
-});
-
-test('a Bank Operator cancels a Primary Award only before its atom is final (T16-B)', () => {
-  const bankOperator = { id: 'bank-operator', roles: ['bank.operator'] };
-  for (const status of ['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'RECOVERY_PENDING']) assert.equal(cancelsAward({ status }, bankOperator), true, status);
-  for (const status of ['LEDGER_SETTLED', 'SETTLED', 'CANCELLING', 'CANCELLED', 'FAILED']) assert.equal(cancelsAward({ status }, bankOperator), false, status);
-  assert.equal(cancelsAward({ status: 'PREPARED' }, { id: 'viewer', roles: ['bank.viewer'] }), false);
 });
 
 test('a BI Approver, never the maker, then the Issuer Representative, neither maker nor checker, decide a Redemption Event', () => {

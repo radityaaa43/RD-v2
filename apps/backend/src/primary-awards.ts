@@ -18,8 +18,9 @@
 //   Nothing goes forward past it; past its grace period each side's Recovery Engine returns its own lock (cancelling the
 //   atom if any leg was delegated) and the Award ends CANCELLED. BI cannot take a mint-lock back before the deadline: Besu
 //   checks the time.
-// - The bank may refuse (its checks fail) or its Operator cancel (T16-B) before the atom is final: it sends award.refused
-//   and the Award is CANCELLING on both sides, each Recovery Engine returning its own locks by canonical state.
+// - No User cancels an Award: one that is not paid ends after its deadline. The bank's backend may still refuse it before it
+//   locks anything (its checks fail): it sends award.refused and the Award is CANCELLING on both sides, each Recovery Engine
+//   returning its own locks by canonical state. So it is too once a party's identity cancelled the atom on Besu.
 //   An Award ends CANCELLED (FAILED: refused before the bank settled anything) only once every lock of either leg is
 //   released, and never once its atom is final (AC-07.3): a final atom settles it whatever was asked.
 // ponytail: an Award stopped before its deadline is not tried again that day, though the hook would allow it.
@@ -42,7 +43,7 @@ import { percentUnits, priceFromYield, settlementAmount } from '@rd-v2/conventio
 import type { Convention, MockDetpAdapter, PricingMethod } from './mock-detp.ts';
 import type { BesuAdapter } from './besu.ts';
 import { paymentData, rdKinds, type PaladinAdapter, type PreparedLock } from './paladin.ts';
-import { audit, refuse } from './audit.ts';
+import { audit } from './audit.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 import type { Attempt, RecoveryEngine } from './recovery.ts';
 import { awardOperation as operationType, finalAwardStatuses as finalStatuses } from './tranche-distribution.ts';
@@ -66,7 +67,7 @@ export type AwardStatus = (typeof awardStatuses)[number];
 const finalList = finalStatuses.map((s) => `'${s}'`).join(', ');
 /** Before the atom is final: what recovery may still end without a settlement. */
 const recoverable: AwardStatus[] = ['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'EXECUTING'];
-/** What a refusal or a cancellation may still stop: never once the atom is final (LEDGER_SETTLED). */
+/** What a refusal or a cancelled atom may still stop: never once the atom is final (LEDGER_SETTLED). */
 const cancellable: AwardStatus[] = ['AWARDED', ...recoverable, 'RECOVERY_PENDING'];
 const cancellableList = cancellable.map((s) => `'${s}'`).join(', ');
 
@@ -248,7 +249,7 @@ export async function receiveAwardPrepared(db: pg.PoolClient, e: Envelope) {
   if (!rowCount) console.error(JSON.stringify({ alert: 'award-prepared-unmatched', senderOrganizationId: e.senderOrganizationId }));
 }
 
-/** award.refused on BI: the winning bank refused or cancelled its own Award; BI stops it and recovers its leg. */
+/** award.refused on BI: the winning bank's checks refused its own Award; BI stops it and recovers its leg. */
 export async function receiveAwardRefused(db: pg.PoolClient, e: Envelope) {
   const r = e.payload as { awardReference: string; reason: string };
   if (await cancelling(db, r.awardReference, 'CANCELLED', `Bank ${e.senderOrganizationId} refused the Award: ${r.reason}`, e.senderOrganizationId)) return;
@@ -960,33 +961,6 @@ export async function primaryAwardRoutes(app: FastifyInstance, { pool, paladin, 
       });
     },
   );
-
-  if (organization.role === 'bank') {
-    app.post<{ Params: { awardReference: string } }>(
-      '/v1/primary-awards/:awardReference/cancel',
-      {
-        config: { access: ['bank.operator'] },
-        schema: {
-          summary: 'Cancel a Primary Award before its atom is final (T16-B): BI is told, and each side recovers its own lock',
-          params: { type: 'object', required: ['awardReference'], properties: { awardReference: { type: 'string', maxLength: 100 } } },
-          response: { 202: { type: 'object', required: ['awardReference', 'status'], properties: { awardReference: { type: 'string' }, status: { type: 'string' } } }, ...errors },
-        },
-      },
-      async (request, reply) => {
-        const ref = request.params.awardReference;
-        const target = `primary-award ${ref}`;
-        const reason = 'Cancelled by a Bank Operator';
-        const stopped = await transaction(pool, async (db) => {
-          if (!(await cancelling(db, ref, 'CANCELLED', reason, organization.id))) return false;
-          await refusal(db, ref, reason);
-          await audit(db, request, 'cancel-primary-award', 'allowed', target);
-          return true;
-        });
-        if (!stopped) await refuse(pool, request, 'cancel-primary-award', target, new Problem(409, 'award-not-cancellable', 'Only a Primary Award whose atom is not final can be cancelled'));
-        return reply.code(202).send({ awardReference: ref, status: 'CANCELLING' });
-      },
-    );
-  }
 
   app.get(
     '/v1/dfabi/balances',

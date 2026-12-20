@@ -191,7 +191,7 @@ Each story names its requirement and its acceptance criteria. `Tnn` ids are the 
 | US-32 | As a Bank Operator, I want to verify the atom against the approved Award and the prepared DFABI leg before I delegate my RD, so that I never rely on BI's message alone. | FR-07 | AC-07.2 |
 | US-33 | As a bank, I want my Primary Award to settle both legs or neither, so that I never pay without receiving DFABI. | FR-07, R3 | T16-B, AC-07.2 |
 | US-34 | As a Bank Operator, I want to execute a fully delegated atom myself while BI's node is down, so that a prepared settlement completes. | `BI-OUTAGE-EXEC` | T1, AC-14.4 |
-| US-35 | As a Bank Operator, I want to cancel a pending Award atom and recover my RD lock, so that my funds are never left locked. | FR-07, FR-14 | T16-B |
+| US-35 | As a bank, I want my RD back by itself once an Award did not settle by its cut-off, so that my funds are never left locked. | FR-07, FR-14 | T16-B |
 | US-36 | As a BI Operator, I want unsold custodian inventory burned after every Award of a Tranche is terminal, so that minted equals settled plus burned. | FR-07 | AC-07.3 |
 | US-37 | As a BI Operator, I want Primary Award proceeds swept per Tranche to the issuer's account, so that Treasury funds never mix with coupon or Redemption allocations. | FR-12 | AC-12.2 |
 | US-38 | As a Bank Operator, I want to submit a non-competitive bid. **[Extended]** | FR-06 | AC-X.2 |
