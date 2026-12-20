@@ -65,7 +65,9 @@ export function WaitingTransfersCard({ session }: { session: Session }) {
               Amount
             </th>
             <th scope="col">Place</th>
-            <th scope="col">Waits because</th>
+            <th scope="col" className="widest">
+              Waits because
+            </th>
             <th scope="col" className="num">
               Rejected after
             </th>
@@ -89,10 +91,7 @@ export function WaitingTransfersCard({ session }: { session: Session }) {
                 <td className="num">{t.expiresAt && businessTime.format(new Date(t.expiresAt))}</td>
                 <td className="num">
                   {request ? (
-                    <>
-                      <span className="helper">{request.operation === 'rd.transfer.cancel' ? `Cancel: ${request.payload.reason}` : `Move to ${formatPlace(request.payload).toLowerCase()}`}</span>{' '}
-                      <Decision instruction={request} session={session} awaiting="a Bank Approver" onDecided={done} />
-                    </>
+                    <span className="helper">Change awaits approval</span>
                   ) : t.changePending ? (
                     <span className="helper">Change sent to BI</span>
                   ) : (
@@ -108,6 +107,18 @@ export function WaitingTransfersCard({ session }: { session: Session }) {
           })}
         </tbody>
       </table>
+      {items.map((t) => {
+        const request = asked(t.id);
+        return (
+          request && (
+            <p key={request.id} className="line">
+              {operationNames[request.operation]}, {formatRupiah(t.amount)} to {names[t.counterparty!] ?? t.counterparty}:{' '}
+              {request.operation === 'rd.transfer.cancel' ? request.payload.reason : formatPlace(request.payload)}{' '}
+              <Decision instruction={request} session={session} awaiting="a Bank Approver" onDecided={done} />
+            </p>
+          )
+        );
+      })}
       {changed && (
         <div className="request-pair" key={changed.id}>
           <form className="request-form freeze-form" onSubmit={ask('rd.transfer.reorder', (form) => ({ transferId: changed.id, priority: Number(form.get('priority')), urgent: changed.urgent || form.has('urgent') }))}>
@@ -168,8 +179,10 @@ export function PaymentQueuePage() {
           </th>
           <th scope="col">Place</th>
           <th scope="col">Purpose</th>
-          <th scope="col">Status</th>
-          <th scope="col">{ended ? 'Note' : 'Waits because'}</th>
+          {ended && <th scope="col">Status</th>}
+          <th scope="col" className="widest">
+            {ended ? 'Note' : 'Waits because'}
+          </th>
           <th scope="col" className={ended ? undefined : 'num'}>
             {ended ? 'Ledger transaction' : 'Rejected after'}
           </th>
@@ -187,10 +200,12 @@ export function PaymentQueuePage() {
             <td className="num">{formatRupiah(e.amount)}</td>
             <td>{formatPlace(e)}</td>
             <td>{e.purposeCode}</td>
-            <td>
-              <StatusPill status={e.status} />
-            </td>
-            <td className="note">{e.reason}</td>
+            {ended && (
+              <td>
+                <StatusPill status={e.status} />
+              </td>
+            )}
+            <td className="note">{e.status === 'RECEIVED' ? 'Not on the ledger yet' : e.reason}</td>
             {ended ? (
               <td className="mono" title={e.transactionHash ?? undefined}>
                 {e.transactionHash ? middleTruncate(e.transactionHash) : '—'}

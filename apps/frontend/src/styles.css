@@ -232,6 +232,11 @@ td {
   white-space: nowrap;
 }
 
+/* The column that takes the room the others leave: its text wraps. */
+th.widest {
+  width: 34%;
+}
+
 td.wrap,
 td.note {
   white-space: normal;
