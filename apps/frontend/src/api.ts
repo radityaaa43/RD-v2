@@ -501,6 +501,11 @@ export interface Instruction {
     conversionId?: string;
     couponEventId?: string;
     recipient?: string;
+    transferId?: string;
+    urgent?: boolean;
+    priority?: number;
+    purposeCode?: string;
+    settleOrReject?: boolean;
     auctionId?: string;
     nominal?: string;
     price?: string;
@@ -529,8 +534,19 @@ export interface RdTransfer {
   wallet: string;
   amount: string;
   status: string;
+  /** Why it waits in the payment queue, or why it was not paid. */
   failure: string | null;
   ledger: { transactionHash: string; blockNumber: number } | null;
+  urgent: boolean;
+  /** 1 goes first. */
+  priority: number;
+  purposeCode: string;
+  settleOrReject: boolean;
+  /** Of a queued transfer: rejected when not paid by then. */
+  expiresAt: string | null;
+  /** BI has not answered the last change yet; `changeRefusal` is why it refused one. */
+  changePending: boolean;
+  changeRefusal: string | null;
   createdAt: string;
 }
 

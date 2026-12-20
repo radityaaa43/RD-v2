@@ -195,7 +195,7 @@ export function rdDebits({ pool, paladin, chainId, urgentPurposes, now = () => n
       else if (turn.refusedPayee.includes(r.debit_id!)) await waitsFor(r, 'Its payee cannot receive RD now; it holds up no other transfer');
       else if (r.debit_id !== turn.next) await waitsFor(r, 'Behind another transfer of this bank');
       else if (policy.limits.perTransfer !== '0' && BigInt(r.amount) > BigInt(policy.limits.perTransfer)) {
-        await waitsFor(r, 'Above the RD transfer limit, which changed since it was queued: it holds up the others until it is cancelled or its time ends');
+        await waitsFor(r, 'Above the RD transfer limit, which changed since; it holds up the others until it is cancelled or its time ends');
       } else if (BigInt(r.amount) > (await balance())) await waitsFor(r, 'Not enough RD');
       else due = r;
     }

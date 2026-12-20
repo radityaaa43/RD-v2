@@ -516,11 +516,15 @@ const amountSchema = { type: 'string', description: 'Raw ledger units (scale 4),
 export async function transferRoutes(app: FastifyInstance, { pool, organization }: { pool: pg.Pool; organization: OrganizationConfig }) {
   if (organization.role !== 'bank') return;
 
-  app.get<{ Querystring: { limit: number; cursor?: string } }>(
+  app.get<{ Querystring: { limit: number; cursor?: string; status?: string } }>(
     '/v1/rd/transfers',
     {
       config: { access: readers },
-      schema: { summary: 'RD transfers of this bank, oldest first', querystring: pageQuerySchema, response: { 200: pageSchema(transferSchema), ...errors } },
+      schema: {
+        summary: 'RD transfers of this bank, oldest first',
+        querystring: { ...pageQuerySchema, properties: { ...pageQuerySchema.properties, status: { type: 'string', enum: statuses } } },
+        response: { 200: pageSchema(transferSchema), ...errors },
+      },
     },
     async (request) =>
       keysetPage<Listed>(
@@ -529,10 +533,11 @@ export async function transferRoutes(app: FastifyInstance, { pool, organization 
         `SELECT t.*, t.amount::text AS amount, t.created_at::text AS created_at_key, a.status AS attempt_status, a.idempotency_keys
            FROM rd_transfer t
            LEFT JOIN settlement_attempt a ON a.operation_type = '${operationType}' AND a.business_reference = t.id::text AND a.attempt_number = 1
-          WHERE $1::timestamptz IS NULL OR (t.created_at, t.id) > ($1::timestamptz, $2::uuid)
+          WHERE ($1::timestamptz IS NULL OR (t.created_at, t.id) > ($1::timestamptz, $2::uuid)) AND ($4::text IS NULL OR t.status = $4)
           ORDER BY t.created_at, t.id LIMIT $3`,
         toTransfer,
         (r) => [r.created_at_key, r.id],
+        [request.query.status ?? null],
       ),
   );
 

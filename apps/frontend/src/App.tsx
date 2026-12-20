@@ -27,6 +27,7 @@ import {
   type TermsManifest,
 } from './api.ts';
 import { DfabiPolicySection } from './dfabi-policy-section.tsx';
+import { PaymentQueuePage, PlaceFields, WaitingTransfersCard } from './payment-queue.tsx';
 import { ModuleNotices, RdModulesSection } from './rd-modules-section.tsx';
 import { ApprovalsPage } from './approvals-page.tsx';
 import { pendingApprovals, type View } from './approvals.ts';
@@ -34,7 +35,7 @@ import { operationNames } from './dfabi-actions.ts';
 import { walletFunctions } from './supervision.ts';
 import { InstanceDetail } from './asset-instance.tsx';
 import { AuctionsPage } from './auctions-page.tsx';
-import { formatRupiah, limitToRaw, rupiahToRaw } from './format.ts';
+import { formatPlace, formatRupiah, limitToRaw, rupiahToRaw } from './format.ts';
 import { nextStep } from './conversion-steps.ts';
 import { approvalRoles, sidebar } from './navigation.ts';
 import { ProductsPage } from './products-page.tsx';
@@ -119,7 +120,11 @@ export function App() {
           ) : view === 'conversions' && can('conversions') ? (
             <ConversionsPage organization={organization} session={session.data} />
           ) : view === 'transfers' && can('transfers') ? (
-            <TransfersPage session={session.data} />
+            organization.role === 'bi' ? (
+              <PaymentQueuePage />
+            ) : (
+              <TransfersPage session={session.data} />
+            )
           ) : view === 'products' && can('products') ? (
             <ProductsPage key={focus} session={session.data} focus={focus} />
           ) : view === 'auctions' && can('auctions') ? (
@@ -540,6 +545,7 @@ function PendingInstructionsCard({ session, operation, helper }: { session: Sess
               {showType && <th scope="col">Type</th>}
               {showPayee && <th scope="col">Payee</th>}
               <th scope="col" className="num">Amount</th>
+              {showPayee && <th scope="col">Purpose and place</th>}
               <th scope="col">
                 <span className="visually-hidden">Decision</span>
               </th>
@@ -554,6 +560,11 @@ function PendingInstructionsCard({ session, operation, helper }: { session: Sess
                 {showType && <td>{operationNames[i.operation]}</td>}
                 {showPayee && <td>{i.payload.recipient ? <Bank id={i.payload.recipient} names={names} /> : '—'}</td>}
                 <td className="num">{i.payload.amount ? formatRupiah(i.payload.amount) : '—'}</td>
+                {showPayee && (
+                  <td>
+                    {i.payload.purposeCode ?? 'CASH'} · {i.payload.settleOrReject ? 'paid at once or rejected' : formatPlace(i.payload)}
+                  </td>
+                )}
                 <td className="num">
                   <Decision instruction={i} session={session} awaiting="a Bank Approver" onDecided={decided} />
                 </td>
@@ -588,6 +599,7 @@ function TransfersPage({ session }: { session: Session }) {
       {(roles.includes('bank.approver') || roles.includes('bank.operator')) && (
         <PendingInstructionsCard session={session} operation="rd.transfer" helper="RD transfers wait here for a Bank Approver." />
       )}
+      <WaitingTransfersCard session={session} />
       <section className="card" aria-live="polite">
         <h2>RD transfers</h2>
         {transfers.problem ? (
@@ -706,8 +718,16 @@ function TransferRequestCard({ session, counterparties, onSent }: { session: Ses
       setProblem({ title: 'Enter a positive amount in rupiah, at most two decimals', status: 400 });
       return;
     }
+    const payload = {
+      recipient: String(data.get('recipient')),
+      amount,
+      purposeCode: String(data.get('purposeCode')).toUpperCase(),
+      priority: Number(data.get('priority')),
+      urgent: data.has('urgent'),
+      settleOrReject: data.has('settleOrReject'),
+    };
     setBusy(true);
-    const result = await send('POST', '/v1/instructions', { operation: 'rd.transfer', payload: { recipient: String(data.get('recipient')), amount } }, session.csrfToken);
+    const result = await send('POST', '/v1/instructions', { operation: 'rd.transfer', payload }, session.csrfToken);
     setBusy(false);
     setProblem(result.problem);
     if (!result.problem) {
@@ -733,6 +753,14 @@ function TransferRequestCard({ session, counterparties, onSent }: { session: Ses
       <label>
         Amount (Rp)
         <input name="amount" inputMode="decimal" placeholder="100.000" autoComplete="off" required />
+      </label>
+      <label>
+        Purpose code
+        <input name="purposeCode" defaultValue="CASH" pattern="[A-Za-z0-9]{4}" maxLength={4} autoComplete="off" required />
+      </label>
+      <PlaceFields />
+      <label className="check">
+        <input name="settleOrReject" type="checkbox" /> Pay at once or reject: never wait in the queue
       </label>
       {problem && <ProblemNotice problem={problem} />}
       {sent && <p className="helper">Sent for approval by a Bank Approver.</p>}

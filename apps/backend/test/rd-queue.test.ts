@@ -117,6 +117,10 @@ describe('the RD payment queue', () => {
     expect(queue.map((q) => q.transferId)).toEqual([urgent, important, first, behind]);
     expect((await s.bri.stack.app.inject({ method: 'GET', url: '/v1/rd/queue', cookies: s.briOperator.cookies })).statusCode).toBe(404);
 
+    const listed = async (status: string) =>
+      ((await s.bri.stack.app.inject({ method: 'GET', url: `/v1/rd/transfers?status=${status}`, cookies: s.briOperator.cookies })).json().items as Transfer[]).map((t) => t.id);
+    expect([await listed('QUEUED'), await listed('SETTLED')]).toEqual([[first, behind, important, urgent], []]);
+
     const before = held('mandiri');
     fund(11n);
     const ends = [await settled(urgent), await settled(important), await settled(first), await settled(behind)];
@@ -196,7 +200,7 @@ describe('the RD payment queue', () => {
     const id = await pay('mandiri', 5n);
     await queued(id, /Not enough RD/);
     await maximum('0', String(4n * RP));
-    await queued(id, /^Above the RD transfer limit, which changed since it was queued/);
+    await queued(id, /^Above the RD transfer limit, which changed since/);
     await cancel(id);
     const over = await reach(await pay('mandiri', 5n), (t) => t.status === 'REJECTED');
     expect(over.failure).toBe('Outside the RD transfer limit');

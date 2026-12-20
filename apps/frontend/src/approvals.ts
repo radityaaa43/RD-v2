@@ -2,7 +2,7 @@
 // modules, read from each module's own list. The rules are the ones the record pages offer; the backend still decides.
 import { operationNames, decidesAwards, decidesInstruction, decidesMint, decidesProduct, decidesSweep, decidesTranche, redemptionEventActions, retirementActions, seriesActions, type User } from './dfabi-actions.ts';
 import { instanceActions } from './asset-instance-actions.ts';
-import { formatDate, formatNominal, formatRupiah } from './format.ts';
+import { formatDate, formatNominal, formatPlace, formatRupiah } from './format.ts';
 import { flowName } from './recovery-console.ts';
 import { walletName } from './supervision.ts';
 
@@ -47,6 +47,8 @@ interface PendingInstruction {
   operation: string;
   payload: {
     amount?: string;
+    urgent?: boolean;
+    priority?: number;
     reason?: string;
     nominal?: string;
     price?: string;
@@ -102,6 +104,8 @@ function policyChange(p: PendingInstruction['payload'], context: Context) {
 
 const instructionKinds: Record<string, { view?: View; subject: (p: PendingInstruction['payload'], context: Context) => string }> = {
   'rd.transfer': { view: 'transfers', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
+  'rd.transfer.reorder': { view: 'transfers', subject: formatPlace },
+  'rd.transfer.cancel': { view: 'transfers', subject: (p) => p.reason ?? '' },
   'rd.issuance': { view: 'conversions', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
   'rd.redemption': { view: 'conversions', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
   'auction.bid': {

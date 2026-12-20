@@ -9,7 +9,7 @@ const labels = (groups: ReturnType<typeof sidebar>) => groups.map((g) => [g.labe
 test('a BI Approver gets the BI stack, Approvals included', () => {
   assert.deepEqual(labels(sidebar(bi, ['bi.approver'])), [
     ['Workspace', ['Dashboard', 'Approvals']],
-    ['Rupiah Digital', ['Conversions', 'Supply & backing']],
+    ['Rupiah Digital', ['Conversions', 'Transfers', 'Supply & backing']],
     ['DFABI', ['Products & series', 'Auctions', 'Asset servicing']],
     ['Operations', ['Settlements', 'Reconciliation', 'Recovery Console']],
   ]);
@@ -62,7 +62,7 @@ test('Policies & limits needs the rd-policy module and a role that reads the pol
 test('a BI module the backend reports disabled is not offered', () => {
   assert.deepEqual(labels(sidebar({ role: 'bi', modules: ['product-series'] }, ['bi.operator'])), [
     ['Workspace', ['Dashboard']],
-    ['Rupiah Digital', ['Conversions']],
+    ['Rupiah Digital', ['Conversions', 'Transfers']],
     ['DFABI', ['Products & series', 'Asset servicing']],
     ['Operations', ['Settlements', 'Reconciliation', 'Recovery Console']],
   ]);
