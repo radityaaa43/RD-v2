@@ -18,7 +18,7 @@ import { leaseKeeper } from '../src/startup-barrier.ts';
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { credentials, peerEntry } from '../test/peer-stack.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { approvedNotoBaseline, besu, deployContracts, mintRd, nodeOf, onLedger, runId as run, saveEvidence, startNode, stopNode } from './devnet.ts';
+import { acceptedBy, approvedNotoBaseline, besu, deployContracts, mintRd, nodeOf, onLedger, runId as run, saveEvidence, startNode, stopNode } from './devnet.ts';
 import { approvedRdPolicyChange } from '../test/rd-policy-change.ts';
 
 const minutes = (n: number) => n * 60_000;
@@ -194,7 +194,7 @@ describe('fail-closed around a BI outage on the devnet: lease guard and startup 
     const owners = [wallet.bri, wallet.mandiri];
 
     // A fully delegated leg, prepared while BI is up: Bank BRI's RD to Bank Mandiri, through an atom only Bank BRI executes.
-    const prepared = await nodes.bri.createTransferLock(`${ref}/lock`, noto, briSettlement, [{ to: toMandiri, amount: String(atomAmount) }], '0x');
+    const prepared = await nodes.bri.createTransferLock(`${ref}/lock`, noto, briSettlement, [{ to: toMandiri, amount: String(atomAmount) }], (await acceptedBy(paladinAdapter(nodeOf('mandiri').paladinUrl), noto, String(atomAmount))).data);
     const { lockId } = prepared;
     const executor = atomSigningIdentity('bri', ref);
     const executorAddress = await nodes.bri.resolveSigningIdentity(executor);

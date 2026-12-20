@@ -1,6 +1,7 @@
 // What every S3 test (spec §11.2) needs from the local devnet: its nodes, raw Besu and kubectl access, the Paladin SDK, the
 // S3 contract fixtures and a place for evidence. S3 tests may call the SDK and node RPC directly.
 import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { AbiCoder, encodeBytes32String, id as keccakText, keccak256, ZeroHash } from 'ethers';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -9,6 +10,7 @@ import { createRequire } from 'node:module';
 import type paladinSdk from '@lfdecentralizedtrust/paladin-sdk';
 import { dfabiSigningIdentities, rdSigningIdentities } from '../src/instances.ts';
 import { hookModules, paymentData, rdKinds, type HookGroup, type HookMethod, type PaladinAdapter } from '../src/paladin.ts';
+import { acceptanceData, rdDigests } from '../src/rd-terms.ts';
 import { deployLedgerContracts } from './ledger-contracts.ts';
 
 const require = createRequire(import.meta.url);
@@ -235,4 +237,17 @@ export async function issue(nodes: Record<string, PaladinAdapter>, key: string, 
     if (Date.now() > deadline) throw new Error(`${key}: the hooks never applied the Award's atom`);
     await new Promise((r) => setTimeout(r, 1000));
   }
+}
+
+/** The `data` of Bank BRI's RD lock for a DvP: the payee's acceptance, signed on its own node as its backend signs it (ADR-0025). */
+export async function acceptedBy(payee: PaladinAdapter, rdNoto: string, amount: string, seconds = 3600) {
+  const terms = {
+    payer: await payee.resolveSigningIdentity('bri.rd.settlement@bri'),
+    payee: await payee.resolveSigningIdentity('mandiri.rd.settlement'),
+    amount,
+    deadline: Math.floor(Date.now() / 1000) + seconds,
+    nonce: `0x${randomBytes(32).toString('hex')}`,
+  };
+  const digest = rdDigests(rdNoto, 1337).acceptance(terms);
+  return { terms, digest, data: acceptanceData(terms.deadline, terms.nonce, await payee.signDigest('mandiri.rd.settlement', digest)) };
 }

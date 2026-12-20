@@ -1,6 +1,6 @@
 // S3 (spec §11.2): a module of the RD hook replaced while RD circulates (ADR-0025), on the devnet. BI's saga deploys RD
-// with the first version of the policy module, the one that cannot list its Wallets; two persons and two keys replace it by
-// this build's, at a time Besu checks. The RD a bank holds and the policy stay; the new module rules the next write.
+// with the first versions of the policy module, the one that cannot list its Wallets, and of the obligation module; two
+// persons and two keys replace them by this build's, at a time Besu checks. The RD a bank holds and the policy stay; the new module rules the next write.
 import { readFileSync } from 'node:fs';
 import { id as keccakText, ZeroHash } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
@@ -18,9 +18,11 @@ const minutes = (n: number) => n * 60_000;
 /** A revert of the hook, by name or by its selector, as the node reports it. */
 const reverted = (error: string, ...types: string[]) => new RegExp(`${error}|${keccakText(`${error}(${types.join()})`).slice(2, 10)}`);
 const bi = nodeOf('bi');
-const firstVersion = JSON.parse(readFileSync(new URL('../../../contracts/test/deployed/RdPolicy.json', import.meta.url), 'utf8')) as { abi: Abi; bytecode: string | { object: string } };
-const firstBytecode = typeof firstVersion.bytecode === 'string' ? firstVersion.bytecode : firstVersion.bytecode.object;
-const constructor = firstVersion.abi.find((e) => e.type === 'constructor')!;
+const first = (module: string) => {
+  const { abi, bytecode } = JSON.parse(readFileSync(new URL(`../../../contracts/test/deployed/${module}.json`, import.meta.url), 'utf8')) as { abi: Abi; bytecode: string | { object: string } };
+  return { abi, bytecode: typeof bytecode === 'string' ? bytecode : bytecode.object, constructor: abi.find((e) => e.type === 'constructor')! };
+};
+const firstVersions: Partial<Record<string, ReturnType<typeof first>>> = { RdPolicy: first('RdPolicy'), RdObligation: first('RdObligation') };
 
 async function until<T>(read: () => Promise<T>, done: (value: T) => boolean, timeoutMs = minutes(5)): Promise<T> {
   const deadline = Date.now() + timeoutMs;
@@ -34,14 +36,16 @@ async function until<T>(read: () => Promise<T>, done: (value: T) => boolean, tim
 
 describe('replacing the RD policy module on the devnet', () => {
   const node = paladinAdapter(bi.paladinUrl);
-  /** BI's node, but a policy module that carries no Wallets over is deployed in its first version. */
+  /** BI's node, but a module that carries no Wallets over is deployed in its first version, if this build has another. */
   const paladin: PaladinAdapter = {
     ...node,
     async deployModule(key, group, args) {
-      if (args.module !== 'RdPolicy' || args.wallets?.length) return node.deployModule(key, group, args);
+      const version = firstVersions[args.module];
+      if (!version || args.wallets?.length) return node.deployModule(key, group, args);
       const client = paladinOf('bi');
       const id = await client.pgroup.sendTransaction({
-        idempotencyKey: key, domain: 'pente', group: group.id, from: args.deployer, bytecode: firstBytecode, function: constructor, input: { core_: args.hook },
+        idempotencyKey: key, domain: 'pente', group: group.id, from: args.deployer, bytecode: version.bytecode, function: version.constructor,
+        input: args.module === 'RdPolicy' ? { core_: args.hook } : { core_: args.hook, chainId_: args.chainId },
       } as never);
       const receipt = (await client.pollForReceipt(id, 120_000, true)) as unknown as { success: boolean; failureMessage?: string; transactionHash: string; blockNumber: number; domainReceipt: { receipt: { contractAddress: string } } };
       if (!receipt.success) throw new Error(receipt.failureMessage);
@@ -64,8 +68,8 @@ describe('replacing the RD policy module on the devnet', () => {
     const approved = await stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...approver });
     expect(approved.statusCode, approved.body).toBe(200);
   };
-  const prepared = async () => {
-    const made = await stack.app.inject({ method: 'POST', url: '/v1/rd/modules/replacements', ...admin, payload: { module: 'RdPolicy' } });
+  const prepared = async (module = 'RdPolicy') => {
+    const made = await stack.app.inject({ method: 'POST', url: '/v1/rd/modules/replacements', ...admin, payload: { module } });
     expect(made.statusCode, made.body).toBe(201);
     return until(replacement, (r) => r.status === 'READY');
   };
@@ -102,6 +106,7 @@ describe('replacing the RD policy module on the devnet', () => {
     group = { id: instance.steps.find((s: { step: string }) => s.step === 'create-hook-group').verification.groupId, address: instance.group };
     // The record names the version that was deployed.
     await stack.pool.query(`UPDATE deployment_step SET verification = verification || $1 WHERE step = 'deploy-policy-module'`, [{ moduleVersion: 'RdPolicy@first' }]);
+    await stack.pool.query(`UPDATE deployment_step SET verification = verification || $1 WHERE step = 'deploy-obligation-module'`, [{ moduleVersion: 'RdObligation@first' }]);
   }, minutes(15));
   afterAll(async () => {
     await stack?.stop();
@@ -113,7 +118,7 @@ describe('replacing the RD policy module on the devnet', () => {
     for (const org of ['bri', 'mandiri']) expect(await change({ change: 'eligibility', organizationId: org, wallet: `${org}.rd.settlement`, eligible: true })).not.toBeNull();
     expect(await change({ change: 'suspension', organizationId: 'mandiri', wallet: 'mandiri.rd.settlement', suspended: true })).not.toBeNull();
     await mint('before');
-    const first = await node.installedModule(group, hook, 'RdPolicy');
+    const before = await node.installedModule(group, hook, 'RdPolicy');
 
     const ready = await prepared();
     expect(ready.carried).toHaveLength(3);
@@ -125,13 +130,13 @@ describe('replacing the RD policy module on the devnet', () => {
       (err: Error) => `${err.message} ${(err.cause as Error | undefined)?.message ?? ''}`,
     );
     expect(early).toMatch(reverted('NotYetValid'));
-    expect(await node.installedModule(group, hook, 'RdPolicy')).toBe(first);
+    expect(await node.installedModule(group, hook, 'RdPolicy')).toBe(before);
     await mint('meanwhile');
 
     const installed = await until(replacement, (r) => r.status !== 'CONFIRMED');
     expect(installed).toMatchObject({ status: 'INSTALLED', failure: null });
     expect(await node.installedModule(group, hook, 'RdPolicy')).toBe(installed.address);
-    expect(installed.address).not.toBe(first);
+    expect(installed.address).not.toBe(before);
 
     // The new module rules: the same limit and suspension, the next version of the policy, and RD goes on.
     await expect(mint('over', '2000000000')).rejects.toThrow(reverted('AboveMaximum', 'uint8'));
@@ -139,16 +144,29 @@ describe('replacing the RD policy module on the devnet', () => {
     expect(await paladinAdapter(nodeOf('bri').paladinUrl).notoBalance(noto, 'bri.rd.settlement')).toBe('1500000000');
     expect(await change({ change: 'suspension', organizationId: 'mandiri', wallet: 'mandiri.rd.settlement', suspended: false })).toMatchObject({ version: 6 });
     // The first module takes no change any more: it is not the one the hook asks.
-    const stale = await paladinOf('bi').pgroup.call({ domain: 'pente', group: group.id, from: 'rd-v2.query', to: first, function: fn(firstVersion.abi, 'policyVersion') as never, input: [] } as never);
+    const stale = await paladinOf('bi').pgroup.call({ domain: 'pente', group: group.id, from: 'rd-v2.query', to: before, function: fn(firstVersions.RdPolicy!.abi, 'policyVersion') as never, input: [] } as never);
     expect(String(Object.values(stale as object)[0])).toBe('5');
     const { modules } = await get('/v1/rd/modules');
     expect(modules.find((m: { module: string }) => m.module === 'RdPolicy').version).toMatch(/^RdPolicy@0x/);
-    saveEvidence('module-replacement', { runId: run, hook, noto, first, installed, early });
+    saveEvidence('module-replacement', { runId: run, hook, noto, first: before, installed, early });
   }, minutes(15));
+
+  test('then the first obligation module is replaced too, and the bank pays as before', async () => {
+    const before = await node.installedModule(group, hook, 'RdObligation');
+    const ready = await prepared('RdObligation');
+    await instruct('rd.module.replace', { replacementId: ready.id, activateAt: new Date(Date.now() + 60_000).toISOString(), reason: 'A queue banks order' });
+    const installed = await until(replacement, (r) => ['INSTALLED', 'CANCELLED'].includes(r.status));
+    expect(installed).toMatchObject({ status: 'INSTALLED', failure: null });
+    expect(await node.installedModule(group, hook, 'RdObligation')).toBe(installed.address);
+    expect(installed.address).not.toBe(before);
+    const bri = paladinAdapter(nodeOf('bri').paladinUrl);
+    await bri.transferNoto(`${run}/module-replacement/pay`, noto, 'bri.rd.settlement', 'mandiri.rd.settlement@mandiri', '100000000', '0x');
+    expect(await bri.notoBalance(noto, 'bri.rd.settlement')).toBe('1400000000');
+  }, minutes(10));
 
   test('called off, the confirmed module can no longer be installed, also by the key that could', async () => {
     const inUse = await node.installedModule(group, hook, 'RdPolicy');
-    await stack.pool.query(`UPDATE module_replacement SET to_version = 'RdPolicy@second' WHERE status = 'INSTALLED'`);
+    await stack.pool.query(`UPDATE module_replacement SET to_version = 'RdPolicy@second' WHERE status = 'INSTALLED' AND module = 'RdPolicy'`);
     const ready = await prepared(); // now from a module that lists its Wallets
     await instruct('rd.module.replace', { replacementId: ready.id, activateAt: new Date(Date.now() + 45_000).toISOString(), reason: 'Newer rules' });
     await until(replacement, (r) => r.status === 'CONFIRMED');
