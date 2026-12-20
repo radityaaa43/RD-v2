@@ -6,6 +6,8 @@ libs = ["lib"]
 solc_version = "0.8.28"
 # Pente's private EVM runs shanghai, as upstream's solidity/hardhat.config.ts; a newer target emits opcodes it rejects.
 evm_version = "shanghai"
+# The module versions in use before the ones here: a replacement is tested against what really runs.
+fs_permissions = [{ access = "read", path = "./test/deployed" }]
 optimizer = true
 optimizer_runs = 200
 remappings = [

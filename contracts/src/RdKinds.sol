@@ -20,3 +20,10 @@ bytes32 constant PUAB_REPAY = "PUAB_REPAY";
 bytes32 constant FEE = "FEE";
 bytes32 constant DVP_CASH = "DVP_CASH";
 bytes32 constant AWARD_PAYMENT = "AWARD_PAYMENT";
+
+// Payments set off against each other. Two banks: one transfer of the difference. More: the net payers pay the clearing
+// Wallet, which pays the net receivers in one transaction or returns what it got.
+bytes32 constant NETTING = "NETTING";
+bytes32 constant ROUND_IN = "ROUND_IN";
+bytes32 constant ROUND_OUT = "ROUND_OUT";
+bytes32 constant ROUND_REFUND = "ROUND_REFUND";

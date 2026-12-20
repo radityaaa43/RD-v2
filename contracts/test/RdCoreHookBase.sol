@@ -86,7 +86,7 @@ abstract contract RdCoreHookBase is RegistryFixture {
         lease.renew(600);
         vm.startPrank(deployer);
         hook = new RdCoreHook(_configuration());
-        policy = new RdPolicy(hook);
+        policy = new RdPolicy(hook, new address[](0));
         obligations = new RdObligation(hook, chainId);
         servicing = new RdServicing(hook, treasury, chainId);
         vm.stopPrank();
