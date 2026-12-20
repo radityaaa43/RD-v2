@@ -72,6 +72,8 @@ describe('Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank
   let biStack: Awaited<ReturnType<typeof startPeerStack>>;
   let briStack: Awaited<ReturnType<typeof startPeerStack>>;
   let mandiriStack: Awaited<ReturnType<typeof startPeerStack>>;
+  let contracts: Awaited<ReturnType<typeof deployContracts>>;
+  let nodes: Parameters<typeof issue>[0];
   let operator: Session;
   let approver: Session;
   let issuer: Session;
@@ -123,7 +125,7 @@ describe('Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank
   };
 
   beforeAll(async () => {
-    const contracts = await deployContracts('maturity-redemption', leaseForTheRun);
+    contracts = await deployContracts('maturity-redemption', leaseForTheRun);
     registry = contracts.assetRegistryAddress;
     rtgs = await startMockRtgs();
     await rtgs.app.listen({ host: '127.0.0.1', port: 0 });
@@ -179,7 +181,7 @@ describe('Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank
     const proposed = (await post(`/v1/series/${seriesId}/tranches`, operator, { cap: '6000000' })).json();
     const tranche = (await post(`/v1/tranches/${proposed.id}/approve`, approver)).json();
     expect(tranche).toMatchObject({ status: 'APPROVED' });
-    const nodes = { bi: biPaladin, bri: briPaladin, mandiri: mandiriPaladin };
+    nodes = { bi: biPaladin, bri: briPaladin, mandiri: mandiriPaladin };
     for (const [bank, stack, nominal] of [['bri', briStack, BRI_HELD], ['mandiri', mandiriStack, MANDIRI_HELD]] as const) {
       const holding = await biPaladin.resolveSigningIdentity(`${bank}.dfabi.holding@${bank}`);
       await biPaladin.dfabiPolicyChange(`${run}/redemption/eligible/${bank}`, sbn.group, sbn.hook, dfabiSigningIdentities.policyAdmin, 'setEligible', [holding, true]);
@@ -305,8 +307,8 @@ describe('Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank
     // Irreversible, and no business operation: the registry refuses ACTIVE, the hook refuses ACTIVE and any new issuance.
     await expect(biPaladin.setRegistryStatus(`${run}/redemption/registry-reactivate`, registry, dfabiSigningIdentities.registrar, sbn.instanceId, 'ACTIVE')).rejects.toThrow(reverted('InvalidStatus'));
     await expect(biPaladin.sendToHook(`${run}/redemption/reactivate`, sbn.group, sbn.hook, dfabiSigningIdentities.policyAdmin, 'setStatus', [2, keccakText(`${run}/reactivate`)])).rejects.toThrow(reverted('InvalidStatus'));
-    const issuance = biPaladin.createMintLock(`${run}/redemption/issue-retired`, sbn.noto, dfabiSigningIdentities.minter, [{ to: 'bri.dfabi.holding@bri', amount: DENOMINATION.toString() }], keccakText(`${run}/redemption/T2`));
-    await expect(issuance).rejects.toThrow(reverted('StatusForbids'));
+    // The Award is recorded and approved, so the status alone refuses its mint-lock.
+    await expect(issue(nodes, `${run}/redemption/issue-retired`, contracts, rd, sbn, 'bri', DENOMINATION)).rejects.toThrow(reverted('StatusForbids'));
     // Nothing is deleted: the registry entry and its Terms Manifest stay for audit.
     expect((await biPaladin.registryEntry(registry, sbn.instanceId)).registration.termsManifestCid).toBeTruthy();
     expect(await outsider.notoSupply(sbn.noto)).toEqual({ total: '0', balances: {} });

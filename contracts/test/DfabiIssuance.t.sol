@@ -336,6 +336,12 @@ contract DfabiIssuanceTest is DfabiCoreHookBase {
         _refused(notary, _delegateCall(minter, LOCK, atom), _err(LeaseGuard.LeaseLapsed.selector));
     }
 
+    function test_anApprovedAwardIsNotIssuedOnceTradingCloses() public {
+        _approvedAward(AWARD, terms);
+        _setStatus(AssetRegistry.Status.TRADING_CLOSED);
+        _refused(notary, _mintLockCall(LOCK, AWARD, bri, NOMINAL), _err(DfabiCoreHook.StatusForbids.selector));
+    }
+
     function test_aTrancheIsApprovedOnceByPolicyInDenominations() public {
         vm.expectRevert(CashflowModule.InvalidTranche.selector);
         vm.prank(policyAdmin);
