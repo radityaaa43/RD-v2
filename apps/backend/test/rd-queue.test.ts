@@ -52,8 +52,8 @@ describe('the RD payment queue', () => {
   afterAll(() => s?.stop(), 30_000);
 
   const policy = async (change: object) => expect(await approvedRdPolicyChange(s.bi.stack.app, admin, s.biApprover, change)).not.toBeNull();
-  const maximum = (maximumBalance: string, perTransfer = '0') =>
-    policy({ change: 'limits', limits: { totalCirculation: '0', perIssuance: '0', perRedemption: '0', perTransfer, maximumBalance, minimumBalance: '0' } });
+  const maximum = (maximumBalance: string, perTransfer = '0', minimumBalance = '0') =>
+    policy({ change: 'limits', limits: { totalCirculation: '0', perIssuance: '0', perRedemption: '0', perTransfer, maximumBalance, minimumBalance } });
   const exchange = async () => {
     await s.bri.deliver();
     await s.bi.process();
@@ -149,6 +149,20 @@ describe('the RD payment queue', () => {
   it('never queues a transfer to settle or reject', async () => {
     const ended = await reach(await pay('mandiri', 5n, { settleOrReject: true }), (t) => t.status === 'REJECTED');
     expect(ended).toMatchObject({ failure: 'Not enough RD', expiresAt: null });
+  });
+
+  it('waits, or is rejected, when it would take the bank below its minimum balance', async () => {
+    await maximum('0', '0', String(5n * RP));
+    fund(10n);
+    const rejected = await reach(await pay('mandiri', 8n, { settleOrReject: true }), (t) => t.status === 'REJECTED' || t.status === 'FAILED');
+    expect(rejected).toMatchObject({ status: 'REJECTED', failure: 'Not enough RD' });
+    const id = await pay('mandiri', 8n);
+    await queued(id, /^Not enough RD$/);
+    fund(3n);
+    await settled(id);
+    expect(held('bri')).toBe(5n);
+    await maximum('0');
+    await settled(await pay('mandiri', 5n));
   });
 
   it('moves in the queue by two persons and a signature, and an urgent one stays urgent', async () => {

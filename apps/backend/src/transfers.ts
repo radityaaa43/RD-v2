@@ -311,9 +311,8 @@ export function transfers({ pool, engine, paladin, organization, chainId, servic
       deadline: new Date(t.created_at.getTime() + escalationLimitMs),
     });
     // This bank's own integrity check, or BI's notice, holds a transfer not yet sent (§5.11); one already sent is read to its end.
-    const { rowCount: queued } = await pool.query(`SELECT 1 FROM rd_transfer WHERE status = 'QUEUED' LIMIT 1`);
-    // Its place is named only while the bank has others waiting: the payee reads the data too.
-    const data = queued ? directTransferData(t.commitment!, t.urgent, t.priority) : t.commitment!;
+    // Its place is always named, though it matters only while others wait: the payee reads the data too, and must not learn from it that any do.
+    const data = directTransferData(t.commitment!, t.urgent, t.priority);
     const sent = await engine.submit(
       attempt,
       'transfer',
@@ -324,8 +323,9 @@ export function transfers({ pool, engine, paladin, organization, chainId, servic
     if (sent.status === 'pending') return update(pool, t.id, 'UNKNOWN', sent.reason ?? 'submitted; the outcome is not known yet');
     if (sent.status === 'failed') {
       await engine.mark(attempt, 'FAILED');
-      // Refused for what changed since it was looked at: another transfer goes first, or the RD is gone.
-      if (/NotNext|PD200005/.test(sent.failure)) return t.settle_or_reject ? update(pool, t.id, 'REJECTED', sent.failure) : enqueue(t, noto, paladin, sent.failure);
+      // What only the ledger tells: another transfer goes first, the RD is gone, or too little would be left of it.
+      const why = /NotNext/.test(sent.failure) ? 'Behind another transfer of this bank' : /PD200005|BelowMinimum/.test(sent.failure) ? 'Not enough RD' : undefined;
+      if (why) return t.settle_or_reject ? update(pool, t.id, 'REJECTED', why) : enqueue(t, noto, paladin, why);
       return update(pool, t.id, 'FAILED', sent.failure);
     }
     const { rows } = await pool.query<{ block_number: string }>('SELECT block_number FROM ledger_event WHERE listener = $1 AND transaction_hash = $2', [
@@ -448,7 +448,7 @@ const transferSchema = {
     wallet: { type: 'string', description: "This bank's RD Settlement Wallet" },
     counterpartyWallet: { type: ['string', 'null'] },
     amount: { type: 'string', description: 'Raw ledger units (scale 4), decimal string' },
-    commitment: { type: ['string', 'null'], description: 'The NotoData commitment, the only data the transfer carries on the ledger' },
+    commitment: { type: ['string', 'null'], description: 'The NotoData commitment; the transfer carries it on the ledger with its place (urgent, priority), and nothing else' },
     status: { type: 'string', enum: statuses },
     failure: { type: ['string', 'null'], description: 'Why the transfer waits or ended unpaid, or why the last step stopped' },
     ledger: {
