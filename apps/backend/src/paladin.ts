@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import type paladinSdk from '@lfdecentralizedtrust/paladin-sdk';
 import { Algorithms, notoConstructorABI, TransactionType, Verifiers } from '@lfdecentralizedtrust/paladin-sdk';
 import type { ITransactionInput } from '@lfdecentralizedtrust/paladin-sdk';
-import { AbiCoder, dataSlice, encodeBytes32String, id as eventTopic, Interface, keccak256, type JsonFragment } from 'ethers';
+import { AbiCoder, dataSlice, encodeBytes32String, id as eventTopic, Interface, keccak256, type JsonFragment, ZeroAddress } from 'ethers';
 
 // The SDK is CommonJS exporting its client as `exports.default`. Node and Vitest disagree on what a default import of it
 // gives; require gives the same everywhere.
@@ -78,6 +78,8 @@ export const hookModules = {
   CashflowModule: 'SeriesModule',
 } as const;
 export type HookModule = keyof typeof hookModules;
+/** The slot's name on the hook. */
+export const moduleSlot = (module: HookModule) => encodeBytes32String(hookModules[module]);
 
 /** The two core hooks: RD's tracks activation in `active`, the DFABI hook in its lifecycle `status`. */
 export type HookKind = 'rd' | 'dfabi';
@@ -107,6 +109,9 @@ const hookMethods = {
   bindNoto: 'DfabiCoreHook',
   activate: 'DfabiCoreHook',
   correctMirror: 'DfabiCoreHook',
+  proposeModule: 'RdCoreHook',
+  confirmModule: 'RdCoreHook',
+  replaceModule: 'RdCoreHook',
   installModules: 'RdCoreHook',
   registerConversionReference: 'RdCoreHook',
   voidConversionReference: 'RdCoreHook',
@@ -334,6 +339,17 @@ export interface Atom {
 /** What the ledger says about a write submitted under an idempotency key. */
 export type WriteOutcome = { status: 'pending' } | { status: 'success'; receipt: LedgerReceipt } | { status: 'failed'; failure: string };
 
+/** A policy module's values, as its views give them: amounts raw, Wallets by lowercase address. */
+export interface RdPolicyState {
+  policyVersion: number;
+  paused: boolean;
+  conversionPaused: boolean;
+  marketOpen: boolean;
+  /** In `RdPolicy.LimitType` order. */
+  limits: { min: string; max: string }[];
+  wallets: Record<string, { frozen: boolean; suspended: boolean; eligible: boolean; registered: boolean; biWallet: boolean; limits: { min: string; max: string }[] }>;
+}
+
 export interface PaladinAdapter {
   /** Whether the node answers, its transport name and the last base-ledger block it has confirmed. */
   health(): Promise<NodeHealth>;
@@ -343,12 +359,14 @@ export interface PaladinAdapter {
   createHookGroup(key: string, notary: string): Promise<HookGroup & { receipt: LedgerReceipt }>;
   /** Deploys the RD core hook into a group, inactive. */
   deployCoreHook(key: string, group: HookGroup, args: CoreHookArguments): Promise<LedgerReceipt>;
-  /** Deploys a module for a hook into its group; it serves the hook once installed. `treasury`: `bi.rd.treasury`, for a module that takes it. */
-  deployModule(key: string, group: HookGroup, args: { deployer: string; module: HookModule; hook: string; treasury: string; chainId: number }): Promise<LedgerReceipt>;
+  /** Deploys a module for a hook into its group; it serves the hook once installed. `treasury`: `bi.rd.treasury`, for a module that takes it; `wallets`: the ones it carries over from the module it replaces. */
+  deployModule(key: string, group: HookGroup, args: { deployer: string; module: HookModule; hook: string; treasury: string; chainId: number; wallets?: string[] }): Promise<LedgerReceipt>;
   /** Deploys the DFABI core hook into a group, inactive. */
   deployDfabiHook(key: string, group: HookGroup, args: DfabiHookArguments): Promise<LedgerReceipt>;
   /** The address of the module a core hook holds in a slot now, read in the group. */
   installedModule(group: HookGroup, hook: string, module: HookModule): Promise<string>;
+  /** Everything a policy module of RD says: in all, and of each given Wallet. Two modules that say the same are equal here. */
+  rdPolicyState(group: HookGroup, module: string, wallets: string[]): Promise<RdPolicyState>;
   /** Deploys a Noto in hooks mode whose notary authority on Besu is the group. */
   deployNoto(key: string, args: NotoArguments): Promise<LedgerReceipt>;
   inspectNoto(noto: string): Promise<NotoInspection>;
@@ -501,7 +519,7 @@ const fragment = (abi: JsonFragment[], name: string) => {
 const guardErrors = ['InstanceNotRegistered(bytes32)', 'InstanceCompromised(bytes32)', 'InstanceSuspended(bytes32)', 'NotReached()', 'DeadlinePassed()', 'TradingCutoffPassed()', 'InsideFreezeWindow()', 'NotMatured()'];
 /** Error name by selector, for every error of our contracts a settlement can revert with. */
 const errorNames = new Map(
-  [...guardErrors, ...[...Object.values(groupContracts), atomFactory, restrictedAtom, leaseGuard, artifact('AwardPayments')].flatMap((a) => new Interface(a.abi).fragments.filter((f) => f.type === 'error').map((f) => f.format('sighash')))].map(
+  [...guardErrors, ...[...Object.values(groupContracts), atomFactory, restrictedAtom, leaseGuard, artifact('AwardPayments'), artifact('MandateGuard')].flatMap((a) => new Interface(a.abi).fragments.filter((f) => f.type === 'error').map((f) => f.format('sighash')))].map(
     (signature) => [eventTopic(signature).slice(0, 10), signature.slice(0, signature.indexOf('('))],
   ),
 );
@@ -647,7 +665,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
   /** Reads a contract of a hook group on this node. */
   const callGroup = async (group: HookGroup, to: string, abi: JsonFragment[], name: string, input: unknown[] = []) =>
     firstOutput(await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to, function: fragment(abi, name), input }));
-  const moduleAddress = async (group: HookGroup, hook: string, module: HookModule) => lower(await callGroup(group, hook, coreHook.abi, 'moduleOf', [encodeBytes32String(hookModules[module])]));
+  const moduleAddress = async (group: HookGroup, hook: string, module: HookModule) => lower(await callGroup(group, hook, coreHook.abi, 'moduleOf', [moduleSlot(module)]));
   /** Reads the module the hook holds now: one may have replaced another. */
   const callModule = async (group: HookGroup, hook: string, module: HookModule, name: string, input: unknown[]) =>
     callGroup(group, await moduleAddress(group, hook, module), modules[module].abi, name, input);
@@ -721,8 +739,8 @@ export function paladinAdapter(url: string): PaladinAdapter {
       return deployInGroup(key, group, args.deployer, coreHook, { c: { common, minter, conversionRegistrar, redemptionDelegate, servicer, operator } });
     },
 
-    async deployModule(key, group, { deployer, module, hook, treasury, chainId }) {
-      const given: Record<string, unknown> = { core_: hook, treasury_: await resolve(treasury), chainId, chainId_: chainId };
+    async deployModule(key, group, { deployer, module, hook, treasury, chainId, wallets = [] }) {
+      const given: Record<string, unknown> = { core_: hook, treasury_: await resolve(treasury), chainId, chainId_: chainId, wallets_: wallets };
       const inputs = fragment(modules[module].abi, 'constructor').inputs ?? [];
       return deployInGroup(key, group, deployer, modules[module], Object.fromEntries(inputs.map(({ name }) => [name!, given[name!]])));
     },
@@ -734,6 +752,25 @@ export function paladinAdapter(url: string): PaladinAdapter {
     },
 
     installedModule: moduleAddress,
+
+    async rdPolicyState(group, module, wallets) {
+      const read = (name: string, input: unknown[] = []) => callGroup(group, module, modules.RdPolicy.abi, name, input);
+      const flag = async (name: string, input: unknown[] = []) => String(await read(name, input)) === 'true';
+      const limits = (wallet: string) =>
+        Promise.all(
+          [0, 1, 2, 3, 4].map(async (type) => {
+            const { min, max } = (await read('limitOf', [wallet, type])) as { min: string | number; max: string | number };
+            return { min: BigInt(min).toString(), max: BigInt(max).toString() };
+          }),
+        );
+      const [policyVersion, paused, conversionPaused, marketOpen, common] = await Promise.all([read('policyVersion'), flag('paused'), flag('conversionPaused'), flag('marketOpen'), limits(ZeroAddress)]);
+      const state: RdPolicyState = { policyVersion: Number(policyVersion), paused, conversionPaused, marketOpen, limits: common, wallets: {} };
+      for (const wallet of wallets) {
+        const [frozen, suspended, eligible, registered, biWallet] = await Promise.all(['frozen', 'suspended', 'eligible', 'registered', 'biWallet'].map((name) => flag(name, [wallet])));
+        state.wallets[lower(wallet)] = { frozen: frozen!, suspended: suspended!, eligible: eligible!, registered: registered!, biWallet: biWallet!, limits: await limits(wallet) };
+      }
+      return state;
+    },
 
     async deployNoto(key, args) {
       const { members } = (await client.pgroup.getGroupById('pente', args.group.id)) as { members: string[] };

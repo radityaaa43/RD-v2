@@ -66,12 +66,12 @@ pin_baseline() {
   fi
 }
 
-# A hash of the contracts an S4 deployment keeps across runs: the public ones, the RD hook and its modules. Each run deploys
-# its own Series, so the DFABI hook and the Cashflow Module are not in it. solc's metadata hash, which changes with a comment, is left out.
+# A hash of the contracts an S4 deployment keeps across runs: the public ones, the RD hook and the modules no test replaces
+# (ensureRd brings RdPolicy up to this checkout). Each run deploys its own Series, so the DFABI hook and the Cashflow Module are not in it. solc's metadata hash, which changes with a comment, is left out.
 contracts_sum() {
   forge build --root contracts >/dev/null
   jq -r '.bytecode | if type == "object" then .object else . end' \
-    apps/backend/contracts/{AssetRegistry,RestrictedAtomFactory,LeaseGuard,MandateGuard,AwardPayments,RdCoreHook,RdPolicy,RdServicing,RdObligation}.json \
+    apps/backend/contracts/{AssetRegistry,RestrictedAtomFactory,LeaseGuard,MandateGuard,AwardPayments,RdCoreHook,RdServicing,RdObligation}.json \
     contracts/out/SettlementDeadlineGuard.sol/SettlementDeadlineGuard.json |
     sed -E 's/a2646970667358221220[0-9a-f]{64}64736f6c6343[0-9a-f]{6}0033//g' | md5sum | cut -d' ' -f1
 }
@@ -218,6 +218,7 @@ EOF
             - {name: MOCK_RTGS_URL, value: "http://mock-rtgs:3000"}
             - {name: MOCK_RTGS_TOKEN, valueFrom: {secretKeyRef: {name: mock-rtgs, key: token}}}
             - {name: MOCK_DETP_URL, value: "http://mock-detp:3000"}
+            - {name: MODULE_NOTICE_MS, value: "30000"}
             - {name: MOCK_DETP_TOKEN, valueFrom: {secretKeyRef: {name: mock-detp, key: token}}}
 EOF
   fi

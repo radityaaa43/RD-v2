@@ -254,14 +254,14 @@ describe('RD policy administration (FR-13)', () => {
 });
 
 describe('RD policy module functions (AC-13.2)', () => {
-  it('are exactly the limits, the five flags and eligibility: none reaches ledger scale or a Denomination', () => {
+  it('are exactly the limits, the five flags, eligibility and the Wallets of BI: none reaches ledger scale or a Denomination', () => {
     const { abi } = JSON.parse(readFileSync(new URL('../contracts/RdPolicy.json', import.meta.url), 'utf8')) as {
       abi: { type: string; name?: string; stateMutability?: string; inputs?: { name: string }[] }[];
     };
     const writes = abi.filter((e) => e.type === 'function' && e.stateMutability !== 'view' && e.stateMutability !== 'pure');
 
     expect(writes.map((f) => f.name).sort()).toEqual([
-      'initializePolicy', 'setConversionPaused', 'setEligible', 'setFrozen', 'setLimit', 'setMarketOpen', 'setPaused', 'setSuspended', 'setWalletLimit', 'takeOver',
+      'initializePolicy', 'setBiWallet', 'setClearing', 'setConversionPaused', 'setEligible', 'setFrozen', 'setLimit', 'setMarketOpen', 'setPaused', 'setSuspended', 'setWalletLimit', 'takeOver',
     ]);
     expect(JSON.stringify(writes)).not.toMatch(/scale|decimals|denomination/i);
   });

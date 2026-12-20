@@ -28,7 +28,7 @@ export const instanceNotary = (seriesCode: string, assetInstanceId: string) => `
 const contractArtifact = (name: string) =>
   JSON.parse(readFileSync(new URL(`../contracts/${name}.json`, import.meta.url), 'utf8')) as { bytecode: string };
 /** A contract and its artifact hash, so what an instance runs is traceable (spec §4.2). */
-const artifactVersion = (name: string) => `${name}@${keccak256(contractArtifact(name).bytecode)}`;
+export const artifactVersion = (name: string) => `${name}@${keccak256(contractArtifact(name).bytecode)}`;
 /** Module version on the registry. */
 export const coreHookModuleVersion = artifactVersion('RdCoreHook');
 

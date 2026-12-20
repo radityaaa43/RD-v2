@@ -29,6 +29,7 @@ import { dfabiPolicy, dfabiPolicyRoutes } from './dfabi-policy.ts';
 import { maturityRedemptionRoutes, maturityRedemptions } from './maturity-redemptions.ts';
 import { productRoutes } from './products.ts';
 import { pollLoop } from './poll.ts';
+import { moduleNoticeRoutes, rdModuleReplacements, rdModuleRoutes } from './rd-modules.ts';
 import { applyRdPolicy, rdPolicyRoutes } from './rd-policy.ts';
 import { mirrorCorrectionRoutes, mirrorCorrections } from './mirror-corrections.ts';
 import { reconciliation, reconciliationRoutes, type Trigger } from './reconciliation.ts';
@@ -195,7 +196,11 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     });
     app.register(assetInstanceRoutes, { pool, deployments });
     app.register(rdPolicyRoutes, { pool });
+    app.register(rdModuleRoutes, { pool, noticeMs: config.moduleNoticeMs });
     if (paladin) {
+      const replacing = rdModuleReplacements({ pool, paladin, peers, chainId: config.chainId, treasury, now, pollMs: config.ledgerPollMs ?? 2000, log: app.log });
+      app.addHook('onReady', async () => replacing.start());
+      app.addHook('onClose', async () => replacing.stop());
       // An approved rd.policy.change, or one whose reply was lost, reaches the hook; retried until it lands or is refused.
       let stopPolicy: (() => void) | undefined;
       app.addHook('onReady', async () => {
@@ -262,6 +267,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     app.addHook('onClose', async () => reconciling.stop());
   }
   if (config.organization.role === 'bank') {
+    app.register(moduleNoticeRoutes, { pool });
     const paying = transfers({ pool, engine, paladin, organization: config.organization, pollMs: config.ledgerPollMs ?? 2000, log: app.log });
     app.addHook('onReady', async () => paying.start());
     app.addHook('onClose', async () => paying.stop());

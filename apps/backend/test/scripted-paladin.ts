@@ -80,6 +80,8 @@ interface Hook {
   registered: Set<string>;
   /** RD: the Wallets of BI no holding limit counts for. */
   biWallets: Set<string>;
+  /** The module proposed for each slot, one at a time. */
+  proposals: Map<string, { module: string; notBefore: number; confirmed: boolean }>;
   active: boolean;
   /** Conversion References by the commitment a mint or a sweep burn carries as its data. */
   references: Map<string, { kind: string; wallet: string; amount: string; rtgsConfirmation: string; eventId: string; status: 'REGISTERED' | 'USED' | 'VOIDED' }>;
@@ -101,6 +103,9 @@ interface Hook {
 /** A module of a hook group: the RD modules' state and the Cashflow Module's side by side, each used by its own kind. */
 interface Module {
   name: HookModule;
+  /** RD policy: the Wallets it was deployed with, and what it said when another took over from it. */
+  wallets: string[];
+  replaced?: PolicyState;
   group: HookGroup;
   hook: string;
   treasury: string;
@@ -117,6 +122,10 @@ interface Module {
   /** RD servicing: the Entitlement each payment key stands for. */
   paymentKeys: Map<string, string>;
 }
+
+/** What a policy module of RD keeps; the scripted hook holds it for the module in use. */
+const policyState = ['policyVersion', 'paused', 'conversionPaused', 'marketOpen', 'limits', 'frozen', 'suspended', 'eligible', 'registered', 'biWallets'] as const;
+type PolicyState = Pick<Hook, (typeof policyState)[number]>;
 
 interface Registry {
   registrar: string;
@@ -200,6 +209,8 @@ export class ScriptedLedger {
   callbacksFail = false;
   /** While set, a delegate's burn of a burn-lock reverts: the burn cannot land, the lock stays. */
   burnsRevert = false;
+  /** Modules that refuse to take over from the one in use. */
+  readonly refusedModules = new Set<string>();
   /** While set, the lease guard reverts an RD mint (spec §9.6): BI's backend did not renew the lease. */
   leaseLapsed = false;
   /** Nodes a transfer's output states reach late: held back until `distributeLateStates`, after the block is confirmed. */
@@ -617,6 +628,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       eligible: new Set(),
       registered: new Set(),
       biWallets: new Set(),
+      proposals: new Map(),
       references: new Map(),
       mirror: new Map(),
       delegated: [],
@@ -652,18 +664,35 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
         return { ...receipt, contractAddress: newHook(key, 'dfabi', group, names, { registry, instanceId, rdInstance, denomination, status: 'DEPLOYED' }) };
       }),
 
-    deployModule: (key, group, { module: name, hook, treasury }) =>
+    deployModule: (key, group, { module: name, hook, treasury, wallets = [] }) =>
       write('deployModule', key, (receipt) => {
         if (hookAt(hook).group.id !== group.id) refuse('not in this group');
         if (isIdentity(hookAt(hook), resolve(treasury))) refuse('InvalidTreasury');
         const module = address(`module/${key}`);
-        ledger.modules.set(module, { name, group, hook, treasury: resolve(treasury), tranches: new Map(), payees: new Map(), events: new Map(), fundings: new Map(), authorizations: new Map(), paymentKeys: new Map() });
+        ledger.modules.set(module, { name, wallets: wallets.map((w) => w.toLowerCase()), group, hook, treasury: resolve(treasury), tranches: new Map(), payees: new Map(), events: new Map(), fundings: new Map(), authorizations: new Map(), paymentKeys: new Map() });
         return { ...receipt, contractAddress: module };
       }),
 
     async installedModule(_group, hook, name) {
       up();
       return hookAt(hook).installed.get(name) ?? `0x${'0'.repeat(40)}`;
+    },
+
+    async rdPolicyState(_group, address, wallets) {
+      up();
+      const module = ledger.modules.get(address)!;
+      const said = module.replaced ?? hookAt(module.hook);
+      const limits = limitTypes.map((t) => t.limit(said.limits!));
+      return {
+        policyVersion: said.policyVersion ?? 0,
+        paused: said.paused,
+        conversionPaused: said.conversionPaused,
+        marketOpen: said.marketOpen,
+        limits,
+        wallets: Object.fromEntries(
+          wallets.map((w) => [w, { frozen: said.frozen.has(w), suspended: said.suspended.has(w), eligible: said.eligible.has(w), registered: said.registered.has(w), biWallet: said.biWallets.has(w), limits }]),
+        ),
+      };
     },
 
     deployNoto: (key, args) =>
@@ -726,6 +755,28 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
             if (module?.name !== name || module.hook !== hookAddress) refuse('InvalidModule');
             hook.installed.set(name, (args[i] as string).toLowerCase());
           }
+        } else if (method === 'proposeModule') {
+          only(hook, from, 'policyAdmin');
+          const [slot, module, notBefore] = args as [string, string, number];
+          hook.proposals.set(slot, { module: module.toLowerCase(), notBefore: Number(notBefore), confirmed: false });
+        } else if (method === 'confirmModule') {
+          only(hook, from, 'approver');
+          const proposal = hook.proposals.get(args[0] as string);
+          if (proposal?.module !== (args[1] as string).toLowerCase() || proposal.notBefore !== Number(args[2])) refuse('InvalidModule');
+          proposal!.confirmed = true;
+        } else if (method === 'replaceModule') {
+          // The module of one slot takes over: every other one, and the hook's mirror, stay.
+          only(hook, from, 'policyAdmin');
+          const proposal = hook.proposals.get(args[0] as string);
+          if (!proposal?.confirmed) refuse('InvalidModule');
+          if (besuNow() < proposal!.notBefore) refuse('NotYetValid');
+          const module = ledger.modules.get(proposal!.module)!;
+          if (ledger.refusedModules.has(proposal!.module)) refuse('NotCarriedOver');
+          moduleOf(hook, module.name).replaced = structuredClone(Object.fromEntries(policyState.map((k) => [k, hook[k]]))) as PolicyState;
+          // It knows only the Wallets it was deployed with.
+          for (const list of [hook.frozen, hook.suspended, hook.eligible, hook.registered, hook.biWallets]) for (const w of list) if (!module.wallets.includes(w)) list.delete(w);
+          hook.installed.set(module.name, proposal!.module);
+          hook.proposals.delete(args[0] as string);
         } else if (method === 'initializePolicy' || method === 'initializeSeriesPolicy') {
           only(hook, from, 'policyAdmin');
           if ((method === 'initializePolicy') !== (hook.kind === 'rd')) refuse('no such method');

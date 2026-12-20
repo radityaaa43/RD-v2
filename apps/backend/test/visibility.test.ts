@@ -105,6 +105,8 @@ describe('BI: who reads what (spec §8.4)', () => {
       'GET /v1/startup-barrier': ['bi.operator', 'bi.supervisor'],
       'GET /v1/rd/policy': ['bi.supervisor', 'bi.policy-admin'],
       'GET /v1/rd/policy/versions': ['bi.supervisor', 'bi.policy-admin'],
+      // The modules of the RD hook: who replaces them, who approves it and who supervises.
+      'GET /v1/rd/modules': ['bi.approver', 'bi.supervisor', 'bi.policy-admin'],
       'GET /v1/dfabi/policy/changes': ['bi.supervisor', 'bi.policy-admin'],
       'GET /v1/users': ['bi.user-admin'],
       // Every bank's holdings and movements as BI's notary sees them, and the audit log: the BI Supervisor alone.
@@ -135,6 +137,7 @@ describe('a bank: who reads what (spec §6.5)', () => {
       'GET /v1/instructions/{id}': bankBusiness,
       'GET /v1/conversions': bankBusiness,
       'GET /v1/rd/balance': bankBusiness,
+      'GET /v1/rd/module-notices': bankBusiness,
       'GET /v1/rd/transfers': bankBusiness,
       'GET /v1/rd/transfer-limits': bankBusiness,
       'GET /v1/dfabi/balances': bankBusiness,

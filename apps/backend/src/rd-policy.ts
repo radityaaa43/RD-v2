@@ -400,7 +400,18 @@ export async function checkRdPolicyChange(db: pg.Pool | pg.PoolClient, change: R
   }
   const current = await currentRdPolicy(db);
   if (!current) throw new Problem(409, 'rd-not-active', 'RD has no active Asset Instance');
+  await requireCarriedOver(db, current.instanceId, change);
   applyChange(current.policy, change);
+}
+
+/** While an approved module replacement waits, the policy takes no Wallet that the new module was not deployed with. */
+async function requireCarriedOver(db: pg.Pool | pg.PoolClient, instanceId: string, change: RdPolicyChange) {
+  if (!('wallet' in change)) return;
+  const { rowCount } = await db.query(
+    `SELECT 1 FROM module_replacement WHERE instance_id = $1 AND module = 'RdPolicy' AND status IN ('APPROVED', 'ANNOUNCED', 'CANCELLING') AND NOT carried @> $2`,
+    [instanceId, JSON.stringify([{ organizationId: change.organizationId, wallet: change.wallet }])],
+  );
+  if (rowCount) throw new Problem(409, 'module-replacement-waiting', 'A module replacement of RD waits for its time: a Wallet new to the RD policy is added after it');
 }
 
 /**
@@ -415,6 +426,7 @@ export async function approveRdPolicyChange(db: pg.PoolClient, instruction: { id
   const current = await currentRdPolicy(db, rd.instanceId);
   if (!current) throw new Problem(409, 'rd-not-active', 'RD has no active Asset Instance');
   if (current.pending) throw new Problem(409, 'rd-policy-pending', 'An earlier RD policy change still awaits the hook');
+  await requireCarriedOver(db, rd.instanceId, change);
   let policy = current.policy;
   for (const [i, step] of steps(current.policy, change).entries()) {
     policy = applyChange(policy, step);

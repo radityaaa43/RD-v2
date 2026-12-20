@@ -79,7 +79,34 @@ export async function ensureRd(u: Users): Promise<Instance> {
   const existing = page.items.find((i) => i.seriesCode === 'RD' && i.status === 'ACTIVE');
   const rd = existing ? ((await u.bi.operator.get(`/v1/asset-instances/${existing.id}`)).body as Instance) : await deployInstance(u, { terms: rdTerms });
   await discoveredByEveryBank(u, 'RD');
+  await currentPolicyModule(u);
   return rd;
+}
+
+/**
+ * Brings RD's policy module up to the version these backends carry (ADR-0025), while RD circulates: prepared, approved by a
+ * second person, announced to every bank, in use from its time. The policy and every balance stay.
+ */
+async function currentPolicyModule(u: Users) {
+  const modules = async () =>
+    (await u.bi.policyAdmin.get('/v1/rd/modules')).body as {
+      modules: { module: string; replaceable: boolean }[];
+      replacements: { id: string; status: string; failure: string | null }[];
+    };
+  if (!(await modules()).modules.some((m) => m.module === 'RdPolicy' && m.replaceable)) return;
+  const said = async () => ({ policy: (await u.bi.policyAdmin.get('/v1/rd/policy')).body, balances: await Promise.all([u.bri, u.mandiri, u.bca].map(async (bank) => String(await rdBalance(bank.viewer)))) });
+  const before = await said();
+  const latest = (status: string, timeoutMs = minutes(5)) => until(async () => (await modules()).replacements[0]!, (r) => r.status === status || r.status === 'CANCELLED', timeoutMs);
+
+  const made = await u.bi.policyAdmin.post('/v1/rd/modules/replacements', { module: 'RdPolicy' });
+  expect(made.status, JSON.stringify(made.body)).toBe(201);
+  expect(await latest('READY')).toMatchObject({ status: 'READY' });
+  await instructed(u.bi.policyAdmin, u.bi.approver, 'rd.module.replace', { replacementId: made.body.id, activateAt: new Date(Date.now() + minutes(2)).toISOString(), reason: 'The version of this checkout' });
+  for (const bank of [u.bri, u.mandiri, u.bca]) {
+    await until(() => bank.viewer.get('/v1/rd/module-notices'), (r) => r.body.some((n: { id: string }) => n.id === made.body.id), minutes(3));
+  }
+  expect(await latest('INSTALLED', minutes(10))).toMatchObject({ status: 'INSTALLED', failure: null });
+  expect(await said()).toEqual(before);
 }
 
 /** Makes RD Wallets eligible by a BI Policy Administrator's change and a BI Approver's check (rd.policy.change, FR-13). */

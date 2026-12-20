@@ -85,6 +85,31 @@
       }
     }
   },
+  "rd.module.announced": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "rd.module.announced v1: BI replaces a module of the RD hook at a set time, BI to every bank",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["replacementId", "module", "version", "activateAt"],
+      "properties": {
+        "replacementId": { "type": "string", "format": "uuid" },
+        "module": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "version": { "type": "string", "minLength": 1, "maxLength": 200, "description": "The contract and the hash of its creation code" },
+        "activateAt": { "type": "string", "format": "date-time" }
+      }
+    }
+  },
+  "rd.module.cancelled": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "rd.module.cancelled v1: an announced replacement does not happen; the module in use stays, BI to every bank",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["replacementId"],
+      "properties": { "replacementId": { "type": "string", "format": "uuid" } }
+    }
+  },
   "calendar.acknowledgement": {
     "1": {
       "$schema": "http://json-schema.org/draft-07/schema#",

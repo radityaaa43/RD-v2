@@ -11,6 +11,7 @@ import { receiveInstanceCleared, receiveInstanceCompromised } from './integrity.
 import { receiveRedemptionNotification, receiveRedemptionPaid } from './maturity-redemptions.ts';
 import { enqueueMessage, type MessageHandlers, type Messaging } from './messaging.ts';
 import { receiveAwardAtom, receiveAwardNotification, receiveAwardPrepared, receiveAwardRefused } from './primary-awards.ts';
+import { receiveModuleAnnounced, receiveModuleCancelled } from './rd-modules.ts';
 import { receiveConversionCancel, receiveConversionLock, receiveRedemptionResult, receiveRedemptionStatus } from './redemptions.ts';
 import { receiveTradeAcceptance, receiveTradeAtom, receiveTradeCancellation, receiveTradePrepared, receiveTradeProposal, receiveTradeRejection, receiveTradeTransfer } from './secondary-trades.ts';
 
@@ -35,6 +36,8 @@ export const messageHandlers: MessageHandlers = {
   'conversion.cancel': receiveConversionCancel,
   'instance.compromised': receiveInstanceCompromised,
   'instance.cleared': receiveInstanceCleared,
+  'rd.module.announced': receiveModuleAnnounced,
+  'rd.module.cancelled': receiveModuleCancelled,
   'auction.announcement': receiveAuctionAnnouncement,
   'auction.bid': receiveAuctionBid,
   'auction.bid.result': receiveBidResult,
