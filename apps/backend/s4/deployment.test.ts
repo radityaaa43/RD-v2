@@ -3,6 +3,7 @@
 import { X509Certificate, randomUUID } from 'node:crypto';
 import { keccak256 } from 'ethers';
 import { describe, expect, test } from 'vitest';
+import { minutes, until } from './api.ts';
 import {
   frontendUrl,
   fromBackend,
@@ -47,10 +48,16 @@ describe('every stack runs against its own Organization\'s nodes (spec §3.3)', 
   test.each(orgs)('%s backend started against its own Paladin node, which names itself after the Organization', async (org) => {
     const env = await backendEnv(org);
     expect([env.PALADIN_URL, env.BESU_URL, env.IPFS_URL]).toEqual(Object.values(nodeUrls(org)));
-    const started = (await kubectl(namespaceOf(org), 'logs', 'deploy/backend'))
-      .split('\n')
-      .filter((line) => line.includes('"Paladin node"'))
-      .map((line) => (JSON.parse(line) as { paladin: unknown }).paladin);
+    // An earlier test may have restarted the backend a moment ago: it names its node once it has started.
+    const started = await until(
+      async () =>
+        (await kubectl(namespaceOf(org), 'logs', 'deploy/backend'))
+          .split('\n')
+          .filter((line) => line.includes('"Paladin node"'))
+          .map((line) => (JSON.parse(line) as { paladin: unknown }).paladin),
+      (nodes) => nodes.length > 0,
+      minutes(0.5),
+    );
     expect(started.at(-1)).toMatchObject({ ok: true, node: org });
     saveEvidence(`backend-start-${org}`, { org, nodes: nodeUrls(org), paladin: started.at(-1) });
   });

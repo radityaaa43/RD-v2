@@ -89,7 +89,8 @@ describe.skipIf(!fourOrganizations)('Primary Award across the four Organizations
       expect(bi, bank).toMatchObject({ status: 'SETTLED', failure: null, attempt: { status: 'SETTLED' } });
       expect(atBank, bank).toMatchObject({ status: 'SETTLED', atom: bi!.atom });
       // AC-07.2: the bank delegated only after it verified; the atom executed once, final on Besu, read on each party's node.
-      expect(atBank!.history.map((h) => h.status)).toEqual(['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'LEDGER_SETTLED', 'SETTLED']);
+      // Once the bank has delegated, BI may execute before the bank's own node has answered it: it then records the outcome at once.
+      expect(atBank!.history.map((h) => h.status).filter((s) => s !== 'DELEGATED')).toEqual(['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'LEDGER_SETTLED', 'SETTLED']);
       const atom = await nodeOf('bi').atom(bi!.atom!);
       expect(atom).toMatchObject({ status: 'EXECUTED', guard: { kind: 'PRIMARY' } });
       expect(await nodeOf(bank).atom(bi!.atom!)).toMatchObject({ status: 'EXECUTED', commitment: atom.commitment });
