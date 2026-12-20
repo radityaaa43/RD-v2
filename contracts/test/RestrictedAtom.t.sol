@@ -316,24 +316,29 @@ contract RestrictedAtomTest is RestrictedAtomBase {
         cumCoupon.cancel();
     }
 
-    function test_T23_aRedemptionAtomCannotExecuteBeforeMaturity() public {
-        vm.prank(makeAddr("bi.atom.redeem-1"));
-        RestrictedAtom redemption = factory.create(
-            _settlement(SettlementDeadlineGuard.Kind.REDEMPTION, MATURITY + 7 days),
-            _legs(),
-            _releases(),
-            _pair(makeAddr("bri.atom.redeem-1"), makeAddr("bi.atom.redeem-1")),
-            _pair(makeAddr("bri.atom.redeem-1"), makeAddr("bi.atom.redeem-1"))
-        );
-        atom = redemption;
+    /// A redemption pays only as the holding is burned: nobody but the Series' own group runs its atom.
+    function test_aRedemptionAtomIsRunByTheSeriesGroupAlone() public {
+        address creator = makeAddr("bi.atom.redeem-1");
+        address series = registry.instance(SERIES).registration.group;
+        address[] memory alone = new address[](1);
+        address[] memory cancellers = new address[](1);
+        (alone[0], cancellers[0]) = (creator, creator);
+        RestrictedAtomFactory.Settlement memory settlement =
+            _settlement(SettlementDeadlineGuard.Kind.REDEMPTION, MATURITY + 7 days);
+        vm.startPrank(creator);
+        vm.expectRevert(RestrictedAtomFactory.InvalidAtom.selector);
+        factory.create(settlement, _legs(), _releases(), alone, cancellers);
+        vm.expectRevert(RestrictedAtomFactory.InvalidAtom.selector);
+        factory.create(settlement, _legs(), _releases(), _pair(series, creator), cancellers);
+        alone[0] = series;
+        atom = factory.create(settlement, _legs(), _releases(), alone, cancellers);
+        vm.stopPrank();
         _delegateBoth();
-        vm.warp(MATURITY - 1);
-        vm.expectRevert(SettlementDeadlineGuard.NotMatured.selector);
-        vm.prank(makeAddr("bi.atom.redeem-1"));
-        redemption.execute();
-        vm.warp(MATURITY);
-        vm.prank(makeAddr("bi.atom.redeem-1"));
-        redemption.execute();
+        vm.prank(creator);
+        vm.expectRevert(abi.encodeWithSelector(RestrictedAtom.NotExecutor.selector, creator));
+        atom.execute();
+        vm.prank(series);
+        atom.execute();
     }
 
     // ---- one outcome ----

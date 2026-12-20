@@ -4,7 +4,7 @@ pragma solidity ^0.8.28;
 import {Debit, DebitApproval, IRdObligation} from "./IRdModules.sol";
 import {AWARD_PAYMENT, DVP_CASH, TRANSFER} from "./RdKinds.sol";
 import {RdCoreHook} from "./RdCoreHook.sol";
-import {RdModule} from "./RdModule.sol";
+import {HookModule} from "./HookModule.sol";
 
 /// @title RdObligation
 /// @notice What a bank agreed BI may debit, and in which order. The bank signs every term with its RD Wallet's key; BI's
@@ -13,7 +13,7 @@ import {RdModule} from "./RdModule.sol";
 ///      `MandateGuard`, under the entry's id, in the transaction of the transfer. The signature names the RD token, not
 ///      this contract, so a later module honours it.
 ///      ponytail: one transfer per entry. Netting and interbank lending come with a later module, under the same interface.
-contract RdObligation is RdModule, IRdObligation {
+contract RdObligation is HookModule, IRdObligation {
     error UnknownPurpose();
     error InvalidTerms();
     error InvalidSignature();
@@ -65,7 +65,10 @@ contract RdObligation is RdModule, IRdObligation {
     mapping(bytes32 id => Obligation) internal _obligations;
     mapping(address payer => bytes32[]) internal _waiting;
 
-    constructor(RdCoreHook core_, uint256 chainId_) RdModule(core_, core_.OBLIGATION()) {
+    RdCoreHook public immutable core;
+
+    constructor(RdCoreHook core_, uint256 chainId_) HookModule(core_, core_.OBLIGATION()) {
+        core = core_;
         if (chainId_ == 0) revert InvalidTerms();
         chainId = chainId_;
     }
@@ -146,7 +149,7 @@ contract RdObligation is RdModule, IRdObligation {
 
     /// @notice A Wallet pays itself, or locks its RD for a DvP. BI pays the payer's next entry, named in `data`, exactly as
     ///         signed. BI burns nobody's RD here: no such purpose is agreed.
-    function authorizeDebit(Debit calldata d) external onlyCore returns (DebitApproval memory a) {
+    function authorizeDebit(Debit calldata d) external onlyHook returns (DebitApproval memory a) {
         if (d.sender == d.from) {
             if (d.lockId == bytes32(0)) a.kind = TRANSFER;
             else if (d.data.length == 0) a.kind = DVP_CASH;

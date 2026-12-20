@@ -20,15 +20,15 @@ describe('Product management', () => {
 
   const create = (session: Session, payload: object) => stack.app.inject({ method: 'POST', url: '/v1/products', ...session, payload });
 
-  it('creates an SRBI Product with the §2.5 preset on the Discount Module, and deploys or pins nothing', async () => {
-    const res = await create(operator, { name: 'SRBI', preset: 'SRBI', contractModule: 'discount-module/1.0.0' });
+  it('creates an SRBI Product with the §2.5 preset on the Cashflow Module, and deploys or pins nothing', async () => {
+    const res = await create(operator, { name: 'SRBI', preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' });
 
     expect(res.statusCode).toBe(201);
     expect(res.json()).toMatchObject({
       name: 'SRBI',
       preset: 'SRBI',
       assetTemplate: 'fixed-income-bond',
-      contractModule: 'discount-module/1.0.0',
+      contractModule: 'cashflow-module/1.0.0',
       makerId: operator.user.id,
       configuration: {
         issuer: 'BI',
@@ -49,8 +49,8 @@ describe('Product management', () => {
     expect(swarm.size).toBe(0);
   });
 
-  it('creates an SBN Product with the §2.5 preset on the Fixed Coupon Module', async () => {
-    const res = await create(operator, { name: 'SBN Simulasi', preset: 'SBN', contractModule: 'fixed-coupon-module/1.0.0' });
+  it('creates an SBN Product with the §2.5 preset on the Cashflow Module', async () => {
+    const res = await create(operator, { name: 'SBN Simulasi', preset: 'SBN', contractModule: 'cashflow-module/1.0.0' });
 
     expect(res.statusCode).toBe(201);
     expect(res.json().configuration).toMatchObject({
@@ -76,27 +76,20 @@ describe('Product management', () => {
     expect(res.json().type).toBe('urn:rd-v2:problem:module-not-approved');
   });
 
-  it('refuses an approved Contract Module that is not compatible with the preset', async () => {
-    const res = await create(operator, { name: 'SRBI coupon', preset: 'SRBI', contractModule: 'fixed-coupon-module/1.0.0' });
-
-    expect(res.statusCode).toBe(422);
-    expect(res.json().type).toBe('urn:rd-v2:problem:module-incompatible');
-  });
-
   it('refuses a second Product with the same name', async () => {
-    expect((await create(operator, { name: 'SRBI', preset: 'SRBI', contractModule: 'discount-module/1.0.0' })).statusCode).toBe(409);
+    expect((await create(operator, { name: 'SRBI', preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' })).statusCode).toBe(409);
   });
 
   it('is created by a BI Operator only', async () => {
-    expect((await create(approver, { name: 'SRBI B', preset: 'SRBI', contractModule: 'discount-module/1.0.0' })).statusCode).toBe(403);
+    expect((await create(approver, { name: 'SRBI B', preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' })).statusCode).toBe(403);
   });
 
   it('lists Products with their configuration', async () => {
     const page = (await stack.app.inject({ method: 'GET', url: '/v1/products', cookies: approver.cookies })).json();
 
     expect(page.items.map((p: { name: string; contractModule: string }) => [p.name, p.contractModule])).toEqual([
-      ['SRBI', 'discount-module/1.0.0'],
-      ['SBN Simulasi', 'fixed-coupon-module/1.0.0'],
+      ['SRBI', 'cashflow-module/1.0.0'],
+      ['SBN Simulasi', 'cashflow-module/1.0.0'],
     ]);
   });
 });

@@ -5,19 +5,16 @@ import {
   bidWindow,
   canDeploySeries,
   cancelsAward,
-  canProposeInventoryBurn,
   canProposeMint,
   canProposeTranche,
   canSetAwards,
   canRequestCouponOverride,
   decidesAwards,
   decidesInstruction,
-  decidesInventoryBurn,
   decidesMint,
   decidesSweep,
   canProposeSweep,
   decidesTranche,
-  redeems,
   redemptionEventActions,
   requestsRetirement,
   retirementActions,
@@ -176,9 +173,9 @@ test('either bank cancels a DvP until it settles; a FoP trade has nothing to can
   assert.deepEqual(tradeActions(dvp('BUY', 'PREPARED'), { id: 'viewer', roles: ['bank.viewer'] }, now), []);
 });
 
-test('a BI Approver decides every DFABI policy change, never its own', () => {
+test('a BI Approver decides every DFABI policy change and the declaration of COMPROMISED, never its own', () => {
   const biApprover = { id: 'bi-approver', roles: ['bi.approver'] };
-  for (const operation of ['dfabi.market-status', 'dfabi.eligibility', 'dfabi.freeze', 'dfabi.pause']) {
+  for (const operation of ['dfabi.market-status', 'dfabi.eligibility', 'dfabi.freeze', 'dfabi.pause', 'instance.declare-compromised']) {
     assert.equal(decidesInstruction({ operation, status: 'pending', makerId: 'policy-admin' }, biApprover), true);
     assert.equal(decidesInstruction({ operation, status: 'pending', makerId: biApprover.id }, biApprover), false);
   }
@@ -197,25 +194,6 @@ test('a BI Operator asks to release a Coupon Event the backend reports held; not
   assert.equal(canRequestCouponOverride({ held: true }, approver), false);
   // A blocked beneficiary, a step still waiting on the ledger or the happy path: not held.
   assert.equal(canRequestCouponOverride({ held: false }, operator), false);
-});
-
-test('a BI Operator proposes the inventory burn once the mint is final and every Award of the Tranche is terminal', () => {
-  const minted = { status: 'APPROVED', minted: { transactionHash: '0x1', blockNumber: 1 } };
-  assert.equal(canProposeInventoryBurn(minted, ['SETTLED', 'CANCELLED', 'FAILED'], [], operator), true);
-  assert.equal(canProposeInventoryBurn(minted, ['SETTLED'], [{ status: 'REJECTED' }], operator), true);
-  assert.equal(canProposeInventoryBurn(minted, ['SETTLED', 'CANCELLING'], [], operator), false);
-  assert.equal(canProposeInventoryBurn(minted, [], [], operator), false);
-  assert.equal(canProposeInventoryBurn({ status: 'APPROVED', minted: null }, ['CANCELLED'], [], operator), false);
-  assert.equal(canProposeInventoryBurn(minted, ['CANCELLED'], [{ status: 'PENDING_APPROVAL' }], operator), false);
-  assert.equal(canProposeInventoryBurn(minted, ['CANCELLED'], [{ status: 'APPROVED' }], operator), false);
-  assert.equal(canProposeInventoryBurn(minted, ['CANCELLED'], [], approver), false);
-});
-
-test('a BI Approver decides a pending inventory burn, never its maker', () => {
-  assert.equal(decidesInventoryBurn({ status: 'PENDING_APPROVAL', makerId: operator.id }, approver), true);
-  assert.equal(decidesInventoryBurn({ status: 'PENDING_APPROVAL', makerId: approver.id }, approver), false);
-  assert.equal(decidesInventoryBurn({ status: 'APPROVED', makerId: operator.id }, approver), false);
-  assert.equal(decidesInventoryBurn({ status: 'PENDING_APPROVAL', makerId: 'x' }, operator), false);
 });
 
 test('a Bank Operator cancels a Primary Award only before its atom is final (T16-B)', () => {
@@ -237,32 +215,17 @@ test('a BI Approver, never the maker, then the Issuer Representative, neither ma
   assert.deepEqual(redemptionEventActions({ ...issuer, status: 'FUNDED' }, issuerRep), []);
 });
 
-test("only a Bank Operator redeems its bank's open Redemption", () => {
-  const bankOperator = { id: 'bank-operator', roles: ['bank.operator'] };
-  assert.equal(redeems({ status: 'OPEN' }, bankOperator), true);
-  assert.equal(redeems({ status: 'DELEGATED' }, bankOperator), false);
-  assert.equal(redeems({ status: 'OPEN' }, { id: 'viewer', roles: ['bank.viewer'] }), false);
-});
-
-test('a BI Operator proposes the proceeds sweep once every Award is terminal, an Award settled and the unsold inventory is burned', () => {
-  const minted = { status: 'APPROVED', amount: '3000000000', minted: { transactionHash: '0x1', blockNumber: 1 } };
-  const awards = [
-    { status: 'SETTLED', nominal: '1000000000' },
-    { status: 'CANCELLED', nominal: '2000000000' },
-  ];
-  const burned = [{ status: 'APPROVED', amount: '2000000000', burned: { transactionHash: '0x2', blockNumber: 2 } }];
-  assert.equal(canProposeSweep(minted, awards, burned, [], operator), true);
-  assert.equal(canProposeSweep(minted, awards, burned, [{ status: 'REJECTED' }], operator), true);
-  assert.equal(canProposeSweep(minted, awards, burned, [{ status: 'PENDING_APPROVAL' }], operator), false);
-  assert.equal(canProposeSweep(minted, awards, burned, [], approver), false);
-  // Unsold inventory not burned yet, or its burn not final.
-  assert.equal(canProposeSweep(minted, awards, [], [], operator), false);
-  assert.equal(canProposeSweep(minted, awards, [{ status: 'APPROVED', amount: '2000000000', burned: null }], [], operator), false);
-  // Everything sold: nothing to burn.
-  assert.equal(canProposeSweep({ ...minted, amount: '1000000000' }, [awards[0]!], [], [], operator), true);
-  // An Award not terminal, or no Award settled.
-  assert.equal(canProposeSweep(minted, [awards[0]!, { status: 'CANCELLING', nominal: '2000000000' }], burned, [], operator), false);
-  assert.equal(canProposeSweep({ ...minted, amount: '2000000000' }, [awards[1]!], burned, [], operator), false);
+test('a BI Operator proposes the proceeds sweep once the issuance is authorized, every Award is terminal and one settled', () => {
+  const authorized = { status: 'APPROVED' };
+  const awards = [{ status: 'SETTLED' }, { status: 'CANCELLED' }];
+  assert.equal(canProposeSweep(authorized, awards, [], operator), true);
+  assert.equal(canProposeSweep(authorized, awards, [{ status: 'REJECTED' }], operator), true);
+  assert.equal(canProposeSweep(authorized, awards, [{ status: 'PENDING_APPROVAL' }], operator), false);
+  assert.equal(canProposeSweep(authorized, awards, [], approver), false);
+  assert.equal(canProposeSweep({ status: 'PENDING_APPROVAL' }, awards, [], operator), false);
+  assert.equal(canProposeSweep(authorized, [{ status: 'SETTLED' }, { status: 'CANCELLING' }], [], operator), false);
+  assert.equal(canProposeSweep(authorized, [{ status: 'CANCELLED' }], [], operator), false);
+  assert.equal(canProposeSweep(authorized, [], [], operator), false);
 });
 
 test('a BI Approver decides a pending proceeds sweep, never its maker', () => {

@@ -11,7 +11,8 @@ import { scriptedIpfs } from './scripted-ipfs.ts';
 import { scriptedBesu } from './scripted-besu.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
-import { leaseGuardAddress } from './issuance-stacks.ts';
+import { hookContracts } from './issuance-stacks.ts';
+import { approvedRdPolicyChange } from './rd-policy-change.ts';
 
 const rdTerms = { tokenName: 'Rupiah Digital', symbol: 'RD', currency: 'IDR', ledgerScale: 4, mockRtgsConversionAccount: 'bi.rd.technical', businessCalendar: 'IDJA-2026-v1' };
 const minutes = (n: number) => n * 60_000;
@@ -75,7 +76,7 @@ describe('mirror correction after a failed callback', { timeout: 30_000 }, () =>
     mockRtgs = mockRtgsAdapter(`http://127.0.0.1:${(rtgs.app.server.address() as AddressInfo).port}`, apiToken);
     const polling = { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20, reconciliationIntervalMs: 50 };
     [bi, bri] = await Promise.all([
-      startPeerStack('bi', biCreds, { paladin: scriptedPaladin({ node: 'bi', blockHeight: 1 }, ledger), besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs }, { ...polling, notoBaseline: ledger.baseline, leaseGuardAddress }),
+      startPeerStack('bi', biCreds, { paladin: scriptedPaladin({ node: 'bi', blockHeight: 1 }, ledger), besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs }, { ...polling, notoBaseline: ledger.baseline, ...hookContracts }),
       startPeerStack('bank', briCreds, { paladin: scriptedPaladin({ node: 'bri', blockHeight: 1 }, ledger) }, polling),
     ]);
     await bi.reloadPeers([peerEntry(briCreds, bri.url)]);
@@ -96,6 +97,8 @@ describe('mirror correction after a failed callback', { timeout: 30_000 }, () =>
       async () => (await bi.stack.app.inject({ method: 'GET', url: `/v1/asset-instances/${id}`, cookies: biOperator.cookies })).json(),
       (i) => i.status === 'ACTIVE',
     ));
+    // RD is issued only to an eligible Wallet.
+    expect(await approvedRdPolicyChange(bi.stack.app, policyAdmin, biApprover, { change: 'eligibility', organizationId: 'bri', wallet: 'bri.rd.settlement', eligible: true })).not.toBeNull();
     // BRI holds 100,000 RD.
     const made = await bri.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...briOperator, payload: { operation: 'rd.issuance', payload: { amount: '1000000000' } } });
     await bri.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...briApprover });

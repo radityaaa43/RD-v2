@@ -7,6 +7,8 @@
 # also set on every bank backend: a party delegates to an atom only once it has checked both (spec §5.0), and reads the atom's code on BESU_URL.
 # LEASE_GUARD_ADDRESS (spec §9.6): the LeaseGuard whose keeper is BI's bi.lease.keeper; without it nothing deploys. BI's backend renews
 # its lease (LEASE_RENEW_MS, default 5 minutes; LEASE_VALID_MS, default 10 minutes) only while its startup barrier is READY.
+# MANDATE_GUARD_ADDRESS and AWARD_PAYMENTS_ADDRESS are set on bi-backend too: its saga binds every new hook to them; without them
+# nothing deploys.
 # With the devnet up: docker compose -f infra/local/compose.yaml -f infra/devnet/compose.yaml up --build --detach
 # The backends join kind's Docker network and reach the node's RPC NodePort on the kind node.
 services:

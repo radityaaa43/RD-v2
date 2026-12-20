@@ -1,26 +1,24 @@
-// Maturity and Redemption (spec §5.10, §4.6, FR-11): one Redemption Event per Series, funded once, then one atom per holder.
+// Maturity and Redemption (spec §5.10, §4.6, FR-11, ADR-0026): one Redemption Event per Series, funded once, then one atom
+// per holder.
 //
 // - Redemption Event (BI): a BI Operator takes the Checkpoint snapshot at the Series' trading cutoff (record-snapshot.ts),
 //   which gives each holder bank's Redemption Entitlement: its Nominal, paid at face. A BI Approver approves (never its
-//   maker); an SBN Series also needs the Issuer Representative's approval. Funding then runs once: Mock RTGS debits the
-//   Issuer's simulated account (the Government's RKUN for SBN, BI Monetary Operations for SRBI) to BI's RD technical
-//   account, the RD hook registers the event's funding reference, and `bi.rd.minter` mints the total to `bi.rd.treasury`
-//   once, where the hook reserves it for the event. `bi.policy.admin` registers one REDEMPTION Payment Authorization per
-//   Entitlement, each paid from that reserve,
-//   the DFABI hook moves to TRADING_CLOSED, and each bank is sent its own Entitlement (FUNDED). At Maturity the DFABI hook
-//   moves to MATURED. The registry mirrors both statuses (#102). The event is SETTLED once every holder is paid.
-// - Redemption (per holder, a `dfabi.redemption` Settlement Attempt on both sides): nothing burns until the holder bank's
-//   Operator redeems. The bank burn-locks its own DFABI holding with its own Signing Identity (only its spendable holding:
-//   holdings locked in an expired trade are recovered first) and sends the burn-lock (PREPARED). BI checks the burn-lock on
-//   its own node, locks the principal in the Treasury Wallet and prepares it to the bank's RD Settlement Wallet naming the
-//   Payment Authorization (the RD hook moves it AUTHORIZED → RESERVED), creates the REDEMPTION atom (guard
-//   t_maturity ≤ t_exec < D_redemption, the burn, the RD spend) and sends it. Each side verifies the atom and delegates its
-//   own lock (DELEGATED). BI executes from Maturity (EXECUTING); the atom final is LEDGER_SETTLED; SETTLED once the locks
-//   ended and, on BI, the hook's `handleDelegateUnlock` consumed the authorization.
-// - A missed D_redemption ends one attempt, never the obligation: each side's Recovery Engine returns its own lock (the
-//   cancelled atom releases both, and the RD hook moves the authorization to RELEASED), and the Redemption goes back to
-//   OPEN for the bank to redeem again. A RESERVED authorization is never reserved again, and BI starts a new attempt only
-//   once its last one ended.
+//   maker); an SBN Series also needs the Issuer Representative's approval. The DFABI hook then moves to TRADING_CLOSED and
+//   `bi.coupon.servicer` registers the list in the Series' module, which sets every listed unit aside. Funding runs once:
+//   Mock RTGS debits the Issuer's simulated account (the Government's RKUN for SBN, BI Monetary Operations for SRBI) to BI's
+//   RD technical account, the RD hook registers the event's funding reference, and `bi.rd.minter` mints the total to
+//   `bi.rd.treasury` once, where the hook reserves it for the event. The same list gives one Payment Authorization per
+//   Entitlement, and each bank is sent its own Entitlement (FUNDED). At Maturity the DFABI hook moves to MATURED. The
+//   registry mirrors both statuses (#102). The event is SETTLED once every holder is paid.
+// - Redemption (per holder, a `dfabi.redemption` Settlement Attempt on BI): the bank does nothing. From Maturity BI locks
+//   the principal in the Treasury Wallet for the bank's RD Settlement Wallet, naming the Payment Authorization (the RD hook
+//   moves it AUTHORIZED → RESERVED), creates the REDEMPTION atom, which holds that payment only and which only the Series'
+//   hook group may execute, and hands the lock to it (DELEGATING). `bi.dfabi.redemption` then burns the holding
+//   (EXECUTING): the hook allows the burn only with the atom that pays for it, and executes that atom in the same Besu
+//   transaction. The atom final is LEDGER_SETTLED; SETTLED once the RD outputs are confirmed and the hook's callback
+//   consumed the authorization. BI then tells the bank, which checks the payment on its own node (redemption.paid).
+// - A missed D_redemption ends one attempt, never the obligation: the Recovery Engine cancels the atom, which returns the
+//   principal to the Treasury Wallet (the RD hook moves the authorization to RELEASED), and BI starts a new attempt.
 import { randomBytes } from 'node:crypto';
 import { AbiCoder, id as keccakText, keccak256 } from 'ethers';
 import type { FastifyBaseLogger, FastifyInstance, FastifyRequest } from 'fastify';
@@ -29,7 +27,7 @@ import { atomSigningIdentity, verifyAtom } from './atoms.ts';
 import { audit, refuse } from './audit.ts';
 import type { BesuAdapter } from './besu.ts';
 import type { Envelope } from './business-message.ts';
-import { conversionReferenceCommitment } from './commitments.ts';
+import { conversionReferenceCommitment, entitlementBatchCommitment, paymentKey } from './commitments.ts';
 import { biOrganizationId, type OrganizationConfig } from './config.ts';
 import { transaction } from './db.ts';
 import { dfabiSigningIdentities, rdInstance, rdSigningIdentities } from './instances.ts';
@@ -39,19 +37,19 @@ import { enqueueMessage } from './messaging.ts';
 import { reserveMint } from './mint-room.ts';
 import { book } from './giro.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
-import { paymentTypes, type AuthorizationStatus, type HookGroup, type PaladinAdapter, type PreparedLock } from './paladin.ts';
+import { cashflowKinds, par, paymentData, rdKinds, redemptionData, type AuthorizationStatus, type HookGroup, type PaladinAdapter, type PreparedLock } from './paladin.ts';
 import type { PeerDirectory } from './peers.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 import type { ProductConfiguration } from './products.ts';
-import { recordSnapshot, SnapshotRefusal } from './record-snapshot.ts';
+import { anyLocked, recordSnapshot, SnapshotRefusal } from './record-snapshot.ts';
 import type { Attempt, RecoveryEngine } from './recovery.ts';
 
 export const redemptionEventStatuses = ['SNAPSHOT_FAILED', 'PENDING_APPROVAL', 'PENDING_ISSUER_APPROVAL', 'APPROVED', 'FUNDED', 'SETTLED', 'REJECTED'] as const;
 type EventStatus = (typeof redemptionEventStatuses)[number];
-export const redemptionStatuses = ['OPEN', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'EXECUTING', 'LEDGER_SETTLED', 'SETTLED', 'RECOVERY_PENDING'] as const;
+export const redemptionStatuses = ['OPEN', 'PREPARING', 'PREPARED', 'DELEGATING', 'EXECUTING', 'LEDGER_SETTLED', 'SETTLED', 'RECOVERY_PENDING'] as const;
 type RedemptionStatus = (typeof redemptionStatuses)[number];
 /** Before the atom is final: what recovery may still return. */
-const recoverable: RedemptionStatus[] = ['PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'EXECUTING'];
+const recoverable: RedemptionStatus[] = ['PREPARING', 'PREPARED', 'DELEGATING', 'EXECUTING'];
 
 const operationType = 'dfabi.redemption';
 const fundingOperation = 'dfabi.redemption-funding';
@@ -62,7 +60,7 @@ const executionMarginSeconds = 15;
 /** DFABI.Status in the hook (spec §5.11). */
 const dfabiStatus = { TRADING_CLOSED: 3, MATURED: 4 } as const;
 
-type Leg = Omit<PreparedLock, 'receipt' | 'spendOutputs'> & { spendOutputs?: string[] };
+type Leg = Omit<PreparedLock, 'receipt'>;
 
 interface EventRow {
   id: string;
@@ -77,7 +75,7 @@ interface EventRow {
   holdings: { organizationId: string; owner: string; unlocked: string; locked: string }[] | null;
   total: string | null;
   conversion_reference: string | null;
-  funding: { salt?: string; rtgs?: object; mint?: { transactionHash: string; blockNumber: number }; matured?: boolean } | null;
+  funding: { salt?: string; batchSalt?: string; listed?: boolean; rtgs?: object; mint?: { transactionHash: string; blockNumber: number }; matured?: boolean } | null;
   failure: { code: string; message: string } | null;
   maker_id: string | null;
   checker_id: string | null;
@@ -102,11 +100,9 @@ interface RedemptionRow {
   authorization_status: AuthorizationStatus | null;
   history: { status: RedemptionStatus; at: string }[];
   attempt_number: number;
-  offer: { attemptNumber: number; deadline: number; lockId: string; spendCall: string; cancelCall: string; executor: string } | null;
   deadline: Date | null;
-  dfabi_lock: Leg | null;
-  rd_lock: Leg | null;
-  bank_executor: string | null;
+  /** BI: the Treasury lock. A bank: the RD outputs BI says it was paid with. */
+  rd_lock: (Partial<Leg> & { spendOutputs: string[] }) | null;
   atom: string | null;
   atom_transaction: string | null;
   finality: object | null;
@@ -122,7 +118,7 @@ const seconds = (d: Date) => Math.floor(d.getTime() / 1000);
 const eventIdOf = (instanceId: string) => keccakText(`${instanceId}/redemption`);
 /** One Redemption Entitlement per holder bank; also its Payment Authorization id in the RD hook. */
 const entitlementIdOf = (eventId: string, organizationId: string) => keccakText(`${eventId}/${organizationId}`);
-/** The commitment one attempt's atom binds: the Entitlement and the bank's attempt, the same on both sides. */
+/** The commitment one attempt's atom binds: the Entitlement and the attempt. */
 const redemptionCommitment = (entitlementId: string, attemptNumber: number) => keccak256(AbiCoder.defaultAbiCoder().encode(['bytes32', 'uint256'], [entitlementId, attemptNumber]));
 
 /** Moves a Redemption to its next status, recording it in its history; progress clears the last failure. */
@@ -151,28 +147,16 @@ export async function receiveRedemptionNotification(db: pg.PoolClient, e: Envelo
   );
 }
 
-/** redemption.prepared on BI: the holder bank's burn-lock for a new attempt, taken only while its Redemption is OPEN. */
-export async function receiveRedemptionPrepared(db: pg.PoolClient, e: Envelope) {
-  const p = e.payload as { entitlementId: string; attemptNumber: number; deadline: number; lockId: string; spendCall: string; cancelCall: string; executor: string };
-  const offer = { ...p, lockId: p.lockId.toLowerCase(), executor: p.executor.toLowerCase() };
-  const { rowCount } = await db.query(
-    `UPDATE redemption SET offer = $3, message_id = $4, updated_at = now()
-      WHERE entitlement_id = $1 AND organization_id = $2 AND status = 'OPEN' AND (offer IS NULL OR (offer->>'attemptNumber')::int < $5)`,
-    [p.entitlementId, e.senderOrganizationId, offer, e.messageId, p.attemptNumber],
-  );
-  if (!rowCount) console.error(JSON.stringify({ alert: 'redemption-prepared-unmatched', senderOrganizationId: e.senderOrganizationId }));
-}
-
-/** redemption.atom on the bank: the atom for its current attempt, taken once; its own check decides whether it delegates. */
-export async function receiveRedemptionAtom(db: pg.PoolClient, e: Envelope) {
+/** redemption.paid on the holder bank: what paid its Redemption Entitlement, which its own node must confirm. */
+export async function receiveRedemptionPaid(db: pg.PoolClient, e: Envelope) {
   if (e.senderOrganizationId !== biOrganizationId) {
-    console.error(JSON.stringify({ alert: 'redemption-atom-not-from-bi', senderOrganizationId: e.senderOrganizationId }));
+    console.error(JSON.stringify({ alert: 'redemption-paid-not-from-bi', senderOrganizationId: e.senderOrganizationId }));
     return;
   }
-  const a = e.payload as { entitlementId: string; attemptNumber: number; atom: string; transactionHash: string };
+  const p = e.payload as { entitlementId: string; atom: string; transactionHash: string; spendOutputs: string[] };
   await db.query(
-    `UPDATE redemption SET atom = $3, atom_transaction = $4, updated_at = now() WHERE entitlement_id = $1 AND attempt_number = $2 AND status = 'PREPARED' AND atom IS NULL`,
-    [a.entitlementId, a.attemptNumber, a.atom.toLowerCase(), a.transactionHash],
+    `UPDATE redemption SET atom = $2, atom_transaction = $3, rd_lock = $4, updated_at = now() WHERE entitlement_id = $1 AND status = 'OPEN' AND atom IS NULL`,
+    [p.entitlementId, p.atom.toLowerCase(), p.transactionHash, { spendOutputs: p.spendOutputs }],
   );
 }
 
@@ -229,7 +213,6 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
   const bi = organization.role === 'bi';
   const wallet = (fn: string) => organization.wallets.find((w) => w.function === fn)?.signingIdentity;
   const treasury = wallet('rd.treasury');
-  const holding = wallet('dfabi.holding');
 
   async function wait(r: RedemptionRow, why: string) {
     await pool.query('UPDATE redemption SET failure = $2, updated_at = now() WHERE entitlement_id = $1', [r.entitlement_id, `${r.status}: ${why}`.slice(0, 500)]);
@@ -245,7 +228,7 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
       operationType,
       businessReference: r.reference,
       parties: [r.organization_id, biOrganizationId],
-      signingIdentities: [bi ? treasury! : holding!, atomSigningIdentity(organization.id, `${r.reference}-${n}`)],
+      signingIdentities: [treasury!, atomSigningIdentity(organization.id, `${r.reference}-${n}`)],
       deadline,
       dTradeMs: Math.max(1, deadline.getTime() - now().getTime()),
     };
@@ -261,14 +244,14 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
       return false;
     }
     await transaction(pool, async (db) => {
-      await advance(db, r.entitlement_id, 'OPEN', { dfabi_lock: null, atom: null });
+      await advance(db, r.entitlement_id, 'OPEN', { atom: null });
       await engine.mark(attempt, 'CANCELLED', null, db);
     });
     return false;
   }
 
   async function ledgerSettled(r: RedemptionRow, attempt: Attempt, receipt?: { transactionHash: string; blockNumber: number }) {
-    const finality = { atom: r.atom, transactionHash: receipt?.transactionHash ?? attempt.transactions.execute?.transactionHash ?? null, blockNumber: receipt?.blockNumber ?? attempt.transactions.execute?.blockNumber ?? null };
+    const finality = { atom: r.atom, transactionHash: receipt?.transactionHash ?? attempt.transactions.burn?.transactionHash ?? null, blockNumber: receipt?.blockNumber ?? attempt.transactions.burn?.blockNumber ?? null };
     await transaction(pool, async (db) => {
       await advance(db, r.entitlement_id, 'LEDGER_SETTLED', { finality });
       await engine.mark(attempt, 'SETTLED', { atom: r.atom, status: 'EXECUTED' }, db);
@@ -286,18 +269,60 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
     const write = <T>(step: string, send: (key: string) => Promise<T>) => ledgerWrite(pool, `${fundingOperation}/${e.event_id}/${attempt.attemptNumber}/${step}`, unlessPending(paladin, send));
     const reference = e.conversion_reference ?? `RED-${e.id}`;
     const treasuryAddress = (await paladin.resolveSigningIdentity(treasury!)).toLowerCase();
+    // One CSPRNG salt per commitment, kept so a retry registers the same commitment (spec §2.8).
+    let funding = e.funding ?? {};
+    if (!funding.salt || !funding.batchSalt) {
+      const salt = () => `0x${randomBytes(32).toString('hex')}`;
+      funding = { ...funding, salt: funding.salt ?? salt(), batchSalt: salt() };
+      await pool.query('UPDATE redemption_event SET funding = $2 WHERE id = $1', [e.id, funding]);
+    }
+    const record = keccakText(`redemption-event/${e.id}`);
+
+    // After the trading cutoff only Redemption remains (spec §5.11), mirrored in the registry, which every Organization's
+    // backend reflects. Then the list, the same in both hooks: the module sets every listed unit aside.
+    await write('trading-closed', (key) => paladin.sendToHook(key, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setStatus', [dfabiStatus.TRADING_CLOSED, record]));
+    if (registry) await write('registry-trading-closed', (key) => paladin.setRegistryStatus(key, registry, dfabiSigningIdentities.registrar, e.instance_id, 'TRADING_CLOSED'));
+    const entitlements: { entitlementId: string; organizationId: string; owner: string; beneficiary: string; nominal: string }[] = [];
+    for (const h of e.holdings!) {
+      const beneficiary = (await paladin.resolveSigningIdentity(`${h.organizationId}.rd.settlement@${h.organizationId}`)).toLowerCase();
+      entitlements.push({ entitlementId: entitlementIdOf(e.event_id, h.organizationId), organizationId: h.organizationId, owner: h.owner, beneficiary, nominal: String(BigInt(h.unlocked) + BigInt(h.locked)) });
+    }
+    entitlements.sort((a, b) => (a.entitlementId < b.entitlementId ? -1 : 1));
+    const list = entitlements.map(({ entitlementId, beneficiary, nominal }) => ({ entitlementId, beneficiary, amount: nominal }));
+    const batch = entitlementBatchCommitment(chainId, { eventId: e.event_id, entitlements: list, salt: funding.batchSalt! });
+    if (!funding.listed) {
+      // ponytail: the whole list waits for the last open lock, which its owner's Recovery Engine returns by itself; the
+      // module also takes a list without a stuck unit and a later event for it, should one ever stay stuck.
+      if (await anyLocked(paladin, series.noto)) throw new Error('units of the Series are still in an open lock; the list waits until it ends');
+      await write('list', (key) =>
+        paladin.sendToHook(key, series.group, series.hook, dfabiSigningIdentities.couponServicer, 'registerEvent', [
+          {
+            eventId: e.event_id,
+            kind: cashflowKinds.REDEMPTION,
+            batchVersion: 1,
+            checkpoint: e.checkpoint!.blockNumber,
+            due: 0, // at the Series' own Maturity
+            termsReference: e.event_id,
+            factorAfter: par,
+            price: par,
+            commitment: batch,
+            salt: funding.batchSalt,
+          },
+          list,
+          entitlements.map(({ owner, nominal }) => ({ holder: owner, nominal })),
+          record,
+        ]),
+      );
+      funding = { ...funding, listed: true };
+      await pool.query('UPDATE redemption_event SET funding = $2 WHERE id = $1', [e.id, funding]);
+    }
+
     if (!e.conversion_reference) {
       // Nothing is debited while the RD hook would refuse the mint: asked again every poll.
       const refusal = await reserveMint(pool, paladin, rd, { organizationId: biOrganizationId, wallet: treasury!, amount: e.total!, perIssuance: false }, (db) =>
         db.query('UPDATE redemption_event SET conversion_reference = $2, failure = NULL WHERE id = $1', [e.id, reference]),
       );
       if (refusal) throw new Error(`not funded yet: ${refusal}`);
-    }
-    // One CSPRNG salt per commitment, kept so a retry registers the same commitment (spec §2.8).
-    let funding = e.funding ?? {};
-    if (!funding.salt) {
-      funding = { ...funding, salt: `0x${randomBytes(32).toString('hex')}` };
-      await pool.query('UPDATE redemption_event SET funding = $2 WHERE id = $1', [e.id, funding]);
     }
     const commitment = conversionReferenceCommitment(chainId, { reference, conversionType: 'REDEMPTION_FUNDING', wallet: treasuryAddress, amount: e.total!, salt: funding.salt! });
 
@@ -309,11 +334,13 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
       const confirmationId = (funding.rtgs as { confirmationId: string }).confirmationId;
       await write('register', (key) =>
         // Its own reference kind: reserved for the event, outside the per-issuance limit, never swept (spec §5.10, §5.11).
-        paladin.sendToHook(key, rd.group, rd.hook, rdSigningIdentities.conversionRegistrar, 'registerRedemptionFundingReference', [
+        paladin.sendToHook(key, rd.group, rd.hook, rdSigningIdentities.conversionRegistrar, 'registerConversionReference', [
           commitment,
-          e.event_id,
+          rdKinds.PRINCIPAL,
+          treasuryAddress,
           e.total,
           `0x${confirmationId.replaceAll('-', '').padStart(64, '0')}`,
+          e.event_id,
         ]),
       );
       if (barrier && !barrier.open()) throw new Error('the funding mint is held by the startup barrier');
@@ -324,27 +351,15 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
       await pool.query('UPDATE redemption_event SET funding = $2 WHERE id = $1', [e.id, funding]);
     }
 
-    // The funds reserved for the event: one REDEMPTION Payment Authorization per Entitlement, usable once.
-    const entitlements = e.holdings!.map((h) => ({ ...h, entitlementId: entitlementIdOf(e.event_id, h.organizationId), nominal: String(BigInt(h.unlocked) + BigInt(h.locked)) }));
-    const beneficiaries = new Map<string, string>();
-    for (const x of entitlements) {
-      const beneficiary = (await paladin.resolveSigningIdentity(`${x.organizationId}.rd.settlement@${x.organizationId}`)).toLowerCase();
-      beneficiaries.set(x.organizationId, beneficiary);
-      await write(`authorize/${x.organizationId}`, (key) =>
-        paladin.sendToHook(key, rd.group, rd.hook, rdSigningIdentities.policyAdmin, 'registerPaymentAuthorization', [x.entitlementId, paymentTypes.REDEMPTION, e.event_id, beneficiary, x.nominal]),
-      );
-    }
-    // After the trading cutoff only Redemption remains (spec §5.11): the hook opens the holders' burn-locks.
-    await write('trading-closed', (key) => paladin.sendToHook(key, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setStatus', [dfabiStatus.TRADING_CLOSED]));
-    // Mirrored in the registry (spec §5.11), which every Organization's backend reflects.
-    if (registry) await write('registry-trading-closed', (key) => paladin.setRegistryStatus(key, registry, dfabiSigningIdentities.registrar, e.instance_id, 'TRADING_CLOSED'));
+    // The funds reserved for the event: one Payment Authorization per Entitlement of the same list, each usable once.
+    await write('authorize', (key) => paladin.sendToHook(key, rd.group, rd.hook, rdSigningIdentities.couponServicer, 'authorize', [e.event_id, funding.batchSalt, batch, list]));
 
     const reference_ = `RED-${e.instance_id.slice(2, 10)}`;
     await transaction(pool, async (db) => {
       const { rowCount } = await db.query(`UPDATE redemption_event SET status = 'FUNDED' WHERE id = $1 AND status = 'APPROVED'`, [e.id]);
       if (!rowCount) return;
       for (const x of entitlements) {
-        const row = { reference: `${reference_}-${x.organizationId}`, beneficiary: beneficiaries.get(x.organizationId)! };
+        const row = { reference: `${reference_}-${x.organizationId}`, beneficiary: x.beneficiary };
         await db.query(
           `INSERT INTO redemption (entitlement_id, event_id, reference, instance_id, rd_instance, series_code, organization_id, beneficiary, nominal, amount, maturity_date, status, authorization_status, history)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $10, 'OPEN', 'AUTHORIZED', jsonb_build_array(jsonb_build_object('status', 'OPEN', 'at', now())))`,
@@ -379,7 +394,7 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
     if (!e.funding?.matured && seconds(now()) >= Number(e.maturity_date)) {
       const series = await biSeries(pool, { instanceId: e.instance_id });
       if (series) {
-        await ledgerWrite(pool, `${fundingOperation}/${e.event_id}/matured`, (key) => paladin.sendToHook(key, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setStatus', [dfabiStatus.MATURED]));
+        await ledgerWrite(pool, `${fundingOperation}/${e.event_id}/matured`, (key) => paladin.sendToHook(key, series.group, series.hook, dfabiSigningIdentities.policyAdmin, 'setStatus', [dfabiStatus.MATURED, keccakText(`redemption-event/${e.id}`)]));
         if (registry) {
           await ledgerWrite(pool, `${fundingOperation}/${e.event_id}/registry-matured`, (key) => paladin.setRegistryStatus(key, registry, dfabiSigningIdentities.registrar, e.instance_id, 'MATURED'));
         }
@@ -404,18 +419,18 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
         const { status } = await paladin.paymentAuthorization(rd.group, rd.hook, r.entitlement_id);
         if (status !== 'RESERVED') await pool.query('UPDATE redemption SET authorization_status = $2, updated_at = now() WHERE entitlement_id = $1', [r.entitlement_id, status]);
       }
-      if (!r.offer || r.offer.attemptNumber <= r.attempt_number) return false; // waits for the bank to redeem
+      // The guard refuses before Maturity on Besu time (T23): BI sends nothing that must revert, reading Maturity from
+      // AssetRegistry as the guard does, a few seconds late so Besu's next block (and its gas estimate) is past it.
+      const maturity = registry ? (await paladin.registryEntry(registry, r.instance_id)).metadata.maturityDate : Number(r.maturity_date);
+      if (!maturity || seconds(now()) < maturity + executionMarginSeconds) return false;
       // A new attempt only once the last ended, and only with the authorization usable again (never a RESERVED one).
       const last = await engine.find(operationType, r.reference);
       if (last && (last.status === 'PENDING' || last.status === 'UNKNOWN')) return wait(r, 'the last attempt has not ended');
       const authorization = await paladin.paymentAuthorization(rd.group, rd.hook, r.entitlement_id);
       if (authorization.status !== 'AUTHORIZED' && authorization.status !== 'RELEASED') return wait(r, `the Payment Authorization is ${authorization.status}`);
-      const o = r.offer;
       await advance(pool, r.entitlement_id, 'PREPARING', {
-        attempt_number: o.attemptNumber,
-        deadline: new Date(o.deadline * 1000),
-        dfabi_lock: { noto: series.noto, lockId: o.lockId, spendCall: o.spendCall, cancelCall: o.cancelCall },
-        bank_executor: o.executor,
+        attempt_number: (last?.attemptNumber ?? 0) + 1,
+        deadline: new Date(now().getTime() + atomDeadlineMs),
         rd_lock: null,
         atom: null,
         authorization_status: authorization.status,
@@ -427,29 +442,23 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
     const biAtom = atomIdentity(attempt);
     if (r.atom && r.status !== 'LEDGER_SETTLED' && (await paladin.atom(r.atom)).status === 'EXECUTED') return ledgerSettled(r, attempt);
     if (recoverable.includes(r.status) && engine.phase(attempt) === 'recovery') return recoveryPending(r, attempt);
-    const bankHolding = `${r.organization_id}.dfabi.holding@${r.organization_id}`;
+    const event = (await pool.query<{ funding: EventRow['funding'] }>(`SELECT funding FROM redemption_event WHERE event_id = $1 AND status = 'FUNDED'`, [r.event_id])).rows[0];
+    if (!event) return wait(r, 'the Redemption Event is not funded');
+    const salt = event.funding!.batchSalt!;
     const settlement = { kind: 'REDEMPTION' as const, seriesInstance: r.instance_id, rdInstance: r.rd_instance, deadline: seconds(r.deadline!), tradeCommitment: redemptionCommitment(r.entitlement_id, r.attempt_number) };
 
     if (r.status === 'PREPARING') {
-      // The bank's burn-lock as BI's own node shows it: active, not delegated, the holder's whole Entitlement, a burn.
-      const burn = r.dfabi_lock!;
-      const [on, locked, holder] = await Promise.all([paladin.notoLock(series.noto, burn.lockId), paladin.hookLock(series.group, series.hook, burn.lockId), paladin.resolveSigningIdentity(bankHolding)]);
-      if (!on.active || !locked) return wait(r, "the bank's burn-lock is not on the ledger yet");
-      if (!locked.burn || !same(locked.owner, holder) || locked.amount !== r.nominal) return wait(r, `the burn-lock holds ${locked.amount} of ${locked.owner}${locked.burn ? '' : ' as a transfer'}, not the Entitlement`);
-      await engine.track(attempt, { lock: { noto: series.noto, lockId: burn.lockId, owner: bankHolding, amount: r.nominal, cancelCall: burn.cancelCall } });
       if (!engine.executable(attempt)) return wait(r, 'past D_redemption before the Treasury lock; recovery ends the attempt');
-      let locked_: { lockId: string } | undefined;
-      const lock = await engine.submit(attempt, 'treasury-lock', async (key) => (locked_ = await paladin.lockNoto(key, rd.noto, treasury!, r.amount)).receipt, { newOperation: true });
-      if (lock.status !== 'success') return wait(r, `the Treasury lock is not confirmed: ${lock.status === 'failed' ? lock.failure : (lock.reason ?? 'submitted, not confirmed')}`);
-      locked_ ??= await paladin.lockNoto(keyOf(attempt, 'treasury-lock'), rd.noto, treasury!, r.amount);
-      await engine.track(attempt, { lock: { noto: rd.noto, lockId: locked_.lockId, owner: treasury!, amount: r.amount } });
       const to = [{ to: `${r.organization_id}.rd.settlement@${r.organization_id}`, amount: r.amount }];
+      // The payment names its authorization to the RD hook, and the Entitlement of this very Series to the Series' hook.
+      const pays = paymentData({ first: paymentKey(r.entitlement_id, salt), seriesNoto: series.noto, reference: r.entitlement_id, salt });
       let leg: PreparedLock | undefined;
-      const prepare = await engine.submit(attempt, 'treasury-prepare', async (key) => (leg = await paladin.prepareUnlock(key, rd.noto, treasury!, locked_!.lockId, to, r.entitlement_id)).receipt, { newOperation: true });
-      if (prepare.status !== 'success') return wait(r, `the RD leg is not prepared: ${prepare.status === 'failed' ? prepare.failure : 'submitted, not confirmed'}; recovery returns the lock after D_redemption`);
-      leg ??= await paladin.prepareUnlock(keyOf(attempt, 'treasury-prepare'), rd.noto, treasury!, locked_.lockId, to, r.entitlement_id);
-      await engine.track(attempt, { lock: { noto: rd.noto, lockId: leg.lockId, owner: treasury!, amount: r.amount, cancelCall: leg.cancelCall } });
-      const rdLock = { noto: rd.noto, lockId: leg.lockId, spendCall: leg.spendCall, cancelCall: leg.cancelCall, spendOutputs: leg.spendOutputs };
+      const prepare = async (key: string) => (leg = await paladin.createTransferLock(key, rd.noto, treasury!, to, pays)).receipt;
+      const lock = await engine.submit(attempt, 'treasury-lock', prepare, { newOperation: true });
+      if (lock.status !== 'success') return wait(r, `the Treasury lock is not confirmed: ${lock.status === 'failed' ? lock.failure : (lock.reason ?? 'submitted, not confirmed')}`);
+      if (!leg) await prepare(keyOf(attempt, 'treasury-lock'));
+      const { receipt: _, ...rdLock } = leg!;
+      await engine.track(attempt, { lock: { noto: rd.noto, lockId: rdLock.lockId, owner: treasury!, amount: r.amount, cancelCall: rdLock.cancelCall } });
       await advance(pool, r.entitlement_id, 'PREPARED', { rd_lock: rdLock, authorization_status: 'RESERVED' });
       return true;
     }
@@ -458,12 +467,12 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
       if (!engine.executable(attempt)) return wait(r, 'past D_redemption without an atom; recovery returns the legs');
       if (!factory) return wait(r, 'no RestrictedAtomFactory is configured (ATOM_FACTORY_ADDRESS)');
       const biExecutor = (await paladin.resolveSigningIdentity(biAtom)).toLowerCase();
-      const parties = [biExecutor, r.bank_executor!];
-      const burnLeg = { ...r.dfabi_lock!, spendOutputs: [] };
+      // Only the Series' hook group runs it, with the burn; BI's per-atom identity can only cancel it.
+      const executors = [series.group.address];
       const rdLeg = r.rd_lock as PreparedLock;
       let created: { atom: string; transactionHash: string } | undefined;
       const create = async (key: string) => {
-        const c = await paladin.createAtom(key, factory, biAtom, settlement, [burnLeg, rdLeg], parties, parties);
+        const c = await paladin.createAtom(key, factory, biAtom, settlement, [rdLeg], executors, [biExecutor]);
         created = { atom: c.atom, transactionHash: c.receipt.transactionHash };
         return c.receipt;
       };
@@ -472,63 +481,51 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
       if (!created) await create(keyOf(attempt, 'atom'));
       const { atom, transactionHash } = created!;
       await engine.track(attempt, { atom: { address: atom, canceller: biAtom } });
-      const problems = await verifyAtom(paladin, besu, atom, { receive: [], give: [rdLeg], identity: biExecutor, factory, deployment: transactionHash, settlement: { ...settlement, guard } });
+      const problems = await verifyAtom(paladin, besu, atom, { receive: [], give: [rdLeg], identity: biExecutor, executors, cancellers: [biExecutor], factory, deployment: transactionHash, settlement: { ...settlement, guard } });
       if (problems.length) return wait(r, `BI does not delegate: ${problems.join('; ')}`);
-      await transaction(pool, async (db) => {
-        await advance(db, r.entitlement_id, 'DELEGATING', { atom, atom_transaction: transactionHash });
-        await enqueueMessage(db, {
-          messageType: 'redemption.atom',
-          recipientOrganizationId: r.organization_id,
-          correlationId: r.reference,
-          schemaVersion: 1,
-          payload: { entitlementId: r.entitlement_id, attemptNumber: r.attempt_number, atom, transactionHash },
-        });
-      });
+      await advance(pool, r.entitlement_id, 'DELEGATING', { atom, atom_transaction: transactionHash });
       return true;
     }
 
     if (r.status === 'DELEGATING') {
-      if (!engine.executable(attempt)) return wait(r, 'past D_redemption before both legs were delegated; recovery cancels the atom');
-      const sent = await engine.submit(attempt, 'treasury-delegate', (key) => paladin.delegateLock(key, rd.noto, treasury!, r.rd_lock!.lockId, r.atom!), { newOperation: true });
+      if (!engine.executable(attempt)) return wait(r, 'past D_redemption before the payment was delegated; recovery cancels the atom');
+      const sent = await engine.submit(attempt, 'treasury-delegate', (key) => paladin.delegateLock(key, rd.noto, treasury!, r.rd_lock!.lockId!, r.atom!), { newOperation: true });
       if (sent.status !== 'success') return wait(r, `BI's delegation is not confirmed: ${sent.status === 'failed' ? sent.failure : 'submitted, not confirmed'}`);
-      const [burn, rdLock] = await Promise.all([paladin.notoLock(series.noto, r.dfabi_lock!.lockId), paladin.notoLock(rd.noto, r.rd_lock!.lockId)]);
-      const toAtom = (l: typeof burn) => l.active && same(l.spender, r.atom!);
-      if (!toAtom(burn) || !toAtom(rdLock)) return wait(r, "waits for the bank's delegation on the ledger");
-      await advance(pool, r.entitlement_id, 'DELEGATED');
-      return true;
-    }
-
-    if (r.status === 'DELEGATED') {
-      if (!engine.executable(attempt)) return wait(r, 'past D_redemption; recovery cancels the atom');
-      // The guard refuses before Maturity on Besu time (T23): BI sends nothing that must revert, reading Maturity from
-      // AssetRegistry as the guard does, a few seconds late so Besu's next block (and its gas estimate) is past it.
-      const maturity = registry ? (await paladin.registryEntry(registry, r.instance_id)).metadata.maturityDate : Number(r.maturity_date);
-      if (!maturity || seconds(now()) < maturity + executionMarginSeconds) return wait(r, 'waits for the maturity date');
+      const on = await paladin.notoLock(rd.noto, r.rd_lock!.lockId!);
+      if (!on.active || !same(on.spender, r.atom!)) return wait(r, 'the delegation is not on the ledger yet');
       await advance(pool, r.entitlement_id, 'EXECUTING');
       return true;
     }
 
     if (r.status === 'EXECUTING') {
       if (!engine.executable(attempt)) return wait(r, 'past D_redemption; the atom is not executed: recovery cancels it');
-      const sent = await engine.submit(attempt, 'execute', (key) => paladin.executeAtom(key, r.atom!, biAtom));
-      if (sent.status === 'pending') return wait(r, `the execution's outcome is unknown: ${sent.reason ?? 'submitted, not confirmed'}`);
+      const holder = `${r.organization_id}.dfabi.holding@${r.organization_id}`;
+      const sent = await engine.submit(attempt, 'burn', (key) =>
+        paladin.burnNotoFrom(key, series.noto, dfabiSigningIdentities.redeemer, holder, r.nominal, redemptionData(r.event_id, r.atom!, salt)),
+      );
+      if (sent.status === 'pending') return wait(r, `the burn's outcome is unknown: ${sent.reason ?? 'submitted, not confirmed'}`);
       const atom = await paladin.atom(r.atom!);
       if (atom.status === 'EXECUTED') return ledgerSettled(r, attempt, sent.status === 'success' ? sent.receipt : undefined);
       return wait(r, `the atom is ${atom.status}${sent.status === 'failed' ? `: ${sent.failure}` : ''}`);
     }
 
     if (r.status === 'LEDGER_SETTLED') {
-      // SETTLED from canonical state: both locks ended, the RD outputs confirmed, and the hook's callback consumed the
+      // SETTLED from canonical state: the lock ended, the RD outputs confirmed, and the hook's callback consumed the
       // authorization (T21). A final atom whose callback is incomplete stays here, and its authorization is never reused.
-      const [burn, rdLock, authorization] = await Promise.all([
-        paladin.notoLock(series.noto, r.dfabi_lock!.lockId),
-        paladin.notoLock(rd.noto, r.rd_lock!.lockId),
-        paladin.paymentAuthorization(rd.group, rd.hook, r.entitlement_id),
-      ]);
-      const states = await paladin.notoStates(rd.noto, r.rd_lock!.spendOutputs ?? []);
-      if (burn.active || rdLock.active || !states.length || states.some((s) => !s.confirmed)) return wait(r, "the legs' canonical state does not show the settlement yet");
+      const [rdLock, authorization] = await Promise.all([paladin.notoLock(rd.noto, r.rd_lock!.lockId!), paladin.paymentAuthorization(rd.group, rd.hook, r.entitlement_id)]);
+      const states = await paladin.notoStates(rd.noto, r.rd_lock!.spendOutputs);
+      if (rdLock.active || !states.length || states.some((s) => !s.confirmed)) return wait(r, "the payment's canonical state does not show the settlement yet");
       if (authorization.status !== 'CONSUMED') return wait(r, `the atom is final but the Payment Authorization is ${authorization.status}: the hook's callback is incomplete`);
-      await advance(pool, r.entitlement_id, 'SETTLED', { authorization_status: 'CONSUMED' });
+      await transaction(pool, async (db) => {
+        await advance(db, r.entitlement_id, 'SETTLED', { authorization_status: 'CONSUMED' });
+        await enqueueMessage(db, {
+          messageType: 'redemption.paid',
+          recipientOrganizationId: r.organization_id,
+          correlationId: r.reference,
+          schemaVersion: 1,
+          payload: { entitlementId: r.entitlement_id, atom: r.atom!, transactionHash: r.atom_transaction!, spendOutputs: r.rd_lock!.spendOutputs },
+        });
+      });
       return false;
     }
     return false; // RECOVERY_PENDING waits for the engine
@@ -542,88 +539,18 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
   }
 
   async function bankStep(r: RedemptionRow, paladin: PaladinAdapter): Promise<boolean> {
-    const [seriesNoto, rdNoto] = [await registered(r.instance_id), await registered(r.rd_instance)];
-    if (!seriesNoto || !rdNoto) return wait(r, 'the Series or RD is not in AssetRegistry');
-    if (r.status === 'OPEN') return false; // nothing burns until the bank's Operator redeems
-
-    const attempt = await attemptFor(r, new Date(now().getTime() + atomDeadlineMs));
-    const bankAtom = atomIdentity(attempt);
-    if (r.atom && r.status !== 'LEDGER_SETTLED' && (await paladin.atom(r.atom)).status === 'EXECUTED') return ledgerSettled(r, attempt);
-    if (recoverable.includes(r.status) && engine.phase(attempt) === 'recovery') return recoveryPending(r, attempt);
-
-    if (r.status === 'PREPARING') {
-      if (!attempt.locks.length) {
-        // Only the spendable holding burns: holdings still locked in an expired trade are recovered first.
-        const spendable = BigInt(await paladin.notoBalance(seriesNoto, holding!));
-        if (spendable < BigInt(r.nominal)) {
-          await transaction(pool, async (db) => {
-            await advance(db, r.entitlement_id, 'OPEN', { dfabi_lock: null, atom: null });
-            await db.query('UPDATE redemption SET failure = $2 WHERE entitlement_id = $1', [r.entitlement_id, `The DFABI Holding Wallet holds ${spendable} unlocked, not the Entitlement: recover the locked holdings first`]);
-            await engine.mark(attempt, 'CANCELLED', null, db);
-          });
-          return false;
-        }
-      }
-      let leg: Omit<PreparedLock, 'spendOutputs'> | undefined;
-      const lock = await engine.submit(attempt, 'burn-lock', async (key) => (leg = await paladin.createBurnLock(key, seriesNoto, holding!, r.nominal)).receipt);
-      if (lock.status === 'pending') return wait(r, `the burn-lock's outcome is unknown: ${lock.reason ?? 'submitted, not confirmed'}`);
-      if (lock.status === 'failed') {
-        await transaction(pool, async (db) => {
-          await advance(db, r.entitlement_id, 'OPEN', { dfabi_lock: null, atom: null });
-          await db.query('UPDATE redemption SET failure = $2 WHERE entitlement_id = $1', [r.entitlement_id, `The DFABI core hook refused the burn-lock: ${lock.failure}`.slice(0, 500)]);
-          await engine.mark(attempt, 'FAILED', null, db);
-        });
-        return false;
-      }
-      leg ??= await paladin.createBurnLock(keyOf(attempt, 'burn-lock'), seriesNoto, holding!, r.nominal);
-      await engine.track(attempt, { lock: { noto: seriesNoto, lockId: leg.lockId, owner: holding!, amount: r.nominal, cancelCall: leg.cancelCall } });
-      const executor = (await paladin.resolveSigningIdentity(bankAtom)).toLowerCase();
-      const burnLock = { lockId: leg.lockId, spendCall: leg.spendCall, cancelCall: leg.cancelCall };
-      await transaction(pool, async (db) => {
-        await advance(db, r.entitlement_id, 'PREPARED', { dfabi_lock: { ...burnLock, noto: seriesNoto }, bank_executor: executor, attempt_number: attempt.attemptNumber, deadline: attempt.deadline, atom: null });
-        await enqueueMessage(db, {
-          messageType: 'redemption.prepared',
-          recipientOrganizationId: biOrganizationId,
-          correlationId: r.reference,
-          schemaVersion: 1,
-          payload: { entitlementId: r.entitlement_id, attemptNumber: attempt.attemptNumber, deadline: seconds(attempt.deadline), ...burnLock, executor },
-        });
-      });
-      return false;
-    }
-
-    if (r.status === 'PREPARED') {
-      if (!r.atom) return false; // waits for BI's atom
-      if (!engine.executable(attempt)) return wait(r, 'past D_redemption; the bank does not delegate, recovery returns its lock');
-      const problems = await verifyAtom(paladin, besu, r.atom, {
-        receive: [{ noto: rdNoto, owner: (await paladin.resolveSigningIdentity(wallet('rd.settlement')!)).toLowerCase(), amount: r.amount }],
-        give: [r.dfabi_lock!],
-        identity: r.bank_executor!,
-        factory,
-        deployment: r.atom_transaction!,
-        settlement: { kind: 'REDEMPTION', seriesInstance: r.instance_id, rdInstance: r.rd_instance, deadline: seconds(r.deadline!), tradeCommitment: redemptionCommitment(r.entitlement_id, r.attempt_number), guard },
-      });
-      if (problems.length) return wait(r, `the bank does not delegate: ${problems.join('; ')}`);
-      await engine.track(attempt, { atom: { address: r.atom, canceller: bankAtom } });
-      await advance(pool, r.entitlement_id, 'DELEGATING');
-      return true;
-    }
-
-    if (r.status === 'DELEGATING') {
-      if (!engine.executable(attempt)) return wait(r, 'past D_redemption; recovery cancels the atom');
-      const sent = await engine.submit(attempt, 'burn-delegate', (key) => paladin.delegateLock(key, seriesNoto, holding!, r.dfabi_lock!.lockId, r.atom!));
-      if (sent.status !== 'success') return wait(r, `the bank's delegation is not confirmed: ${sent.status === 'failed' ? sent.failure : 'submitted, not confirmed'}`);
-      await advance(pool, r.entitlement_id, 'DELEGATED');
-      return true;
-    }
-
-    if (r.status === 'LEDGER_SETTLED') {
-      const burn = await paladin.notoLock(seriesNoto, r.dfabi_lock!.lockId);
-      if (burn.active) return wait(r, 'the burn is not final on this node yet');
-      await advance(pool, r.entitlement_id, 'SETTLED');
-      return false;
-    }
-    return false; // DELEGATED waits for BI's execution at Maturity; RECOVERY_PENDING for the engine
+    if (!r.atom) return false; // the bank does nothing: BI burns the holding and pays from Maturity
+    const rdNoto = await registered(r.rd_instance);
+    if (!rdNoto) return wait(r, 'RD is not in AssetRegistry');
+    // BI's word is not enough: the atom is the factory's and final, and this node holds the principal in the bank's own Wallet.
+    if (!factory || !(await paladin.atomsDeployed(factory, r.atom_transaction!)).some((a) => same(a, r.atom!))) return wait(r, 'the named payment is no atom of the configured factory');
+    if ((await paladin.atom(r.atom)).status !== 'EXECUTED') return wait(r, 'the named atom is not final on this node');
+    const own = await paladin.resolveSigningIdentity(wallet('rd.settlement')!);
+    const states = await paladin.notoStates(rdNoto, r.rd_lock!.spendOutputs);
+    const paid = states.filter((s) => s.confirmed && same(s.owner, own)).reduce((sum, s) => sum + BigInt(s.amount), 0n);
+    if (paid !== BigInt(r.amount)) return wait(r, `the named payment gave ${paid} to the bank's RD Settlement Wallet, not the principal`);
+    await advance(pool, r.entitlement_id, 'SETTLED', { finality: { atom: r.atom } });
+    return false;
   }
 
   async function run(paladin: PaladinAdapter) {
@@ -675,8 +602,8 @@ export function maturityRedemptions({ pool, engine, organization, chainId, palad
             const rd = await rdInstance(pool);
             if (rd) authorization = (await paladin.paymentAuthorization(rd.group, rd.hook, r.entitlement_id)).status;
           }
-          await advance(pool, r.entitlement_id, 'OPEN', { dfabi_lock: null, atom: null, authorization_status: authorization });
-          await pool.query('UPDATE redemption SET failure = $2 WHERE entitlement_id = $1', [r.entitlement_id, `Attempt ${attempt.attemptNumber} was not settled by D_redemption: recovery returned every lock; the Redemption stays open`]);
+          await advance(pool, r.entitlement_id, 'OPEN', { atom: null, authorization_status: authorization });
+          await pool.query('UPDATE redemption SET failure = $2 WHERE entitlement_id = $1', [r.entitlement_id, `Attempt ${attempt.attemptNumber} was not settled by D_redemption: recovery returned the principal; BI tries again`]);
         },
       });
     },
@@ -783,30 +710,10 @@ export interface RedemptionRouteOptions {
   besu?: BesuAdapter;
   peers?: PeerDirectory;
   registry?: string;
-  /** BI's Custodian Wallet Signing Identity: its holding at the Checkpoint is unsold inventory, redeemed by nobody. */
-  custodian?: string;
 }
 
-/**
- * A bank redeems its own Entitlement under maker-checker (D5): the Bank Operator asks, a Bank Approver approves, as for
- * `rd.redemption`. On approval the DFABI Holding Wallet burn-locks the holding for one Settlement Attempt.
- */
-export async function checkRedemption(db: pg.Pool | pg.PoolClient, { entitlementId }: { entitlementId: string }, approving: boolean) {
-  const { rows } = await db.query<{ status: RedemptionStatus }>(`SELECT status FROM redemption WHERE entitlement_id = $1${approving ? ' FOR UPDATE' : ''}`, [entitlementId.toLowerCase()]);
-  if (!rows[0]) throw new Problem(404, 'not-found', 'No such Redemption');
-  if (rows[0].status !== 'OPEN') throw new Problem(409, 'wrong-status', 'The Redemption is not OPEN');
-  if (approving) return;
-  const pending = await db.query(`SELECT 1 FROM instruction WHERE operation = 'dfabi.redemption' AND status = 'pending' AND lower(payload->>'entitlementId') = $1`, [entitlementId.toLowerCase()]);
-  if (pending.rowCount) throw new Problem(409, 'redemption-requested', 'A redemption of this Entitlement already waits for approval');
-}
-
-export async function approveRedemption(db: pg.PoolClient, payload: { entitlementId: string }) {
-  await checkRedemption(db, payload, true);
-  await advance(db, payload.entitlementId.toLowerCase(), 'PREPARING');
-}
-
-/** Redemption Events on BI (snapshot, approvals) and Redemptions on both stacks (a bank redeems its own by Instruction). */
-export async function maturityRedemptionRoutes(app: FastifyInstance, { pool, organization, paladin, besu, peers, registry, custodian }: RedemptionRouteOptions) {
+/** Redemption Events on BI (snapshot, approvals) and Redemptions on both stacks. */
+export async function maturityRedemptionRoutes(app: FastifyInstance, { pool, organization, paladin, besu, peers, registry }: RedemptionRouteOptions) {
   const findEvent = async (id: string) => {
     const { rows } = await pool.query<EventRow>(`SELECT ${eventColumns} FROM redemption_event WHERE id = $1`, [id]);
     if (!rows[0]) throw new Problem(404, 'not-found', 'No such Redemption Event');
@@ -823,7 +730,7 @@ export async function maturityRedemptionRoutes(app: FastifyInstance, { pool, org
     async () => (await pool.query<RedemptionRow>(`SELECT ${columns} FROM redemption ORDER BY created_at DESC, entitlement_id`)).rows.map(toRedemption),
   );
 
-  if (organization.role === 'bank') return; // a bank redeems through the dfabi.redemption Instruction (operations.ts)
+  if (organization.role === 'bank') return;
 
   app.get(
     '/v1/redemption-events',
@@ -847,7 +754,7 @@ export async function maturityRedemptionRoutes(app: FastifyInstance, { pool, org
     async (request, reply) => {
       const action = 'take-redemption-snapshot';
       const target = `asset-instance ${request.body.assetInstanceId}`;
-      if (!paladin || !besu || !custodian || !registry) throw new Problem(502, 'ledger-unconfigured', 'This Organization has no Paladin or Besu node or AssetRegistry configured');
+      if (!paladin || !besu || !registry) throw new Problem(502, 'ledger-unconfigured', 'This Organization has no Paladin or Besu node or AssetRegistry configured');
       const s = await biSeries(pool, { id: request.body.assetInstanceId });
       if (!s || s.series_code === 'RD') return refuse(pool, request, action, target, new Problem(409, 'no-series', 'Not an active DFABI Series'));
       const { metadata } = await paladin.registryEntry(registry, s.instance_id);
@@ -856,9 +763,8 @@ export async function maturityRedemptionRoutes(app: FastifyInstance, { pool, org
       const live = await pool.query(`SELECT 1 FROM redemption_event WHERE event_id = $1 AND status NOT IN ('SNAPSHOT_FAILED', 'REJECTED')`, [eventId]);
       if (live.rowCount) return refuse(pool, request, action, target, new Problem(409, 'redemption-event-exists', 'The Series already has a Redemption Event'));
 
-      const holders = new Map<string, string | null>();
+      const holders = new Map<string, string>();
       try {
-        holders.set((await paladin.resolveSigningIdentity(custodian)).toLowerCase(), null);
         for (const bank of (peers?.organizationIds() ?? []).filter((o) => o !== biOrganizationId)) {
           holders.set((await paladin.resolveSigningIdentity(`${bank}.dfabi.holding@${bank}`)).toLowerCase(), bank);
         }

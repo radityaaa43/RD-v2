@@ -19,6 +19,8 @@ contract AssetRegistryTest is RegistryFixture {
     function _registration() internal returns (AssetRegistry.Registration memory) {
         return AssetRegistry.Registration({
             seriesCode: "RD",
+            assetType: "RD",
+            isin: "",
             termsVersion: "1",
             termsManifestCid: "bafyrdterms",
             moduleVersion: "rd-core-hook/1.0.0",
@@ -67,6 +69,36 @@ contract AssetRegistryTest is RegistryFixture {
         registry.register(keccak256("rd-2"), _registration());
     }
 
+    function _suspend() internal {
+        AssetRegistry.Metadata memory metadata;
+        metadata.suspended = true;
+        vm.prank(registrar);
+        registry.updateMetadata(RD, metadata);
+    }
+
+    function _compromise() internal {
+        _suspend();
+        vm.prank(approver);
+        registry.setStatus(RD, AssetRegistry.Status.COMPROMISED);
+    }
+
+    /// `COMPROMISED` is for good: the registrar stops the instance alone, and only the approver can end it.
+    function test_compromisedNeedsTheRegistrarsSuspensionAndTheApproversKey() public {
+        _register();
+        vm.prank(approver);
+        vm.expectRevert(AssetRegistry.InvalidStatus.selector);
+        registry.setStatus(RD, AssetRegistry.Status.COMPROMISED);
+        _suspend();
+        vm.prank(registrar);
+        vm.expectRevert(KeyRing.Unauthorized.selector);
+        registry.setStatus(RD, AssetRegistry.Status.COMPROMISED);
+        vm.prank(approver);
+        registry.setStatus(RD, AssetRegistry.Status.COMPROMISED);
+        vm.prank(approver);
+        vm.expectRevert(KeyRing.Unauthorized.selector);
+        registry.setStatus(RD, AssetRegistry.Status.RETIRED);
+    }
+
     /// Active, then through the Series lifecycle (spec §5.11) up to `to`.
     function _walkTo(AssetRegistry.Status to) internal {
         _register();
@@ -99,8 +131,7 @@ contract AssetRegistryTest is RegistryFixture {
 
     function test_aSeriesMayGetANewInstanceOnceTheLastIsCompromised() public {
         _register();
-        vm.prank(registrar);
-        registry.setStatus(RD, AssetRegistry.Status.COMPROMISED);
+        _compromise();
 
         vm.prank(registrar);
         registry.register(keccak256("rd-2"), _registration());
@@ -108,8 +139,7 @@ contract AssetRegistryTest is RegistryFixture {
 
     function test_aCompromisedInstanceOnlyRetires() public {
         _register();
-        vm.prank(registrar);
-        registry.setStatus(RD, AssetRegistry.Status.COMPROMISED);
+        _compromise();
         vm.prank(registrar);
         registry.register(keccak256("rd-2"), _registration());
 
@@ -164,12 +194,8 @@ contract AssetRegistryTest is RegistryFixture {
 
     function test_theRegistrarMakesAuthorizedStatusChanges() public {
         _walkTo(AssetRegistry.Status.ACTIVE);
-        AssetRegistry.Status[4] memory allowed = [
-            AssetRegistry.Status.TRADING_CLOSED,
-            AssetRegistry.Status.MATURED,
-            AssetRegistry.Status.COMPROMISED,
-            AssetRegistry.Status.RETIRED
-        ];
+        AssetRegistry.Status[3] memory allowed =
+            [AssetRegistry.Status.TRADING_CLOSED, AssetRegistry.Status.MATURED, AssetRegistry.Status.RETIRED];
         for (uint256 i; i < allowed.length; i++) {
             vm.prank(registrar);
             registry.setStatus(RD, allowed[i]);
@@ -201,7 +227,7 @@ contract AssetRegistryTest is RegistryFixture {
             maturityDate: 1_900_086_400,
             freezeWindowStart: 1_850_000_000,
             freezeWindowEnd: 1_850_259_200,
-            paused: true
+            suspended: true
         });
     }
 
@@ -216,7 +242,7 @@ contract AssetRegistryTest is RegistryFixture {
         assertEq(m.maturityDate, 1_900_086_400);
         assertEq(m.freezeWindowStart, 1_850_000_000);
         assertEq(m.freezeWindowEnd, 1_850_259_200);
-        assertTrue(m.paused);
+        assertTrue(m.suspended);
     }
 
     function test_aMetadataUpdateNeverChangesTheImmutableBindingOrStatus() public {
@@ -270,7 +296,7 @@ contract AssetRegistryTest is RegistryFixture {
     function test_statusOfAnUnregisteredInstanceCannotChange() public {
         vm.expectRevert(AssetRegistry.NotRegistered.selector);
         vm.prank(registrar);
-        registry.setStatus(RD, AssetRegistry.Status.COMPROMISED);
+        registry.setStatus(RD, AssetRegistry.Status.TRADING_CLOSED);
     }
 
     function test_aFactoryIsAdmittedByTwoKeysAndWithdrawnByTheRegistrarAlone() public {

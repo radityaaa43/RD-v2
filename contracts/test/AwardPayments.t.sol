@@ -21,7 +21,8 @@ contract AwardPaymentsTest is RestrictedAtomBase {
         payments = new AwardPayments(registry);
         vm.startPrank(registrar);
         registry.register(
-            RD_INSTANCE, AssetRegistry.Registration("RD-2", "1", "cid", "rd/1", address(rdNoto), rdGroup, makeAddr("h"))
+            RD_INSTANCE,
+            AssetRegistry.Registration("RD-2", "", "", "1", "cid", "rd/1", address(rdNoto), rdGroup, makeAddr("h"))
         );
         vm.stopPrank();
         _admit(registry, address(factory));

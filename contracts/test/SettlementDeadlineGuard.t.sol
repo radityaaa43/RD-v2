@@ -20,7 +20,18 @@ contract SettlementDeadlineGuardTest is GuardFixture {
     function test_T23_redemptionIsRefusedBeforeTheMaturityDate() public {
         vm.warp(MATURITY - 1);
         vm.expectRevert(SettlementDeadlineGuard.NotMatured.selector);
-        _redeem();
+        guard.checkRedemption(SERIES, 0);
+        vm.warp(MATURITY);
+        guard.checkRedemption(SERIES, 0);
+    }
+
+    /// A call or a put has a date of its own, whatever the maturity date says.
+    function test_anEarlyRedemptionRunsFromItsOwnDate() public {
+        vm.warp(CUTOFF - 1);
+        vm.expectRevert(SettlementDeadlineGuard.NotMatured.selector);
+        guard.checkRedemption(SERIES, CUTOFF);
+        vm.warp(CUTOFF);
+        guard.checkRedemption(SERIES, CUTOFF);
     }
 
     function test_T23_redemptionPassesFromTheMaturityDateUntilItsDeadline() public {
@@ -45,12 +56,12 @@ contract SettlementDeadlineGuardTest is GuardFixture {
     function test_T23_redemptionIsRefusedWhileNoMaturityDateIsSet() public {
         _setMetadata(
             AssetRegistry.Metadata({
-                tradingCutoff: CUTOFF, maturityDate: 0, freezeWindowStart: 0, freezeWindowEnd: 0, paused: false
+                tradingCutoff: CUTOFF, maturityDate: 0, freezeWindowStart: 0, freezeWindowEnd: 0, suspended: false
             })
         );
         vm.warp(MATURITY);
         vm.expectRevert(SettlementDeadlineGuard.NotMatured.selector);
-        _redeem();
+        guard.checkRedemption(SERIES, 0);
     }
 
     // Primary Award attempt deadline: t_exec < D_trade, and nothing else of the Series' dates.
@@ -108,25 +119,36 @@ contract SettlementDeadlineGuardTest is GuardFixture {
     function test_withoutAFreezeWindowDFreezeIsNotApplied() public {
         _setMetadata(
             AssetRegistry.Metadata({
-                tradingCutoff: CUTOFF, maturityDate: MATURITY, freezeWindowStart: 0, freezeWindowEnd: 0, paused: false
+                tradingCutoff: CUTOFF,
+                maturityDate: MATURITY,
+                freezeWindowStart: 0,
+                freezeWindowEnd: 0,
+                suspended: false
             })
         );
         vm.warp(FREEZE_START + 1);
         _secondary(CUTOFF, 1);
     }
 
-    function test_aPausedSeriesStillSettlesADelegatedAtom() public {
-        _setMetadata(
-            AssetRegistry.Metadata({
-                tradingCutoff: CUTOFF,
-                maturityDate: MATURITY,
-                freezeWindowStart: FREEZE_START,
-                freezeWindowEnd: FREEZE_END,
-                paused: true
-            })
-        );
+    /// A suspension is BI's stop that can be lifted: it holds every settlement, but not what a Series owes its holders.
+    function test_aSuspendedSeriesSettlesNothingButRedemptions() public {
+        bytes memory suspended = abi.encodeWithSelector(SettlementDeadlineGuard.InstanceSuspended.selector, SERIES);
+        _suspend(SERIES);
         vm.warp(FREEZE_END + 1);
+        vm.expectRevert(suspended);
         _secondary(CUTOFF, FREEZE_END);
+        vm.expectRevert(suspended);
+        guard.checkAtom(SettlementDeadlineGuard.Kind.PRIMARY, SERIES, RD, CUTOFF, FREEZE_END);
+        vm.expectRevert(suspended);
+        guard.checkTransfer(SERIES);
+        vm.expectRevert(suspended);
+        guard.checkMint(SERIES, CUTOFF);
+        vm.warp(MATURITY);
+        _redeem();
+        guard.checkRedemption(SERIES, 0);
+        _suspend(RD);
+        vm.expectRevert(abi.encodeWithSelector(SettlementDeadlineGuard.InstanceSuspended.selector, RD));
+        _redeem();
     }
 
     // B-COMP: every atom of a COMPROMISED instance, on either leg, is refused.
@@ -137,6 +159,8 @@ contract SettlementDeadlineGuardTest is GuardFixture {
         _redeem();
         vm.expectRevert(abi.encodeWithSelector(SettlementDeadlineGuard.InstanceCompromised.selector, SERIES));
         guard.checkAtom(SettlementDeadlineGuard.Kind.PRIMARY, SERIES, RD, MATURITY + 1, MATURITY);
+        vm.expectRevert(abi.encodeWithSelector(SettlementDeadlineGuard.InstanceCompromised.selector, SERIES));
+        guard.checkRedemption(SERIES, 0);
     }
 
     function test_B_COMP_aCompromisedRdInstanceRefusesThePaymentLeg() public {
@@ -185,19 +209,27 @@ contract SettlementDeadlineGuardTest is GuardFixture {
         vm.expectRevert(abi.encodeWithSelector(SettlementDeadlineGuard.InstanceRetired.selector, SERIES));
         guard.checkTransfer(SERIES);
         vm.expectRevert(abi.encodeWithSelector(SettlementDeadlineGuard.InstanceRetired.selector, SERIES));
-        guard.checkMint(SERIES);
+        guard.checkMint(SERIES, CUTOFF + 1);
     }
 
     /// Final review (open-gaps): the DFABI mint checks Besu time too: no mint from the trading cutoff on (spec
-    /// §5.11), whatever BI's scheduler thinks. A freeze window does not stop it: a mint reaches only `bi.custodian`.
+    /// §5.11), whatever BI's scheduler thinks. A freeze window does not stop it.
     function test_aMintIsRefusedFromTheTradingCutoffOnBesuTime() public {
         vm.warp(FREEZE_START);
-        guard.checkMint(SERIES);
+        guard.checkMint(SERIES, CUTOFF + 1);
         vm.warp(CUTOFF);
         vm.expectRevert(SettlementDeadlineGuard.TradingCutoffPassed.selector);
-        guard.checkMint(SERIES);
+        guard.checkMint(SERIES, CUTOFF + 1);
         _compromise(SERIES);
         vm.expectRevert(abi.encodeWithSelector(SettlementDeadlineGuard.InstanceCompromised.selector, SERIES));
-        guard.checkMint(SERIES);
+        guard.checkMint(SERIES, CUTOFF + 1);
+    }
+
+    /// An Award is issued only before its deadline, the one its atom has too.
+    function test_aMintIsRefusedFromTheDeadlineOfItsAward() public {
+        vm.warp(FREEZE_START);
+        guard.checkMint(SERIES, FREEZE_START + 1);
+        vm.expectRevert(SettlementDeadlineGuard.DeadlinePassed.selector);
+        guard.checkMint(SERIES, FREEZE_START);
     }
 }

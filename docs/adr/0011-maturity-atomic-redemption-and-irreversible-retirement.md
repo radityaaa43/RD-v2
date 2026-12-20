@@ -14,3 +14,7 @@ Each Redemption Event, like each Coupon Event, is funded once through Mock RTGS 
 
 - `AssetRegistry` carries each bond Series' maturity date for the Redemption guard, in addition to the trading cutoff.
 - Authorization state after an atom depends on the mirror callback; a final atom whose callback is incomplete never frees its authorization.
+
+## Amendments
+
+- 2026-12-20, ADR-0026: the holder no longer burn-locks. BI burns the listed units in the transaction that pays the holder, so a bank that does not act is redeemed too. A forced burn for any other reason stays impossible. The closing of trading, the separate final coupon and the conditions for Retirement stay.

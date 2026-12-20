@@ -9,8 +9,8 @@ import { businessDate, businessTime, Empty, formatDate, middleTruncate, PageHead
 
 /** The approved Contract Modules each preset is compatible with (apps/backend/src/products.ts); the backend refuses any other. */
 const contractModules: Record<Product['preset'], { version: string; name: string }[]> = {
-  SRBI: [{ version: 'discount-module/1.0.0', name: 'Discount Module' }],
-  SBN: [{ version: 'fixed-coupon-module/1.0.0', name: 'Fixed Coupon Module' }],
+  SRBI: [{ version: 'cashflow-module/1.0.0', name: 'Cashflow Module' }],
+  SBN: [{ version: 'cashflow-module/1.0.0', name: 'Cashflow Module' }],
 };
 const presetNames: Record<Product['preset'], string> = { SRBI: 'SRBI (discount, issued by BI)', SBN: 'SBN (fixed coupon, government, simulated)' };
 

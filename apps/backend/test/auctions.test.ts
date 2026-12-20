@@ -2,12 +2,11 @@
 // the real Mock D-ETP service, and a deployed SRBI Series with an approved Tranche on a scripted ledger. Bank BCA is not
 // invited to the Auction: it must see nothing of it.
 import type { AddressInfo } from 'node:net';
-import { id as keccakText } from 'ethers';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { OrganizationConfig } from '../src/config.ts';
 import { mockDetpAdapter, type MockDetpAdapter } from '../src/mock-detp.ts';
 import { apiToken, detpClock, startMockDetp } from '../../../services/mock-detp/test/stack.ts';
-import { until, leaseGuardAddress } from './issuance-stacks.ts';
+import { deployRd, until, hookContracts } from './issuance-stacks.ts';
 import { call, credentials, peerEntry, signed, startPeerStack } from './peer-stack.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
 import { scriptedBesu } from './scripted-besu.ts';
@@ -18,7 +17,7 @@ type PeerStack = Awaited<ReturnType<typeof startPeerStack>>;
 
 const hour = 3_600_000;
 const guard = '0x00000000000000000000000000000000000000a1';
-const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
+const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [], cutOffWarning: '23:59' };
 const bank = (id: string, name: string): OrganizationConfig => ({
   id,
   name,
@@ -40,14 +39,12 @@ let tranche: { id: string; trancheReference: string; cap: string };
 let unapprovedTranche: { id: string };
 let mintTranche: { id: string; trancheReference: string };
 let raceTranche: { id: string; trancheReference: string };
-let scriptedLedger: ScriptedLedger;
 let biScript: PaladinScript;
 let mockDetp: MockDetpAdapter;
 
 beforeAll(async () => {
   creds = { bi: credentials('bi'), bri: credentials('bri'), mandiri: credentials('mandiri'), bca: credentials('bca') };
   const ledger = new ScriptedLedger();
-  scriptedLedger = ledger;
   const script: PaladinScript = { node: 'bi', blockHeight: 1, submitted: [] };
   biScript = script;
   const paladin = scriptedPaladin(script, ledger);
@@ -60,7 +57,7 @@ beforeAll(async () => {
       'bi',
       creds.bi,
       { paladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockDetp },
-      { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 20, notoBaseline: ledger.baseline, leaseGuardAddress },
+      { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 20, notoBaseline: ledger.baseline, ...hookContracts },
     ),
     startPeerStack('bank', creds.bri),
     startPeerStack('bank', creds.mandiri, {}, { organization: bank('mandiri', 'Bank Mandiri') }),
@@ -83,7 +80,8 @@ beforeAll(async () => {
   // A deployed SRBI Series (Denomination Rp1 bn) whose first Tranche of Rp50 bn is approved, and a second Series' Tranche pending.
   await bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   const post = async (url: string, session: Session, payload?: object) => (await bi.stack.app.inject({ method: 'POST', url, ...session, payload })).json();
-  const product = await post('/v1/products', biOperator, { name: 'SRBI', preset: 'SRBI', contractModule: 'discount-module/1.0.0' });
+  await deployRd(bi.stack.app, biOperator, biApprover);
+  const product = await post('/v1/products', biOperator, { name: 'SRBI', preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' });
   const deployedSeries = async (n: number) => {
     const series = await post('/v1/series', biOperator, {
       productId: product.id,
@@ -363,7 +361,7 @@ describe('mint authorization for a Tranche waits until all its Awards are final 
   const decideMint = (id: string, session: Session, decision: 'approve' | 'reject') =>
     bi.stack.app.inject({ method: 'POST', url: `/v1/mint-authorizations/${id}/${decision}`, ...session });
 
-  it('is refused until every Auction of the Tranche has approved Awards; then a BI Approver authorizes the awarded total on the hook, once', async () => {
+  it('is refused until every Auction of the Tranche has approved Awards; then a BI Approver authorizes the awarded total, once', async () => {
     const noAuction = await authorize(biOperator);
     const auction = await openAuction({ trancheId: mintTranche.id, participants: ['bri'] });
     await bid('bri', { auctionId: auction.id, nominal: '10000000000', price: '98.25' });
@@ -378,12 +376,9 @@ describe('mint authorization for a Tranche waits until all its Awards are final 
     const proposed = await authorize(biOperator);
     const twice = await authorize(biOperator);
     const byMaker = await decideMint(proposed.json().id, biOperator, 'approve');
-    // The reply to the first approval is lost: its outcome is unknown, so it cannot be rejected, only approved again.
     biScript.submitted = [];
-    biScript.interrupt = { method: 'sendToHook', after: true };
-    const unknown = await decideMint(proposed.json().id, biApprover, 'approve');
-    const rejected = await decideMint(proposed.json().id, biApprover, 'reject');
     const approved = await decideMint(proposed.json().id, biApprover, 'approve');
+    const rejected = await decideMint(proposed.json().id, biApprover, 'reject');
     detpClock.offsetMs = 0;
     const laterAuction = await bi.stack.app.inject({
       method: 'POST',
@@ -400,11 +395,10 @@ describe('mint authorization for a Tranche waits until all its Awards are final 
     expect(proposed.json()).toMatchObject({ trancheId: mintTranche.id, amount: '4000000000', status: 'PENDING_APPROVAL', makerId: biOperator.user.id });
     expect(twice.json().type).toBe('urn:rd-v2:problem:mint-authorization-exists');
     expect(byMaker.statusCode).toBe(403);
-    expect([unknown.json().type, rejected.json().type]).toEqual(['urn:rd-v2:problem:approval-outcome-unknown', 'urn:rd-v2:problem:approval-sent']);
-    expect(biScript.submitted).toEqual(['sendToHook']);
     expect(approved.json()).toMatchObject({ status: 'APPROVED', checkerId: biApprover.user.id });
-    // bi.policy.admin fixed the amount on the Series' hook in raw ledger units: Rp4 bn.
-    expect([...scriptedLedger.modules.values()].find((m) => m.authorized.size)?.authorized.get(keccakText(mintTranche.trancheReference))).toBe(40_000_000_000_000n);
+    expect(rejected.statusCode).toBe(409);
+    // BI's own record: the ledger authorizes each Award by itself, in its settlement.
+    expect(biScript.submitted).toEqual([]);
     expect(laterAuction.statusCode).toBe(409);
     expect(laterAuction.json().type).toBe('urn:rd-v2:problem:mint-authorized');
   });
@@ -427,6 +421,6 @@ describe('mint authorization for a Tranche waits until all its Awards are final 
 
     expect(approved.statusCode).toBe(409);
     expect(approved.json().type).toBe('urn:rd-v2:problem:awarded-total-changed');
-    expect([...scriptedLedger.modules.values()].some((m) => m.authorized.has(keccakText(raceTranche.trancheReference)))).toBe(false);
+    expect((await biGet('/v1/mint-authorizations')).json().find((m: { id: string }) => m.id === proposed.json().id).status).toBe('PENDING_APPROVAL');
   });
 });

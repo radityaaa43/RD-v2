@@ -16,14 +16,14 @@ import {
     REDEMPTION,
     TRANSFER
 } from "./RdKinds.sol";
-import {RdModule} from "./RdModule.sol";
+import {HookModule} from "./HookModule.sol";
 
 /// @title RdPolicy
 /// @notice BI's rules for RD (spec §6.1, §6.3): limits for all Wallets and for one, eligibility, frozen Wallets, the market
 ///         and the pauses. Which rules apply depends on what the RD moves for (`_rulesOf`), so a limit meant for trading
 ///         never stops a coupon, principal or BI's own Wallets.
 /// @dev `bi.policy.admin` changes policy, each time to exactly the next version, prospectively (spec §6.2).
-contract RdPolicy is RdModule, IRdPolicy {
+contract RdPolicy is HookModule, IRdPolicy {
     /// @notice What a limit bounds. `CIRCULATION` is the RD supply and has one value for all.
     enum LimitType {
         CIRCULATION,
@@ -88,7 +88,11 @@ contract RdPolicy is RdModule, IRdPolicy {
     mapping(LimitType => Limit) internal _limits;
     mapping(address wallet => mapping(LimitType => OwnLimit)) internal _own;
 
-    constructor(RdCoreHook core_) RdModule(core_, core_.POLICY()) {}
+    RdCoreHook public immutable core;
+
+    constructor(RdCoreHook core_) HookModule(core_, core_.POLICY()) {
+        core = core_;
+    }
 
     /// @dev A policy change: by `bi.policy.admin`, on initialized policy, to exactly the next version, audited.
     modifier policyChange(uint256 version, bytes32 instructionCommitment) {

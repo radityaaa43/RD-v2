@@ -1,31 +1,35 @@
-// Primary Award (spec §5.6, ADR-0008): one atomic DvP per approved Award, between BI's Custodian Wallet and the winning bank.
-// It runs as a Settlement Attempt on both sides, through each Recovery Engine's `dfabi.primary-award` handler.
+// Primary Award (spec §5.6, ADR-0008, ADR-0026): one atomic DvP per approved Award, in which the winning bank's units come
+// into being against its payment. It runs as a Settlement Attempt on both sides, through each Recovery Engine's
+// `dfabi.primary-award` handler.
 //
-// - Inventory: once a Tranche's mint authorization is approved, `bi.dfabi.minter` mints its total to `bi.custodian`, once
-//   per Tranche Reference (the hook refuses anything else). The mint is final when its Noto Transfer is in a confirmed
-//   block; only then does BI take the Tranche's approved Awards from Mock D-ETP as settlement instructions (AWARDED).
-// - BI locks the Award's Nominal in `bi.custodian` and prepares it to `<bank>.dfabi.holding`, then sends the signed
-//   award.notification (NOTIFIED). The bank checks the Award against its own bid and the Award commitment, and the prepared
-//   DFABI outputs addressed to it on its own node, then locks its RD settlement amount and prepares it to `bi.rd.treasury`
-//   (PREPARING → PREPARED), and returns the prepared settlement reference (award.prepared). BI checks the RD leg on its own
-//   node (PREPARING → PREPARED), creates the atom (settlement guard, DFABI spendLock, RD spendLock; both parties' per-atom
-//   identities execute and cancel), verifies it and sends its address (award.atom). Each party verifies the atom on its
-//   own node, then delegates its own lock (DELEGATING). Once both delegations are on the ledger (DELEGATED), BI executes
-//   (EXECUTING). The atom final on Besu is LEDGER_SETTLED; SETTLED once each side reads the legs' canonical state.
-// - BI holds an Award until its settlement date (WIB); D_trade runs from when settlement starts.
-// - Past D_trade nothing goes forward; past its grace period each side's Recovery Engine returns its own lock (cancelling
-//   the atom if any leg was delegated) and the Award ends CANCELLED.
+// - Once the issuance of a Tranche's Awards is approved by two persons (the mint authorization), BI takes them from Mock
+//   D-ETP as settlement instructions (AWARDED) and holds each until its settlement date (WIB).
+// - On that date BI records the Award on the Series' hook under one key and approves it under another, and prepares its
+//   issuance: a mint-lock to `<bank>.dfabi.holding`, which creates no unit yet. Then it sends the signed award.notification
+//   (NOTIFIED). The bank checks the Award against its own bid and the Award commitment, and the prepared DFABI outputs
+//   addressed to it on its own node, then locks its RD settlement amount for `bi.rd.treasury`, naming the Award (PREPARING →
+//   PREPARED), and returns the prepared settlement reference (award.prepared). BI checks the RD leg on its own node
+//   (PREPARING → PREPARED), creates the atom (settlement guard, mint-lock spendLock, RD spendLock; both parties' per-atom
+//   identities execute and cancel), verifies it and sends its address (award.atom). Each party verifies the atom on its own
+//   node. The bank hands its lock over first: the Series' hook hands BI's over only to the atom that already holds the
+//   Award's payment (DELEGATING). Once both are on the ledger (DELEGATED), BI executes (EXECUTING). The atom final on Besu
+//   is LEDGER_SETTLED; SETTLED once each side reads the legs' canonical state.
+// - The deadline of the Award and of its atom is the start of the settlement date's cut-off warning (Business Calendar).
+//   Nothing goes forward past it; past its grace period each side's Recovery Engine returns its own lock (cancelling the
+//   atom if any leg was delegated) and the Award ends CANCELLED. BI cannot take a mint-lock back before the deadline: Besu
+//   checks the time.
 // - The bank may refuse (its checks fail) or its Operator cancel (T16-B) before the atom is final: it sends award.refused
-//   and the Award is CANCELLING on both sides, each Recovery Engine returning its own locks at once by canonical state.
+//   and the Award is CANCELLING on both sides, each Recovery Engine returning its own locks by canonical state.
 //   An Award ends CANCELLED (FAILED: refused before the bank settled anything) only once every lock of either leg is
 //   released, and never once its atom is final (AC-07.3): a final atom settles it whatever was asked.
+// ponytail: an Award stopped before its deadline is not tried again that day, though the hook would allow it.
 import { randomBytes } from 'node:crypto';
-import { hexlify, id as keccakText } from 'ethers';
+import { AbiCoder, hexlify, id as keccakText, keccak256 } from 'ethers';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { atomSigningIdentity, verifyAtom } from './atoms.ts';
 import type { Envelope } from './business-message.ts';
-import { versionInEffect, wibDate } from './business-calendar.ts';
+import { settlementCutOff, versionInEffect, wibDate } from './business-calendar.ts';
 import { checkCalendarVersion, heldVersions } from './calendar.ts';
 import { awardCommitment } from './commitments.ts';
 import { biOrganizationId, ledgerUnitsPerRupiah, type OrganizationConfig } from './config.ts';
@@ -37,9 +41,8 @@ import { enqueueMessage, markSettlementFinalized, type Messaging } from './messa
 import { percentUnits, priceFromYield, settlementAmount } from '@rd-v2/convention';
 import type { Convention, MockDetpAdapter, PricingMethod } from './mock-detp.ts';
 import type { BesuAdapter } from './besu.ts';
-import type { PaladinAdapter, PreparedLock } from './paladin.ts';
+import { paymentData, rdKinds, type PaladinAdapter, type PreparedLock } from './paladin.ts';
 import { audit, refuse } from './audit.ts';
-import { burnInventory } from './inventory-burns.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 import type { Attempt, RecoveryEngine } from './recovery.ts';
 import { awardOperation as operationType, finalAwardStatuses as finalStatuses } from './tranche-distribution.ts';
@@ -67,10 +70,10 @@ const recoverable: AwardStatus[] = ['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGA
 const cancellable: AwardStatus[] = ['AWARDED', ...recoverable, 'RECOVERY_PENDING'];
 const cancellableList = cancellable.map((s) => `'${s}'`).join(', ');
 
-/** The default atom deadline D_trade (spec §6.2). */
-export const defaultAtomDeadlineMs = 30 * 60_000;
-
 type Leg = Omit<PreparedLock, 'receipt'>;
+
+/** The Award on the Series' hook, and in the fingerprint of its payment. */
+const awardIdOf = (w: Pick<AwardRow, 'award_reference'>) => keccakText(w.award_reference);
 
 /** What a bank keeps of an auction.announcement that its Award is checked against. */
 interface AuctionAnnouncement {
@@ -148,7 +151,7 @@ async function cancelling(db: pg.Pool | pg.PoolClient, ref: string, ending: 'CAN
   return !!rowCount;
 }
 
-/** award.refused from the winning bank to BI: BI then recovers its DFABI leg at once, never waiting for D_trade. */
+/** award.refused from the winning bank to BI: BI then recovers its DFABI leg at once, never waiting for the deadline. */
 async function refusal(db: pg.Pool | pg.PoolClient, ref: string, reason: string) {
   await enqueueMessage(db, {
     messageType: 'award.refused',
@@ -282,10 +285,7 @@ export interface PrimaryAwardsOptions {
   guard?: string;
   /** This Organization's Besu node, where a party reads the atom's code before it delegates. */
   besu?: BesuAdapter;
-  atomDeadlineMs?: number;
   now?: () => Date;
-  /** BI's startup barrier (spec §9.6): the mint, locks and delegations are new operations, held until READY. */
-  barrier?: { open(): boolean };
   log: FastifyBaseLogger;
 }
 
@@ -296,10 +296,10 @@ async function registered(db: pg.Pool, seriesCode: string) {
 }
 
 /** The `dfabi.primary-award` handler of this Organization's Recovery Engine: BI's side or a bank's, by its role. */
-export function primaryAwards({ pool, engine, organization, chainId, paladin, besu, mockDetp, factory, guard, atomDeadlineMs = defaultAtomDeadlineMs, now = () => new Date(), barrier, log }: PrimaryAwardsOptions) {
+export function primaryAwards({ pool, engine, organization, chainId, paladin, besu, mockDetp, factory, guard, now = () => new Date(), log }: PrimaryAwardsOptions) {
   const bi = organization.role === 'bi';
   const wallet = (fn: string) => organization.wallets.find((w) => w.function === fn)?.signingIdentity;
-  const custodian = wallet('custodian');
+  const { minter, policyAdmin, approver } = dfabiSigningIdentities;
   const treasury = wallet('rd.treasury');
   const rdSigner = wallet('rd.settlement');
   const holding = wallet('dfabi.holding');
@@ -350,20 +350,20 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
     return false;
   }
 
-  /** The Award's attempt: D_trade locked as its execution deadline, so recovery may return what was not settled by then. */
+  /** The Award's attempt: its deadline is locked as the execution deadline, so recovery may return what was not settled by then. */
   const openAttempt = (w: AwardRow) =>
     engine.open({
       operationType,
       businessReference: w.award_reference,
       parties: [w.organization_id, biOrganizationId],
-      signingIdentities: bi ? [custodian!, atomSigningIdentity(biOrganizationId, `${w.award_reference}-1`)] : [rdSigner!, atomSigningIdentity(organization.id, `${w.award_reference}-1`)],
+      signingIdentities: bi ? [minter, atomSigningIdentity(biOrganizationId, `${w.award_reference}-1`)] : [rdSigner!, atomSigningIdentity(organization.id, `${w.award_reference}-1`)],
       // Several Awards to one bank share its eligibility: the same write.
       idempotencyKeys: bi
         ? { eligibility: `dfabi-eligibility/${w.series_instance}/${w.organization_id}` }
         : // Named by the bank: a key never collides with BI's for the same Award.
-          Object.fromEntries(['lock', 'prepare', 'delegate'].map((step) => [step, `${operationType}/${organization.id}/${w.award_reference}/${step}`])),
+          Object.fromEntries(['lock', 'delegate'].map((step) => [step, `${operationType}/${organization.id}/${w.award_reference}/${step}`])),
       deadline: w.deadline,
-      dTradeMs: bi ? atomDeadlineMs : Math.max(1, w.deadline.getTime() - w.created_at.getTime()),
+      dTradeMs: Math.max(1, w.deadline.getTime() - w.created_at.getTime()),
     });
 
   /** The atom on the ledger is final: LEDGER_SETTLED, and the attempt SETTLED with the canonical evidence. */
@@ -411,47 +411,13 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
   }
 
   /**
-   * Mints each approved mint authorization's total to the custodian, once per Tranche Reference (the hook refuses a second
-   * mint); final on its Noto Transfer. The write is keyed by the mint authorization, not the Tranche Reference: another
-   * deployment on the same node numbers its Tranches the same way, and the node would answer its old mint.
+   * Takes a Tranche's approved Awards from Mock D-ETP, all of them at once, as settlement instructions: only once two persons
+   * approved their issuance, and only for the total they approved.
    */
-  async function mint(paladin: PaladinAdapter) {
-    if (barrier && !barrier.open()) return; // held: nothing is sent before BI's mirror is reconciled
-    const { rows } = await pool.query<{ id: string; amount: string; tranche_reference: string; series_code: string }>(
-      `SELECT m.id, m.amount::text AS amount, t.tranche_reference, a.series_code
-         FROM mint_authorization m JOIN tranche t ON t.id = m.tranche_id JOIN asset_instance a ON a.id = t.asset_instance_id
-        WHERE m.status = 'APPROVED' AND m.minted IS NULL`,
-    );
-    for (const m of rows) {
-      try {
-        await mintOne(paladin, m);
-      } catch {
-        // One Tranche's refused mint never holds the others, nor the Awards.
-        log.warn({ errorCategory: 'tranche-mint-failed', mintAuthorizationId: m.id }, "A Tranche's mint failed; it is retried");
-      }
-    }
-  }
-
-  async function mintOne(paladin: PaladinAdapter, m: { id: string; amount: string; tranche_reference: string; series_code: string }) {
-    const series = await biSeriesInstance(pool, m.series_code);
-    if (!series) return;
-    const custodianAddress = await paladin.resolveSigningIdentity(custodian!);
-    const eligibilityKey = `dfabi-eligibility/${series.instanceId}/custodian`;
-    await ledgerWrite(pool, eligibilityKey, (key) => seriesPolicyChange(pool, paladin, key, series, 'setEligible', [custodianAddress, true]));
-    await auditGrant(eligibilityKey, `dfabi-eligibility ${series.instanceId} ${custodian} for Tranche ${m.tranche_reference}`);
-    const receipt = await ledgerWrite(pool, `dfabi-mint/${m.id}`, (key) =>
-      paladin.mintNoto(key, series.noto, dfabiSigningIdentities.minter, custodian!, (BigInt(m.amount) * ledgerUnitsPerRupiah).toString(), keccakText(m.tranche_reference)),
-    );
-    // A receipt is progress: the mint is final once its Transfer is in a confirmed block this node indexed (spec §7.4).
-    const final = (await paladin.notoTransfers(series.noto, receipt.blockNumber)).find((t) => t.transactionHash === receipt.transactionHash);
-    if (final) await pool.query('UPDATE mint_authorization SET minted = $2 WHERE id = $1', [m.id, { transactionHash: final.transactionHash, blockNumber: final.blockNumber }]);
-  }
-
-  /** Takes a minted Tranche's approved Awards from Mock D-ETP, all of them at once, as settlement instructions. */
   async function discover(mockDetp: MockDetpAdapter) {
-    const { rows } = await pool.query<{ tranche_reference: string; series_code: string }>(
-      `SELECT t.tranche_reference, a.series_code FROM mint_authorization m JOIN tranche t ON t.id = m.tranche_id JOIN asset_instance a ON a.id = t.asset_instance_id
-        WHERE m.status = 'APPROVED' AND m.minted IS NOT NULL AND NOT EXISTS (SELECT 1 FROM primary_award w WHERE w.tranche_reference = t.tranche_reference)`,
+    const { rows } = await pool.query<{ tranche_reference: string; series_code: string; amount: string }>(
+      `SELECT t.tranche_reference, a.series_code, m.amount::text AS amount FROM mint_authorization m JOIN tranche t ON t.id = m.tranche_id JOIN asset_instance a ON a.id = t.asset_instance_id
+        WHERE m.status = 'APPROVED' AND NOT EXISTS (SELECT 1 FROM primary_award w WHERE w.tranche_reference = t.tranche_reference)`,
     );
     for (const t of rows) {
       const [series, rd] = [await biSeriesInstance(pool, t.series_code), await rdInstance(pool)];
@@ -462,7 +428,10 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
         if (status !== 'APPROVED') continue;
         for (const award of awards) found.push({ award, auctionId: auction.id, bidReference: bids.find((b) => b.id === award.bidId)!.bidReference });
       }
-      const held = await heldVersions(pool);
+      if (found.reduce((sum, { award }) => sum + BigInt(award.nominal), 0n) !== BigInt(t.amount)) {
+        log.warn({ errorCategory: 'awarded-total-changed', trancheReference: t.tranche_reference }, "The Tranche's Awards are not the total whose issuance was approved; none is settled");
+        continue;
+      }
       await transaction(pool, async (db) => {
         for (const { award, auctionId, bidReference } of found) {
           const row = {
@@ -493,8 +462,8 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
               award.price,
               row.settlement_amount,
               row.settlement_date,
-              versionInEffect(held, award.settlementDate)?.version ?? 0, // each Award's own settlement date
-              new Date(now().getTime() + atomDeadlineMs),
+              0, // the calendar version and the deadline are those in effect on the settlement date
+              now(),
               row.salt,
               commitmentOf(chainId, row),
             ],
@@ -510,10 +479,13 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
     if (!series || !rd) return wait(w, 'the Series or RD has no active Asset Instance');
     if (w.status === 'CANCELLING') return stopStep(w, paladin);
     if (w.status === 'AWARDED' && !(await engine.find(operationType, w.award_reference))) {
-      // Held until its settlement date (spec §5.6); D_trade then runs from when settlement starts.
+      // Held until its settlement date (spec §5.6), whose calendar gives the deadline.
       if (wibDate(now()) < w.settlement_date) return wait(w, `held until the settlement date ${w.settlement_date}`);
-      w.deadline = new Date(now().getTime() + atomDeadlineMs);
-      await pool.query('UPDATE primary_award SET deadline = $2 WHERE award_reference = $1', [w.award_reference, w.deadline]);
+      const calendar = versionInEffect(await heldVersions(pool), w.settlement_date);
+      if (!calendar) return wait(w, 'BI holds no Business Calendar version in effect on the settlement date');
+      w.calendar_version = calendar.version;
+      w.deadline = settlementCutOff(calendar, w.settlement_date);
+      await pool.query('UPDATE primary_award SET calendar_version = $2, deadline = $3 WHERE award_reference = $1', [w.award_reference, w.calendar_version, w.deadline]);
     }
     const attempt = await openAttempt(w);
     const biAtom = atomSigningIdentity(biOrganizationId, atomRef(attempt));
@@ -527,12 +499,10 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
 
     if (w.status === 'AWARDED') {
       if (!engine.executable(attempt)) {
-        if (!attempt.locks.length) return end(w, 'CANCELLED', 'Past D_trade before anything was locked', attempt);
-        // Locked, not prepared yet: recovery returns the lock through the matching Noto path after the grace period.
+        if (!attempt.locks.length) return end(w, 'CANCELLED', 'Past the deadline before anything was locked', attempt);
         if (engine.phase(attempt) === 'recovery') await advance(pool, w.award_reference, 'RECOVERY_PENDING');
-        return wait(w, 'past D_trade with the DFABI leg locked; recovery returns it');
+        return wait(w, 'past the deadline with the issuance prepared; recovery releases it');
       }
-      if (!w.calendar_version) return wait(w, 'BI holds no Business Calendar version in effect on the settlement date');
       const holdingName = `${w.organization_id}.dfabi.holding@${w.organization_id}`;
       try {
         await ledgerWrite(pool, keyOf(attempt, 'eligibility'), async (key) =>
@@ -542,19 +512,34 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
         return wait(w, `the DFABI Holding Wallet is not eligible yet: ${(err as Error).message}`);
       }
       await auditGrant(keyOf(attempt, 'eligibility'), `dfabi-eligibility ${series.instanceId} ${w.organization_id}.dfabi.holding for Award ${w.award_reference}`);
-      let locked: { lockId: string } | undefined;
-      const lock = await engine.submit(attempt, 'lock', async (key) => (locked = await paladin.lockNoto(key, series.noto, custodian!, nominalRaw(w))).receipt, { newOperation: true });
-      if (lock.status === 'pending') return wait(w, `the DFABI lock's outcome is unknown: ${lock.reason ?? 'submitted, not confirmed'}`);
-      if (lock.status === 'failed') return end(w, 'FAILED', `The DFABI core hook refused the lock: ${lock.failure}`, attempt);
-      locked ??= await paladin.lockNoto(keyOf(attempt, 'lock'), series.noto, custodian!, nominalRaw(w));
-      await engine.track(attempt, { lock: { noto: series.noto, lockId: locked.lockId, owner: custodian!, amount: nominalRaw(w) } });
+      // The Award on the hook: recorded under one key, approved under another, as the issuance was by two persons.
+      const terms = {
+        trancheReference: keccakText(w.tranche_reference),
+        winner: await paladin.resolveSigningIdentity(holdingName),
+        payer: await paladin.resolveSigningIdentity(`${w.organization_id}.rd.settlement@${w.organization_id}`),
+        nominal: nominalRaw(w),
+        cash: w.settlement_amount,
+        salt: w.salt,
+        deadline: deadlineSeconds(w),
+      };
+      const termsHash = keccak256(AbiCoder.defaultAbiCoder().encode(['bytes32', 'address', 'address', 'uint256', 'uint256', 'bytes32', 'uint64'], Object.values(terms)));
+      const record = keccakText(`mint-authorization/${w.tranche_reference}`);
+      const onHook = (step: string, from: string, method: 'proposeAward' | 'approveAward', args: unknown[]) =>
+        ledgerWrite(pool, `dfabi-award/${w.series_instance}/${w.award_reference}/${step}`, (key) => paladin.sendToHook(key, series.group, series.hook, from, method, args));
+      try {
+        await onHook('propose', policyAdmin, 'proposeAward', [awardIdOf(w), terms, record]);
+        await onHook('approve', approver, 'approveAward', [awardIdOf(w), termsHash, record]);
+      } catch (err) {
+        return wait(w, `the Award is not approved on the Series' hook yet: ${(err as Error).message}`);
+      }
       let leg: PreparedLock | undefined;
-      const prepare = await engine.submit(attempt, 'prepare', async (key) => (leg = await paladin.prepareUnlock(key, series.noto, custodian!, locked!.lockId, [{ to: holdingName, amount: nominalRaw(w) }])).receipt, {
-        newOperation: true,
-      });
-      if (prepare.status !== 'success') return wait(w, `the DFABI leg is not prepared: ${prepare.status === 'failed' ? prepare.failure : 'submitted, not confirmed'}; recovery returns the lock after D_trade`);
-      leg ??= await paladin.prepareUnlock(keyOf(attempt, 'prepare'), series.noto, custodian!, locked.lockId, [{ to: holdingName, amount: nominalRaw(w) }]);
-      await engine.track(attempt, { lock: { noto: series.noto, lockId: leg.lockId, owner: custodian!, amount: nominalRaw(w), cancelCall: leg.cancelCall } });
+      const prepare = async (key: string) => (leg = await paladin.createMintLock(key, series.noto, minter, [{ to: holdingName, amount: nominalRaw(w) }], awardIdOf(w))).receipt;
+      const lock = await engine.submit(attempt, 'lock', prepare, { newOperation: true });
+      if (lock.status === 'pending') return wait(w, `the outcome of preparing the issuance is unknown: ${lock.reason ?? 'submitted, not confirmed'}`);
+      if (lock.status === 'failed') return end(w, 'FAILED', `The DFABI core hook refused to prepare the issuance: ${lock.failure}`, attempt);
+      if (!leg) await prepare(keyOf(attempt, 'lock'));
+      leg = leg!;
+      await engine.track(attempt, { lock: { noto: series.noto, lockId: leg.lockId, owner: minter, amount: nominalRaw(w), cancelCall: leg.cancelCall, releasedByFlow: true } });
       const dfabiLock = { noto: leg.noto, lockId: leg.lockId, spendCall: leg.spendCall, cancelCall: leg.cancelCall, spendOutputs: leg.spendOutputs };
       await transaction(pool, async (db) => {
         await advance(db, w.award_reference, 'NOTIFIED', { dfabi_lock: dfabiLock });
@@ -579,7 +564,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
             deadline: deadlineSeconds(w),
             salt: w.salt,
             commitment: w.commitment,
-            dfabiLock: { lockId: leg!.lockId, spendOutputs: leg!.spendOutputs },
+            dfabiLock: { lockId: dfabiLock.lockId, spendOutputs: dfabiLock.spendOutputs },
           },
         });
       });
@@ -603,7 +588,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
     }
 
     if (w.status === 'PREPARED') {
-      if (!engine.executable(attempt)) return wait(w, 'past D_trade without an atom; recovery returns the legs');
+      if (!engine.executable(attempt)) return wait(w, 'past the deadline without an atom; recovery returns the legs');
       if (!factory) return wait(w, 'no RestrictedAtomFactory is configured (ATOM_FACTORY_ADDRESS)');
       const biExecutor = (await paladin.resolveSigningIdentity(biAtom)).toLowerCase();
       const parties = [biExecutor, w.bank_executor!];
@@ -618,7 +603,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
       };
       const sent = await engine.submit(attempt, 'atom', create);
       if (sent.status === 'pending') return wait(w, `the atom's outcome is unknown: ${sent.reason ?? 'submitted, not confirmed'}`);
-      if (sent.status === 'failed') return wait(w, `the atom was refused: ${sent.failure}; recovery returns the legs after D_trade`);
+      if (sent.status === 'failed') return wait(w, `the atom was refused: ${sent.failure}; recovery returns the legs after the deadline`);
       if (!created) await create(keyOf(attempt, 'atom'));
       const { atom, transactionHash } = created!;
       await engine.track(attempt, { atom: { address: atom, canceller: biAtom } });
@@ -640,24 +625,28 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
     }
 
     if (w.status === 'DELEGATING') {
-      if (!engine.executable(attempt)) return wait(w, 'past D_trade before both legs were delegated; recovery cancels the atom');
-      const sent = await engine.submit(attempt, 'delegate', (key) => paladin.delegateLock(key, series.noto, custodian!, w.dfabi_lock!.lockId, w.atom!), { newOperation: true });
+      if (!engine.executable(attempt)) return wait(w, 'past the deadline before both legs were delegated; recovery cancels the atom');
+      // The payment first: the hook hands the mint-lock over only to the atom that already holds it.
+      const toAtom = async (noto: string, lockId: string) => {
+        const l = await paladin.notoLock(noto, lockId);
+        return l.active && same(l.spender, w.atom!);
+      };
+      if (!(await toAtom(rd.noto, w.rd_lock!.lockId))) return wait(w, "waits for the bank's delegation on the ledger");
+      const sent = await engine.submit(attempt, 'delegate', (key) => paladin.delegateLock(key, series.noto, minter, w.dfabi_lock!.lockId, w.atom!), { newOperation: true });
       if (sent.status !== 'success') return wait(w, `BI's delegation is not confirmed: ${sent.status === 'failed' ? sent.failure : 'submitted, not confirmed'}`);
-      const [dfabi, rdLock] = await Promise.all([paladin.notoLock(series.noto, w.dfabi_lock!.lockId), paladin.notoLock(rd.noto, w.rd_lock!.lockId)]);
-      const toAtom = (l: typeof dfabi) => l.active && same(l.spender, w.atom!);
-      if (!toAtom(dfabi) || !toAtom(rdLock)) return wait(w, "waits for the bank's delegation on the ledger");
+      if (!(await toAtom(series.noto, w.dfabi_lock!.lockId))) return wait(w, "BI's delegation is not on the ledger yet");
       await advance(pool, w.award_reference, 'DELEGATED');
       return true;
     }
 
     if (w.status === 'DELEGATED') {
-      if (!engine.executable(attempt)) return wait(w, 'past D_trade; recovery cancels the atom');
+      if (!engine.executable(attempt)) return wait(w, 'past the deadline; recovery cancels the atom');
       await advance(pool, w.award_reference, 'EXECUTING');
       return true;
     }
 
     if (w.status === 'EXECUTING') {
-      if (!engine.executable(attempt)) return wait(w, 'past D_trade; the atom is not executed: recovery cancels it');
+      if (!engine.executable(attempt)) return wait(w, 'past the deadline; the atom is not executed: recovery cancels it');
       const sent = await engine.submit(attempt, 'execute', (key) => paladin.executeAtom(key, w.atom!, biAtom));
       if (sent.status === 'pending') return wait(w, `the execution's outcome is unknown: ${sent.reason ?? 'submitted, not confirmed'}`);
       const atom = await paladin.atom(w.atom!);
@@ -711,6 +700,8 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
     );
     if (!rows[0]) problems.push('the Award is for no accepted bid of this bank');
     else problems.push(...againstBid(w, rows[0]));
+    const calendar = (await heldVersions(pool)).find((v) => v.version === w.calendar_version);
+    if (!calendar || w.deadline.getTime() !== settlementCutOff(calendar, w.settlement_date).getTime()) problems.push("the deadline is not the settlement date's cut-off");
     const [series, rd] = [await registered(pool, w.series_code), await registered(pool, 'RD')];
     if (series?.instanceId !== w.series_instance || rd?.instanceId !== w.rd_instance) problems.push('the Asset Instances are not the active ones in AssetRegistry');
     if (series) {
@@ -749,27 +740,25 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
     const outcome = await atomOutcome(w, attempt, paladin);
     if (outcome !== undefined) return outcome;
     if (recoverable.includes(w.status) && engine.phase(attempt) === 'recovery') {
-      if (!ownLocks.length) return end(w, 'CANCELLED', 'Past D_trade before anything was locked', attempt);
+      if (!ownLocks.length) return end(w, 'CANCELLED', 'Past the deadline before anything was locked', attempt);
       await advance(pool, w.award_reference, 'RECOVERY_PENDING');
       return false;
     }
 
     if (w.status === 'PREPARING') {
-      if (!engine.executable(attempt) && !ownLocks.length) return end(w, 'CANCELLED', 'Past D_trade before anything was locked', attempt);
+      if (!engine.executable(attempt) && !ownLocks.length) return end(w, 'CANCELLED', 'Past the deadline before anything was locked', attempt);
       // BI's prepared DFABI leg, public on Noto: delegated to the atom, a bank canceller of the atom releases it (T16-B).
-      await engine.track(attempt, { lock: { noto: series.noto, lockId: w.dfabi_lock!.lockId, owner: `bi.custodian@${biOrganizationId}`, amount: nominalRaw(w) } });
-      let locked: { lockId: string } | undefined;
-      const lock = await engine.submit(attempt, 'lock', async (key) => (locked = await paladin.lockNoto(key, rd.noto, rdSigner!, w.settlement_amount)).receipt);
+      await engine.track(attempt, { lock: { noto: series.noto, lockId: w.dfabi_lock!.lockId, owner: `${minter}@${biOrganizationId}`, amount: nominalRaw(w) } });
+      // Paid to BI's Treasury Wallet (the sandbox Wallet id of BI's `rd.treasury` function, on BI's node), for this Award alone.
+      const to = [{ to: `bi.rd.treasury@${biOrganizationId}`, amount: w.settlement_amount }];
+      const pays = paymentData({ first: rdKinds.AWARD_PAYMENT, seriesNoto: series.noto, reference: awardIdOf(w), salt: w.salt });
+      let leg: PreparedLock | undefined;
+      const prepare = async (key: string) => (leg = await paladin.createTransferLock(key, rd.noto, rdSigner!, to, pays)).receipt;
+      const lock = await engine.submit(attempt, 'lock', prepare);
       if (lock.status === 'pending') return wait(w, `the RD lock's outcome is unknown: ${lock.reason ?? 'submitted, not confirmed'}`);
       if (lock.status === 'failed') return end(w, 'FAILED', `The RD core hook refused the RD lock: ${lock.failure}`, attempt);
-      locked ??= await paladin.lockNoto(keyOf(attempt, 'lock'), rd.noto, rdSigner!, w.settlement_amount);
-      await engine.track(attempt, { lock: { noto: rd.noto, lockId: locked.lockId, owner: rdSigner!, amount: w.settlement_amount } });
-      // BI's Treasury Wallet: the sandbox Wallet id of BI's `rd.treasury` function, on BI's node.
-      const to = [{ to: `bi.rd.treasury@${biOrganizationId}`, amount: w.settlement_amount }];
-      let leg: PreparedLock | undefined;
-      const prepare = await engine.submit(attempt, 'prepare', async (key) => (leg = await paladin.prepareUnlock(key, rd.noto, rdSigner!, locked!.lockId, to)).receipt);
-      if (prepare.status !== 'success') return wait(w, `the RD leg is not prepared: ${prepare.status === 'failed' ? prepare.failure : 'submitted, not confirmed'}; recovery returns the lock after D_trade`);
-      leg ??= await paladin.prepareUnlock(keyOf(attempt, 'prepare'), rd.noto, rdSigner!, locked.lockId, to);
+      if (!leg) await prepare(keyOf(attempt, 'lock'));
+      leg = leg!;
       await engine.track(attempt, { lock: { noto: rd.noto, lockId: leg.lockId, owner: rdSigner!, amount: w.settlement_amount, cancelCall: leg.cancelCall } });
       const executor = (await paladin.resolveSigningIdentity(bankAtom)).toLowerCase();
       const rdLock = { lockId: leg.lockId, spendCall: leg.spendCall, cancelCall: leg.cancelCall, spendOutputs: leg.spendOutputs };
@@ -782,7 +771,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
 
     if (w.status === 'PREPARED') {
       if (!w.atom) return false; // waits for BI's atom
-      if (!engine.executable(attempt)) return wait(w, 'past D_trade; the bank does not delegate, recovery returns its lock');
+      if (!engine.executable(attempt)) return wait(w, 'past the deadline; the bank does not delegate, recovery returns its lock');
       const holdingAddress = await paladin.resolveSigningIdentity(holding!);
       const problems = await verifyAtom(paladin, besu, w.atom, {
         receive: [{ noto: series.noto, owner: holdingAddress, amount: nominalRaw(w) }],
@@ -799,7 +788,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
     }
 
     if (w.status === 'DELEGATING') {
-      if (!engine.executable(attempt)) return wait(w, 'past D_trade; recovery cancels the atom');
+      if (!engine.executable(attempt)) return wait(w, 'past the deadline; recovery cancels the atom');
       const sent = await engine.submit(attempt, 'delegate', (key) => paladin.delegateLock(key, rd.noto, rdSigner!, w.rd_lock!.lockId, w.atom!));
       if (sent.status !== 'success') return wait(w, `the bank's delegation is not confirmed: ${sent.status === 'failed' ? sent.failure : 'submitted, not confirmed'}`);
       const [dfabi, rdLock] = await Promise.all([paladin.notoLock(series.noto, w.dfabi_lock!.lockId), paladin.notoLock(rd.noto, w.rd_lock!.lockId)]);
@@ -825,9 +814,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
   async function run(paladin: PaladinAdapter) {
     if (bi) {
       if (!mockDetp) return;
-      await mint(paladin);
       await discover(mockDetp);
-      await burnInventory({ pool, paladin, custodian: custodian!, barrier, log });
     }
     const { rows } = await pool.query<{ award_reference: string }>(`SELECT award_reference FROM primary_award WHERE status NOT IN (${finalList}) ORDER BY created_at`);
     // ponytail: the engine runs its handlers one at a time in one backend per Organization; a second replica needs a per-Award lock.
@@ -856,11 +843,17 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
         async run() {
           if (paladin) await run(paladin);
         },
+        /** A mint-lock nobody settled: after the deadline the hook itself cancels it, and the Award is dead. */
+        async release(attempt, lock, key) {
+          const w = (await pool.query<AwardRow>(`SELECT ${columns} FROM primary_award WHERE award_reference = $1`, [attempt.businessReference])).rows[0]!;
+          const series = (await biSeriesInstance(pool, w.series_code))!;
+          return paladin!.sendToHook(key, series.group, series.hook, minter, 'expireAward', [lock.lockId, lock.cancelCall]);
+        },
         /** Recovery returned every lock without a settlement: the Award ends CANCELLED. */
         async ended(attempt) {
           if (attempt.status !== 'CANCELLED') return;
           const w = (await pool.query<AwardRow>(`SELECT ${columns} FROM primary_award WHERE award_reference = $1`, [attempt.businessReference])).rows[0];
-          if (w) await end(w, 'CANCELLED', 'Not settled by D_trade: recovery returned every lock to its owner', attempt);
+          if (w) await end(w, 'CANCELLED', 'Not settled by the deadline: recovery returned every lock to its owner', attempt);
         },
       });
     },
@@ -880,7 +873,7 @@ const awardSchema = {
     price: { type: 'string', description: 'Percent of face' },
     settlementAmount: { type: 'string', description: 'RD, raw ledger units (scale 4)' },
     settlementDate: { type: 'string', format: 'date' },
-    deadline: { type: 'string', format: 'date-time', description: 'D_trade: the atom deadline' },
+    deadline: { type: 'string', format: 'date-time', description: "The atom's deadline: the start of the settlement date's cut-off warning" },
     status: { type: 'string', enum: awardStatuses },
     history: { type: 'array', items: { type: 'object', required: ['status', 'at'], properties: { status: { type: 'string' }, at: { type: 'string' } } } },
     dfabiLockId: { type: ['string', 'null'] },
@@ -912,8 +905,7 @@ const balancesSchema = {
       noto: { type: 'string' },
       wallet: { type: 'string', description: "A bank's DFABI Holding Wallet" },
       balance: { type: 'string', description: "The bank's holding, raw ledger units" },
-      issuerInventory: { type: 'string', description: "BI: what bi.custodian still holds, raw ledger units; never circulating supply" },
-      circulatingSupply: { type: 'string', description: 'BI: canonical supply outside the Custodian Wallet, raw ledger units' },
+      circulatingSupply: { type: 'string', description: 'BI: canonical supply, raw ledger units; every unit is a holder\'s' },
     },
   },
 } as const;
@@ -1001,7 +993,7 @@ export async function primaryAwardRoutes(app: FastifyInstance, { pool, paladin, 
     {
       config: { access },
       schema: {
-        summary: "DFABI per Series from canonical Noto state on this Organization's node: a bank's holding; for BI, issuer inventory and circulating supply",
+        summary: "DFABI per Series from canonical Noto state on this Organization's node: a bank's holding; for BI, the circulating supply",
         response: { 200: balancesSchema, ...errors, 503: problemResponse },
       },
     },
@@ -1015,16 +1007,7 @@ export async function primaryAwardRoutes(app: FastifyInstance, { pool, paladin, 
         const w = organization.wallets.find((x) => x.function === 'dfabi.holding')!;
         return Promise.all(rows.map(async (r) => ({ seriesCode: r.series_code, noto: r.noto_address, wallet: w.id, balance: await paladin.notoBalance(r.noto_address, w.signingIdentity) })));
       }
-      const custodianName = organization.wallets.find((x) => x.function === 'custodian')!.signingIdentity;
-      const custodianAddress = (await paladin.resolveSigningIdentity(custodianName)).toLowerCase();
-      return Promise.all(
-        rows.map(async (r) => {
-          // Locked coins stay their owner's: an Award in flight is still issuer inventory until its atom executes.
-          const supply = await paladin.notoSupply(r.noto_address);
-          const inventory = BigInt(Object.entries(supply.balances).find(([owner]) => same(owner, custodianAddress))?.[1] ?? '0');
-          return { seriesCode: r.series_code, noto: r.noto_address, issuerInventory: inventory.toString(), circulatingSupply: (BigInt(supply.total) - inventory).toString() };
-        }),
-      );
+      return Promise.all(rows.map(async (r) => ({ seriesCode: r.series_code, noto: r.noto_address, circulatingSupply: (await paladin.notoSupply(r.noto_address)).total })));
     },
   );
 }

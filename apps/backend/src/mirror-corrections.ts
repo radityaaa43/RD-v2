@@ -7,6 +7,7 @@
 // are. It runs only while the instance is in reconciliation (an unapplied unlock) or paused, never on a COMPROMISED
 // instance, and reconciliation reruns afterwards. The Instruction, the audit trail and the hook's `MirrorCorrected` event
 // are its private audit trail.
+import { id as keccakText } from 'ethers';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { auditSystem } from './audit.ts';
@@ -149,7 +150,7 @@ export function mirrorCorrections({
       if (!same(plan, r.correction)) throw new Problem(409, 'correction-stale', 'Canonical Noto or the mirror changed since the correction was approved; ask for it again');
       if (!(await inReconciliationOrPause(pool, r.series_code, plan))) throw new Problem(409, 'not-in-reconciliation-or-pause', 'The instance is neither in reconciliation nor paused');
       const i = await instanceFor(pool, r.series_code);
-      const receipt = await paladin.sendToHook(key, i.group, i.hook, rdSigningIdentities.recovery, 'correctMirror', [r.correction.settledLocks, r.correction.adjustments]);
+      const receipt = await paladin.sendToHook(key, i.group, i.hook, rdSigningIdentities.recovery, 'correctMirror', [r.correction.settledLocks, r.correction.adjustments, keccakText(key)]);
       landed = { status: 'success', receipt };
     }
     const { receipt } = landed;

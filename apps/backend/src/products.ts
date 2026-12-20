@@ -10,8 +10,7 @@ import { errorResponses, Problem, problemResponse } from './problem.ts';
  * deployment saga deploys, exported to apps/backend/contracts by contracts/export-artifacts.sh.
  */
 export const contractModules = {
-  'discount-module/1.0.0': { name: 'Discount Module', assetTemplate: 'fixed-income-bond', interestType: 'ZERO_COUPON', artifact: 'DiscountModule' },
-  'fixed-coupon-module/1.0.0': { name: 'Fixed Coupon Module', assetTemplate: 'fixed-income-bond', interestType: 'FIXED', artifact: 'FixedCouponModule' },
+  'cashflow-module/1.0.0': { name: 'Cash-flow Module', assetTemplate: 'fixed-income-bond', artifact: 'CashflowModule' },
 } as const;
 
 /**
@@ -137,7 +136,7 @@ export async function productRoutes(app: FastifyInstance, { pool }: { pool: pg.P
       const module = contractModules[contractModule as keyof typeof contractModules] as (typeof contractModules)[keyof typeof contractModules] | undefined;
       const refusal = !module
         ? new Problem(422, 'module-not-approved', 'Not an approved Contract Module version')
-        : module.assetTemplate !== configuration.assetTemplate || module.interestType !== configuration.interestType
+        : module.assetTemplate !== configuration.assetTemplate
           ? new Problem(422, 'module-incompatible', 'This Contract Module is not compatible with the Product')
           : null;
       if (refusal) {

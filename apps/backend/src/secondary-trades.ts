@@ -45,7 +45,7 @@ import { transaction } from './db.ts';
 import { assertOperable } from './integrity.ts';
 import type { IpfsAdapter } from './ipfs.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
-import type { PaladinAdapter, PreparedLock } from './paladin.ts';
+import { lockPurposes, type PaladinAdapter, type PreparedLock } from './paladin.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
 import type { Attempt, RecoveryEngine } from './recovery.ts';
 import { cumCouponBound, seriesTerms, tradeAmounts } from './trade-pricing.ts';
@@ -709,7 +709,7 @@ export function secondaryTrades({ pool, engine, organization, chainId, paladin, 
       parties: [t.seller, t.buyer],
       signingIdentities: [sellerSide(t) ? holding : rdSigner, ownAtomIdentity(t)],
       // Named by this bank: a key never collides with the counterparty's for the same trade.
-      idempotencyKeys: Object.fromEntries(['lock', 'prepare', 'atom', 'delegate', 'execute'].map((step) => [step, `${dvpOperation}/${organization.id}/${t.trade_id}/${t.version}/${step}`])),
+      idempotencyKeys: Object.fromEntries(['lock', 'atom', 'delegate', 'execute'].map((step) => [step, `${dvpOperation}/${organization.id}/${t.trade_id}/${t.version}/${step}`])),
       deadline: t.deadline,
       dTradeMs: Math.max(1, t.deadline.getTime() - t.created_at.getTime()),
     });
@@ -726,22 +726,20 @@ export function secondaryTrades({ pool, engine, organization, chainId, paladin, 
     return true;
   }
 
-  /** Locks `amount` in this bank's Wallet and prepares it to the counterparty; records the leg for recovery. */
+  /** Locks `amount` in this bank's Wallet with its spend prepared to the counterparty; records the leg for recovery. */
   async function prepareLeg(t: TradeRow, attempt: Attempt, noto: string, from: string, amount: string, to: string): Promise<Leg | string> {
-    let locked: { lockId: string } | undefined;
-    const lock = await engine.submit(attempt, 'lock', async (key) => (locked = await paladin!.lockNoto(key, noto, from, amount)).receipt);
+    let leg: PreparedLock | undefined;
+    // A Series' hook asks what the lock is for; on RD it is a transfer like any other.
+    const data = sellerSide(t) ? lockPurposes.DVP : '0x';
+    const make = async (key: string) => (leg = await paladin!.createTransferLock(key, noto, from, [{ to, amount }], data)).receipt;
+    const lock = await engine.submit(attempt, 'lock', make);
     if (lock.status === 'pending') return `the lock's outcome is unknown: ${lock.reason ?? 'submitted, not confirmed'}`;
     if (lock.status === 'failed') {
       await end(t, 'FAILED', `The core hook refused the lock: ${lock.failure}`, attempt, `The ${sellerSide(t) ? 'seller' : 'buyer'}'s lock was refused: ${lock.failure}`);
       return 'ended';
     }
-    locked ??= await paladin!.lockNoto(keyOf(attempt, 'lock'), noto, from, amount);
-    await engine.track(attempt, { lock: { noto, lockId: locked.lockId, owner: from, amount } });
-    let leg: PreparedLock | undefined;
-    const recipients = [{ to, amount }];
-    const prepare = await engine.submit(attempt, 'prepare', async (key) => (leg = await paladin!.prepareUnlock(key, noto, from, locked!.lockId, recipients)).receipt);
-    if (prepare.status !== 'success') return `the leg is not prepared: ${prepare.status === 'failed' ? prepare.failure : 'submitted, not confirmed'}; recovery returns the lock after D_trade`;
-    leg ??= await paladin!.prepareUnlock(keyOf(attempt, 'prepare'), noto, from, locked.lockId, recipients);
+    if (!leg) await make(keyOf(attempt, 'lock'));
+    leg = leg!;
     await engine.track(attempt, { lock: { noto, lockId: leg.lockId, owner: from, amount, cancelCall: leg.cancelCall } });
     return { lockId: leg.lockId, spendCall: leg.spendCall, cancelCall: leg.cancelCall, spendOutputs: leg.spendOutputs };
   }

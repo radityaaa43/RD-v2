@@ -8,7 +8,7 @@ import { receiveConversionRequest, receiveConversionResult, receiveConversionSta
 import { receiveEntitlementNotification } from './coupon-events.ts';
 import { receiveEntitlementPayment } from './coupon-payments.ts';
 import { receiveInstanceCompromised } from './integrity.ts';
-import { receiveRedemptionAtom, receiveRedemptionNotification, receiveRedemptionPrepared } from './maturity-redemptions.ts';
+import { receiveRedemptionNotification, receiveRedemptionPaid } from './maturity-redemptions.ts';
 import { enqueueMessage, type MessageHandlers, type Messaging } from './messaging.ts';
 import { receiveAwardAtom, receiveAwardNotification, receiveAwardPrepared, receiveAwardRefused } from './primary-awards.ts';
 import { receiveConversionCancel, receiveConversionLock, receiveRedemptionResult, receiveRedemptionStatus } from './redemptions.ts';
@@ -51,8 +51,7 @@ export const messageHandlers: MessageHandlers = {
   'entitlement.notification': receiveEntitlementNotification,
   'entitlement.payment': receiveEntitlementPayment,
   'redemption.notification': receiveRedemptionNotification,
-  'redemption.prepared': receiveRedemptionPrepared,
-  'redemption.atom': receiveRedemptionAtom,
+  'redemption.paid': receiveRedemptionPaid,
 };
 
 export async function peerRoutes(app: FastifyInstance, { pool, organizationId }: Messaging) {

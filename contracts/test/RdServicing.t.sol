@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.28;
 
-import {ICouponModule} from "../src/ICouponModule.sol";
+import {awardFingerprint} from "../src/AwardPayments.sol";
 import {LeaseGuard} from "../src/LeaseGuard.sol";
+import {CoreHook} from "../src/CoreHook.sol";
+import {EntitlementBatch} from "../src/EntitlementBatch.sol";
 import {RdCoreHook} from "../src/RdCoreHook.sol";
 import {COUPON, PRINCIPAL} from "../src/RdKinds.sol";
-import {RdModule} from "../src/RdModule.sol";
+import {HookModule} from "../src/HookModule.sol";
 import {RdPolicy} from "../src/RdPolicy.sol";
 import {RdServicing} from "../src/RdServicing.sol";
 import {TransferLocks} from "../src/TransferLocks.sol";
@@ -13,7 +15,7 @@ import {RdCoreHookBase} from "./RdCoreHookBase.sol";
 
 /// Coupon and principal: one funding per event, set aside for it, and one payment per Entitlement (spec §5.9, §5.10).
 contract RdServicingTest is RdCoreHookBase {
-    // The shared vector of FixedCouponModule.t.sol and apps/backend/test/commitments.test.ts.
+    // The shared vector of apps/backend/test/commitments.test.ts.
     bytes32 constant EVENT = keccak256("SBN-SIM-001/C1");
     bytes32 constant SALT = 0x5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a;
     bytes32 constant BRI_ENTITLEMENT = keccak256("SBN-SIM-001/C1/bri");
@@ -32,10 +34,10 @@ contract RdServicingTest is RdCoreHookBase {
         _setEligible(BCA_PAID, true);
     }
 
-    function _list() internal pure returns (ICouponModule.Entitlement[] memory list) {
-        list = new ICouponModule.Entitlement[](2);
-        list[0] = ICouponModule.Entitlement(BRI_ENTITLEMENT, BRI_PAID, BRI_AMOUNT);
-        list[1] = ICouponModule.Entitlement(BCA_ENTITLEMENT, BCA_PAID, BCA_AMOUNT);
+    function _list() internal pure returns (EntitlementBatch.Entitlement[] memory list) {
+        list = new EntitlementBatch.Entitlement[](2);
+        list[0] = EntitlementBatch.Entitlement(BRI_ENTITLEMENT, BRI_PAID, BRI_AMOUNT);
+        list[1] = EntitlementBatch.Entitlement(BCA_ENTITLEMENT, BCA_PAID, BCA_AMOUNT);
     }
 
     function _fundEvent(bytes32 eventId, bytes32 kind, uint256 amount) internal {
@@ -43,7 +45,7 @@ contract RdServicingTest is RdCoreHookBase {
         _transition(notary, _mintCall(minter, treasury, amount, eventId));
     }
 
-    function _authorize(bytes32 commitment, ICouponModule.Entitlement[] memory list) internal {
+    function _authorize(bytes32 commitment, EntitlementBatch.Entitlement[] memory list) internal {
         vm.prank(servicer);
         servicing.authorize(EVENT, SALT, commitment, list);
     }
@@ -94,6 +96,18 @@ contract RdServicingTest is RdCoreHookBase {
         assertEq(hook.balanceOf(BRI_PAID), BRI_AMOUNT);
     }
 
+    /// A lock that pays principal also names the holding it ends, so that the hook of that Series can ask on Besu.
+    function test_aPrincipalLockRecordsWhichEntitlementOfWhichSeriesItPays() public {
+        _ready(PRINCIPAL);
+        address series = makeAddr("series noto");
+        bytes memory data = abi.encode(servicing.paymentKey(BRI_ENTITLEMENT, SALT), series, BRI_ENTITLEMENT, SALT);
+        _lockAndDelegate(LOCK, treasury, BRI_PAID, BRI_AMOUNT, data);
+        bytes32 fingerprint = awardFingerprint(treasury, BRI_PAID, BRI_AMOUNT, series, BRI_ENTITLEMENT, SALT);
+        assertEq(payments.payments(RD, fingerprint), LOCK);
+        _settle(LOCK, BRI_PAID, BRI_AMOUNT);
+        _assertStatus(BRI_ENTITLEMENT, RdServicing.AuthorizationStatus.CONSUMED);
+    }
+
     /// A bank that lost its eligibility is still repaid its principal; a frozen one waits, and its RD stays set aside.
     function test_principalIsRepaidToABankThatLostItsEligibility() public {
         _ready(PRINCIPAL);
@@ -120,14 +134,18 @@ contract RdServicingTest is RdCoreHookBase {
 
     // ---- Authorizations ----
 
-    function _refusedList(ICouponModule.Entitlement[] memory list, bytes4 err) internal {
+    function _refusedList(EntitlementBatch.Entitlement[] memory list, bytes4 err) internal {
         bytes32 commitment = _commitmentOf(EVENT, list);
         vm.expectRevert(err);
         _authorize(commitment, list);
     }
 
     /// What the Series' module would register for this list, computed here with the typed-data of spec §5.9 step 5.
-    function _commitmentOf(bytes32 eventId, ICouponModule.Entitlement[] memory list) internal view returns (bytes32) {
+    function _commitmentOf(bytes32 eventId, EntitlementBatch.Entitlement[] memory list)
+        internal
+        view
+        returns (bytes32)
+    {
         bytes32[] memory hashes = new bytes32[](list.length);
         for (uint256 i; i < list.length; i++) {
             hashes[i] = keccak256(
@@ -164,11 +182,16 @@ contract RdServicingTest is RdCoreHookBase {
 
     function test_theListProducesTheSharedCommitmentAndTheFundedTotal() public {
         assertEq(_commitmentOf(EVENT, _list()), COMMITMENT);
+        // The shared vector of the backend (test/commitments.test.ts).
+        assertEq(
+            servicing.paymentKey(BRI_ENTITLEMENT, SALT),
+            0xf2840d50c5e15d4ddc4aaa966663ad6907089e1a91b93001b16e384d27f219db
+        );
         vm.expectRevert(RdServicing.NotFunded.selector);
         _authorize(COMMITMENT, _list());
         _fundEvent(EVENT, COUPON, TOTAL);
 
-        ICouponModule.Entitlement[] memory list = _list();
+        EntitlementBatch.Entitlement[] memory list = _list();
         list[0].amount += SEN;
         vm.expectRevert(RdServicing.InvalidCommitment.selector);
         _authorize(COMMITMENT, list);
@@ -183,7 +206,7 @@ contract RdServicingTest is RdCoreHookBase {
     function test_aListNamesEachPayableBeneficiaryOnce() public {
         _fundEvent(EVENT, COUPON, TOTAL);
         bytes4 err = RdServicing.InvalidEntitlements.selector;
-        ICouponModule.Entitlement[] memory list = _list();
+        EntitlementBatch.Entitlement[] memory list = _list();
         (list[0], list[1]) = (list[1], list[0]); // not sorted
         _refusedList(list, err);
         list = _list();
@@ -217,7 +240,7 @@ contract RdServicingTest is RdCoreHookBase {
         address[3] memory others = [policyAdmin, minter, treasury];
         for (uint256 i; i < others.length; i++) {
             vm.prank(others[i]);
-            vm.expectRevert(RdModule.Unauthorized.selector);
+            vm.expectRevert(HookModule.Unauthorized.selector);
             servicing.authorize(EVENT, SALT, COMMITMENT, _list());
         }
     }
@@ -229,9 +252,9 @@ contract RdServicingTest is RdCoreHookBase {
         _fundEvent(EVENT, COUPON, TOTAL);
         vm.expectRevert(RdServicing.InvalidCommitment.selector);
         _authorize(COMMITMENT, _list());
-        vm.expectRevert(RdModule.Unauthorized.selector);
+        vm.expectRevert(HookModule.Unauthorized.selector);
         new RdServicing(hook, treasury, 0);
-        vm.expectRevert(RdModule.Unauthorized.selector);
+        vm.expectRevert(HookModule.Unauthorized.selector);
         new RdServicing(hook, minter, chainId);
     }
 
@@ -325,7 +348,7 @@ contract RdServicingTest is RdCoreHookBase {
         _onNoto(LOCK, false);
         bytes32[] memory locks = new bytes32[](1);
         locks[0] = LOCK;
-        _transition(recovery, abi.encodeCall(RdCoreHook.correctMirror, (locks, a, INSTRUCTION)));
+        _transition(recovery, abi.encodeCall(CoreHook.correctMirror, (locks, a, INSTRUCTION)));
     }
 
     function test_aCorrectionThatReturnsThePaymentFreesItsAuthorization() public {
@@ -353,7 +376,7 @@ contract RdServicingTest is RdCoreHookBase {
 
     /// One credit to the treasury explains the return of one lock, not of two.
     function test_oneReturnFreesOneAuthorizationOnly() public {
-        ICouponModule.Entitlement[] memory list = _list();
+        EntitlementBatch.Entitlement[] memory list = _list();
         (list[0].amount, list[1].amount) = (TOTAL / 2, TOTAL / 2);
         _fundEvent(EVENT, PRINCIPAL, TOTAL);
         _authorize(_commitmentOf(EVENT, list), list);
@@ -365,7 +388,7 @@ contract RdServicingTest is RdCoreHookBase {
         (locks[0], locks[1]) = (LOCK, "lock 2");
         TransferLocks.Adjustment[] memory a = new TransferLocks.Adjustment[](1);
         a[0] = TransferLocks.Adjustment(treasury, 2_500_000_000);
-        _transition(recovery, abi.encodeCall(RdCoreHook.correctMirror, (locks, a, INSTRUCTION)));
+        _transition(recovery, abi.encodeCall(CoreHook.correctMirror, (locks, a, INSTRUCTION)));
         _assertStatus(BRI_ENTITLEMENT, RdServicing.AuthorizationStatus.RELEASED);
         _assertStatus(BCA_ENTITLEMENT, RdServicing.AuthorizationStatus.CONSUMED);
     }
@@ -373,16 +396,16 @@ contract RdServicingTest is RdCoreHookBase {
     /// The payments of an event are final once authorized: a second list would pay other beneficiaries from the same RD.
     function test_anEventIsAuthorizedOnce() public {
         _ready(COUPON);
-        ICouponModule.Entitlement[] memory other = _list();
+        EntitlementBatch.Entitlement[] memory other = _list();
         (other[0].entitlementId, other[1].entitlementId) = (bytes32(uint256(1)), bytes32(uint256(2)));
         _refusedList(other, RdServicing.AlreadyAuthorized.selector);
     }
 
     function test_onlyTheHookReservesAndSettles() public {
         vm.startPrank(servicer);
-        vm.expectRevert(RdModule.Unauthorized.selector);
+        vm.expectRevert(HookModule.Unauthorized.selector);
         servicing.reserve(EVENT, COUPON, treasury, TOTAL);
-        vm.expectRevert(RdModule.Unauthorized.selector);
+        vm.expectRevert(HookModule.Unauthorized.selector);
         servicing.settlePayment(LOCK, false);
         vm.stopPrank();
     }

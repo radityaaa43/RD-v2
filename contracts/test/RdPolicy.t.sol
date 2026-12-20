@@ -15,7 +15,7 @@ import {
     REDEMPTION,
     TRANSFER
 } from "../src/RdKinds.sol";
-import {RdModule} from "../src/RdModule.sol";
+import {HookModule} from "../src/HookModule.sol";
 import {RdPolicy} from "../src/RdPolicy.sol";
 import {RdCoreHookBase} from "./RdCoreHookBase.sol";
 
@@ -304,7 +304,7 @@ contract RdPolicyTest is RdCoreHookBase {
                 abi.encodeCall(RdPolicy.setEligible, (v, INSTRUCTION, bri, false))
             ];
             for (uint256 j; j < calls.length; j++) {
-                vm.expectRevert(RdModule.Unauthorized.selector);
+                vm.expectRevert(HookModule.Unauthorized.selector);
                 this.transitionThroughPente(address(policy), others[i], calls[j]);
             }
         }
@@ -320,7 +320,7 @@ contract RdPolicyTest is RdCoreHookBase {
 
         super.setUp();
         _bindAndRegister();
-        vm.expectRevert(RdModule.Unauthorized.selector);
+        vm.expectRevert(HookModule.Unauthorized.selector);
         policy.initializePolicy(1, limits, new address[](0));
         vm.startPrank(policyAdmin);
         vm.expectRevert(RdPolicy.InvalidConfiguration.selector);

@@ -2,12 +2,11 @@
 // on its own stack and node, Bank BCA no party. Bank BRI and Bank Mandiri hold an SRBI Series from their Primary Awards.
 // The Series' trading cutoff and Maturity Date are moved into the run's minutes by BI's AssetRegistry registrar on BI's node,
 // as S3 does (a real ledger transaction, test data only); the Redemption Event then runs under maker-checker through the
-// deployed backends. T22: Bank BRI redeems before Maturity, the guard holds the atom until D_redemption (30 minutes in the
-// deployed configuration) and grace pass, each Recovery Engine returns its own lock, then the authorization is RELEASED. T21
-// and AC-11.1: from Maturity each holder is paid by one atom. Last, the Series retires under maker-checker (#102): the full
-// Retirement flow, which S3 could only drive at its ledger half.
+// deployed backends. T21 and AC-11.1: from Maturity BI alone pays each holder by one atom, which its burn executes; the banks
+// do nothing. (T22 and T23, a redemption that misses its deadline, need BI's burn held back: S3.) Last, the Series
+// retires under maker-checker (#102): the full Retirement flow, which S3 could only drive at its ledger half.
 import { beforeAll, afterAll, describe, expect, test } from 'vitest';
-import { fourOrganizations, instructed, minutes, nodeOf, psql, runId, until, users, type User, type Users } from './api.ts';
+import { fourOrganizations, minutes, nodeOf, psql, runId, until, users, type User, type Users } from './api.ts';
 import { saveEvidence } from './orgs.ts';
 import { checkFivePerspectives, head } from './perspectives.ts';
 import { authorizeMint, awarded, besuNow, deployedSeries, ensureCalendar, ensureRd, ensureRdEligible, groupOf, type Instance, issueRd, rdBalance, redeemAllRd, registryAddress, type Series, setRegistryMetadata, settledAward, symbol } from './setup.ts';
@@ -48,10 +47,6 @@ describe.skipIf(!fourOrganizations)('Maturity Redemption and Retirement across t
   const redemptions = async (user: User) => ((await user.get('/v1/redemptions')).body as Redemption[]).filter((r) => r.reference.toLowerCase().startsWith(`red-${series.instance.instanceId.slice(2, 10).toLowerCase()}`));
   const all = async () => ({ bi: await redemptions(u.bi.operator), bri: await redemptions(u.bri.operator), mandiri: await redemptions(u.mandiri.operator) });
   const of = (rows: Redemption[], org: Holder) => rows.find((r) => r.organizationId === org);
-  const redeem = async (org: Holder) => {
-    const [r] = await redemptions(u[org].operator);
-    await instructed(u[org].operator, u[org].approver, 'dfabi.redemption', { entitlementId: r!.entitlementId }); // D5: a Bank Approver checks it
-  };
   const registryStatus = async () => (await bi.registryEntry(registry, series.instance.instanceId)).status;
   /** Every bank's backend shows the Series in `status`, as each discovered it from the registry through its own node. */
   const reflects = (status: string) =>
@@ -68,7 +63,6 @@ describe.skipIf(!fourOrganizations)('Maturity Redemption and Retirement across t
     await ensureRdEligible(u, [
       { organizationId: 'bri', wallet: 'bri.rd.settlement' },
       { organizationId: 'mandiri', wallet: 'mandiri.rd.settlement' },
-      { organizationId: 'bi', wallet: 'bi.rd.treasury' },
     ]);
     for (const bank of ['bri', 'mandiri'] as const) {
       const have = await rdBalance(u[bank].viewer);
@@ -83,7 +77,7 @@ describe.skipIf(!fourOrganizations)('Maturity Redemption and Retirement across t
       expect((await settledAward(u, w.awardReference, bank)).bi).toMatchObject({ status: 'SETTLED' });
     }
     for (const org of ['bri', 'mandiri'] as const) expect(await until(() => nodeOf(org).notoBalance(series.instance.noto, `${org}.dfabi.holding`), (b) => b === String(HELD), minutes(3))).toBe(String(HELD));
-    // Trading closes in seconds; Maturity is an hour out, past this run's T22 attempt and its D_redemption.
+    // Trading closes in seconds; Maturity is hours out, until a test moves it.
     const now = await besuNow();
     await setMetadata({ tradingCutoff: now + 5, maturityDate: now + 3 * 3600 });
     await until(besuNow, (t) => t > now + 8, minutes(1));
@@ -115,30 +109,15 @@ describe.skipIf(!fourOrganizations)('Maturity Redemption and Retirement across t
     evidence.funded = funded;
   }, minutes(15));
 
-  test("T22: Bank BRI redeems before Maturity; past D_redemption each Recovery Engine returns its own lock through the atom, then the authorization is RELEASED", async () => {
-    await redeem('bri');
-    const held = await until(all, (x) => of(x.bi, 'bri')?.status === 'DELEGATED' && of(x.bri, 'bri')?.status === 'DELEGATED', minutes(10));
-    const atom = of(held.bi, 'bri')!.atom!;
-    expect(await bi.atom(atom)).toMatchObject({ status: 'PENDING', guard: { kind: 'REDEMPTION' } });
-    expect(await nodeOf('bri').notoBalance(series.instance.noto, 'bri.dfabi.holding')).toBe('0'); // locked, not spendable
-    const recovered = await until(all, (x) => of(x.bi, 'bri')?.status === 'OPEN' && of(x.bri, 'bri')?.status === 'OPEN' && of(x.bi, 'bri')?.authorizationStatus === 'RELEASED', minutes(45));
-    expect(await bi.atom(atom)).toMatchObject({ status: 'CANCELLED' });
-    expect(await nodeOf('bri').notoBalance(series.instance.noto, 'bri.dfabi.holding')).toBe(String(HELD));
-    expect(await treasuryNow()).toBe(treasury + 2n * HELD);
-    evidence.t22 = { held: of(held.bi, 'bri'), recovered: of(recovered.bi, 'bri') };
-  }, minutes(60));
-
-  test('T21: from Maturity each holder is paid by one atom on its own node: its holding burns, its RD arrives, the authorization is CONSUMED; Bank BCA sees none of it (AC-PRIV)', async () => {
+  test('T21: from Maturity BI alone pays each holder by one atom: its holding burns, its RD arrives, the authorization is CONSUMED; Bank BCA sees none of it (AC-PRIV)', async () => {
     const fromBlock = await head();
     const before = { bri: await rdBalance(u.bri.viewer), mandiri: await rdBalance(u.mandiri.viewer) };
-    await setMetadata({ maturityDate: (await besuNow()) + 75 });
-    await redeem('bri');
-    await redeem('mandiri');
+    await setMetadata({ maturityDate: await besuNow() });
     const settled = await until(all, (x) => (['bri', 'mandiri'] as const).every((o) => of(x.bi, o)?.status === 'SETTLED' && of(x[o], o)?.status === 'SETTLED'), minutes(15));
     for (const org of ['bri', 'mandiri'] as const) {
       const atBi = of(settled.bi, org)!;
       expect(atBi).toMatchObject({ authorizationStatus: 'CONSUMED' });
-      expect(atBi.history.map((h) => h.status).slice(-4)).toEqual(['DELEGATED', 'EXECUTING', 'LEDGER_SETTLED', 'SETTLED']);
+      expect(atBi.history.map((h) => h.status).slice(-4)).toEqual(['DELEGATING', 'EXECUTING', 'LEDGER_SETTLED', 'SETTLED']);
       expect(await bi.atom(atBi.atom!)).toMatchObject({ status: 'EXECUTED', guard: { kind: 'REDEMPTION' } });
       expect(await nodeOf(org).notoBalance(series.instance.noto, `${org}.dfabi.holding`)).toBe('0');
       expect(await until(() => rdBalance(u[org].viewer), (v) => v === before[org] + HELD, minutes(3))).toBe(before[org] + HELD);

@@ -7,6 +7,7 @@
 // once its Noto Transfer is in a confirmed block; only then Mock RTGS credits the issuer's account (CREDIT_PENDING until it
 // does, retried, never answered by a re-mint). Coupon Event funding in the Treasury Wallet is never touched: the burn is
 // bound to the Tranche's proceeds, and the hook refuses any burn that reaches RD reserved for a Coupon Event.
+import { ZeroHash } from 'ethers';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
@@ -19,8 +20,7 @@ import { ledgerWrite } from './ledger-writes.ts';
 import { book } from './giro.ts';
 import type { MockRtgsAdapter } from './mock-rtgs.ts';
 import { assertMayDecide } from './decisions.ts';
-import type { PaladinAdapter } from './paladin.ts';
-import { biSeriesInstance } from './instances.ts';
+import { rdKinds, type PaladinAdapter } from './paladin.ts';
 import { trancheDistribution } from './tranche-distribution.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 
@@ -105,25 +105,15 @@ const toSweep = (r: SweepRow) => ({
 });
 
 /**
- * What stops a Tranche's sweep now, from canonical state: no final mint, an Award not terminal or a lock not released, unsold
- * inventory not burned (bi.custodian must hold nothing and M = N_s + N_b), or no proceeds. Otherwise the proceeds, raw units.
+ * What stops a Tranche's sweep now, from canonical state: an Award not terminal or a lock not released, or no proceeds.
+ * Otherwise the proceeds, raw units.
  */
-async function sweepable(pool: pg.Pool, paladin: PaladinAdapter, custodian: string, tranche: { id: string; tranche_reference: string; series_code: string }) {
-  const { rows } = await pool.query<{ minted: string; burned: string }>(
-    `SELECT m.amount::text AS minted,
-            (SELECT coalesce(sum(b.amount), 0)::text FROM inventory_burn b WHERE b.tranche_id = m.tranche_id AND b.burned IS NOT NULL) AS burned
-       FROM mint_authorization m WHERE m.tranche_id = $1 AND m.status = 'APPROVED' AND m.minted IS NOT NULL`,
-    [tranche.id],
-  );
-  if (!rows[0]) return new Problem(409, 'not-minted', "The Tranche's inventory is not minted yet");
+async function sweepable(pool: pg.Pool, paladin: PaladinAdapter, tranche: { id: string; tranche_reference: string }) {
+  const { rowCount } = await pool.query(`SELECT 1 FROM mint_authorization WHERE tranche_id = $1 AND status = 'APPROVED'`, [tranche.id]);
+  if (!rowCount) return new Problem(409, 'not-issued', "The issuance of the Tranche's Awards is not approved yet");
   const distribution = await trancheDistribution(pool, paladin, tranche.tranche_reference);
   if (distribution.open) return new Problem(409, 'distribution-not-terminal', 'Every Award of the Tranche must be terminal first');
   if (distribution.locked) return new Problem(409, 'locks-not-recovered', 'A lock of an Award of the Tranche is still active on the ledger');
-  const series = await biSeriesInstance(pool, tranche.series_code);
-  const held = series ? BigInt(await paladin.notoBalance(series.noto, custodian)) : 0n;
-  if (BigInt(rows[0].minted) !== distribution.settled + BigInt(rows[0].burned) || held !== 0n) {
-    return new Problem(409, 'inventory-not-reconciled', "The Tranche's unsold inventory must be burned first: M = N_s + N_b, with nothing left in bi.custodian");
-  }
   if (distribution.received === 0n) return new Problem(409, 'nothing-to-sweep', 'No Award of the Tranche settled: there are no proceeds');
   return distribution.received;
 }
@@ -139,7 +129,7 @@ export function proceedsSweeps({ pool, paladin, mockRtgs, treasury, barrier, log
       if (!rd) return wait(w.id, 'RD is not deployed');
       if (!w.authorization_receipt) {
         const receipt = await ledgerWrite(pool, keyOf(w.reference, 'authorize'), (key) =>
-          paladin.sendToHook(key, rd.group, rd.hook, rdSigningIdentities.conversionRegistrar, 'authorizeProceedsSweep', [w.commitment, w.wallet, w.amount]),
+          paladin.sendToHook(key, rd.group, rd.hook, rdSigningIdentities.conversionRegistrar, 'registerConversionReference', [w.commitment, rdKinds.PROCEEDS_SWEEP, w.wallet, w.amount, ZeroHash, ZeroHash]),
         );
         await pool.query('UPDATE proceeds_sweep SET authorization_receipt = $2 WHERE id = $1', [w.id, { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber }]);
       }
@@ -185,7 +175,7 @@ const idParams = { type: 'object', required: ['id'], properties: { id: { type: '
 
 export async function proceedsSweepRoutes(
   app: FastifyInstance,
-  { pool, paladin, custodian, treasury, chainId }: { pool: pg.Pool; paladin?: PaladinAdapter; custodian: string; treasury: string; chainId: number },
+  { pool, paladin, treasury, chainId }: { pool: pg.Pool; paladin?: PaladinAdapter; treasury: string; chainId: number },
 ) {
   const find = async (id: string) => {
     const { rows } = await pool.query<SweepRow>(`SELECT ${sweepColumns} WHERE w.id = $1`, [id]);
@@ -199,7 +189,7 @@ export async function proceedsSweepRoutes(
     {
       config: { access: ['bi.operator'], module },
       schema: {
-        summary: "Propose sweeping a Tranche's Primary Award proceeds to the issuer (BI Operator), once distribution is terminal and the inventory burned",
+        summary: "Propose sweeping a Tranche's Primary Award proceeds to the issuer (BI Operator), once every Award of it is terminal",
         params: idParams,
         response: { 201: sweepSchema, ...errors, 502: problemResponse },
       },
@@ -217,7 +207,7 @@ export async function proceedsSweepRoutes(
       const target = `tranche ${tranche.id}`;
       const live = await pool.query(`SELECT 1 FROM proceeds_sweep WHERE tranche_id = $1 AND status <> 'REJECTED'`, [tranche.id]);
       if (live.rowCount) await refuse(pool, request, 'propose-proceeds-sweep', target, exists);
-      const amount = await sweepable(pool, paladin, custodian, tranche);
+      const amount = await sweepable(pool, paladin, tranche);
       if (amount instanceof Problem) return refuse(pool, request, 'propose-proceeds-sweep', target, amount);
       const [reference, salt, wallet] = [`CR-${randomUUID()}`, `0x${randomBytes(32).toString('hex')}`, (await paladin.resolveSigningIdentity(treasury)).toLowerCase()];
       const commitment = conversionReferenceCommitment(chainId, { reference, conversionType: 'ISSUANCE_PROCEEDS_SWEEP', wallet, amount: amount.toString(), salt });

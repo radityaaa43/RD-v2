@@ -7,9 +7,10 @@ import {Debit, DebitApproval, IRdObligation, IRdPolicy, Movement} from "../src/I
 import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {KeyRing} from "../src/KeyRing.sol";
 import {MandateGuard} from "../src/MandateGuard.sol";
+import {CoreHook} from "../src/CoreHook.sol";
 import {RdCoreHook} from "../src/RdCoreHook.sol";
 import {ISSUANCE} from "../src/RdKinds.sol";
-import {RdModule} from "../src/RdModule.sol";
+import {HookModule} from "../src/HookModule.sol";
 import {RdObligation} from "../src/RdObligation.sol";
 import {RdPolicy} from "../src/RdPolicy.sol";
 import {AtomList, RdCoreHookBase} from "./RdCoreHookBase.sol";
@@ -96,7 +97,7 @@ contract RdModulesTest is RdCoreHookBase {
     }
 
     function _replaceCall(bytes32 slot) internal pure returns (bytes memory) {
-        return abi.encodeCall(RdCoreHook.replaceModule, (slot));
+        return abi.encodeCall(CoreHook.replaceModule, (slot));
     }
 
     function _replace(bytes32 slot, address module) internal {
@@ -118,11 +119,11 @@ contract RdModulesTest is RdCoreHookBase {
         uint64 time = uint64(block.timestamp + 100);
         vm.prank(policyAdmin);
         hook.proposeModule(policySlot, address(later), time, INSTRUCTION);
-        _refused(policyAdmin, _replaceCall(policySlot), _err(RdCoreHook.InvalidModule.selector)); // not confirmed
+        _refused(policyAdmin, _replaceCall(policySlot), _err(CoreHook.InvalidModule.selector)); // not confirmed
         vm.startPrank(approver);
-        vm.expectRevert(RdCoreHook.InvalidModule.selector);
+        vm.expectRevert(CoreHook.InvalidModule.selector);
         hook.confirmModule(policySlot, address(policy), time);
-        vm.expectRevert(RdCoreHook.InvalidModule.selector);
+        vm.expectRevert(CoreHook.InvalidModule.selector);
         hook.confirmModule(policySlot, address(later), time + 1);
         hook.confirmModule(policySlot, address(later), time);
         vm.stopPrank();
@@ -134,7 +135,7 @@ contract RdModulesTest is RdCoreHookBase {
         assertEq(hook.moduleOf(policySlot), address(later));
         assertEq(later.policyVersion(), policy.policyVersion() + 1);
         assertEq(hook.balanceOf(bri), AMOUNT);
-        _refused(policyAdmin, _replaceCall(policySlot), _err(RdCoreHook.InvalidModule.selector)); // used once
+        _refused(policyAdmin, _replaceCall(policySlot), _err(CoreHook.InvalidModule.selector)); // used once
     }
 
     function test_neitherKeyReplacesAModuleAlone() public {
@@ -161,7 +162,7 @@ contract RdModulesTest is RdCoreHookBase {
         address other = address(new LaterPolicy());
         vm.prank(policyAdmin);
         hook.proposeModule(policySlot, other, 0, INSTRUCTION);
-        _refused(policyAdmin, _replaceCall(policySlot), _err(RdCoreHook.InvalidModule.selector));
+        _refused(policyAdmin, _replaceCall(policySlot), _err(CoreHook.InvalidModule.selector));
     }
 
     function test_aModuleThatIsNotReadyLeavesTheOneInPlace() public {
@@ -171,15 +172,15 @@ contract RdModulesTest is RdCoreHookBase {
         assertEq(hook.moduleOf(obligationSlot), address(obligations));
         // This version's own modules take over from none.
         _agree(obligationSlot, address(new RdObligation(hook, chainId)), 0);
-        _refused(policyAdmin, _replaceCall(obligationSlot), _err(RdModule.Unsupported.selector));
+        _refused(policyAdmin, _replaceCall(obligationSlot), _err(HookModule.Unsupported.selector));
     }
 
     function test_aModuleIsAContractInAKnownSlot() public {
         vm.startPrank(policyAdmin);
-        vm.expectRevert(RdCoreHook.InvalidModule.selector);
+        vm.expectRevert(CoreHook.InvalidModule.selector);
         hook.proposeModule(policySlot, makeAddr("no code"), 0, INSTRUCTION);
         address later = address(new LaterPolicy());
-        vm.expectRevert(RdCoreHook.InvalidModule.selector);
+        vm.expectRevert(CoreHook.InvalidModule.selector);
         hook.proposeModule("another slot", later, 0, INSTRUCTION);
         vm.stopPrank();
     }
@@ -188,10 +189,10 @@ contract RdModulesTest is RdCoreHookBase {
         _later();
         uint256 version = _next();
         vm.prank(policyAdmin);
-        vm.expectRevert(RdModule.NotInstalled.selector);
+        vm.expectRevert(HookModule.NotInstalled.selector);
         policy.setPaused(version, INSTRUCTION, true);
         vm.prank(operator);
-        vm.expectRevert(RdModule.NotInstalled.selector);
+        vm.expectRevert(HookModule.NotInstalled.selector);
         obligations.reject(new bytes32[](0), INSTRUCTION);
     }
 
@@ -252,13 +253,13 @@ contract RdModulesTest is RdCoreHookBase {
         _collateralLock(LOCK, 2 * SEN);
         _collateralLock("lock 2", SEN);
         vm.startPrank(operator);
-        vm.expectRevert(RdCoreHook.InvalidDelegate.selector);
+        vm.expectRevert(CoreHook.InvalidDelegate.selector);
         o.payOut(LOCK, _to(bca, 2 * SEN), _spend(LOCK));
-        vm.expectRevert(RdCoreHook.InvalidDelegate.selector);
+        vm.expectRevert(CoreHook.InvalidDelegate.selector);
         o.payOut(LOCK, _to(bri, 2 * SEN), _spend(LOCK));
-        vm.expectRevert(RdCoreHook.WrongNotoCall.selector);
+        vm.expectRevert(CoreHook.WrongNotoCall.selector);
         o.payOut(LOCK, _to(mandiri, 2 * SEN), _spend("lock 2"));
-        vm.expectRevert(RdCoreHook.WrongNotoCall.selector);
+        vm.expectRevert(CoreHook.WrongNotoCall.selector);
         o.payOut(LOCK, _to(mandiri, 2 * SEN), abi.encodeCall(ILockableCapability.cancelLock, (LOCK, "", "")));
         vm.stopPrank();
 
@@ -275,7 +276,7 @@ contract RdModulesTest is RdCoreHookBase {
         _collateralLock(LOCK, SEN);
         _transition(notary, _delegateCall(bri, LOCK, atom));
         vm.prank(operator);
-        vm.expectRevert(RdCoreHook.InvalidDelegate.selector);
+        vm.expectRevert(CoreHook.InvalidDelegate.selector);
         o.payOut(LOCK, _to(mandiri, SEN), _spend(LOCK));
     }
 }

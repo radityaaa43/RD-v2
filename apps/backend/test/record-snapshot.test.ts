@@ -7,9 +7,9 @@ import type { BesuAdapter } from '../src/besu.ts';
 import type { NotoCoinEvent, PaladinAdapter } from '../src/paladin.ts';
 import { checkpointInstant, recordSnapshot, SnapshotRefusal } from '../src/record-snapshot.ts';
 
-const [custodian, bri, mandiri, bca] = ['0xc0', '0xb1', '0xa2', '0xbc'].map((a) => a.padEnd(42, '0'));
-const holders = new Map<string, string | null>([
-  [custodian!, null],
+const [bni, bri, mandiri, bca] = ['0xc0', '0xb1', '0xa2', '0xbc'].map((a) => a.padEnd(42, '0'));
+const holders = new Map<string, string>([
+  [bni!, 'bni'],
   [bri!, 'bri'],
   [mandiri!, 'mandiri'],
   [bca!, 'bca'],
@@ -34,9 +34,9 @@ const event = (blockNumber: number, e: Partial<NotoCoinEvent>): NotoCoinEvent =>
 });
 
 /**
- * Block 2: 10 minted to the custodian (state 1). Block 4: the custodian sells 3 to BRI (states 2 to BRI, 3 change).
- * Block 6: the custodian locks 4 for a DvP with Mandiri (locked state 4, change 5). Block 8: BRI locks its 3 for a trade
- * with BCA (locked state 6). Block 9: the custodian's lock is spent to Mandiri (state 7): a final DvP. After the
+ * Block 2: 10 issued to BNI (state 1). Block 4: BNI sells 3 to BRI (states 2 to BRI, 3 change).
+ * Block 6: BNI locks 4 for a DvP with Mandiri (locked state 4, change 5). Block 8: BRI locks its 3 for a trade
+ * with BCA (locked state 6). Block 9: BNI's lock is spent to Mandiri (state 7): a final DvP. After the
  * checkpoint, block 12: BRI's lock is spent to BCA (state 8).
  */
 const history = () => ({
@@ -49,11 +49,11 @@ const history = () => ({
     event(12, { inputs: [id(6)], outputs: [id(8)], endsLock: lock }),
   ],
   states: {
-    [id(1)]: { owner: custodian!, amount: '10' },
+    [id(1)]: { owner: bni!, amount: '10' },
     [id(2)]: { owner: bri!, amount: '3' },
-    [id(3)]: { owner: custodian!, amount: '7' },
-    [id(4)]: { owner: custodian!, amount: '4' },
-    [id(5)]: { owner: custodian!, amount: '3' },
+    [id(3)]: { owner: bni!, amount: '7' },
+    [id(4)]: { owner: bni!, amount: '4' },
+    [id(5)]: { owner: bni!, amount: '3' },
     [id(6)]: { owner: bri!, amount: '3' },
     [id(7)]: { owner: mandiri!, amount: '4' },
     [id(8)]: { owner: bca!, amount: '3' },
@@ -61,7 +61,7 @@ const history = () => ({
 });
 
 /** Holdings now (block 20): what the hook's callbacks leave in its mirror. */
-const settledMirror = () => ({ [custodian!]: '3', [mandiri!]: '4', [bca!]: '3' }) as Record<string, string>;
+const settledMirror = () => ({ [bni!]: '3', [mandiri!]: '4', [bca!]: '3' }) as Record<string, string>;
 
 function nodes(o: { head?: number; indexed?: number; scripted?: ReturnType<typeof history>; mirror?: Record<string, string>; delegated?: string[] } = {}) {
   const head = o.head ?? 20;
@@ -105,9 +105,10 @@ describe('Record Date checkpoint', () => {
 });
 
 describe('Ownership at the checkpoint', () => {
-  it('follows the checkpoint table: unlocked to its owner, locked to the lock owner, a final DvP to the new owner, custodian inventory to nobody', async () => {
+  it('follows the checkpoint table: unlocked to its owner, locked to the lock owner, a final DvP to the new owner', async () => {
     const { holdings } = await recordSnapshot(nodes(), { ...target, instant });
     expect(holdings).toEqual([
+      { organizationId: 'bni', owner: bni, unlocked: '3', locked: '0' },
       { organizationId: 'bri', owner: bri, unlocked: '0', locked: '3' },
       { organizationId: 'mandiri', owner: mandiri, unlocked: '4', locked: '0' },
     ]);
@@ -122,14 +123,20 @@ describe('Ownership at the checkpoint', () => {
     scripted.states[id(10)] = { owner: bri!, amount: '4' };
     const mirror = { ...settledMirror(), [mandiri!]: '0', [bri!]: '4' };
     const { holdings } = await recordSnapshot(nodes({ scripted, mirror }), { ...target, instant });
-    expect(holdings).toEqual([{ organizationId: 'bri', owner: bri, unlocked: '4', locked: '3' }]);
+    expect(holdings).toEqual([
+      { organizationId: 'bni', owner: bni, unlocked: '3', locked: '0' },
+      { organizationId: 'bri', owner: bri, unlocked: '4', locked: '3' },
+    ]);
   });
 
   it('serves any checkpoint instant, such as a Redemption trading cutoff', async () => {
-    // Before block 5 (instant between 4 and 5): only BRI's 3 from the Primary Award in block 4.
+    // Before block 5 (instant between 4 and 5): BNI's 7 and the 3 it sold BRI in block 4.
     const { checkpoint, holdings } = await recordSnapshot(nodes(), { ...target, instant: genesis + 4 * 60 + 1 });
     expect(checkpoint.blockNumber).toBe(4);
-    expect(holdings).toEqual([{ organizationId: 'bri', owner: bri, unlocked: '3', locked: '0' }]);
+    expect(holdings).toEqual([
+      { organizationId: 'bni', owner: bni, unlocked: '7', locked: '0' },
+      { organizationId: 'bri', owner: bri, unlocked: '3', locked: '0' },
+    ]);
   });
 });
 

@@ -7,6 +7,8 @@ export default tseslint.config(
   { ignores: ['**/dist/', '.claude/'] },
   js.configs.recommended,
   tseslint.configs.recommended,
+  // `const { left, ...rest } = x` names what it leaves out.
+  { rules: { '@typescript-eslint/no-unused-vars': ['error', { ignoreRestSiblings: true }] } },
   { files: ['apps/backend/**/*.ts'], languageOptions: { globals: globals.node } },
   {
     // The Paladin adapter is the only application code that touches the Paladin SDK (spec §3.3, ADR-0015). S3 and S4 tests may

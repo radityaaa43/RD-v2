@@ -87,14 +87,21 @@ function project(history: NotoHistory, toBlock: number): Projection {
   return { owners, total, missing, endedLocks };
 }
 
+/** Whether units of `noto` sit in an open lock now, by what this node indexed. */
+export async function anyLocked(paladin: Pick<PaladinAdapter, 'health' | 'notoHistory'>, noto: string) {
+  const health = await paladin.health();
+  if (!health.ok) throw new Error('the node does not answer');
+  return [...project(await paladin.notoHistory(noto, health.blockHeight), health.blockHeight).owners.values()].some((held) => held.locked > 0n);
+}
+
 export interface SnapshotTarget {
   noto: string;
   group: HookGroup;
   hook: string;
   /** The Checkpoint instant, Besu seconds. */
   instant: number;
-  /** Every Wallet that may hold the Series (lowercase address) and its beneficiary Organization; null for BI's Custodian Wallet. */
-  holders: Map<string, string | null>;
+  /** Every Wallet that may hold the Series (lowercase address) and its beneficiary Organization. */
+  holders: Map<string, string>;
 }
 
 export interface SnapshotHolding {
@@ -107,7 +114,7 @@ export interface SnapshotHolding {
 
 export interface Snapshot {
   checkpoint: Checkpoint;
-  /** Each holder's Nominal at the Checkpoint by Organization; custodian inventory and empty Wallets left out. */
+  /** Each holder's Nominal at the Checkpoint by Organization; empty Wallets left out. */
   holdings: SnapshotHolding[];
 }
 
@@ -145,7 +152,6 @@ export async function recordSnapshot(
   for (const [owner, held] of [...at.owners].sort(([a], [b]) => (a < b ? -1 : 1))) {
     const organizationId = t.holders.get(owner);
     if (organizationId === undefined) throw new SnapshotRefusal('unknown-holder', 'A holder at the Checkpoint is no Wallet of the configuration', { owner });
-    if (organizationId === null) continue; // unsold custodian inventory earns nothing
     holdings.push({ organizationId, owner, unlocked: String(held.unlocked), locked: String(held.locked) });
   }
   return { checkpoint, holdings: holdings.sort((a, b) => (a.organizationId < b.organizationId ? -1 : a.organizationId > b.organizationId ? 1 : 0)) };

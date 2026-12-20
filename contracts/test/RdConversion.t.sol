@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
 import {KeyRing} from "../src/KeyRing.sol";
+import {CoreHook} from "../src/CoreHook.sol";
 import {RdCoreHook} from "../src/RdCoreHook.sol";
 import {COUPON, ISSUANCE, PRINCIPAL, PROCEEDS_SWEEP} from "../src/RdKinds.sol";
 import {RdPolicy} from "../src/RdPolicy.sol";
@@ -158,15 +159,15 @@ contract RdConversionTest is RdCoreHookBase {
     function test_aBurnLockGoesOnlyToTheRedemptionDelegateAndNothingElseDoes() public {
         _fund(bri, AMOUNT);
         _transition(notary, _burnLockCall(LOCK, bri, SEN));
-        _refused(notary, _delegateCall(bri, LOCK, atom), _err(RdCoreHook.InvalidDelegate.selector));
+        _refused(notary, _delegateCall(bri, LOCK, atom), _err(CoreHook.InvalidDelegate.selector));
         // Its owner could run the burn itself and keep the giro too.
         _refused(notary, _delegateCall(bri, LOCK, bri), _err(TransferLocks.NotRecovery.selector));
-        _refused(notary, _backCall(bri, LOCK, mandiri, SEN), _err(RdCoreHook.Unsupported.selector));
+        _refused(notary, _backCall(bri, LOCK, mandiri, SEN), _err(CoreHook.Unsupported.selector));
         _transition(notary, _lockCall("lock 2", bri, mandiri, SEN, ""));
-        _refused(notary, _delegateCall(bri, "lock 2", redemptionDelegate), _err(RdCoreHook.InvalidDelegate.selector));
+        _refused(notary, _delegateCall(bri, "lock 2", redemptionDelegate), _err(CoreHook.InvalidDelegate.selector));
         // Taken back, it is a burn-lock no more.
         _transition(notary, _backCall(bri, LOCK, bri, SEN));
-        _refused(notary, _delegateCall(bri, LOCK, redemptionDelegate), _err(RdCoreHook.InvalidDelegate.selector));
+        _refused(notary, _delegateCall(bri, LOCK, redemptionDelegate), _err(CoreHook.InvalidDelegate.selector));
         _transition(notary, _delegateCall(bri, LOCK, bri));
     }
 

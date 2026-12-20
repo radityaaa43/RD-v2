@@ -13,7 +13,7 @@ import { scriptedPaladin, type PaladinScript } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
 
 const minute = 60_000;
-const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
+const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [], cutOffWarning: '23:59' };
 const unitsPerRupiah = 10_000n;
 const BN = 1_000_000_000n; // Rp1 bn, the SRBI Denomination
 const forward = ['PROPOSED', 'ACCEPTED', 'TRANSFER_PENDING', 'LEDGER_SETTLED', 'SETTLED'];
@@ -78,7 +78,7 @@ beforeAll(async () => {
 
   // An SRBI Series through BI's saga; every bank learns of it from AssetRegistry.
   const post = (url: string, session: Session, payload?: object) => s.bi.stack.app.inject({ method: 'POST', url, ...session, payload });
-  const product = (await post('/v1/products', s.biOperator, { name: 'SRBI FoP', preset: 'SRBI', contractModule: 'discount-module/1.0.0' })).json();
+  const product = (await post('/v1/products', s.biOperator, { name: 'SRBI FoP', preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' })).json();
   const created = (await post('/v1/series', s.biOperator, { productId: product.id, terms: { name: 'SRBI FoP', tokenSymbol: 'SRBIF', issueDate: '2027-01-08', maturityDate: '2027-07-09' } })).json();
   await post(`/v1/series/${created.id}/submit`, s.biOperator);
   await post(`/v1/series/${created.id}/approve`, s.biApprover);
@@ -98,6 +98,7 @@ beforeAll(async () => {
   hook.mirror.set(holding('bri'), 20n * BN * unitsPerRupiah);
   hook.eligible.add(holding('bri'));
   hook.eligible.add(holding('mandiri'));
+  hook.marketOpen = true;
 }, 60_000);
 
 afterAll(async () => {

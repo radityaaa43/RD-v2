@@ -1,7 +1,7 @@
 // Reconciliation in BI's backend (spec §5.4, §9.5, ADR-0007, ADR-0013). Each run, at one Besu checkpoint, evaluates
 // T = S + I_p + R_p, reconciles every Asset Instance's hook mirror against canonical Noto (the detection control for a mint
-// that bypasses the hook, T7 c, and for a failed `handleDelegateUnlock` callback), each Series' supply against its Awards,
-// burns and Redemptions, payment authorizations against the RD hook, and Settlement Attempts against their locks and atoms.
+// that bypasses the hook, T7 c, and for a failed `handleDelegateUnlock` callback), each Series' supply against its Awards
+// and Redemptions, payment authorizations against the RD hook, and Settlement Attempts against their locks and atoms.
 // Findings are EXPECTED, OVERDUE, UNKNOWN or MISMATCH; only an unexplained mismatch raises an incident. An RD mismatch sets
 // the dedicated conversion pause, which blocks new RD Issuance and RD Redemption and nothing else; a Series' mirror mismatch
 // sets that Series' hook pause. Each pause is applied to its hook from `bi.policy.admin`, retried until it lands, and lifted
@@ -10,7 +10,7 @@
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { audit } from './audit.ts';
-import { biOrganizationId, ledgerUnitsPerRupiah, type Role } from './config.ts';
+import { biOrganizationId, type Role } from './config.ts';
 import { rdInstance } from './instances.ts';
 import { isCompromised } from './integrity.ts';
 import { ledgerWrite } from './ledger-writes.ts';
@@ -26,7 +26,7 @@ import { pollLoop } from './poll.ts';
 import { transaction } from './db.ts';
 
 type FindingClass = 'EXPECTED' | 'OVERDUE' | 'UNKNOWN' | 'MISMATCH';
-const scopes = ['RD_SUPPLY', 'RD_MIRROR', 'DFABI_DISTRIBUTION', 'DFABI_MIRROR', 'DFABI_SERIES', 'PAYMENT_AUTHORIZATION', 'SETTLEMENT_ATTEMPT', 'TRADE'] as const;
+const scopes = ['RD_SUPPLY', 'RD_MIRROR', 'DFABI_MIRROR', 'DFABI_SERIES', 'PAYMENT_AUTHORIZATION', 'SETTLEMENT_ATTEMPT', 'TRADE'] as const;
 type Scope = (typeof scopes)[number];
 const triggers = ['RESTART', 'INTERVAL', 'CHECKPOINT', 'CORRECTION', 'RETIREMENT'] as const;
 /** Why a run started: the backend's start, its interval, a Record Date Checkpoint, a mirror correction or a Retirement (spec §9.5, §9.7, §5.11). */
@@ -113,13 +113,11 @@ export interface ReconciliationOptions {
   settlementLimitMs: number;
   /** How often a pause change not yet on the hook is applied again. */
   pollMs: number;
-  /** `bi.custodian`'s Signing Identity: what it holds of a distributed Tranche is issuer inventory (spec §5.6). */
-  custodian?: string;
   now: () => Date;
   log: FastifyBaseLogger;
 }
 
-export function reconciliation({ pool, paladin, mockRtgs, organizationId, intervalMs, settlementLimitMs, pollMs, custodian, now, log }: ReconciliationOptions) {
+export function reconciliation({ pool, paladin, mockRtgs, organizationId, intervalMs, settlementLimitMs, pollMs, now, log }: ReconciliationOptions) {
   /** A bank's run (D4): its own trades and Settlement Attempts against the lock and atom state on its node; no supply, no pause. */
   const bank = organizationId !== biOrganizationId;
   async function evaluateBank(paladin: PaladinAdapter): Promise<Evaluation> {
@@ -244,7 +242,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
     const rdExplains = (lag: bigint) => lag > 0n && someSumTo(recentBurns, lag);
     const instances = await reconciledInstances(pool);
     findings.push(...(await mirrors(paladin, instances, rdExplains, rd ? supply : undefined)));
-    if (custodian) findings.push(...(await distributions(paladin, custodian)), ...(await series(paladin, custodian, instances)));
+    findings.push(...(await series(paladin, instances)));
     if (rd) findings.push(...(await authorizations(paladin, rd)));
     findings.push(...(await attempts(paladin)));
     return { checkpointBlock: health.ok ? health.blockHeight : null, t, s, iP, rP, findings };
@@ -295,27 +293,20 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
   }
 
   /**
-   * Each Series against its own records (spec §5.6, §5.10, AC-07.3): canonical supply S = minted − burned inventory −
-   * redeemed, and circulating supply S − issuer inventory = Nominal of finalized Awards − redeemed. Secondary trades move
-   * holdings between banks and change neither. Anything still settling makes a difference UNKNOWN.
+   * Each Series against its own records (spec §5.6, §5.10, AC-07.3): canonical supply S = Nominal of finalized Awards −
+   * redeemed. Secondary trades move holdings between banks and change neither. Anything still settling makes a difference
+   * UNKNOWN.
    */
-  async function series(paladin: PaladinAdapter, custodian: string, instances: ReconciledInstance[]): Promise<Finding[]> {
+  async function series(paladin: PaladinAdapter, instances: ReconciledInstance[]): Promise<Finding[]> {
     const dfabi = instances.filter((i) => i.seriesCode !== 'RD');
     if (!dfabi.length) return [];
-    const holder = (await paladin.resolveSigningIdentity(custodian)).toLowerCase();
     const findings: Finding[] = [];
     for (const i of dfabi) {
-      const { rows } = await pool.query<{ minted: string; burned: string; settled: string; redeemed: string; settling: boolean }>(
-        `SELECT (SELECT coalesce(sum(m.amount), 0) * 10000 FROM mint_authorization m JOIN tranche t ON t.id = m.tranche_id
-                  WHERE t.asset_instance_id = a.id AND m.status = 'APPROVED' AND m.minted IS NOT NULL)::text AS minted,
-                (SELECT coalesce(sum(b.amount), 0) * 10000 FROM inventory_burn b JOIN tranche t ON t.id = b.tranche_id
-                  WHERE t.asset_instance_id = a.id AND b.burned IS NOT NULL)::text AS burned,
-                (SELECT coalesce(sum(w.nominal), 0) * 10000 FROM primary_award w JOIN tranche t ON t.tranche_reference = w.tranche_reference
+      const { rows } = await pool.query<{ settled: string; redeemed: string; settling: boolean }>(
+        `SELECT (SELECT coalesce(sum(w.nominal), 0) * 10000 FROM primary_award w JOIN tranche t ON t.tranche_reference = w.tranche_reference
                   WHERE t.asset_instance_id = a.id AND w.status IN ('LEDGER_SETTLED', 'SETTLED'))::text AS settled,
                 (SELECT coalesce(sum(r.nominal), 0) FROM redemption r WHERE lower(r.instance_id) = lower(a.instance_id) AND r.status IN ('LEDGER_SETTLED', 'SETTLED'))::text AS redeemed,
-                EXISTS (SELECT 1 FROM mint_authorization m JOIN tranche t ON t.id = m.tranche_id WHERE t.asset_instance_id = a.id AND m.status = 'APPROVED' AND m.minted IS NULL)
-                 OR EXISTS (SELECT 1 FROM inventory_burn b JOIN tranche t ON t.id = b.tranche_id WHERE t.asset_instance_id = a.id AND b.status = 'APPROVED' AND b.burned IS NULL)
-                 OR EXISTS (SELECT 1 FROM primary_award w JOIN tranche t ON t.tranche_reference = w.tranche_reference
+                EXISTS (SELECT 1 FROM primary_award w JOIN tranche t ON t.tranche_reference = w.tranche_reference
                              WHERE t.asset_instance_id = a.id AND w.status IN ('DELEGATED', 'EXECUTING', 'CANCELLING', 'RECOVERY_PENDING'))
                  OR EXISTS (SELECT 1 FROM redemption r WHERE lower(r.instance_id) = lower(a.instance_id) AND r.status IN ('DELEGATING', 'DELEGATED', 'EXECUTING', 'RECOVERY_PENDING')) AS settling
            FROM asset_instance a WHERE a.instance_id = $1`,
@@ -324,9 +315,7 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       const r = rows[0]!;
       const supply = await paladin.notoSupply(i.noto);
       const s = BigInt(supply.total);
-      const inventory = BigInt(Object.entries(supply.balances).find(([owner]) => owner.toLowerCase() === holder)?.[1] ?? '0');
-      const [minted, burned, settled, redeemed] = [BigInt(r.minted), BigInt(r.burned), BigInt(r.settled), BigInt(r.redeemed)];
-      if (s === minted - burned - redeemed && s - inventory === settled - redeemed) continue;
+      if (s === BigInt(r.settled) - BigInt(r.redeemed)) continue;
       findings.push({
         organizationId,
         scope: 'DFABI_SERIES',
@@ -335,15 +324,11 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
         detail: {
           instanceId: i.instanceId,
           supply: String(s),
-          minted: r.minted,
-          burned: r.burned,
-          redeemed: r.redeemed,
-          inventory: String(inventory),
-          circulating: String(s - inventory),
           settled: r.settled,
+          redeemed: r.redeemed,
           ...(i.compromised && { evidence: true }),
         },
-        key: `${s}|${inventory}`,
+        key: String(s),
       });
     }
     return findings;
@@ -426,42 +411,6 @@ export function reconciliation({ pool, paladin, mockRtgs, organizationId, interv
       if (settled === (atom === 'EXECUTED')) continue;
       const recent = now().getTime() - r.updated_at.getTime() <= settlementLimitMs;
       findings.push({ organizationId, scope: 'TRADE', subject: r.subject, class: recent ? 'UNKNOWN' : 'MISMATCH', detail: { status: r.status, atom }, key: `${r.status}|${atom}` });
-    }
-    return findings;
-  }
-
-  /**
-   * Each distributed Tranche against its approved Awards (spec §5.6, AC-07.3): M = N_s + N_b + I, where M is the minted
-   * total of the approved Awards, N_s the Nominal of Awards whose atom is final, N_b the burned unsold inventory and I what
-   * bi.custodian still holds on canonical Noto, locked included. After cleanup I = 0 and M = N_s + N_b.
-   */
-  async function distributions(paladin: PaladinAdapter, custodian: string): Promise<Finding[]> {
-    const { rows } = await pool.query<{ tranche_reference: string; noto_address: string; minted: string; settled: string; burned: string; burning: string | null; executing: boolean }>(
-      `SELECT t.tranche_reference, a.noto_address, m.amount::text AS minted,
-              (SELECT coalesce(sum(w.nominal), 0)::text FROM primary_award w WHERE w.tranche_reference = t.tranche_reference AND w.status IN ('LEDGER_SETTLED', 'SETTLED')) AS settled,
-              (SELECT coalesce(sum(b.amount), 0)::text FROM inventory_burn b WHERE b.tranche_id = t.id AND b.burned IS NOT NULL) AS burned,
-              (SELECT b.amount::text FROM inventory_burn b WHERE b.tranche_id = t.id AND b.status = 'APPROVED' AND b.burned IS NULL) AS burning,
-              EXISTS (SELECT 1 FROM primary_award w WHERE w.tranche_reference = t.tranche_reference AND w.status IN ('DELEGATED', 'EXECUTING', 'CANCELLING', 'RECOVERY_PENDING')) AS executing
-         FROM mint_authorization m JOIN tranche t ON t.id = m.tranche_id JOIN asset_instance a ON a.id = t.asset_instance_id
-        WHERE m.status = 'APPROVED' AND m.minted IS NOT NULL ORDER BY t.tranche_reference`,
-    );
-    if (!rows.length) return [];
-    const holder = (await paladin.resolveSigningIdentity(custodian)).toLowerCase();
-    const findings: Finding[] = [];
-    for (const r of rows) {
-      const held = BigInt(Object.entries((await paladin.notoSupply(r.noto_address)).balances).find(([owner]) => owner.toLowerCase() === holder)?.[1] ?? '0');
-      const [m, ns, nb] = [BigInt(r.minted), BigInt(r.settled), BigInt(r.burned)];
-      if (m * ledgerUnitsPerRupiah === (ns + nb) * ledgerUnitsPerRupiah + held) continue;
-      // A burn sent but not yet seen final, or an atom whose finality BI has not read yet: the evidence is not in.
-      const explainable = r.executing || (r.burning !== null && held === 0n && m === ns + BigInt(r.burning));
-      findings.push({
-        organizationId,
-        scope: 'DFABI_DISTRIBUTION',
-        subject: r.tranche_reference,
-        class: explainable ? 'UNKNOWN' : 'MISMATCH',
-        detail: { minted: r.minted, settled: r.settled, burned: r.burned, inventory: (held / ledgerUnitsPerRupiah).toString(), inventoryRaw: held.toString() },
-        key: held.toString(),
-      });
     }
     return findings;
   }

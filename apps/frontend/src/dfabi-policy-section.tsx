@@ -62,7 +62,7 @@ export function DfabiPolicySection({ session }: { session: Session }) {
       <section className="card" aria-live="polite">
         <h2>DFABI market, DvP eligibility, freezes and pauses</h2>
         <p className="helper">
-          A closed market refuses new secondary transfers and DvP locks for the Series; Primary Award settlement from the custodian is not affected. A
+          A closed market refuses new secondary transfers and DvP locks for the Series; issuance by a Primary Award is not affected. A
           frozen DFABI Holding Wallet can neither send nor receive the Series; a paused Series moves for nobody until every pause is lifted on Reconciliation. Each change
           needs a BI Approver before BI applies it to the Series on the ledger.
         </p>

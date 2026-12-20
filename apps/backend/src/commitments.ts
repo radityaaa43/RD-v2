@@ -97,7 +97,7 @@ export interface Entitlement {
 
 /**
  * The `EntitlementBatch` commitment of one Coupon Event (spec §5.9 step 5): the Entitlement list sorted by Entitlement id,
- * with the `eventId`. The Fixed Coupon Module recomputes it from the same list before it registers the batch.
+ * with the `eventId`. The Cashflow Module recomputes it from the same list before it registers the batch.
  */
 export function entitlementBatchCommitment(chainId: number, p: { eventId: string; entitlements: Entitlement[]; salt: string }): string {
   const entitlements = [...p.entitlements].sort((a, b) => (BigInt(a.entitlementId) < BigInt(b.entitlementId) ? -1 : 1));
@@ -201,8 +201,8 @@ export function tradeCommitment(chainId: number, p: TradeProposalPreimage): stri
 }
 
 /**
- * The opaque `data` of a Coupon Payment (RdCoreHook.couponPaymentKey): keccak256 of the `COUPON` payment type, the
- * Entitlement id and the EntitlementBatch salt, which stays with BI. Neither the Entitlement nor the type is on the ledger.
+ * The opaque `data` of a payment to an Entitlement (RdServicing.paymentKey): keccak256 of its id and the EntitlementBatch
+ * salt, which stays with BI. The Entitlement is not on the ledger.
  */
-export const couponPaymentKey = (entitlementId: string, salt: string) =>
-  keccak256(AbiCoder.defaultAbiCoder().encode(['uint8', 'bytes32', 'bytes32'], [0, entitlementId, salt]));
+export const paymentKey = (entitlementId: string, salt: string) =>
+  keccak256(AbiCoder.defaultAbiCoder().encode(['bytes32', 'bytes32'], [entitlementId, salt]));

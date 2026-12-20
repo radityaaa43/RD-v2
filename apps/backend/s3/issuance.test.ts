@@ -4,17 +4,18 @@
 // run's own.
 import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
-import { hexlify, id as keccakText } from 'ethers';
+import { hexlify, id as keccakText, ZeroHash } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { besuAdapter } from '../src/besu.ts';
 import { rdSigningIdentities } from '../src/instances.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { mockRtgsAdapter, type MockRtgsAdapter } from '../src/mock-rtgs.ts';
-import { paladinAdapter, type HookGroup, type PaladinAdapter } from '../src/paladin.ts';
+import { paladinAdapter, rdKinds, type HookGroup, type PaladinAdapter } from '../src/paladin.ts';
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { clock, credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
+import { approvedRdPolicyChange } from '../test/rd-policy-change.ts';
 import type { Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployLeaseGuard, deployAssetRegistry, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployContracts, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 
 const bi = nodeOf('bi');
 const bri = nodeOf('bri');
@@ -59,11 +60,11 @@ describe('RD Issuance between BI and Bank BRI on the devnet', () => {
 
   beforeAll(async () => {
     const biPaladin = paladinAdapter(bi.paladinUrl);
-    const registry = await deployAssetRegistry('bi', `${run}/issuance/asset-registry`, rdSigningIdentities.registrar);
+    const contracts = await deployContracts('issuance');
     rtgs = await startMockRtgs();
     await rtgs.app.listen({ host: '127.0.0.1', port: 0 });
     mockRtgs = mockRtgsAdapter(`http://127.0.0.1:${(rtgs.app.server.address() as AddressInfo).port}`, apiToken);
-    const polling = { assetRegistryAddress: registry, registryPollMs: 2000, ledgerPollMs: 1000 };
+    const polling = { ...contracts, registryPollMs: 2000, ledgerPollMs: 1000 };
     [biStack, briStack] = await Promise.all([
       startPeerStack(
         'bi',
@@ -74,7 +75,7 @@ describe('RD Issuance between BI and Bank BRI on the devnet', () => {
           ipfs: ipfsAdapter(bi.ipfsUrl),
           mockRtgs,
         },
-        { ...polling, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/issuance/lease-guard`) },
+        { ...polling, notoBaseline: await approvedNotoBaseline() },
       ),
       startPeerStack('bank', briCreds, { paladin: paladinAdapter(bri.paladinUrl) }, polling),
     ]);
@@ -103,6 +104,9 @@ describe('RD Issuance between BI and Bank BRI on the devnet', () => {
       [id],
     );
     group = { id: rows[0]!.id, address: instance.group };
+    // RD is minted only to an eligible Wallet (spec §4.2).
+    const eligibility = { change: 'eligibility', organizationId: 'bri', wallet: 'bri.rd.settlement', eligible: true };
+    expect(await approvedRdPolicyChange(biStack.stack.app, await biStack.stack.signIn('bi.policy-admin'), biApprover, eligibility, minutes(2))).not.toBeNull();
     await until(
       async () => (await briStack.stack.app.inject({ method: 'GET', url: '/v1/asset-registry', cookies: briOperator.cookies })).json().items,
       (items: { status: string }[]) => items?.some((i) => i.status === 'ACTIVE'),
@@ -211,10 +215,11 @@ describe('RD Issuance between BI and Bank BRI on the devnet', () => {
     const wallet = await biPaladin.resolveSigningIdentity('bri.rd.settlement@bri');
     await biPaladin.sendToHook(`${run}/race/register`, group, hook, rdSigningIdentities.conversionRegistrar, 'registerConversionReference', [
       commitment,
-      0,
+      rdKinds.ISSUANCE,
       wallet,
       amount,
       hexlify(randomBytes(32)),
+      ZeroHash, // of no event
     ]);
 
     const [mint, voided] = await Promise.allSettled([

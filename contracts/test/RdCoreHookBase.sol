@@ -9,6 +9,7 @@ import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {AwardPayments} from "../src/AwardPayments.sol";
 import {LeaseGuard} from "../src/LeaseGuard.sol";
 import {MandateGuard} from "../src/MandateGuard.sol";
+import {CoreHook} from "../src/CoreHook.sol";
 import {RdCoreHook} from "../src/RdCoreHook.sol";
 import {ISSUANCE} from "../src/RdKinds.sol";
 import {RdObligation} from "../src/RdObligation.sol";
@@ -93,21 +94,23 @@ abstract contract RdCoreHookBase is RegistryFixture {
 
     function _configuration() internal view returns (RdCoreHook.Configuration memory) {
         return RdCoreHook.Configuration({
-            notary: notary,
-            policyAdmin: policyAdmin,
-            approver: approver,
-            keyRecovery: keyRecovery,
+            common: CoreHook.Common({
+                notary: notary,
+                policyAdmin: policyAdmin,
+                approver: approver,
+                keyRecovery: keyRecovery,
+                recovery: recovery,
+                registry: address(registry),
+                leaseGuard: address(lease),
+                mandateGuard: address(mandates),
+                awardPayments: address(payments),
+                instanceId: RD
+            }),
             minter: minter,
             conversionRegistrar: conversionRegistrar,
             redemptionDelegate: redemptionDelegate,
             servicer: servicer,
-            operator: operator,
-            recovery: recovery,
-            registry: address(registry),
-            leaseGuard: address(lease),
-            mandateGuard: address(mandates),
-            awardPayments: address(payments),
-            instanceId: RD
+            operator: operator
         });
     }
 
@@ -118,7 +121,10 @@ abstract contract RdCoreHookBase is RegistryFixture {
         vm.stopPrank();
         vm.prank(registrar);
         registry.register(
-            RD, AssetRegistry.Registration("RD", "1", "bafyrdterms", "rd-core-hook/2.0.0", noto, group, address(hook))
+            RD,
+            AssetRegistry.Registration(
+                "RD", "RD", "", "1", "bafyrdterms", "rd-core-hook/2.0.0", noto, group, address(hook)
+            )
         );
     }
 
@@ -132,7 +138,7 @@ abstract contract RdCoreHookBase is RegistryFixture {
     }
 
     function _activate() internal {
-        _transition(deployer, abi.encodeCall(RdCoreHook.activate, ()));
+        _transition(deployer, abi.encodeCall(CoreHook.activate, ()));
     }
 
     /// An active RD whose three banks' RD Settlement Wallets are eligible.
@@ -236,8 +242,7 @@ abstract contract RdCoreHookBase is RegistryFixture {
     }
 
     function _backCall(address sender, bytes32 id, address to, uint256 amount) internal view returns (bytes memory) {
-        return
-            abi.encodeCall(RdCoreHook.onPrepareUnlock, (sender, id, _to(to, amount), "", _prepared(NOTO_UPDATE_LOCK)));
+        return abi.encodeCall(CoreHook.onPrepareUnlock, (sender, id, _to(to, amount), "", _prepared(NOTO_UPDATE_LOCK)));
     }
 
     function _delegateCall(address sender, bytes32 id, address delegate) internal view returns (bytes memory) {
@@ -245,7 +250,7 @@ abstract contract RdCoreHookBase is RegistryFixture {
     }
 
     function _settledCall(bytes32 id, INotoHooks.UnlockRecipient[] memory to) internal view returns (bytes memory) {
-        return abi.encodeCall(RdCoreHook.handleDelegateUnlock, (atom, id, to, ""));
+        return abi.encodeCall(CoreHook.handleDelegateUnlock, (atom, id, to, ""));
     }
 
     /// Whether Noto still has the lock: what the startup barrier asks on Besu.

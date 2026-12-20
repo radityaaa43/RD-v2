@@ -2,17 +2,16 @@
 pragma solidity ^0.8.28;
 
 import {EntitlementBatch} from "./EntitlementBatch.sol";
-import {ICouponModule} from "./ICouponModule.sol";
 import {Debit, IRdServicing} from "./IRdModules.sol";
 import {RdCoreHook} from "./RdCoreHook.sol";
-import {RdModule} from "./RdModule.sol";
+import {HookModule} from "./HookModule.sol";
 
 /// @title RdServicing
 /// @notice The RD set aside for coupons and principal (spec §4.3, §5.9, §5.10). One funding per event, minted by the hook
 ///         and reserved here; one single-use authorization per beneficiary, all registered at once from the approved
 ///         Entitlement list, so they sum to exactly the funding. What an event pays for is a name, so a new kind of cash
 ///         flow needs no new RD contract.
-contract RdServicing is RdModule, IRdServicing {
+contract RdServicing is HookModule, IRdServicing {
     error NotFunded();
     error AlreadyFunded();
     error AlreadyAuthorized();
@@ -67,7 +66,10 @@ contract RdServicing is RdModule, IRdServicing {
     mapping(bytes32 paymentKey => bytes32 entitlementId) internal _paymentKeys;
     mapping(bytes32 lockId => bytes32 entitlementId) internal _reservations;
 
-    constructor(RdCoreHook core_, address treasury_, uint256 chainId) RdModule(core_, core_.SERVICING()) {
+    RdCoreHook public immutable core;
+
+    constructor(RdCoreHook core_, address treasury_, uint256 chainId) HookModule(core_, core_.SERVICING()) {
+        core = core_;
         if (treasury_ == address(0) || core_.roleOf(treasury_) != bytes32(0) || chainId == 0) revert Unauthorized();
         treasury = treasury_;
         _domainSeparator = EntitlementBatch.domainSeparator(chainId);
@@ -86,7 +88,7 @@ contract RdServicing is RdModule, IRdServicing {
         return keccak256(abi.encode(entitlementId, salt));
     }
 
-    function reserve(bytes32 eventId, bytes32 kind, address wallet, uint256 amount) external onlyCore {
+    function reserve(bytes32 eventId, bytes32 kind, address wallet, uint256 amount) external onlyHook {
         if (_fundings[eventId].amount != 0) revert AlreadyFunded();
         _fundings[eventId] = Funding(kind, wallet, amount, amount, bytes32(0));
         reservedOf[wallet] += amount;
@@ -98,7 +100,7 @@ contract RdServicing is RdModule, IRdServicing {
         bytes32 eventId,
         bytes32 salt,
         bytes32 commitment,
-        ICouponModule.Entitlement[] calldata entitlements
+        EntitlementBatch.Entitlement[] calldata entitlements
     ) external onlyRole(core.SERVICER()) {
         Funding storage f = _fundings[eventId];
         if (f.amount == 0) revert NotFunded();
@@ -108,7 +110,7 @@ contract RdServicing is RdModule, IRdServicing {
         }
         uint256 total;
         for (uint256 i; i < entitlements.length; i++) {
-            ICouponModule.Entitlement calldata e = entitlements[i];
+            EntitlementBatch.Entitlement calldata e = entitlements[i];
             if (i > 0 && e.entitlementId <= entitlements[i - 1].entitlementId) revert InvalidEntitlements();
             // The hook refuses a payment to a Signing Identity, to its own payer or not in whole sen: refused here, before
             // the list is final.
@@ -130,10 +132,8 @@ contract RdServicing is RdModule, IRdServicing {
     /// @notice A payment is a debit that names an authorization of this very Wallet, by its payment key. It pays exactly the
     ///         beneficiary and the amount, once, in the transition of the Noto operation: one that fails on Besu leaves the
     ///         authorization unused (T19-A).
-    function authorizePayment(Debit calldata d) external onlyCore returns (bytes32) {
-        // casting to bytes32 is safe because data is exactly 32 bytes
-        // forge-lint: disable-next-line(unsafe-typecast)
-        bytes32 id = d.data.length == 32 ? _paymentKeys[bytes32(d.data)] : bytes32(0);
+    function authorizePayment(Debit calldata d) external onlyHook returns (bytes32) {
+        bytes32 id = d.data.length == 32 || d.data.length == 128 ? _paymentKeys[bytes32(d.data[:32])] : bytes32(0);
         if (id == bytes32(0)) {
             if (d.from == treasury) revert PaymentNotAuthorized();
             return 0;
@@ -159,7 +159,7 @@ contract RdServicing is RdModule, IRdServicing {
         return f.kind;
     }
 
-    function settlePayment(bytes32 lockId, bool paid) external onlyCore {
+    function settlePayment(bytes32 lockId, bool paid) external onlyHook {
         bytes32 id = _reservations[lockId];
         delete _reservations[lockId];
         PaymentAuthorization storage a = _authorizations[id];

@@ -29,7 +29,7 @@ export function SettlementsPage({ isBank, session }: { isBank: boolean; session:
         ) : awards.data.length === 0 ? (
           <Empty
             line="No Primary Awards yet"
-            helper={isBank ? 'Awards BI makes to this bank appear here once BI notifies them.' : 'Approved Awards appear here once their Tranche is minted to the Custodian Wallet.'}
+            helper={isBank ? 'Awards BI makes to this bank appear here once BI notifies them.' : 'Approved Awards appear here once the mint authorization of their Tranche is approved.'}
           />
         ) : (
           <table>
@@ -189,7 +189,7 @@ function SettlementDetail({ award: w, isBank, names, session, onChange }: { awar
           <tbody>
             <tr>
               <td>DFABI</td>
-              <td>Custodian Wallet to the bank's DFABI Holding Wallet</td>
+              <td>Issued to the bank's DFABI Holding Wallet</td>
               <td className="num">Nominal {formatNominal(w.nominal)}</td>
               <td className="mono" title={w.dfabiLockId ?? undefined}>
                 {w.dfabiLockId ? middleTruncate(w.dfabiLockId) : '—'}
@@ -293,7 +293,7 @@ function HoldingBalances() {
   );
 }
 
-/** BI: per Series the issuer inventory in the Custodian Wallet beside circulating supply. The Treasury Wallet is on Asset servicing. */
+/** BI: each Series' circulating supply. The Treasury Wallet is on Asset servicing. */
 function IssuerBalances() {
   const dfabi = usePoll<DfabiBalance[]>('/v1/dfabi/balances');
   return (
@@ -312,7 +312,6 @@ function IssuerBalances() {
               <thead>
                 <tr>
                   <th scope="col">Series</th>
-                  <th scope="col" className="num">Issuer inventory (Custodian Wallet)</th>
                   <th scope="col" className="num">Circulating supply</th>
                 </tr>
               </thead>
@@ -320,13 +319,12 @@ function IssuerBalances() {
                 {dfabi.data.map((b) => (
                   <tr key={b.seriesCode}>
                     <td>{b.seriesCode}</td>
-                    <td className="num">{formatRupiah(b.issuerInventory ?? '0')}</td>
                     <td className="num">{formatRupiah(b.circulatingSupply ?? '0')}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            <p className="helper">Nominal. What the Custodian Wallet holds is unsold issuer inventory, not circulating supply: it circulates once a Primary Award delivers it to a bank.</p>
+            <p className="helper">Nominal. Units come into being only when a bank pays for its Primary Award, so every unit is a bank's.</p>
           </>
         )}
       </section>

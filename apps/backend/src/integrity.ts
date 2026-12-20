@@ -1,16 +1,18 @@
 // Implementation integrity monitoring (spec §8.7, ADR-0006) and the COMPROMISED status (§5.11). Every backend checks each
 // Noto proxy it knows from the registry, through its own Besu node: the `Upgraded` events, the ERC-1967 implementation slot
 // and the implementation's bytecode hash, against the baseline set by the proxy's initialization at deployment. v2 has no
-// upgrade path, so any later change is unauthorized: the instance becomes COMPROMISED here for good.
+// upgrade path, so any later change is unauthorized: the instance becomes COMPROMISED here for good. On the ledger BI only
+// suspends it at once, which its registrar may do alone; COMPROMISED there is for good, so two persons declare it.
+import { id as keccakText } from 'ethers';
 import type { FastifyBaseLogger } from 'fastify';
 import type pg from 'pg';
 import type { BesuAdapter } from './besu.ts';
 import type { Envelope } from './business-message.ts';
-import { rdSigningIdentities } from './instances.ts';
+import { dfabiSigningIdentities, rdSigningIdentities } from './instances.ts';
 import { ledgerWrite } from './ledger-writes.ts';
 import { seriesPolicyChange } from './series-policy.ts';
 import { enqueueMessage } from './messaging.ts';
-import type { PaladinAdapter } from './paladin.ts';
+import { registryStatuses, type PaladinAdapter } from './paladin.ts';
 import type { NotoBaseline } from './config.ts';
 import type { PeerDirectory } from './peers.ts';
 import { Problem } from './problem.ts';
@@ -28,6 +30,10 @@ interface Compromise {
   codeHash: string;
   blockNumber: number;
   upgrades?: { implementation: string; blockNumber: number }[];
+  /** BI: the registry holds the instance suspended. */
+  suspended?: true;
+  /** BI: the Instruction that declares the instance COMPROMISED on the ledger. */
+  declared?: string;
 }
 
 interface Row {
@@ -125,20 +131,38 @@ export function integrityMonitor({ pool, besu, pollMs, log, bi, baseline }: Inte
     }
   }
 
-  /** BI mirrors COMPROMISED on the registry, where the public settlement guard reads it; retried every poll until done. */
+  /**
+   * BI suspends the instance on the registry, where the public settlement guard reads it, and mirrors COMPROMISED there and
+   * on a Series' hook once two persons declared it; each retried every poll until done.
+   */
   async function mirrorOnRegistry() {
     if (!bi) return;
-    const { rows } = await pool.query<{ instance_id: string }>(
-      `SELECT instance_id FROM registry_instance WHERE integrity_status = 'COMPROMISED' AND status NOT IN ('COMPROMISED', 'RETIRED') ORDER BY instance_id`,
+    const { paladin, registry } = bi;
+    const { rows } = await pool.query<{ instance_id: string; series_code: string; compromise: Compromise; hook_address: string | null; group_address: string; group_id: string }>(
+      `SELECT r.instance_id, r.series_code, r.compromise, a.hook_address, a.group_address, s.verification->>'groupId' AS group_id
+         FROM registry_instance r LEFT JOIN asset_instance a ON a.instance_id = r.instance_id
+         LEFT JOIN deployment_step s ON s.asset_instance_id = a.id AND s.step = 'create-hook-group'
+        WHERE r.integrity_status = 'COMPROMISED' AND r.status NOT IN ('COMPROMISED', 'RETIRED') ORDER BY r.instance_id`,
     );
-    for (const { instance_id } of rows) {
-      const { paladin, registry } = bi;
+    for (const { instance_id, series_code, compromise, ...hook } of rows) {
       try {
-        await ledgerWrite(pool, `integrity/${instance_id}/compromised`, (key) => paladin.setRegistryStatus(key, registry, rdSigningIdentities.registrar, instance_id, 'COMPROMISED'), { safety: true });
+        if (!compromise.suspended) {
+          const { metadata } = await paladin.registryEntry(registry, instance_id);
+          await ledgerWrite(pool, `integrity/${instance_id}/suspended`, (key) => paladin.updateRegistryMetadata(key, registry, rdSigningIdentities.registrar, instance_id, { ...metadata, suspended: true }), { safety: true });
+          await pool.query(`UPDATE registry_instance SET compromise = compromise || '{"suspended": true}' WHERE instance_id = $1`, [instance_id]);
+        }
+        if (!compromise.declared) continue;
+        if (series_code !== 'RD' && hook.hook_address) {
+          const group = { id: hook.group_id, address: hook.group_address };
+          await ledgerWrite(pool, `integrity/${instance_id}/hook-compromised`, (key) =>
+            paladin.sendToHook(key, group, hook.hook_address!, dfabiSigningIdentities.approver, 'setStatus', [registryStatuses.indexOf('COMPROMISED'), keccakText(compromise.declared!)]),
+          );
+        }
+        await ledgerWrite(pool, `integrity/${instance_id}/compromised`, (key) => paladin.setRegistryStatus(key, registry, rdSigningIdentities.approver, instance_id, 'COMPROMISED'), { safety: true });
         await pool.query(`UPDATE registry_instance SET status = 'COMPROMISED' WHERE instance_id = $1`, [instance_id]);
       } catch (err) {
         // One instance's refused mark never holds the others.
-        log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown', instanceId: instance_id }, 'The registry did not take the COMPROMISED mark; it is retried');
+        log.warn({ errorCategory: err instanceof Error ? err.name : 'unknown', instanceId: instance_id }, 'The ledger did not take the suspension or the COMPROMISED mark; it is retried');
       }
     }
   }
@@ -190,6 +214,29 @@ async function markCompromised(pool: pg.Pool, row: Pick<Row, 'instance_id' | 'se
       }
     }
   });
+}
+
+export const declarationPayload = {
+  type: 'object',
+  required: ['instanceId'],
+  additionalProperties: false,
+  properties: { instanceId: { type: 'string', pattern: '^0x[0-9a-fA-F]{64}$', description: 'An Asset Instance this backend found COMPROMISED' } },
+} as const;
+
+/** Declaring an instance COMPROMISED on the ledger, for good: only one the monitor found so, and only once. */
+export async function checkDeclaration(db: pg.Pool | pg.PoolClient, { instanceId }: { instanceId: string }) {
+  const { rows } = await db.query<{ declared: boolean }>(
+    `SELECT compromise ? 'declared' OR status IN ('COMPROMISED', 'RETIRED') AS declared FROM registry_instance WHERE lower(instance_id) = lower($1) AND integrity_status = 'COMPROMISED'`,
+    [instanceId],
+  );
+  if (!rows[0]) throw new Problem(409, 'instance-not-compromised', 'The integrity check did not find this Asset Instance COMPROMISED');
+  if (rows[0].declared) throw new Problem(409, 'already-declared', 'The Asset Instance is already declared COMPROMISED');
+}
+
+export async function approveDeclaration(db: pg.PoolClient, instruction: { id: string; payload: object }) {
+  const payload = instruction.payload as { instanceId: string };
+  await checkDeclaration(db, payload);
+  await db.query(`UPDATE registry_instance SET compromise = compromise || jsonb_build_object('declared', $2::text) WHERE lower(instance_id) = lower($1)`, [payload.instanceId, instruction.id]);
 }
 
 /** instance.compromised on a bank: BI's notice stops new business here at once, whatever this backend's own check says. */

@@ -1,6 +1,6 @@
 // The Approvals queue (DESIGN.md sidebar): every pending maker-checker decision the signed-in User may take, across
 // modules, read from each module's own list. The rules are the ones the record pages offer; the backend still decides.
-import { operationNames, decidesAwards, decidesInstruction, decidesInventoryBurn, decidesMint, decidesSweep, decidesTranche, redemptionEventActions, retirementActions, seriesActions, type User } from './dfabi-actions.ts';
+import { operationNames, decidesAwards, decidesInstruction, decidesMint, decidesSweep, decidesTranche, redemptionEventActions, retirementActions, seriesActions, type User } from './dfabi-actions.ts';
 import { instanceActions } from './asset-instance-actions.ts';
 import { formatDate, formatNominal, formatRupiah } from './format.ts';
 import { flowName } from './recovery-console.ts';
@@ -61,6 +61,7 @@ interface PendingInstruction {
     organizationId?: string;
     eligible?: boolean;
     attemptId?: string;
+    instanceId?: string;
     status?: string;
     note?: string;
   };
@@ -100,7 +101,6 @@ const instructionKinds: Record<string, { view?: View; subject: (p: PendingInstru
   'rd.transfer': { view: 'transfers', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
   'rd.issuance': { view: 'conversions', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
   'rd.redemption': { view: 'conversions', subject: (p) => (p.amount ? formatRupiah(p.amount) : '') },
-  'dfabi.redemption': { view: 'asset-servicing', subject: () => 'Redeem the Entitlement at Maturity' },
   'auction.bid': {
     view: 'auctions',
     subject: (p) => `Nominal ${formatNominal(p.nominal ?? '0')} at ${p.price ? `price ${p.price}%` : `yield ${p.yield}%`}`,
@@ -126,6 +126,7 @@ const instructionKinds: Record<string, { view?: View; subject: (p: PendingInstru
   'coupon-event.retry': { view: 'asset-servicing', subject: () => 'Manual payment override' },
   'mirror.correction': { view: 'reconciliation', subject: (p) => `${p.seriesCode} · ${p.reason}` },
   'dfabi.pause.lift': { view: 'reconciliation', subject: (p) => `${p.seriesCode} · ${p.reason}` },
+  'instance.declare-compromised': { view: 'reconciliation', subject: (p) => `Asset Instance ${p.instanceId}, for good` },
   'settlement-attempt.recover': { view: 'recovery', subject: (_, { attempt }) => (attempt ? `${flowName(attempt.operationType)} · ${attempt.businessReference}` : 'Settlement Attempt') },
   'incident.update': { view: 'recovery', subject: (p) => `${p.status === 'RESOLVED' ? 'Resolve' : 'Investigate'} · ${p.note}` },
 };
@@ -254,19 +255,6 @@ export async function pendingApprovals(get: Get, organization: { role: 'bi' | 'b
             what: 'Mint authorization',
             subject: `${m.trancheReference} · Nominal ${formatNominal(m.amount)}`,
             requestedAt: m.createdAt,
-            view: 'auctions' as const,
-          })),
-      ),
-    );
-    sources.push(
-      get<{ id: string; trancheReference: string; amount: string; status: string; makerId: string; createdAt: string }[]>('/v1/inventory-burns').then((burns) =>
-        burns
-          .filter((b) => decidesInventoryBurn(b, user))
-          .map((b) => ({
-            key: `inventory-burn/${b.id}`,
-            what: 'Inventory burn',
-            subject: `${b.trancheReference} · unsold Nominal ${formatNominal(b.amount)}`,
-            requestedAt: b.createdAt,
             view: 'auctions' as const,
           })),
       ),

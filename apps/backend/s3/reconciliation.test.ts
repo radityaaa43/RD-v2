@@ -3,7 +3,6 @@
 // Noto without the hook (RR-05): reconciliation must find canonical Noto supply above the hook's mirror and the RTGS
 // technical account, raise an incident and set the conversion pause on the hook.
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { besuAdapter } from '../src/besu.ts';
@@ -13,11 +12,10 @@ import { paladinAdapter } from '../src/paladin.ts';
 import { mockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployLeaseGuard, deployAssetRegistry, fixture, fn, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployContracts, fixture, fn, nodeOf, paladinOf, rdModuleView, runId as run, saveEvidence } from './devnet.ts';
 
 const bi = nodeOf('bi');
 const minutes = (n: number) => n * 60_000;
-const coreHook = JSON.parse(readFileSync(new URL('../contracts/RdCoreHook.json', import.meta.url), 'utf8')) as { abi: { type: string; name?: string }[] };
 
 const rdTerms = {
   tokenName: 'Rupiah Digital',
@@ -65,14 +63,14 @@ describe('RD supply reconciliation on the devnet', () => {
 
   beforeAll(async () => {
     const paladin = paladinAdapter(bi.paladinUrl);
-    const registry = await deployAssetRegistry('bi', `${run}/reconciliation/asset-registry`, rdSigningIdentities.registrar);
+    const contracts = await deployContracts('reconciliation');
     rtgs = await startMockRtgs();
     await rtgs.app.listen({ host: '127.0.0.1', port: 0 });
     const mockRtgs = mockRtgsAdapter(`http://127.0.0.1:${(rtgs.app.server.address() as AddressInfo).port}`, apiToken);
     stack = await startStack(
       'bi',
       { paladin, besu: besuAdapter(bi.besuUrl), ipfs: ipfsAdapter(bi.ipfsUrl), mockRtgs },
-      { assetRegistryAddress: registry, registryPollMs: 2000, ledgerPollMs: 1000, reconciliationIntervalMs: 5000, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/reconciliation/lease-guard`) },
+      { ...contracts, registryPollMs: 2000, ledgerPollMs: 1000, reconciliationIntervalMs: 5000, notoBaseline: await approvedNotoBaseline() },
     );
     await stack.app.ready();
     const [operator, approver] = await Promise.all([stack.signIn('bi.operator'), stack.signIn('bi.approver')]);
@@ -101,8 +99,6 @@ describe('RD supply reconciliation on the devnet', () => {
     const after = new Date().toISOString();
     return (await until(runs, (rs) => rs.some((r) => r.startedAt > after && done(r)), minutes(3))).find((r) => r.startedAt > after && done(r))!;
   };
-  const conversionPaused = async () =>
-    String(Object.values((await client.pgroup.call({ domain: 'pente', group, from: 'rd-v2.query', to: hook, function: fn(coreHook.abi, 'conversionPaused') as never, input: [] })) as object)[0]);
 
   test('a mint on Noto that bypasses the hook is detected by reconciliation, raises an incident and sets the conversion pause (T7 c)', async () => {
     // Before: canonical Noto, the mirror and the RTGS technical account agree.
@@ -152,7 +148,7 @@ describe('RD supply reconciliation on the devnet', () => {
       minutes(3),
     );
     expect(pause.incidentId).toBe(supply.incidentId);
-    expect(await conversionPaused()).toBe('true');
+    expect(await rdModuleView(group, hook, 'RdPolicy', 'conversionPaused')).toBe('true');
     saveEvidence('81-t7c-bypass-mint', { runId: run, noto, hook, rogue: inGroup, bypassState: state.id, clean, found, pause });
   }, minutes(10));
 });

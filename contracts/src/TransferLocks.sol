@@ -58,6 +58,25 @@ library TransferLocks {
         book.locks[lockId] = Lock(owner, amount, bytes32(0), address(0));
     }
 
+    /// @notice Records a mint-lock: units that do not exist yet, so no balance changes. It is never back with its owner,
+    ///         the minter: `delegate` refuses the owner, because the spend is prepared to someone else.
+    function openMint(
+        Book storage book,
+        bytes32 lockId,
+        address minter,
+        uint256 amount,
+        INotoHooks.UnlockRecipient[] calldata recipients
+    ) internal {
+        if (book.locks[lockId].owner != address(0)) revert DuplicateLock();
+        book.locks[lockId] = Lock(minter, amount, keccak256(abi.encode(recipients)), address(0));
+    }
+
+    /// @notice Ends a mint-lock, spent or cancelled.
+    function closeMint(Book storage book, bytes32 lockId) internal {
+        delete book.locks[lockId];
+        _undelegated(book, lockId);
+    }
+
     /// @notice Records the prepared spend: only the owner prepares, for exactly the locked amount.
     /// @return toOwner whether every recipient is the owner itself, i.e. a recovery, not a new settlement.
     function prepare(

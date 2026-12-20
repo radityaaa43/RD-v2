@@ -34,7 +34,7 @@ A BI-defined configuration of an **Asset Template**: default terms, eligibility,
 _Avoid_: template, instrument type
 
 **Contract Module**:
-A reusable, versioned, approved smart contract implementation that provides a defined set of business behaviors and policy enforcement for compatible **Products**, such as the Discount Module or the Fixed Coupon Module.
+A reusable, versioned, approved smart contract implementation that provides a defined set of business behaviors and policy enforcement for compatible **Products**, such as the Cashflow Module, which serves every bond **Product** with a fixed schedule.
 _Avoid_: contract template
 
 **Asset Instance**:
@@ -113,10 +113,6 @@ _Avoid_: issuer (the Issuer stays the legal party)
 **Treasury Wallet**:
 BI's **Wallet** that receives and pays **RD** for BI's own business: **Primary Award** proceeds, **Coupon Payments** and **Redemption** payments. It never mints.
 _Avoid_: BI wallet, reserve
-
-**Custodian Wallet**:
-BI's **Wallet** that holds the **DFABI** of a **Series** between its mint and its sale by **Primary Award**. What it holds is unsold inventory and earns no **Entitlement**.
-_Avoid_: issuer wallet, treasury
 
 **RD Settlement Wallet**:
 A bank's **Wallet** for **RD**: it receives **RD Issuance**, pays and receives in **DvP**, receives **Coupon Payments** and **Redemption**, and is the source of **RD Redemption**.

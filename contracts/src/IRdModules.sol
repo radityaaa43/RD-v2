@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
+import {IHookModule} from "./CoreHook.sol";
 
 // The modules of the RD core hook, in its own Pente group. RD never matures, so the hook keeps what must always hold
 // (supply, balances, locks, single-use references) and asks a replaceable module for every rule that may change. These
@@ -40,14 +41,8 @@ struct Movement {
     uint256 toAfter;
 }
 
-interface IRdModule {
-    /// @notice Called once, in the transition that installs this module. It reverts unless the module is ready to take over
-    ///         from `previous`, which is zero for the first one; the previous module then stays.
-    function takeOver(address previous) external;
-}
-
 /// @notice Limits, eligibility, Wallet and market status.
-interface IRdPolicy is IRdModule {
+interface IRdPolicy is IHookModule {
     /// @notice Zero until policy is initialized.
     function policyVersion() external view returns (uint256);
     function paused() external view returns (bool);
@@ -59,13 +54,13 @@ interface IRdPolicy is IRdModule {
 }
 
 /// @notice What a Wallet owes, and BI's permission to debit it.
-interface IRdObligation is IRdModule {
+interface IRdObligation is IHookModule {
     /// @notice Reverts unless the debit may run; for a debit by BI, only as the payer agreed.
     function authorizeDebit(Debit calldata debit) external returns (DebitApproval memory);
 }
 
 /// @notice RD set aside for coupons and principal.
-interface IRdServicing is IRdModule {
+interface IRdServicing is IHookModule {
     /// @notice RD a Wallet holds for events not yet paid: no other debit may spend it.
     function reservedOf(address wallet) external view returns (uint256);
     /// @notice Sets freshly minted RD aside for one event.

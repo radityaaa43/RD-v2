@@ -5,7 +5,7 @@ import {KeyRing} from "../src/KeyRing.sol";
 import {MandateGuard} from "../src/MandateGuard.sol";
 import {RdCoreHook} from "../src/RdCoreHook.sol";
 import {PUAB_DISBURSE, TRANSFER} from "../src/RdKinds.sol";
-import {RdModule} from "../src/RdModule.sol";
+import {HookModule} from "../src/HookModule.sol";
 import {RdObligation} from "../src/RdObligation.sol";
 import {RdPolicy} from "../src/RdPolicy.sol";
 import {RdCoreHookBase} from "./RdCoreHookBase.sol";
@@ -230,11 +230,11 @@ contract RdObligationTest is RdCoreHookBase {
         address[3] memory others = [bri, minter, policyAdmin];
         for (uint256 i; i < others.length; i++) {
             vm.startPrank(others[i]);
-            vm.expectRevert(RdModule.Unauthorized.selector);
+            vm.expectRevert(HookModule.Unauthorized.selector);
             obligations.submit(t, signature);
-            vm.expectRevert(RdModule.Unauthorized.selector);
+            vm.expectRevert(HookModule.Unauthorized.selector);
             obligations.reject(new bytes32[](0), INSTRUCTION);
-            vm.expectRevert(RdModule.Unauthorized.selector);
+            vm.expectRevert(HookModule.Unauthorized.selector);
             obligations.cancel(0, signature, INSTRUCTION);
             vm.stopPrank();
         }

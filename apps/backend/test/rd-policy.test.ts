@@ -6,7 +6,7 @@ import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinSc
 import { createPeerDirectory } from '../src/peers.ts';
 import { credentials, peerEntry } from './peer-stack.ts';
 import { startStack, type Session } from './stack.ts';
-import { leaseGuardAddress, retryAtOnce } from './issuance-stacks.ts';
+import { hookContracts, retryAtOnce } from './issuance-stacks.ts';
 import { approvedRdPolicyChange } from './rd-policy-change.ts';
 
 const rdTerms = {
@@ -36,7 +36,7 @@ async function biWithActiveRd() {
       // The banks of the approved Organization configuration (the peer directory).
       peers: createPeerDirectory(['bri', 'mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1'))),
     },
-    { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20, notoBaseline: ledger.baseline, leaseGuardAddress },
+    { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20, notoBaseline: ledger.baseline, ...hookContracts },
   );
   const operator = await stack.signIn('bi.operator');
   const approver = await stack.signIn('bi.approver');
@@ -100,11 +100,11 @@ describe('RD policy administration (FR-13)', () => {
   });
 
   it('lets a BI Policy Administrator change the limits without redeploy, as the next version on the hook, with maker and checker', async () => {
-    const made = await change({ change: 'limits', limits: limits({ perIssuance: RP_1M, perTransfer: RP_1M }) });
+    const made = await change({ change: 'limits', limits: limits({ perIssuance: RP_1M }) });
 
-    expect(made).toMatchObject({ version: 2, changedBy: admin.user.id, checkerId: env.approver.user.id, policy: { limits: limits({ perIssuance: RP_1M, perTransfer: RP_1M }) } });
+    expect(made).toMatchObject({ version: 2, changedBy: admin.user.id, checkerId: env.approver.user.id, policy: { limits: limits({ perIssuance: RP_1M }) } });
     expect(made!.transactionHash).toMatch(/^0x[0-9a-f]{64}$/);
-    expect(env.hook).toMatchObject({ policyVersion: 2, limits: limits({ perIssuance: RP_1M, perTransfer: RP_1M }) });
+    expect(env.hook).toMatchObject({ policyVersion: 2, limits: limits({ perIssuance: RP_1M }) });
   });
 
   it('versions pause, market status and Wallet freeze changes the same way', async () => {
@@ -214,7 +214,20 @@ describe('RD policy administration (FR-13)', () => {
 
     const removed = await change({ change: 'eligibility', organizationId: 'mandiri', wallet: 'mandiri.rd.settlement', eligible: false });
     expect(removed).toMatchObject({ version: 12, policy: { eligibleWallets: [] } });
-    expect(env.hook.eligible.size).toBe(0);
+    expect(env.hook.eligible.has(env.ledger.addressOf('mandiri', 'mandiri.rd.settlement'))).toBe(false);
+  });
+
+  it('gives each limit of one change its own version, with the same maker and checker', async () => {
+    const made = await change({ change: 'limits', limits: limits({ perRedemption: RP_1M, perTransfer: RP_1M }) });
+
+    expect(made).toMatchObject({ version: 15, policy: { limits: limits({ perRedemption: RP_1M, perTransfer: RP_1M }) } });
+    const [transfer, redemption, issuance] = (await versions(supervisor)).json().items;
+    expect([issuance, redemption, transfer].map((v) => [v.version, v.policy.limits, v.changedBy, v.checkerId])).toEqual([
+      [13, limits(), admin.user.id, env.approver.user.id],
+      [14, limits({ perRedemption: RP_1M }), admin.user.id, env.approver.user.id],
+      [15, limits({ perRedemption: RP_1M, perTransfer: RP_1M }), admin.user.id, env.approver.user.id],
+    ]);
+    expect(env.hook).toMatchObject({ policyVersion: 15, limits: limits({ perRedemption: RP_1M, perTransfer: RP_1M }) });
   });
 });
 

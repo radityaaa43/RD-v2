@@ -4,18 +4,22 @@ pragma solidity ^0.8.28;
 import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
 import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {KeyRing} from "../src/KeyRing.sol";
+import {CoreHook} from "../src/CoreHook.sol";
 import {RdCoreHook} from "../src/RdCoreHook.sol";
-import {RdModule} from "../src/RdModule.sol";
+import {HookModule} from "../src/HookModule.sol";
 import {RdPolicy} from "../src/RdPolicy.sol";
 import {RdCoreHookBase} from "./RdCoreHookBase.sol";
 
 /// Deployment and activation of RD, and the keys and entry points it answers to (spec §4.7, §5.1, AC-02.5).
 contract RdCoreHookDeploymentTest is RdCoreHookBase {
-    /// Deploys with one identity of the configuration replaced: positions 0 to 9 are its Signing Identities.
+    /// Deploys with one identity of the configuration replaced: positions 0 to 4 are the common
+    /// Signing Identities, 5 to 8 the contracts on Besu, and 9 to 13 RD's own Signing Identities.
     function _deployWith(uint256 position, address identity, bytes4 err) internal {
         RdCoreHook.Configuration memory c = _configuration();
         assembly {
-            mstore(add(c, mul(position, 32)), identity)
+            switch lt(position, 9)
+            case 1 { mstore(add(mload(c), mul(position, 32)), identity) }
+            default { mstore(add(c, mul(sub(position, 8), 32)), identity) }
         }
         vm.expectRevert(err);
         vm.prank(deployer);
@@ -28,32 +32,33 @@ contract RdCoreHookDeploymentTest is RdCoreHookBase {
             policyAdmin,
             approver,
             keyRecovery,
+            recovery,
             minter,
             conversionRegistrar,
             redemptionDelegate,
             servicer,
-            operator,
-            recovery
+            operator
         ];
         for (uint256 i; i < ids.length; i++) {
-            _deployWith(i, address(0), KeyRing.InvalidKey.selector);
-            _deployWith(i, ids[(i + 1) % ids.length], KeyRing.InvalidKey.selector);
-            _deployWith(i, deployer, KeyRing.InvalidKey.selector);
+            uint256 position = i < 5 ? i : i + 4;
+            _deployWith(position, address(0), KeyRing.InvalidKey.selector);
+            _deployWith(position, ids[(i + 1) % ids.length], KeyRing.InvalidKey.selector);
+            _deployWith(position, deployer, KeyRing.InvalidKey.selector);
         }
-        for (uint256 i = 10; i < 14; i++) {
-            _deployWith(i, address(0), RdCoreHook.InvalidConfiguration.selector); // the contracts on Besu
+        for (uint256 i = 5; i < 9; i++) {
+            _deployWith(i, address(0), CoreHook.InvalidConfiguration.selector); // the contracts on Besu
         }
     }
 
     function test_activationNeedsNotoModulesAndPolicy() public {
-        bytes memory activate = abi.encodeCall(RdCoreHook.activate, ());
-        _refused(deployer, activate, _err(RdCoreHook.NotReady.selector));
+        bytes memory activate = abi.encodeCall(CoreHook.activate, ());
+        _refused(deployer, activate, _err(CoreHook.NotReady.selector));
         vm.prank(deployer);
         hook.bindNoto(noto);
-        _refused(deployer, activate, _err(RdCoreHook.NotReady.selector));
+        _refused(deployer, activate, _err(CoreHook.NotReady.selector));
         vm.prank(deployer);
         hook.installModules(address(policy), address(obligations), address(servicing));
-        _refused(deployer, activate, _err(RdCoreHook.NotReady.selector));
+        _refused(deployer, activate, _err(CoreHook.NotReady.selector));
         _initializePolicy();
         // Not in the registry: the whole activation reverts.
         _refused(deployer, activate, _err(KeyRing.Unauthorized.selector));
@@ -63,7 +68,7 @@ contract RdCoreHookDeploymentTest is RdCoreHookBase {
     function test_activationMovesTheRegistryInTheSameTransitionAndHappensOnce() public {
         _deployActive();
         assertEq(uint8(registry.instance(RD).status), uint8(AssetRegistry.Status.ACTIVE));
-        _refused(deployer, abi.encodeCall(RdCoreHook.activate, ()), _err(RdCoreHook.AlreadyActive.selector));
+        _refused(deployer, abi.encodeCall(CoreHook.activate, ()), _err(CoreHook.AlreadyActive.selector));
     }
 
     function test_notoAndTheFirstModulesAreSetOnceByTheDeployer() public {
@@ -77,13 +82,13 @@ contract RdCoreHookDeploymentTest is RdCoreHookBase {
         vm.stopPrank();
 
         vm.prank(deployer);
-        vm.expectRevert(RdCoreHook.InvalidModule.selector);
+        vm.expectRevert(CoreHook.InvalidModule.selector);
         hook.installModules(makeAddr("not a contract"), address(obligations), address(servicing));
         _bindAndRegister();
         vm.startPrank(deployer);
-        vm.expectRevert(RdCoreHook.AlreadyBound.selector);
+        vm.expectRevert(CoreHook.AlreadyBound.selector);
         hook.bindNoto(noto);
-        vm.expectRevert(RdCoreHook.AlreadyBound.selector);
+        vm.expectRevert(CoreHook.AlreadyBound.selector);
         hook.installModules(address(policy), address(obligations), address(servicing));
         vm.stopPrank();
     }
@@ -91,7 +96,7 @@ contract RdCoreHookDeploymentTest is RdCoreHookBase {
     function test_theHookRefusesEveryOperationUntilActivated() public {
         _bindAndRegister();
         _initializePolicy();
-        bytes memory inactive = _err(RdCoreHook.NotActive.selector);
+        bytes memory inactive = _err(CoreHook.NotActive.selector);
         _refused(notary, _mintCall(minter, bri, SEN, "key"), inactive);
         _refused(notary, _transferCall(bri, bri, mandiri, SEN, ""), inactive);
         _refused(notary, _settledCall(LOCK, _to(bri, SEN)), inactive);
@@ -116,7 +121,7 @@ contract RdCoreHookDeploymentTest is RdCoreHookBase {
         for (uint256 i; i < calls.length; i++) {
             _refused(bri, calls[i], _err(KeyRing.Unauthorized.selector));
             bytes memory fromOther = _replace(calls[i], noto, other);
-            _refused(notary, fromOther, _err(RdCoreHook.WrongNoto.selector));
+            _refused(notary, fromOther, _err(CoreHook.WrongNoto.selector));
         }
         _refused(bri, _settledCall(LOCK, _to(bri, SEN)), _err(KeyRing.Unauthorized.selector));
     }
@@ -140,7 +145,7 @@ contract RdCoreHookDeploymentTest is RdCoreHookBase {
         _deployActive();
         _fund(bri, RP);
         INotoHooks.PreparedTransaction memory wrong = _prepared(0xdeadbeef);
-        bytes memory err = _err(RdCoreHook.WrongNotoCall.selector);
+        bytes memory err = _err(CoreHook.WrongNotoCall.selector);
         _refused(notary, abi.encodeCall(RdCoreHook.onTransfer, (bri, bri, mandiri, SEN, "", wrong)), err);
         _refused(
             notary,
@@ -149,7 +154,7 @@ contract RdCoreHookDeploymentTest is RdCoreHookBase {
         );
         _refused(notary, abi.encodeCall(RdCoreHook.onCreateBurnLock, (bri, LOCK, bri, SEN, "", wrong)), err);
         _transition(notary, _lockCall(LOCK, bri, mandiri, SEN, ""));
-        _refused(notary, abi.encodeCall(RdCoreHook.onPrepareUnlock, (bri, LOCK, _to(bri, SEN), "", wrong)), err);
+        _refused(notary, abi.encodeCall(CoreHook.onPrepareUnlock, (bri, LOCK, _to(bri, SEN), "", wrong)), err);
         _refused(notary, abi.encodeCall(RdCoreHook.onDelegateLock, (bri, LOCK, atom, wrong)), err);
     }
 
@@ -157,11 +162,11 @@ contract RdCoreHookDeploymentTest is RdCoreHookBase {
         _deployActive();
         INotoHooks.PreparedTransaction memory p = _prepared(NOTO_CREATE_LOCK);
         INotoHooks.UnlockRecipient[] memory to = _to(bri, SEN);
-        bytes memory err = _err(RdCoreHook.Unsupported.selector);
-        _refused(notary, abi.encodeCall(RdCoreHook.onLock, (bri, LOCK, bri, SEN, "", p)), err);
-        _refused(notary, abi.encodeCall(RdCoreHook.onUnlock, (bri, LOCK, to, "", p)), err);
-        _refused(notary, abi.encodeCall(RdCoreHook.onPrepareMintUnlock, (bri, LOCK, to, "", p)), err);
-        _refused(notary, abi.encodeCall(RdCoreHook.onPrepareBurnUnlock, (bri, LOCK, bri, SEN, "", p)), err);
+        bytes memory err = _err(CoreHook.Unsupported.selector);
+        _refused(notary, abi.encodeCall(CoreHook.onLock, (bri, LOCK, bri, SEN, "", p)), err);
+        _refused(notary, abi.encodeCall(CoreHook.onUnlock, (bri, LOCK, to, "", p)), err);
+        _refused(notary, abi.encodeCall(CoreHook.onPrepareMintUnlock, (bri, LOCK, to, "", p)), err);
+        _refused(notary, abi.encodeCall(CoreHook.onPrepareBurnUnlock, (bri, LOCK, bri, SEN, "", p)), err);
         _refused(notary, abi.encodeCall(RdCoreHook.onCreateMintLock, (minter, LOCK, to, "", p)), err);
     }
 
@@ -179,7 +184,7 @@ contract RdCoreHookDeploymentTest is RdCoreHookBase {
         _register("key", "ISSUANCE", bri, RP, 0);
         _refused(notary, _mintCall(minter, bri, RP, "key"), _err(KeyRing.Unauthorized.selector));
         _transition(notary, _mintCall(next, bri, RP, "key"));
-        bytes memory err = _err(RdCoreHook.InvalidRecipient.selector);
+        bytes memory err = _err(CoreHook.InvalidRecipient.selector);
         _refused(notary, _transferCall(bri, bri, minter, SEN, ""), err);
         _refused(notary, _transferCall(bri, bri, next, SEN, ""), err);
     }
@@ -191,10 +196,10 @@ contract RdCoreHookDeploymentTest is RdCoreHookBase {
     }
 
     function test_aModuleAnswersOnlyItsHook() public {
-        vm.expectRevert(RdModule.Unauthorized.selector);
+        vm.expectRevert(HookModule.Unauthorized.selector);
         policy.takeOver(address(0));
         vm.prank(policyAdmin);
-        vm.expectRevert(RdModule.NotInstalled.selector); // not before the hook uses it
+        vm.expectRevert(HookModule.NotInstalled.selector); // not before the hook uses it
         policy.setPaused(1, INSTRUCTION, true);
         _bindAndRegister();
         vm.prank(policyAdmin);

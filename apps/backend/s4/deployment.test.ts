@@ -140,13 +140,13 @@ describe('the nodes the stacks use', () => {
 });
 
 describe('the ledger contracts every backend is configured with', () => {
-  test('every backend has the AssetRegistry, SettlementDeadlineGuard and RestrictedAtomFactory deployed once on this chain, and BI\'s backend the LeaseGuard', async () => {
+  test('every backend has the AssetRegistry, SettlementDeadlineGuard and RestrictedAtomFactory deployed once on this chain, and BI\'s backend the LeaseGuard, the MandateGuard and AwardPayments', async () => {
     const names = ['ASSET_REGISTRY_ADDRESS', 'ATOM_FACTORY_ADDRESS', 'SETTLEMENT_GUARD_ADDRESS'];
     const bi = (await resource<{ data: Record<string, string> }>(namespaceOf('bi'), 'configmap', 'ledger-contracts')).data;
-    expect(Object.keys(bi).sort()).toEqual([...names, 'LEASE_GUARD_ADDRESS'].sort());
+    expect(Object.keys(bi).sort()).toEqual([...names, 'AWARD_PAYMENTS_ADDRESS', 'LEASE_GUARD_ADDRESS', 'MANDATE_GUARD_ADDRESS'].sort());
     for (const org of orgs) {
       const contracts = (await resource<{ data: Record<string, string> }>(namespaceOf(org), 'configmap', 'ledger-contracts')).data;
-      // The same contracts for every Organization; only BI's backend renews the lease (spec §9.6).
+      // The same contracts for every Organization; only BI's backend renews the lease (spec §9.6) and deploys hooks that need the other two.
       expect(contracts).toEqual(org === 'bi' ? bi : Object.fromEntries(names.map((n) => [n, bi[n]])));
       const backend = await resource<Workload>(namespaceOf(org), 'deployment', 'backend');
       expect(backend.spec.template.spec.containers[0]!.envFrom).toContainEqual({ configMapRef: { name: 'ledger-contracts' } });

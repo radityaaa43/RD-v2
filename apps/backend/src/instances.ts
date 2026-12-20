@@ -14,20 +14,30 @@ export const rdSigningIdentities = {
   redemption: 'bi.rd.redemption',
   policyAdmin: 'bi.policy.admin',
   registrar: 'bi.asset.registrar',
-  /** Coupon servicing only: the Payment Authorizations of a Coupon Event (spec §4.3, §5.9). */
+  /** Servicing only: the Payment Authorizations of a Coupon Event or a Redemption Event (spec §4.3, §5.9). */
   couponServicer: 'bi.coupon.servicer',
+  /** Relays the debits a bank signed for. */
+  operator: 'bi.rd.operator',
+  /** The second key of every decision that needs two on the ledger. */
+  approver: 'bi.approver',
+  /** Agrees on the replacement of a key, nothing else. */
+  keyRecovery: 'bi.key.recovery',
   /** The recovery identity: mirror correction only, under maker-checker (spec §2.3, §9.7). */
   recovery: 'bi.recovery',
 } as const;
 
-/** BI's Signing Identities for a DFABI Series (spec §2.3); the notary is the Asset Instance's own, the custodian a configured Wallet. */
+/** BI's Signing Identities for a DFABI Series (spec §2.3); the notary is the Asset Instance's own. */
 export const dfabiSigningIdentities = {
   deployment: 'bi.deployment',
   minter: 'bi.dfabi.minter',
   policyAdmin: 'bi.policy.admin',
   registrar: 'bi.asset.registrar',
-  /** Coupon servicing only: registers Coupon Events and records Entitlement payments (spec §4.3, §5.9). */
+  /** Servicing only: registers cash-flow events and records Entitlement payments (spec §4.3, §5.9). */
   couponServicer: 'bi.coupon.servicer',
+  /** Burns a holding as its holder is redeemed. */
+  redeemer: 'bi.dfabi.redemption',
+  approver: 'bi.approver',
+  keyRecovery: 'bi.key.recovery',
   recovery: 'bi.recovery',
 } as const;
 

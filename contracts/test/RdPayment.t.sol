@@ -9,6 +9,7 @@ import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {awardFingerprint} from "../src/AwardPayments.sol";
 import {KeyRing} from "../src/KeyRing.sol";
 import {LeaseGuard} from "../src/LeaseGuard.sol";
+import {CoreHook} from "../src/CoreHook.sol";
 import {RdCoreHook} from "../src/RdCoreHook.sol";
 import {AWARD_PAYMENT} from "../src/RdKinds.sol";
 import {RdObligation} from "../src/RdObligation.sol";
@@ -41,10 +42,10 @@ contract RdPaymentTest is RdCoreHookBase {
     function test_aTransferGoesToAnotherHolderInWholeSen() public {
         address[6] memory signers = [notary, minter, operator, recovery, deployer, keyRecovery];
         for (uint256 i; i < signers.length; i++) {
-            _refused(notary, _transferCall(bri, bri, signers[i], SEN, ""), _err(RdCoreHook.InvalidRecipient.selector));
+            _refused(notary, _transferCall(bri, bri, signers[i], SEN, ""), _err(CoreHook.InvalidRecipient.selector));
         }
-        _refused(notary, _transferCall(bri, bri, bri, SEN, ""), _err(RdCoreHook.InvalidRecipient.selector));
-        _refused(notary, _transferCall(bri, bri, address(0), SEN, ""), _err(RdCoreHook.InvalidRecipient.selector));
+        _refused(notary, _transferCall(bri, bri, bri, SEN, ""), _err(CoreHook.InvalidRecipient.selector));
+        _refused(notary, _transferCall(bri, bri, address(0), SEN, ""), _err(CoreHook.InvalidRecipient.selector));
         _refused(notary, _transferCall(bri, bri, mandiri, SEN + 1, ""), _err(RdCoreHook.NotWholeSen.selector));
         _refused(notary, _transferCall(bri, bri, mandiri, 0, ""), _err(RdCoreHook.NotWholeSen.selector));
     }
@@ -124,7 +125,7 @@ contract RdPaymentTest is RdCoreHookBase {
 
     function test_aLockIsPreparedAgainOnlyBackToItsOwner() public {
         _transition(notary, _lockCall(LOCK, bri, mandiri, HALF, ""));
-        _refused(notary, _backCall(bri, LOCK, bca, HALF), _err(RdCoreHook.Unsupported.selector));
+        _refused(notary, _backCall(bri, LOCK, bca, HALF), _err(CoreHook.Unsupported.selector));
         _refused(notary, _backCall(bri, LOCK, bri, HALF - SEN), _err(TransferLocks.AmountMismatch.selector));
         _refused(notary, _backCall(mandiri, LOCK, bri, HALF), _err(TransferLocks.NotLockOwner.selector));
         _refused(notary, _delegateCall(mandiri, LOCK, atom), _err(TransferLocks.NotLockOwner.selector));
@@ -149,7 +150,7 @@ contract RdPaymentTest is RdCoreHookBase {
         );
         vm.expectRevert(); // arithmetic underflow
         this.transitionThroughPente(address(hook), notary, _lockCall(LOCK, bri, mandiri, AMOUNT + SEN, ""));
-        _refused(notary, _lockCall(LOCK, bri, recovery, SEN, ""), _err(RdCoreHook.InvalidRecipient.selector));
+        _refused(notary, _lockCall(LOCK, bri, recovery, SEN, ""), _err(CoreHook.InvalidRecipient.selector));
         _transition(notary, _lockCall(LOCK, bri, mandiri, SEN, ""));
         _refused(notary, _lockCall(LOCK, bri, mandiri, SEN, ""), _err(TransferLocks.DuplicateLock.selector));
     }
@@ -258,7 +259,7 @@ contract RdPaymentTest is RdCoreHookBase {
                 RdCoreHook.onCreateTransferLock,
                 (bri, LOCK, bri, 2 * SEN, to, _award(noto), _prepared(NOTO_CREATE_LOCK))
             ),
-            _err(RdCoreHook.InvalidRecipient.selector)
+            _err(CoreHook.InvalidRecipient.selector)
         );
     }
 
@@ -310,7 +311,7 @@ contract RdPaymentTest is RdCoreHookBase {
         pure
         returns (bytes memory)
     {
-        return abi.encodeCall(RdCoreHook.correctMirror, (locks, a, INSTRUCTION));
+        return abi.encodeCall(CoreHook.correctMirror, (locks, a, INSTRUCTION));
     }
 
     function test_aFailedCallbackIsCorrectedByTheRecoveryIdentityOnly() public {
@@ -324,7 +325,7 @@ contract RdPaymentTest is RdCoreHookBase {
         }
 
         vm.expectEmit(address(hook));
-        emit RdCoreHook.MirrorCorrected(_locks(LOCK), _adjust(mandiri, INT_HALF), INSTRUCTION);
+        emit CoreHook.MirrorCorrected(_locks(LOCK), _adjust(mandiri, INT_HALF), INSTRUCTION);
         _transition(recovery, correction);
         assertEq(hook.delegatedLocks().length, 0);
         assertEq(hook.lockedBalanceOf(bri), 0);
@@ -336,7 +337,7 @@ contract RdPaymentTest is RdCoreHookBase {
 
     function test_aCorrectionWithoutAnUnappliedUnlockNeedsAPause() public {
         bytes memory correction = _correction(new bytes32[](0), _adjust(bri, -INT_SEN));
-        _refused(recovery, correction, _err(RdCoreHook.NotInReconciliationOrPause.selector));
+        _refused(recovery, correction, _err(CoreHook.NotInReconciliationOrPause.selector));
         _setConversionPaused(true);
         _transition(recovery, correction);
         _setConversionPaused(false);

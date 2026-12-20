@@ -1,17 +1,15 @@
 // S3 (spec §11.2): Primary Award DvP settlement between BI and Bank BRI on the devnet (#93, spec §5.6, FR-07, AC-07.1 and
 // AC-07.2 at S3). Both backends talk to their own real Paladin node and to each other over mTLS; BI reaches the real
-// Mock RTGS and Mock D-ETP services. RD is deployed and issued to Bank BRI through the sagas; an SRBI Series (Discount
-// Module) and an SBN Series (Fixed Coupon Module) are deployed, their Tranches approved, one Auction each run for Bank BRI
-// and its Award approved. The mint authorization lets bi.dfabi.minter mint the awarded total to bi.custodian; then BI
-// locks and prepares the DFABI leg on its node, Bank BRI the RD leg on its node, BI creates the RestrictedAtom on Besu,
-// each party verifies and delegates its own lock and BI executes. Banks Mandiri and BCA are no party: their nodes hold
-// none of the settlement's states.
+// Mock RTGS and Mock D-ETP services. RD is deployed and issued to Bank BRI through the sagas; an SRBI and an SBN Series are
+// deployed, their Tranches approved, one Auction each run for Bank BRI and its Award approved. The mint authorization lets
+// BI record the Award on the Series' hook with two keys and prepare its issuance; Bank BRI locks the RD that names the
+// Award on its own node, BI creates the RestrictedAtom on Besu, Bank BRI delegates its lock first, then BI its own, and BI
+// executes: the units come into being in the transaction that pays for them. Banks Mandiri and BCA are no party: their
+// nodes hold none of the settlement's states.
 import type { AddressInfo } from 'node:net';
-import { TransactionType } from '@lfdecentralizedtrust/paladin-sdk';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { besuAdapter } from '../src/besu.ts';
 import { wibDate } from '../src/business-calendar.ts';
-import { rdSigningIdentities } from '../src/instances.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { mockDetpAdapter } from '../src/mock-detp.ts';
 import { mockRtgsAdapter } from '../src/mock-rtgs.ts';
@@ -20,7 +18,8 @@ import { apiToken as detpToken, detpClock, startMockDetp } from '../../../servic
 import { apiToken as rtgsToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { clock, credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
 import type { Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, leaseForTheRun, fixture, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployContracts, leaseForTheRun, nodeOf, runId as run, saveEvidence } from './devnet.ts';
+import { calendar, rdTerms } from './settlement-fixture.ts';
 import { approvedRdPolicyChange } from '../test/rd-policy-change.ts';
 
 const bi = nodeOf('bi');
@@ -32,8 +31,6 @@ const today = () => wibDate(new Date());
 const settlementDate = () => wibDate(new Date(Date.now() + hour));
 const same = (a: string | null | undefined, b: string | null | undefined) => !!a && !!b && a.toLowerCase() === b.toLowerCase();
 
-const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
-const rdTerms = { tokenName: 'Rupiah Digital', symbol: 'RD', currency: 'IDR', ledgerScale: 4, mockRtgsConversionAccount: 'bi.rd.technical', businessCalendar: 'IDJA-2026-v1' };
 const forward = ['AWARDED', 'NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'EXECUTING', 'LEDGER_SETTLED', 'SETTLED'];
 
 interface PrimaryAward {
@@ -58,14 +55,6 @@ async function until<T>(read: () => Promise<T>, done: (value: T) => boolean, tim
     if (Date.now() > deadline) throw new Error(`timed out; last value ${JSON.stringify(value).slice(0, 4000)}`);
     await new Promise((r) => setTimeout(r, 1000));
   }
-}
-
-/** A public contract deployed from a per-run BI Signing Identity. */
-async function deployPublic(file: string, name: string, data: Record<string, unknown>) {
-  const client = paladinOf('bi');
-  const { abi, bytecode } = fixture(file, name);
-  const tx = await client.ptx.sendTransaction({ type: TransactionType.PUBLIC, abi, bytecode, function: '', from: `${run}.atom-deployer`, data } as never);
-  return ((await client.pollForReceipt(tx, minutes(2))) as { contractAddress: string }).contractAddress;
 }
 
 describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
@@ -98,15 +87,13 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
   }
 
   beforeAll(async () => {
-    const registry = await deployAssetRegistry('bi', `${run}/award/asset-registry`, rdSigningIdentities.registrar);
-    const guard = await deployPublic('SettlementDeadlineGuard.sol', 'SettlementDeadlineGuard', { registry_: registry });
-    const factory = await deployPublic('RestrictedAtomFactory.sol', 'RestrictedAtomFactory', { guard_: guard });
+    const contracts = await deployContracts('primary-award', leaseForTheRun);
     rtgs = await startMockRtgs();
     await rtgs.app.listen({ host: '127.0.0.1', port: 0 });
     detp = await startMockDetp();
     await detp.app.listen({ host: '127.0.0.1', port: 0 });
     const url = (app: { server: { address(): unknown } }) => `http://127.0.0.1:${(app.server.address() as AddressInfo).port}`;
-    const polling = { assetRegistryAddress: registry, settlementGuardAddress: guard, atomFactoryAddress: factory, registryPollMs: 2000, ledgerPollMs: 1000 };
+    const polling = { ...contracts, registryPollMs: 2000, ledgerPollMs: 1000, recoveryGracePeriodMs: 10_000 };
     [biStack, briStack] = await Promise.all([
       startPeerStack(
         'bi',
@@ -118,7 +105,7 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
           mockRtgs: mockRtgsAdapter(url(rtgs.app), rtgsToken),
           mockDetp: mockDetpAdapter(url(detp.app), detpToken),
         },
-        { ...polling, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/award/lease-guard`, leaseForTheRun) },
+        { ...polling, notoBaseline: await approvedNotoBaseline() },
       ),
       startPeerStack('bank', briCreds, { paladin: briPaladin, besu: besuAdapter(bri.besuUrl) }, polling),
     ]);
@@ -142,6 +129,8 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
     expect(rd).toMatchObject({ status: 'ACTIVE' });
     rdNoto = rd.noto;
     await until(() => briGet('/v1/asset-registry'), (p) => p.items?.some((i: { status: string }) => i.status === 'ACTIVE'), minutes(2));
+    const eligibility = { change: 'eligibility', organizationId: 'bri', wallet: 'bri.rd.settlement', eligible: true };
+    expect(await approvedRdPolicyChange(biStack.stack.app, policyAdmin, approver, eligibility, minutes(2))).not.toBeNull();
     const made = await briStack.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...briOperator, payload: { operation: 'rd.issuance', payload: { amount: '30000000000000' } } });
     await briStack.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...briApprover });
     await until(
@@ -152,10 +141,6 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
       (b) => b === '30000000000000',
       minutes(8),
     );
-    // BI's RD policy lets Bank BRI's RD Settlement Wallet pay BI's Treasury Wallet (#82: the DvP RD leg).
-    for (const [organizationId, wallet] of [['bri', 'bri.rd.settlement'], ['bi', 'bi.rd.treasury']]) {
-      expect(await approvedRdPolicyChange(biStack.stack.app, policyAdmin, approver, { change: 'eligibility', organizationId, wallet, eligible: true }, minutes(2))).not.toBeNull();
-    }
   }, minutes(25));
   afterAll(async () => {
     detpClock.offsetMs = 0;
@@ -262,14 +247,14 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
     expect(atom.legs.map((l) => l.noto.toLowerCase())).toEqual([series.noto.toLowerCase(), rdNoto.toLowerCase()]);
     expect(await briPaladin.atom(atBi!.atom!)).toMatchObject({ status: 'EXECUTED', commitment: atom.commitment });
 
-    // AC-07.1: bi.dfabi.minter minted the awarded total once to bi.custodian, and the Award moved all of it.
-    const [mint] = ((await biGet('/v1/mint-authorizations')) as { trancheId: string; amount: string; minted: { transactionHash: string } | null }[]).filter((m) => m.trancheId === series.tranche.id);
-    expect(mint).toMatchObject({ amount: award.nominal, minted: { transactionHash: expect.stringMatching(/^0x[0-9a-f]{64}$/) } });
+    // AC-07.1: the authorization is for the awarded total, and the settlement itself brought exactly that into being.
+    const [mint] = ((await biGet('/v1/mint-authorizations')) as { trancheId: string; amount: string }[]).filter((m) => m.trancheId === series.tranche.id);
+    expect(mint).toMatchObject({ amount: award.nominal });
 
-    // AC-07 balances from canonical state: Bank BRI's DFABI Holding Wallet, BI's Treasury Wallet; no issuer inventory left.
+    // AC-07 balances from canonical state: Bank BRI's DFABI Holding Wallet, BI's Treasury Wallet.
     const raw = (BigInt(award.nominal) * 10_000n).toString();
     expect(await briGet('/v1/dfabi/balances')).toContainEqual({ seriesCode: series.seriesCode, noto: series.noto, wallet: 'bri.dfabi.holding', balance: raw });
-    expect(await biGet('/v1/dfabi/balances')).toContainEqual({ seriesCode: series.seriesCode, noto: series.noto, issuerInventory: '0', circulatingSupply: raw });
+    expect(await biGet('/v1/dfabi/balances')).toContainEqual({ seriesCode: series.seriesCode, noto: series.noto, circulatingSupply: raw });
     // A third bank is no party: its node holds none of either leg's states.
     for (const outsider of outsiders) {
       expect(await outsider.notoSupply(series.noto)).toEqual({ total: '0', balances: {} });
@@ -279,9 +264,9 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
     return award;
   }
 
-  test('an SRBI Award settles as one atomic DvP: DFABI from bi.custodian to bri.dfabi.holding, RD from bri.rd.settlement to bi.rd.treasury (AC-07.1, AC-07.2 at S3)', async () => {
+  test('an SRBI Award settles as one atomic DvP: DFABI issued to bri.dfabi.holding, RD from bri.rd.settlement to bi.rd.treasury (AC-07.1, AC-07.2 at S3)', async () => {
     const series = await deployedSeries(
-      { name: `SRBI award ${run}`, preset: 'SRBI', contractModule: 'discount-module/1.0.0' },
+      { name: `SRBI award ${run}`, preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' },
       { name: `SRBI award ${run}`, tokenSymbol: 'SRBIAW', issueDate: today(), maturityDate: '2027-07-09' },
       false,
     );
@@ -290,10 +275,10 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
     distributed.push({ tranche: series.tranche, award, issuerAccount: 'bi.monetary-operations' });
   }, minutes(40));
 
-  test('an SBN Award (Fixed Coupon Module) settles the same way', async () => {
+  test('an SBN Award settles the same way', async () => {
     const before = BigInt((await biGet('/v1/rd/balance')).balance);
     const series = await deployedSeries(
-      { name: `SBN award ${run}`, preset: 'SBN', contractModule: 'fixed-coupon-module/1.0.0' },
+      { name: `SBN award ${run}`, preset: 'SBN', contractModule: 'cashflow-module/1.0.0' },
       { name: `SBN award ${run}`, tokenSymbol: 'SBNAW', issueDate: today(), maturityDate: '2029-01-15', couponRate: '6.5', firstCouponDate: '2027-07-15' },
       true,
     );
@@ -302,15 +287,20 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
     distributed.push({ tranche: series.tranche, award, issuerAccount: 'government.rkun' });
   }, minutes(40));
 
-  test("T16-B at S3: with only BI's DFABI leg delegated Bank BRI's Operator cancels; the atom is cancelled, each Recovery Engine returns its own lock, and BI burns the unsold inventory by maker-checker (spec §5.6, AC-07.3)", async () => {
+  test("T16-B at S3: before anything is delegated Bank BRI's Operator cancels and has its RD back at once; BI takes the issuance back only after the cut-off, on Besu time, and no unit ever existed (spec §5.6, AC-07.3)", async () => {
     const series = await deployedSeries(
-      { name: `SRBI cancel ${run}`, preset: 'SRBI', contractModule: 'discount-module/1.0.0' },
+      { name: `SRBI cancel ${run}`, preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' },
       { name: `SRBI cancel ${run}`, tokenSymbol: 'SRBICX', issueDate: today(), maturityDate: '2027-07-09' },
       false,
     );
-    const award = await awarded(series.tranche, settlementDate());
+    const award = await awarded(series.tranche, today());
     const rdBefore = (await briGet('/v1/rd/balance')).balance;
+    // The day's cut-off a few minutes from now, on the ledger's own clock: a later calendar version, as BI publishes it.
+    const cutOff = new Date(Math.ceil((Date.now() + minutes(4)) / 60_000) * 60_000);
+    const sooner = { ...calendar, version: 2, cutOffWarning: new Date(cutOff.getTime() + 7 * hour).toISOString().slice(11, 16) };
+    for (const s of [biStack, briStack]) await s.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (2, $1)', [sooner]);
     await authorizeMint(series.tranche);
+    clock.offsetMs = 0;
     const at = async (get: (url: string) => Promise<PrimaryAward[]>) => (await get('/v1/primary-awards')).find((w) => w.awardReference === award.awardReference);
 
     // Both ways until Bank BRI has locked and prepared its RD leg.
@@ -322,7 +312,7 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
       (w) => w?.status === 'PREPARED',
       minutes(10),
     );
-    // From here BI's award.atom is held back: BI creates the atom and delegates its own DFABI leg; Bank BRI never sees it.
+    // From here BI's award.atom is held back: BI creates the atom and waits for Bank BRI, whose payment is delegated first.
     const held = await until(
       async () => {
         await briStack.deliver();
@@ -333,46 +323,35 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
       minutes(10),
     );
     const [dfabiHeld, rdHeld] = await Promise.all([biPaladin.notoLock(series.noto, held!.dfabiLockId!), biPaladin.notoLock(rdNoto, held!.rdLockId!)]);
-    expect(dfabiHeld.active && same(dfabiHeld.spender, held!.atom)).toBe(true);
-    expect(rdHeld.active && !same(rdHeld.spender, held!.atom)).toBe(true);
+    for (const lock of [dfabiHeld, rdHeld]) expect(lock.active && !same(lock.spender, held!.atom)).toBe(true);
 
     const cancelled = await briStack.stack.app.inject({ method: 'POST', url: `/v1/primary-awards/${award.awardReference}/cancel`, ...briOperator });
     expect(cancelled.statusCode).toBe(202);
+    await until(() => biPaladin.notoLock(rdNoto, held!.rdLockId!), (lock) => !lock.active, minutes(3));
+    expect((await biPaladin.notoLock(series.noto, held!.dfabiLockId!)).active).toBe(true);
+    expect(Date.now()).toBeLessThan(cutOff.getTime());
     const { bi: atBi, bri: atBri } = await settled(award.awardReference);
 
+    expect(Date.now()).toBeGreaterThan(cutOff.getTime());
     expect(atBi).toMatchObject({ status: 'CANCELLED' });
     expect(atBri).toMatchObject({ status: 'CANCELLED' });
     expect(atBi!.history.map((h) => h.status)).toContain('CANCELLING');
     expect(atBi!.history.map((h) => h.status)).not.toContain('LEDGER_SETTLED');
     expect(atBri!.history.map((h) => h.status)).toEqual(['NOTIFIED', 'PREPARING', 'PREPARED', 'CANCELLING', 'CANCELLED']);
-    // The atom is cancelled, which released BI's delegated leg; each side returned its own lock, from canonical state.
-    expect(await biPaladin.atom(held!.atom!)).toMatchObject({ status: 'CANCELLED' });
-    expect(Object.keys(atBi!.attempt!.transactions).some((k) => k.startsWith('recover/cancel-atom'))).toBe(true);
+    // Each side took its own lock back, from canonical state. No lock was ever handed to the atom: nothing to cancel there, and
+    // it can never execute.
+    expect(await biPaladin.atom(held!.atom!)).toMatchObject({ status: 'PENDING' });
     const [dfabiAfter, rdAfter] = await Promise.all([biPaladin.notoLock(series.noto, held!.dfabiLockId!), briPaladin.notoLock(rdNoto, held!.rdLockId!)]);
     expect([dfabiAfter.active, rdAfter.active]).toEqual([false, false]);
     expect((await briGet('/v1/rd/balance')).balance).toBe(rdBefore);
-    const raw = (BigInt(award.nominal) * 10_000n).toString();
-    expect(await biGet('/v1/dfabi/balances')).toContainEqual({ seriesCode: series.seriesCode, noto: series.noto, issuerInventory: raw, circulatingSupply: '0' });
-
-    // The unsold inventory: a BI Operator proposes, a BI Approver approves, bi.custodian burns its own, once.
-    const proposed = await post(`/v1/tranches/${series.tranche.id}/inventory-burns`, operator);
-    expect(proposed.statusCode).toBe(201);
-    expect(proposed.json()).toMatchObject({ amount: award.nominal, settled: '0', status: 'PENDING_APPROVAL' });
-    expect((await post(`/v1/inventory-burns/${proposed.json().id}/approve`, approver)).statusCode).toBe(200);
-    const [burn] = await until(
-      async () => ((await biGet('/v1/inventory-burns')) as { id: string; burned: { transactionHash: string } | null; failure: string | null }[]).filter((b) => b.id === proposed.json().id),
-      (b) => b[0]?.burned !== null,
-      minutes(5),
-    );
-    expect(burn!.burned!.transactionHash).toMatch(/^0x[0-9a-f]{64}$/);
-    expect(await biGet('/v1/dfabi/balances')).toContainEqual({ seriesCode: series.seriesCode, noto: series.noto, issuerInventory: '0', circulatingSupply: '0' });
+    expect(await biGet('/v1/dfabi/balances')).toContainEqual({ seriesCode: series.seriesCode, noto: series.noto, circulatingSupply: '0' });
     expect(await biPaladin.notoSupply(series.noto)).toEqual({ total: '0', balances: {} });
     // A third bank is no party: its node holds none of either leg's states.
     for (const outsider of outsiders) {
       expect(await outsider.notoSupply(series.noto)).toEqual({ total: '0', balances: {} });
       expect(await outsider.notoSupply(rdNoto)).toEqual({ total: '0', balances: {} });
     }
-    evidence.t16b = { award, held: { atom: held!.atom, dfabiLockId: held!.dfabiLockId, rdLockId: held!.rdLockId }, atBi, atBri, burn };
+    evidence.t16b = { award, held: { atom: held!.atom, dfabiLockId: held!.dfabiLockId, rdLockId: held!.rdLockId }, atBi, atBri };
     cancelledTranche = series.tranche;
   }, minutes(45));
 

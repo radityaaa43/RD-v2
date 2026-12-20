@@ -71,7 +71,6 @@ describe.skipIf(!fourOrganizations)('secondary trades between Bank Mandiri and B
     await ensureRdEligible(u, [
       { organizationId: 'bri', wallet: 'bri.rd.settlement' },
       { organizationId: 'mandiri', wallet: 'mandiri.rd.settlement' },
-      { organizationId: 'bi', wallet: 'bi.rd.treasury' },
     ]);
     // RD for Bank Mandiri's Award and Bank BRI's purchases, from their Giro Accounts.
     for (const bank of ['mandiri', 'bri'] as const) {

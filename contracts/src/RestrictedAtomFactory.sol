@@ -48,8 +48,9 @@ contract RestrictedAtomFactory {
 
     /// @param legs one `spendLock` per leg.
     /// @param releases the `cancelLock` of each lock that may be delegated to the atom.
-    /// @param executors every settlement party and BI.
-    /// @param cancellers the settlement parties only; each is also an executor.
+    /// @param executors every settlement party and BI. A redemption pays a holder only as its units are burned, so there it
+    ///        is the privacy group of the Series alone, which runs the atom from the transaction of the burn.
+    /// @param cancellers the settlement parties only; each is also an executor, except in a redemption.
     function create(
         Settlement calldata settlement,
         RestrictedAtom.Operation[] calldata legs,
@@ -88,11 +89,17 @@ contract RestrictedAtomFactory {
                 revert IdentityReused(executors[i]);
             }
         }
-        if (!_contains(executors, msg.sender)) revert CreatorNotExecutor(msg.sender);
+        bool redemption = settlement.kind == SettlementDeadlineGuard.Kind.REDEMPTION;
+        if (redemption) {
+            address group = guard.registry().instance(settlement.seriesInstance).registration.group;
+            if (executors.length != 1 || executors[0] != group) revert InvalidAtom();
+        } else if (!_contains(executors, msg.sender)) {
+            revert CreatorNotExecutor(msg.sender);
+        }
         if (identityUsed[msg.sender]) revert IdentityReused(msg.sender);
         identityUsed[msg.sender] = true;
         for (uint256 i = 0; i < cancellers.length; i++) {
-            if (!_contains(executors, cancellers[i])) revert CancellerNotExecutor(cancellers[i]);
+            if (!redemption && !_contains(executors, cancellers[i])) revert CancellerNotExecutor(cancellers[i]);
         }
 
         atom = new RestrictedAtom(

@@ -300,29 +300,51 @@ export function PausesInForce({ pauses, proposes, onLift }: { pauses: PauseInFor
 
 const compromiseReasons = { upgraded: 'Noto contract upgraded', 'implementation-changed': 'Noto implementation changed', 'bytecode-changed': 'Noto bytecode changed' };
 
-/** The Asset Instances whose Noto contract is not the one deployed: each is paused for good, so there is no lift. */
-function CompromisedInstances({ instances }: { instances: RegistryInstance[] }) {
+/**
+ * The Asset Instances whose Noto contract is not the one deployed. BI suspended each at once; COMPROMISED on the ledger is for
+ * good, so a BI Operator declares it and a BI Approver approves.
+ */
+function CompromisedInstances({ instances, instructions, session, onDeclare, onDecided }: { instances: RegistryInstance[]; instructions: Instruction[]; session: Session; onDeclare: (i: RegistryInstance) => void; onDecided: (problem?: Problem) => void }) {
   if (instances.length === 0) return null;
   return (
     <table>
-      <caption>Compromised, paused for good</caption>
+      <caption>Compromised</caption>
       <thead>
         <tr>
           <th scope="col" className="num">Since</th>
           <th scope="col">Asset</th>
           <th scope="col">Reason</th>
-          <th scope="col">Ledger</th>
+          <th scope="col">Suspension on the ledger</th>
+          <th scope="col">Declaration, for good</th>
         </tr>
       </thead>
       <tbody>
-        {instances.map((i) => (
-          <tr key={i.instanceId}>
-            <td className="num">{i.compromisedAt && businessTime.format(new Date(i.compromisedAt))}</td>
-            <td>{i.seriesCode}</td>
-            <td>{i.compromise?.reasons.map((r) => compromiseReasons[r]).join(', ')}</td>
-            <td>{i.compromise?.hookPause === 'paused' ? 'Applied' : 'Not yet applied'}</td>
-          </tr>
-        ))}
+        {instances.map((i) => {
+          const pending = instructions.find((x) => x.operation === 'instance.declare-compromised' && x.status === 'pending' && x.payload.instanceId?.toLowerCase() === i.instanceId.toLowerCase());
+          return (
+            <tr key={i.instanceId}>
+              <td className="num">{i.compromisedAt && businessTime.format(new Date(i.compromisedAt))}</td>
+              <td>{i.seriesCode}</td>
+              <td>{i.compromise?.reasons.map((r) => compromiseReasons[r]).join(', ')}</td>
+              <td>{i.compromise?.hookPause === 'paused' ? 'Applied' : 'Not yet applied'}</td>
+              <td>
+                {i.status === 'COMPROMISED' ? (
+                  'On the ledger'
+                ) : i.compromise?.declared ? (
+                  'Approved, not yet on the ledger'
+                ) : pending ? (
+                  <Decision instruction={pending} session={session} awaiting="a BI Approver" onDecided={onDecided} />
+                ) : session.user.roles.includes('bi.operator') ? (
+                  <button type="button" className="quiet" onClick={() => onDeclare(i)}>
+                    Request declaration
+                  </button>
+                ) : (
+                  'Awaiting a BI Operator'
+                )}
+              </td>
+            </tr>
+          );
+        })}
       </tbody>
     </table>
   );
@@ -344,6 +366,11 @@ export function SeriesPauseCard({ session }: { session: Session }) {
     setProblem(result.problem);
     instructions.reload();
   };
+  const declare = async ({ instanceId }: RegistryInstance) => {
+    const result = await send('POST', '/v1/instructions', { operation: 'instance.declare-compromised', payload: { instanceId } }, session.csrfToken);
+    setProblem(result.problem);
+    instructions.reload();
+  };
 
   return (
     <section className="card" aria-live="polite">
@@ -352,7 +379,17 @@ export function SeriesPauseCard({ session }: { session: Session }) {
         An unexplained mirror difference or a BI Policy Administrator's approved request pauses a Series' DFABI transfers. The Series opens once every pause of it is
         lifted.
       </p>
-      <CompromisedInstances instances={compromised} />
+      <CompromisedInstances
+        instances={compromised}
+        instructions={instructions.data?.items ?? []}
+        session={session}
+        onDeclare={declare}
+        onDecided={(next) => {
+          setProblem(next);
+          instructions.reload();
+          registry.reload();
+        }}
+      />
       <PausesInForce pauses={inForce} proposes={session.user.roles.includes('bi.policy-admin')} onLift={ask} />
       {lifts.length > 0 && (
         <table>

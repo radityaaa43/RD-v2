@@ -47,7 +47,7 @@ async function biEnvironment() {
       await post('/v1/products', sessions.operator, {
         name,
         preset,
-        contractModule: preset === 'SRBI' ? 'discount-module/1.0.0' : 'fixed-coupon-module/1.0.0',
+        contractModule: preset === 'SRBI' ? 'cashflow-module/1.0.0' : 'cashflow-module/1.0.0',
       })
     ).json() as { id: string; name: string };
   return { stack, ledger, swarm, ipfs, paladin, registry, sessions, post, product };
@@ -143,7 +143,7 @@ describe('Series under maker-checker (SRBI)', () => {
       },
       businessCalendar: 'IDJA',
       businessCalendarVersion: null, // this BI holds no Business Calendar version
-      configuration: { assetTemplate: 'fixed-income-bond', contractModule: 'discount-module/1.0.0', preset: 'SRBI' },
+      configuration: { assetTemplate: 'fixed-income-bond', contractModule: 'cashflow-module/1.0.0', preset: 'SRBI' },
     });
   });
 
@@ -317,9 +317,11 @@ describe("a bank checks a Series' terms against the registry from its own IPFS n
   const registered = async (instanceId: string, termsVersion: string, seriesCode = approved.seriesCode) => {
     await env.paladin.registerInstance(`register/${instanceId}`, env.registry, 'bi.asset.registrar', instanceId, {
       seriesCode,
+      assetType: 'SRBI',
+      isin: '',
       termsVersion,
       termsManifestCid: approved.inForce.termsManifestCid,
-      moduleVersion: 'discount-module/1.0.0',
+      moduleVersion: 'cashflow-module/1.0.0',
       noto: `0x${'1'.repeat(40)}`,
       group: `0x${'2'.repeat(40)}`,
       hook: `0x${'3'.repeat(40)}`,

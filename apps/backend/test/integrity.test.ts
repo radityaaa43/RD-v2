@@ -7,7 +7,7 @@ import { scriptedBesu } from './scripted-besu.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
-import { leaseGuardAddress, retryAtOnce, startIssuanceStacks } from './issuance-stacks.ts';
+import { declareCompromised, hookContracts, retryAtOnce, startIssuanceStacks } from './issuance-stacks.ts';
 import { wibDate } from '../src/business-calendar.ts';
 
 const rdTerms = {
@@ -37,7 +37,7 @@ async function world(briBaseline?: { implementation: string; codeHash: string })
   const paladin = scriptedPaladin(script, ledger);
   const registry = deployScriptedRegistry(script, ledger, 'bi.asset.registrar');
   const briBesu = { down: false };
-  const configured = { assetRegistryAddress: registry, registryPollMs: 20, integrityPollMs: 20, notoBaseline: ledger.baseline, leaseGuardAddress };
+  const configured = { assetRegistryAddress: registry, registryPollMs: 20, integrityPollMs: 20, notoBaseline: ledger.baseline, ...hookContracts };
   const biCreds = credentials('bi');
   const briCreds = credentials('bri');
   const [bi, bri] = await Promise.all([
@@ -71,7 +71,7 @@ async function world(briBaseline?: { implementation: string; codeHash: string })
   if (!briBaseline) await until(atBri, (r) => r?.integrityStatus === 'CLEAN');
   const proxy = ledger.proxies.get(active.noto)!;
 
-  return { ledger, script, paladin, registry, bi, bri, briBesu, operator, briOperator, briApprover, active, instance, atBi, atBri, proxy };
+  return { ledger, script, paladin, registry, bi, bri, briBesu, operator, approver, briOperator, briApprover, active, instance, atBi, atBri, proxy };
 }
 
 describe('the deployment baseline (§8.7)', () => {
@@ -162,14 +162,15 @@ describe('implementation integrity monitoring (§8.7)', () => {
     }
   });
 
-  it('on a change BI marks the Asset Instance COMPROMISED on the registry, notifies every bank and attempts a hook pause (T12-B, S1 path)', async () => {
+  it('on a change BI suspends the Asset Instance on the registry, notifies every bank and attempts a hook pause (T12-B, S1 path)', async () => {
     w.briBesu.down = true; // Bank BRI cannot check for itself: only BI's notification tells it
     w.proxy.implementation = rogue;
 
-    const seen = await until(w.atBi, (r) => r.integrityStatus === 'COMPROMISED' && r.status === 'COMPROMISED' && r.compromise.hookPause);
+    const seen = await until(w.atBi, (r) => r.integrityStatus === 'COMPROMISED' && r.compromise.suspended && r.compromise.hookPause);
 
     expect((await w.instance()).status).toBe('COMPROMISED');
-    expect((await w.paladin.registryEntry(w.registry, w.active.instanceId)).status).toBe('COMPROMISED');
+    // The public suspension can be lifted; COMPROMISED is for good, so it waits for two persons.
+    expect(await w.paladin.registryEntry(w.registry, w.active.instanceId)).toMatchObject({ status: 'ACTIVE', metadata: { suspended: true } });
     // The RD policy pause, as the next policy version with no User behind it.
     expect(seen.compromise.hookPause).toBe('paused');
     const { rows: pause } = await w.bi.stack.pool.query(`SELECT version, change, changed_by FROM rd_policy_version WHERE status = 'APPLIED' ORDER BY version DESC LIMIT 1`);
@@ -184,18 +185,30 @@ describe('implementation integrity monitoring (§8.7)', () => {
     });
   });
 
-  it('marks an Asset Instance on the registry although the ledger keeps refusing the mark of another', async () => {
+  it('suspends an Asset Instance on the registry although the ledger keeps refusing the suspension of another', async () => {
     // An instance the registry does not know, read before the real one.
     await w.bi.stack.pool.query(
-      `INSERT INTO registry_instance (instance_id, series_code, terms_version, terms_manifest_cid, module_version, noto_address, group_address, hook_address, status, integrity_status)
-       SELECT '0x00', '0x00', terms_version, terms_manifest_cid, module_version, noto_address, group_address, hook_address, 'ACTIVE', 'COMPROMISED' FROM registry_instance`,
+      `INSERT INTO registry_instance (instance_id, series_code, terms_version, terms_manifest_cid, module_version, noto_address, group_address, hook_address, status, integrity_status, compromise)
+       SELECT '0x00', '0x00', terms_version, terms_manifest_cid, module_version, noto_address, group_address, hook_address, 'ACTIVE', 'COMPROMISED', '{}' FROM registry_instance`,
     );
     await until(async () => (await w.bi.stack.pool.query('SELECT 1 FROM ledger_write')).rowCount, (n) => !!n);
     w.proxy.implementation = rogue;
 
-    await until(w.atBi, (r) => r.integrityStatus === 'COMPROMISED' && r.status === 'COMPROMISED');
+    await until(w.atBi, (r) => r.integrityStatus === 'COMPROMISED' && r.compromise.suspended);
+
+    expect((await w.paladin.registryEntry(w.registry, w.active.instanceId)).metadata.suspended).toBe(true);
+  });
+
+  it('is COMPROMISED on the registry once a BI Operator declares what the monitor found and a BI Approver approves it', async () => {
+    const declare = () => w.bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...w.operator, payload: { operation: 'instance.declare-compromised', payload: { instanceId: w.active.instanceId } } });
+    expect((await declare()).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:instance-not-compromised' });
+    w.proxy.implementation = rogue;
+    await until(w.atBi, (r) => r.integrityStatus === 'COMPROMISED');
+
+    await declareCompromised(w.bi.stack.app, w.operator, w.approver, w.active.instanceId);
 
     expect((await w.paladin.registryEntry(w.registry, w.active.instanceId)).status).toBe('COMPROMISED');
+    expect((await declare()).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:already-declared' });
   });
 
   it('refuses an instance.compromised that does not come from BI', async () => {
@@ -227,7 +240,7 @@ describe('implementation integrity monitoring (§8.7)', () => {
   // The registry's side (a COMPROMISED entry only moves to RETIRED) is S2: AssetRegistry.t.sol.
   it('COMPROMISED is not RETIRED: the last clean check stays as investigation evidence and the status never clears', async () => {
     w.proxy.implementation = rogue;
-    await until(w.atBi, (r) => r.status === 'COMPROMISED');
+    await until(w.atBi, (r) => r.integrityStatus === 'COMPROMISED');
     // Bank BRI's monitor records clean checks every 20 ms until it sees the change: the evidence is the last one before it.
     const { lastCleanCheck: lastClean } = await until(w.atBri, (r) => r.integrityStatus === 'COMPROMISED');
     expect(lastClean.implementation).toBe(w.ledger.implementation);
@@ -245,10 +258,10 @@ describe('the compromise response pauses a DFABI Series on its own hook (§5.11,
   it("BI pauses a compromised DFABI instance with the DFABI hook's setPaused, never as an RD policy change", async () => {
     const s = await startIssuanceStacks(undefined, {}, { integrityPollMs: 20, settlementGuardAddress: '0x00000000000000000000000000000000000000a1' });
     try {
-      const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
+      const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [], cutOffWarning: '23:59' };
       await s.bi.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
       const post = async (url: string, session: Session, payload?: object) => (await s.bi.stack.app.inject({ method: 'POST', url, ...session, payload })).json();
-      const product = await post('/v1/products', s.biOperator, { name: 'SRBI', preset: 'SRBI', contractModule: 'discount-module/1.0.0' });
+      const product = await post('/v1/products', s.biOperator, { name: 'SRBI', preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' });
       const series = await post('/v1/series', s.biOperator, {
         productId: product.id,
         terms: { name: 'SRBI integrity', tokenSymbol: 'SRBII', issueDate: wibDate(new Date()), maturityDate: '2027-07-09' },

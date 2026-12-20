@@ -7,7 +7,7 @@ import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.
 import { mockRtgsAdapter } from '../src/mock-rtgs.ts';
 import type { PaladinAdapter } from '../src/paladin.ts';
 import { recoveryEngine } from '../src/recovery.ts';
-import { leaseGuardAddress, until } from './issuance-stacks.ts';
+import { hookContracts, until } from './issuance-stacks.ts';
 import { scriptedBesu } from './scripted-besu.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
@@ -65,9 +65,8 @@ describe('Recovery Console (bank)', { timeout: 30_000 }, () => {
       deadline: new Date(clock.getTime() - minutes(1)),
       dTradeMs: minutes(30),
     });
-    const { lockId } = await owner.node.lockNoto(`${a.businessReference}/lock`, rd, owner.name, '1000');
-    const prepared = await owner.node.prepareUnlock(`${a.businessReference}/prepare`, rd, owner.name, lockId, [{ to: 'mandiri.rd.settlement@mandiri', amount: '1000' }]);
-    await fixture.track(a, { lock: { noto: rd, lockId, owner: owner.recorded, amount: '1000', cancelCall: owner.recorded.includes('@') ? undefined : prepared.cancelCall } });
+    const prepared = await owner.node.createTransferLock(`${a.businessReference}/lock`, rd, owner.name, [{ to: 'mandiri.rd.settlement@mandiri', amount: '1000' }], '0x');
+    await fixture.track(a, { lock: { noto: rd, lockId: prepared.lockId, owner: owner.recorded, amount: '1000', cancelCall: owner.recorded.includes('@') ? undefined : prepared.cancelCall } });
     return a;
   }
 
@@ -228,7 +227,7 @@ describe('Recovery Console (BI): a difference that recurs after its incident was
       'bi',
       { paladin: scriptedPaladin({ node: 'bi', blockHeight: 1 }, ledger), besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs },
       // A settled attempt with an open lock is a MISMATCH at once, not UNKNOWN for the conversion settlement time limit.
-      { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20, reconciliationIntervalMs: 50, conversionSettlementLimitMs: 1, notoBaseline: ledger.baseline, leaseGuardAddress },
+      { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20, reconciliationIntervalMs: 50, conversionSettlementLimitMs: 1, notoBaseline: ledger.baseline, ...hookContracts },
     );
     await stack.app.ready();
     [operator, approver, policyAdmin, supervisor] = await Promise.all([stack.signIn('bi.operator'), stack.signIn('bi.approver'), stack.signIn('bi.policy-admin'), stack.signIn('bi.supervisor')]);

@@ -19,7 +19,7 @@ import { scriptedPaladin, type PaladinScript } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
 
 const minute = 60_000;
-const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
+const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [], cutOffWarning: '23:59' };
 const unitsPerRupiah = 10_000n;
 const NOMINAL = 1_000_000_000n; // Rp1 bn: 1,000 SBN Denominations
 // Worked from the spec formulas (test/trade-pricing.test.ts): settlement 2027-03-15 at 99.25, coupon 6.5% from 2027-01-15.
@@ -111,7 +111,7 @@ beforeAll(async () => {
   // An SBN Series through BI's saga, approved by the BI Approver and the Issuer Representative; every bank learns of it
   // from AssetRegistry and reads its terms from its own IPFS node.
   const issuer = await s.bi.stack.signIn('bi.issuer-rep');
-  const product = (await post(s.bi, '/v1/products', s.biOperator, { name: 'SBN DvP', preset: 'SBN', contractModule: 'fixed-coupon-module/1.0.0' })).json();
+  const product = (await post(s.bi, '/v1/products', s.biOperator, { name: 'SBN DvP', preset: 'SBN', contractModule: 'cashflow-module/1.0.0' })).json();
   const created = (
     await post(s.bi, '/v1/series', s.biOperator, {
       productId: product.id,
@@ -254,7 +254,7 @@ describe("BI's DFABI policy, behind maker-checker: a Series' market status and a
 describe('a Series paused and a bank frozen from the app, behind maker-checker', () => {
   /** Bank BRI sends Rp1 bn of the Series to Bank Mandiri on its own node. */
   const transfer = () =>
-    scriptedPaladin(s.briScript, s.ledger).transferNoto(`test/transfer-${randomUUID()}`, series.noto, 'bri.dfabi.holding', 'mandiri.dfabi.holding@mandiri', (NOMINAL * unitsPerRupiah).toString(), '0x');
+    scriptedPaladin(s.briScript, s.ledger).transferNoto(`test/transfer-${randomUUID()}`, series.noto, 'bri.dfabi.holding', 'mandiri.dfabi.holding@mandiri', (NOMINAL * unitsPerRupiah).toString(), `0x${'ab'.repeat(32)}`);
   const pauses = async () =>
     (await s.bi.stack.app.inject({ method: 'GET', url: '/v1/dfabi/pauses', cookies: policyAdmin.cookies })).json() as { id: string; seriesCode: string; reason: string; incidentId: string | null; appliedOnLedger: boolean }[];
   const pauseHeldBy = (reason: string) => until(pauses, (ps) => ps.some((p) => p.reason === reason && p.appliedOnLedger)).then((ps) => ps.find((p) => p.reason === reason)!);

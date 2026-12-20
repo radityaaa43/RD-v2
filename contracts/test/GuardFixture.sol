@@ -30,7 +30,7 @@ abstract contract GuardFixture is RegistryFixture {
                 maturityDate: MATURITY,
                 freezeWindowStart: FREEZE_START,
                 freezeWindowEnd: FREEZE_END,
-                paused: false
+                suspended: false
             })
         );
     }
@@ -41,6 +41,8 @@ abstract contract GuardFixture is RegistryFixture {
             instanceId,
             AssetRegistry.Registration({
                 seriesCode: seriesCode,
+                assetType: "SRBI",
+                isin: "",
                 termsVersion: "1",
                 termsManifestCid: "bafyterms",
                 moduleVersion: "module/1.0.0",
@@ -56,8 +58,16 @@ abstract contract GuardFixture is RegistryFixture {
         registry.updateMetadata(SERIES, metadata);
     }
 
-    function _compromise(bytes32 instanceId) internal {
+    function _suspend(bytes32 instanceId) internal {
+        AssetRegistry.Metadata memory metadata = registry.instance(instanceId).metadata;
+        metadata.suspended = true;
         vm.prank(registrar);
+        registry.updateMetadata(instanceId, metadata);
+    }
+
+    function _compromise(bytes32 instanceId) internal {
+        _suspend(instanceId);
+        vm.prank(approver);
         registry.setStatus(instanceId, AssetRegistry.Status.COMPROMISED);
     }
 }

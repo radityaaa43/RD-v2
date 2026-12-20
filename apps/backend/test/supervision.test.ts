@@ -43,10 +43,10 @@ describe('the supervisory view of the ledger BI sees as notary', () => {
     ledger.states.set('out', { noto: rdNoto, owner: at('mandiri', 'mandiri.rd.settlement'), amount: 3n * RP_100K, spent: false, holders: ['mandiri', 'bi'] });
     ledger.states.set('change', { noto: rdNoto, owner: at('bri', 'bri.rd.settlement'), amount: 7n * RP_100K, spent: false, holders: ['bri', 'bi'] });
     ledger.transfers.push({ noto: rdNoto, transactionHash: tx(1), blockNumber: 5, logIndex: 0, inputs: ['in'], outputs: ['out', 'change'] });
-    // The Series: BI's Custodian Wallet still holds 900 of 1,000; Bank BRI holds 100.
-    ledger.fund(seriesNoto, at('bi', 'bi.custodian'), 900n);
+    // The Series: 1,000 issued to Bank Mandiri, which sold Bank BRI 100.
+    ledger.fund(seriesNoto, at('mandiri', 'mandiri.dfabi.holding'), 900n);
     ledger.fund(seriesNoto, at('bri', 'bri.dfabi.holding'), 100n);
-    ledger.states.set('minted', { noto: seriesNoto, owner: at('bi', 'bi.custodian'), amount: 1000n, spent: true, holders: ['bi'] });
+    ledger.states.set('minted', { noto: seriesNoto, owner: at('mandiri', 'mandiri.dfabi.holding'), amount: 1000n, spent: true, holders: ['mandiri', 'bi'] });
     ledger.transfers.push({ noto: seriesNoto, transactionHash: tx(2), blockNumber: 3, logIndex: 0, inputs: [], outputs: ['minted'] });
     supervisor = await bi.signIn('bi.supervisor');
   });
@@ -78,7 +78,7 @@ describe('the supervisory view of the ledger BI sees as notary', () => {
         status: 'ACTIVE',
         total: '1000',
         holdings: [
-          { owner: at('bi', 'bi.custodian'), organizationId: 'bi', wallet: 'bi.custodian', amount: '900' },
+          { owner: at('mandiri', 'mandiri.dfabi.holding'), organizationId: 'mandiri', wallet: 'mandiri.dfabi.holding', amount: '900' },
           { owner: at('bri', 'bri.dfabi.holding'), organizationId: 'bri', wallet: 'bri.dfabi.holding', amount: '100' },
         ],
       },
@@ -100,7 +100,7 @@ describe('the supervisory view of the ledger BI sees as notary', () => {
         blockNumber: 3,
         kind: 'mint',
         from: null,
-        to: { owner: at('bi', 'bi.custodian'), organizationId: 'bi', wallet: 'bi.custodian' },
+        to: { owner: at('mandiri', 'mandiri.dfabi.holding'), organizationId: 'mandiri', wallet: 'mandiri.dfabi.holding' },
         amount: '1000',
       },
     ]);

@@ -10,7 +10,7 @@ import { besuAdapter } from '../src/besu.ts';
 import { documentCid, ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter, type PaladinAdapter } from '../src/paladin.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, nodeOf, paladinOf, runId as run } from './devnet.ts';
+import { approvedNotoBaseline, deployContracts, type LedgerContracts, nodeOf, paladinOf, runId as run } from './devnet.ts';
 
 const bi = nodeOf('bi');
 const bri = nodeOf('bri');
@@ -59,18 +59,18 @@ describe('RD Asset Instance deployment on the devnet', () => {
   const biPaladin = paladinAdapter(bi.paladinUrl);
   const { adapter, plan } = interruptible(biPaladin);
   let registry: string;
-  let leaseGuard: string;
+  let contracts: LedgerContracts;
   let biStack: Stack;
   let operator: Session;
   let approver: Session;
 
   beforeAll(async () => {
-    registry = await deployAssetRegistry('bi', `${run}/asset-registry`, rdSigningIdentities.registrar);
-    leaseGuard = await deployLeaseGuard(`${run}/lease-guard`);
+    contracts = await deployContracts('deployment');
+    registry = contracts.assetRegistryAddress;
     biStack = await startStack(
       'bi',
       { paladin: adapter, besu: besuAdapter(bi.besuUrl), ipfs: ipfsAdapter(bi.ipfsUrl) },
-      { assetRegistryAddress: registry, leaseGuardAddress: leaseGuard, registryPollMs: 2000, notoBaseline: await approvedNotoBaseline() },
+      { ...contracts, registryPollMs: 2000, notoBaseline: await approvedNotoBaseline() },
     );
     operator = await biStack.signIn('bi.operator');
     approver = await biStack.signIn('bi.approver');
@@ -123,8 +123,8 @@ describe('RD Asset Instance deployment on the devnet', () => {
 
     expect(deployed).toMatchObject({ status: 'ACTIVE', failure: null, noto: lostNoto.contractAddress });
     expect(deployed.steps.find((s) => s.step === 'deploy-noto')!.transactionId).toBe(lostNoto.transactionId);
-    expect(deployed.steps.slice(0, 4)).toEqual(stopped.steps);
-    expect(deployed.steps.map((s) => s.step)).toHaveLength(10);
+    expect(deployed.steps.slice(0, stopped.steps.length)).toEqual(stopped.steps);
+    expect(deployed.steps.map((s) => s.step)).toHaveLength(14);
   }, minutes(15));
 
   test('activation and the registry DEPLOYED → ACTIVE change happened in one transition; the CID is the pinned manifest (AC-02.5)', async () => {
@@ -142,7 +142,7 @@ describe('RD Asset Instance deployment on the devnet', () => {
     expect(documentCid(manifest)).toBe(deployed.termsManifestCid);
   });
 
-  test('a hook refuses activation until bi.policy.admin has initialized policy', async () => {
+  test('a hook refuses activation until its modules are installed and bi.policy.admin has initialized policy', async () => {
     const key = `${run}/uninitialized`;
     const notary = instanceNotary('RD', keccakText(key).slice(2, 34));
     const group = await biPaladin.createHookGroup(`${key}/group`, notary);
@@ -155,12 +155,15 @@ describe('RD Asset Instance deployment on the devnet', () => {
         policyAdmin: rdSigningIdentities.policyAdmin,
         redemptionDelegate: rdSigningIdentities.redemption,
         couponServicer: rdSigningIdentities.couponServicer,
+        operator: rdSigningIdentities.operator,
+        approver: rdSigningIdentities.approver,
+        keyRecovery: rdSigningIdentities.keyRecovery,
         recovery: rdSigningIdentities.recovery,
-        treasury: 'bi.rd.treasury',
         registry,
-        leaseGuard,
+        leaseGuard: contracts.leaseGuardAddress,
+        mandateGuard: contracts.mandateGuardAddress,
+        awardPayments: contracts.awardPaymentsAddress,
         instanceId: keccakText(key),
-        chainId: 1337,
       })
     ).contractAddress!;
     const noto = (
@@ -170,7 +173,7 @@ describe('RD Asset Instance deployment on the devnet', () => {
 
     const refused = biPaladin.sendToHook(`${key}/activate`, group, hook, rdSigningIdentities.deployment, 'activate', []);
 
-    await expect(refused).rejects.toThrow(new RegExp(`PolicyNotInitialized|${keccakText('PolicyNotInitialized()').slice(2, 10)}`));
+    await expect(refused).rejects.toThrow(new RegExp(`NotReady|${keccakText('NotReady()').slice(2, 10)}`));
     expect(await biPaladin.hookActive(group, hook)).toBe(false);
   }, minutes(10));
 
@@ -248,7 +251,7 @@ describe('RD Asset Instance deployment on the devnet', () => {
     const bank = await startStack(
       'bank',
       { paladin: paladinAdapter(bri.paladinUrl), ipfs: ipfsAdapter(bri.ipfsUrl) },
-      { assetRegistryAddress: registry, registryPollMs: 2000 },
+      { ...contracts, registryPollMs: 2000 },
     );
     try {
       const viewer = await bank.signIn('bank.viewer');

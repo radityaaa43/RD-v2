@@ -41,7 +41,6 @@ import { registryListener, registryRoutes } from './registry.ts';
 import { secondaryTradeRoutes, secondaryTrades } from './secondary-trades.ts';
 import { seriesRoutes } from './series.ts';
 import { trancheRoutes } from './tranches.ts';
-import { inventoryBurnRoutes } from './inventory-burns.ts';
 import { proceedsSweepRoutes, proceedsSweeps } from './proceeds-sweeps.ts';
 import { retirementRoutes, retirements } from './retirements.ts';
 import { transferRoutes, transfers } from './transfers.ts';
@@ -177,7 +176,6 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   app.register(recoveryConsoleRoutes, { pool, engine, organization: config.organization, canInspect: !!paladin });
   if (paladin) engine.register(manualRecoveries({ pool, engine, log: app.log }));
   if (config.organization.role === 'bi') {
-    const custodian = config.organization.wallets.find((w) => w.function === 'custodian')!.signingIdentity;
     const treasury = config.organization.wallets.find((w) => w.function === 'rd.treasury')!.signingIdentity;
     const deployments = createDeployments({
       pool,
@@ -188,7 +186,8 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       notoBaseline: config.notoBaseline,
       guard: config.settlementGuardAddress,
       leaseGuard: config.leaseGuardAddress,
-      custodian,
+      mandateGuard: config.mandateGuardAddress,
+      awardPayments: config.awardPaymentsAddress,
       chainId: config.chainId,
       treasury,
       calendars: () => heldVersions(pool),
@@ -205,9 +204,8 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       app.addHook('onClose', async () => stopPolicy?.());
     }
     app.register(trancheRoutes, { pool, paladin, mockDetp });
-    app.register(inventoryBurnRoutes, { pool, paladin, custodian: config.organization.wallets.find((w) => w.function === 'custodian')!.signingIdentity });
     // Primary Award proceeds sweep (spec §5.11): per Tranche, from the Treasury Wallet to the issuer.
-    app.register(proceedsSweepRoutes, { pool, paladin, custodian, treasury, chainId: config.chainId });
+    app.register(proceedsSweepRoutes, { pool, paladin, treasury, chainId: config.chainId });
     engine.register(proceedsSweeps({ pool, paladin, mockRtgs, treasury, barrier, log: app.log }));
     // A restart interrupts deployments; they resume from their last recorded step.
     app.addHook('onReady', () => deployments.resumeAll());
@@ -234,7 +232,6 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       peers,
       chainId: config.chainId,
       registry: config.assetRegistryAddress,
-      custodian,
       reconcile: async () => reconcileNow?.('CHECKPOINT') ?? { clean: false, runId: null },
       now,
       log: app.log,
@@ -249,7 +246,6 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
       intervalMs: config.reconciliationIntervalMs ?? 5 * 60_000,
       settlementLimitMs: config.conversionSettlementLimitMs ?? 15 * 60_000,
       pollMs: config.ledgerPollMs ?? 2000,
-      custodian: config.organization.wallets.find((w) => w.function === 'custodian')?.signingIdentity,
       now,
       log: app.log,
     });
@@ -259,8 +255,8 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     const correcting = mirrorCorrections({ pool, engine, paladin, reconcile: (trigger) => reconcileNow!(trigger), log: app.log });
     app.addHook('onReady', async () => correcting.start());
     // Retirement (spec §5.11): conditions, maker-checker and the Issuer's approval for SBN, then the hook and the registry.
-    app.register(retirementRoutes, { pool, paladin, registry: config.assetRegistryAddress, custodian });
-    engine.register(retirements({ pool, paladin, registry: config.assetRegistryAddress, custodian, reconcile: (trigger) => reconcileNow!(trigger), log: app.log }));
+    app.register(retirementRoutes, { pool, paladin, registry: config.assetRegistryAddress });
+    engine.register(retirements({ pool, paladin, registry: config.assetRegistryAddress, reconcile: (trigger) => reconcileNow!(trigger), log: app.log }));
     // Also on every start: a restart is reconciled before the first interval (spec §9.5).
     app.addHook('onReady', async () => reconciling.start());
     app.addHook('onClose', async () => reconciling.stop());
@@ -293,7 +289,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
   app.register(conversionRoutes, { pool, paladin, organization: config.organization });
   app.register(rtgsRoutes, { mockRtgs });
   app.register(auctionRoutes, { pool, organization: config.organization, mockDetp, peers });
-  // Primary Award settlement on both sides (spec §5.6): BI mints and creates the atom, the winning bank verifies and delegates.
+  // Primary Award settlement on both sides (spec §5.6): BI creates the atom that issues and pays, the winning bank verifies and delegates.
   const awarding = primaryAwards({
     pool,
     engine,
@@ -304,9 +300,7 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     mockDetp,
     factory: config.atomFactoryAddress,
     guard: config.settlementGuardAddress,
-    atomDeadlineMs: config.atomDeadlineMs,
     now,
-    barrier,
     log: app.log,
   });
   app.addHook('onReady', async () => awarding.start());
@@ -361,7 +355,6 @@ export async function buildApp({ config, pool, paladin, besu, ipfs, mockRtgs, mo
     besu,
     peers,
     registry: config.assetRegistryAddress,
-    custodian: config.organization.wallets.find((w) => w.function === 'custodian')?.signingIdentity,
   });
   app.register(supervisionRoutes, { pool, paladin, organization: config.organization, peers });
   app.register(calendarChangeRoutes, { pool, now, peers });

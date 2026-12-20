@@ -17,3 +17,4 @@ We chose mint-to-custodian with transfer-locks over `createMintLock` because sec
 ## Amendments
 
 - 2026-12-17, [Inter-Organization Data and Interface Contract Design](https://github.com/radityaaa43/RD-v2/issues/65) (ODQ-5): `bi.dfabi.minter` is the Minting Wallet of every DFABI Series and never holds a balance. Each Series' hook checks the minter, the Series status, the approved Tranche and its reference, the amount, the caps and duplicate prevention. DFABI in `bi.custodian` is issuer inventory, not circulating supply.
+- 2026-12-20, ADR-0026: a Primary Award no longer mints to a custodian. Units are issued by a mint-lock inside the atom that pays for them, so there is no unsold inventory and no inventory burn. One atom per Award, its commitment and its cancellation rules stay.

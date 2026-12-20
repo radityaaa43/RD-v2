@@ -2,6 +2,7 @@
 // freeze flags, and the Wallets eligible to send and receive an RD transfer (spec §6.1 rule 3) live in the RD hook's private state and change only through `bi.policy.admin`, without redeploy. Every
 // change is the hook's next `policyVersion`, recorded here as the private audit trail (AC-13.1). A business change is an
 // `rd.policy.change` Instruction: a BI Policy Administrator makes it, a BI Approver checks it, then it reaches the hook.
+import { id as keccakText } from 'ethers';
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { biOrganizationId } from './config.ts';
@@ -45,6 +46,33 @@ export type RdPolicyChange =
   | ({ change: 'eligibility'; eligible: boolean } & FrozenWallet)
   /** The conversion pause (spec §4.3): set by reconciliation, lifted by an approved Instruction; never this route's body. */
   | { change: 'conversion-pause'; paused: boolean };
+
+/** RdPolicy.LimitType, in its order: what each takes of BI's limits. */
+export const limitTypes: { name: string; limit: (l: RdLimits) => { min: string; max: string } }[] = [
+  { name: 'CIRCULATION', limit: (l) => ({ min: '0', max: l.totalCirculation }) },
+  { name: 'ISSUANCE', limit: (l) => ({ min: '0', max: l.perIssuance }) },
+  { name: 'REDEMPTION', limit: (l) => ({ min: '0', max: l.perRedemption }) },
+  { name: 'HOLDING', limit: (l) => ({ min: l.minimumBalance, max: l.maximumBalance }) },
+  { name: 'TRANSFER', limit: (l) => ({ min: '0', max: l.perTransfer }) },
+];
+const differs = (type: (typeof limitTypes)[number], a: RdLimits, b: RdLimits) => JSON.stringify(type.limit(a)) !== JSON.stringify(type.limit(b));
+
+/**
+ * The hook changes one limit type per policy version, so a change of the limits is one version per type it touches, each
+ * with the limits as they stand after it. Any other change is one version.
+ */
+function steps(policy: RdPolicy, c: RdPolicyChange): RdPolicyChange[] {
+  if (c.change !== 'limits') return [c];
+  const fields: (keyof RdLimits)[][] = [['totalCirculation'], ['perIssuance'], ['perRedemption'], ['maximumBalance', 'minimumBalance'], ['perTransfer']];
+  let limits = policy.limits;
+  const changed: RdPolicyChange[] = [];
+  for (const [i, type] of limitTypes.entries()) {
+    if (!differs(type, limits, c.limits)) continue;
+    limits = { ...limits, ...Object.fromEntries(fields[i]!.map((field) => [field, c.limits[field]])) };
+    changed.push({ change: 'limits', limits });
+  }
+  return changed.length ? changed : [c];
+}
 
 /** Spec §6.2: every limit available, only the circulation cap active at Rp10 triliun (ledger scale 4). */
 export const defaultRdPolicy: RdPolicy = {
@@ -169,21 +197,24 @@ function applyChange(policy: RdPolicy, c: RdPolicyChange): RdPolicy {
   }
 }
 
-/** The hook call that makes a change, with its version first. */
-async function hookCall(paladin: PaladinAdapter, version: number, c: RdPolicyChange): Promise<[HookMethod, unknown[]]> {
+/** The hook call that makes a change on the policy before it: its version, then the hash of the record that approved it. */
+async function hookCall(paladin: PaladinAdapter, before: RdPolicy, { version, ledger_key }: VersionRow, c: RdPolicyChange): Promise<[HookMethod, unknown[]]> {
+  const head = [version, keccakText(ledger_key)];
   switch (c.change) {
-    case 'limits':
-      return ['setLimits', [version, c.limits]];
+    case 'limits': {
+      const type = Math.max(0, limitTypes.findIndex((t) => differs(t, before.limits, c.limits)));
+      return ['setLimit', [...head, type, limitTypes[type]!.limit(c.limits)]];
+    }
     case 'pause':
-      return ['setPaused', [version, c.paused]];
+      return ['setPaused', [...head, c.paused]];
     case 'market':
-      return ['setMarketOpen', [version, c.open]];
+      return ['setMarketOpen', [...head, c.open]];
     case 'freeze':
-      return ['setFrozen', [version, await paladin.resolveSigningIdentity(`${c.wallet}@${c.organizationId}`), c.frozen]];
+      return ['setFrozen', [...head, await paladin.resolveSigningIdentity(`${c.wallet}@${c.organizationId}`), c.frozen]];
     case 'eligibility':
-      return ['setEligible', [version, await paladin.resolveSigningIdentity(`${c.wallet}@${c.organizationId}`), c.eligible]];
+      return ['setEligible', [...head, await paladin.resolveSigningIdentity(`${c.wallet}@${c.organizationId}`), c.eligible]];
     case 'conversion-pause':
-      return ['setConversionPaused', [version, c.paused]];
+      return ['setConversionPaused', [...head, c.paused]];
   }
 }
 
@@ -214,6 +245,7 @@ export async function currentRdPolicy(db: pg.Pool | pg.PoolClient, instanceId: s
  * need what the hook holds: `reserveMint` checks them.
  */
 export function mintPolicyRefusal(current: Awaited<ReturnType<typeof currentRdPolicy>>, m: { organizationId: string; wallet: string; amount: string; perIssuance: boolean }) {
+  if (m.perIssuance && current && !current.policy.eligibleWallets.some(sameWallet(m))) return 'The wallet is not eligible';
   return conversionRefusal(current, { organization_id: m.organizationId, wallet: m.wallet, amount: m.amount }, m.perIssuance ? 'perIssuance' : null);
 }
 
@@ -233,27 +265,26 @@ function conversionRefusal(
   if (!current) return 'RD has no recorded policy';
   const { limits, paused, marketOpen, frozenWallets } = current.policy;
   if (paused) return 'RD is paused';
-  if (!marketOpen) return 'The RD market is closed';
+  // What funds a Coupon Event or a Redemption Event (no limit given) waits for no market.
+  if (limit && !marketOpen) return 'The RD market is closed';
   if (frozenWallets.some(sameWallet({ organizationId: c.organization_id, wallet: c.wallet }))) return 'The wallet is frozen';
   if (limit && limits[limit] !== '0' && BigInt(c.amount) > BigInt(limits[limit])) return `The amount is above the ${limit === 'perIssuance' ? 'per-issuance' : 'per-redemption'} limit`;
   return null;
 }
 
 /**
- * BI's pre-check of a Coupon Payment (spec §5.9): on freeze, loss of eligibility, pause or a closed market the payment is
- * held (PAYMENT_BLOCKED), never dropped. The hook still checks the transfer itself.
+ * BI's pre-check of a Coupon Payment (spec §5.9): on freeze, loss of eligibility or pause the payment is held
+ * (PAYMENT_BLOCKED), never dropped. No limit and no closed market holds it. The hook still checks the transfer itself.
  */
-export function couponPaymentRefusal(current: Awaited<ReturnType<typeof currentRdPolicy>>, beneficiary: FrozenWallet, amount: string) {
+export function couponPaymentRefusal(current: Awaited<ReturnType<typeof currentRdPolicy>>, beneficiary: FrozenWallet) {
   if (!current) return 'RD has no recorded policy';
-  const { limits, paused, marketOpen, frozenWallets, eligibleWallets } = current.policy;
+  const { paused, frozenWallets, eligibleWallets } = current.policy;
   const treasury = { organizationId: biOrganizationId, wallet: 'bi.rd.treasury' };
   if (paused) return 'RD is paused';
-  if (!marketOpen) return 'The RD market is closed';
   for (const [w, whose] of [[treasury, "BI's Treasury Wallet"], [beneficiary, "The bank's RD Settlement Wallet"]] as const) {
     if (frozenWallets.some(sameWallet(w))) return `${whose} is frozen`;
-    if (!eligibleWallets.some(sameWallet(w))) return `${whose} is not eligible`;
   }
-  if (limits.perTransfer !== '0' && BigInt(amount) > BigInt(limits.perTransfer)) return 'The amount is above the per-transfer limit';
+  if (!eligibleWallets.some(sameWallet(beneficiary))) return "The bank's RD Settlement Wallet is not eligible";
   return null;
 }
 
@@ -277,7 +308,7 @@ const policyLocked = <T>(pool: pg.Pool, rd: RdHook, work: (client: pg.PoolClient
 // ponytail: that refused pause or freeze holds back every later RD policy change; queue changes if a hook ever refuses one alone.
 async function send(pool: pg.Pool, client: pg.PoolClient, paladin: PaladinAdapter, rd: RdHook, row: VersionRow) {
   const change = row.change as RdPolicyChange;
-  const [method, args] = await hookCall(paladin, row.version, change);
+  const [method, args] = await hookCall(paladin, (await currentRdPolicy(client, rd.instanceId))!.policy, row, change);
   const safety = row.instruction_id !== null && ((change.change === 'pause' && change.paused) || (change.change === 'freeze' && change.frozen));
   const write = (key: string) => paladin.sendToHook(key, rd.group, rd.hook, rdSigningIdentities.policyAdmin, method, args);
   try {
@@ -290,22 +321,22 @@ async function send(pool: pg.Pool, client: pg.PoolClient, paladin: PaladinAdapte
     return rows[0]!;
   } catch (err) {
     if (isLedgerRevert(err) && !safety) {
-      await client.query('DELETE FROM rd_policy_version WHERE instance_id = $1 AND version = $2', [rd.instanceId, row.version]);
+      // The other versions of the same change, if any, go with it.
+      await client.query(`DELETE FROM rd_policy_version WHERE instance_id = $1 AND version >= $2 AND status = 'PENDING'`, [rd.instanceId, row.version]);
     }
     throw ledgerFailure(err);
   }
 }
 
 const pendingOf = async (client: pg.PoolClient, rd: RdHook) =>
-  (await client.query<VersionRow>(`SELECT * FROM rd_policy_version WHERE instance_id = $1 AND status = 'PENDING'`, [rd.instanceId])).rows[0];
+  (await client.query<VersionRow>(`SELECT * FROM rd_policy_version WHERE instance_id = $1 AND status = 'PENDING' ORDER BY version LIMIT 1`, [rd.instanceId])).rows[0];
 
-/** Sends the PENDING version of the active RD instance, if any: an approved change, or one whose reply was lost. */
+/** Sends the PENDING versions of the active RD instance, if any: an approved change, or one whose reply was lost. */
 export async function applyRdPolicy(pool: pg.Pool, paladin: PaladinAdapter) {
   const rd = await rdInstance(pool);
   if (!rd) return;
   await policyLocked(pool, rd, async (client) => {
-    const pending = await pendingOf(client, rd);
-    if (pending) await send(pool, client, paladin, rd, pending);
+    for (let pending; (pending = await pendingOf(client, rd)); ) await send(pool, client, paladin, rd, pending);
   });
 }
 
@@ -317,8 +348,9 @@ export async function changeRdPolicy(pool: pg.Pool, paladin: PaladinAdapter, cha
   const rd = target ?? (await rdInstance(pool));
   if (!rd) throw new Problem(409, 'rd-not-active', 'RD has no active Asset Instance');
   return policyLocked(pool, rd, async (client) => {
-    const pending = await pendingOf(client, rd);
-    if (pending) await send(pool, client, paladin, rd, pending).catch(() => undefined);
+    for (let pending; (pending = await pendingOf(client, rd)); ) {
+      if (!(await send(pool, client, paladin, rd, pending).catch(() => undefined))) break;
+    }
     const current = await currentRdPolicy(client, rd.instanceId);
     if (!current || current.pending) throw ledgerFailure();
     const { rows } = await client.query<VersionRow>(
@@ -352,11 +384,15 @@ export async function approveRdPolicyChange(db: pg.PoolClient, instruction: { id
   const current = await currentRdPolicy(db, rd.instanceId);
   if (!current) throw new Problem(409, 'rd-not-active', 'RD has no active Asset Instance');
   if (current.pending) throw new Problem(409, 'rd-policy-pending', 'An earlier RD policy change still awaits the hook');
-  await db.query(
-    `INSERT INTO rd_policy_version (instance_id, version, status, change, policy, changed_by, checker_id, instruction_id)
-     VALUES ($1, $2, 'PENDING', $3, $4, $5, $6, $7)`,
-    [rd.instanceId, current.policyVersion + 1, change, applyChange(current.policy, change), instruction.maker_id, instruction.checker_id, instruction.id],
-  );
+  let policy = current.policy;
+  for (const [i, step] of steps(current.policy, change).entries()) {
+    policy = applyChange(policy, step);
+    await db.query(
+      `INSERT INTO rd_policy_version (instance_id, version, status, change, policy, changed_by, checker_id, instruction_id)
+       VALUES ($1, $2, 'PENDING', $3, $4, $5, $6, $7)`,
+      [rd.instanceId, current.policyVersion + 1 + i, step, policy, instruction.maker_id, instruction.checker_id, instruction.id],
+    );
+  }
 }
 
 const readers = ['bi.policy-admin', 'bi.supervisor'] as const;

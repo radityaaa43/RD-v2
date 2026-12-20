@@ -8,12 +8,12 @@
 //   and `bi.rd.minter` mints exactly the approved total to the Treasury Wallet, where the hook reserves it for the event.
 // - Authorization: `bi.coupon.servicer`, the Signing Identity limited to coupon servicing, registers the Payment
 //   Authorizations from approved terms; the hook refuses a list that does not produce the EntitlementBatch commitment registered in the
-//   Series' Fixed Coupon Module, and BI reads back what the hook holds before paying anything.
+//   Series' Cashflow Module, and BI reads back what the hook holds before paying anything.
 // - Schedule: payments start on the payment date, WIB: the coupon date, or the next business day on the BI calendar.
 //   Before it, or while the event's funding is not available, nothing is paid.
 // - Payment, per Entitlement: a COUPON transfer Treasury Wallet → the bank's RD Settlement Wallet that consumes its
 //   single-use authorization in the same transition (AUTHORIZED → PAYMENT_PENDING → PAID). Once final, BI records it in
-//   the Fixed Coupon Module and tells the bank. A freeze or lost eligibility holds it (PAYMENT_BLOCKED) while the others
+//   the Cashflow Module and tells the bank. A freeze or lost eligibility holds it (PAYMENT_BLOCKED) while the others
 //   are paid; a reverted transfer waits for a BI Operator's retry (RETRY_PENDING), under a new Settlement Attempt and
 //   from the same reserve, never a new mint. None of them removes the obligation.
 // - The Coupon Event closes only when every Entitlement is PAID. The Record Date freeze window does not wait for it: it
@@ -28,7 +28,7 @@ import { auditSystem } from './audit.ts';
 import type { Envelope } from './business-message.ts';
 import { addBusinessDays, isBusinessDay, versionInEffect, wibDate } from './business-calendar.ts';
 import { heldVersions } from './calendar.ts';
-import { conversionReferenceCommitment, couponPaymentKey } from './commitments.ts';
+import { conversionReferenceCommitment, paymentKey } from './commitments.ts';
 import { biOrganizationId } from './config.ts';
 import { withConversionLock } from './conversion-record.ts';
 import { confirmationBytes32 } from './conversions.ts';
@@ -39,7 +39,7 @@ import { enqueueMessage, type Messaging } from './messaging.ts';
 import { reserveMint } from './mint-room.ts';
 import { book } from './giro.ts';
 import { MockRtgsRefusal, type Confirmation, type MockRtgsAdapter } from './mock-rtgs.ts';
-import type { HookGroup, PaladinAdapter } from './paladin.ts';
+import { rdKinds, type HookGroup, type PaladinAdapter } from './paladin.ts';
 import { Problem } from './problem.ts';
 import { couponPaymentRefusal, currentRdPolicy } from './rd-policy.ts';
 import type { RecoveryEngine } from './recovery.ts';
@@ -162,7 +162,7 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeL
       const rd = await rdInstance(pool);
       if (!rd) throw new Error('RD has no active Asset Instance');
       // Nothing is debited while the RD hook would refuse the mint: asked again every poll.
-      const refusal = await reserveMint(pool, paladin, rd, { organizationId: biOrganizationId, wallet: treasury, amount: e.total, perIssuance: true }, (db) =>
+      const refusal = await reserveMint(pool, paladin, rd, { organizationId: biOrganizationId, wallet: treasury, amount: e.total, perIssuance: false }, (db) =>
         setEvent(db, e, { payment_status: 'FUNDING_PENDING', funding: { conversionReference, salt, commitment, rtgsConfirmation: null, mint: null } }),
       );
       return refusal ? waitEvent(e, `not funded yet: ${refusal}`) : true;
@@ -208,12 +208,13 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeL
     if (e.payment_status === 'FUNDED') {
       const wallet = await paladin.resolveSigningIdentity(treasury);
       const registered = await engine.submit(attempt, 'register', (key) =>
-        paladin.sendToHook(key, rd.group, rd.hook, ids.conversionRegistrar, 'registerCouponFundingReference', [
+        paladin.sendToHook(key, rd.group, rd.hook, ids.conversionRegistrar, 'registerConversionReference', [
           f.commitment,
-          e.event_id,
+          rdKinds.COUPON,
           wallet,
           e.total,
           confirmationBytes32(f.rtgsConfirmation!.confirmationId),
+          e.event_id,
         ]),
       );
       if (registered.status === 'pending') return waitEvent(e, `the funding reference's registration is not confirmed: ${registered.reason ?? 'submitted'}`);
@@ -248,7 +249,7 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeL
     let receipt = e.payment_authorization;
     if (!receipt) {
       const authorized = await engine.submit(attempt, 'authorize', (key) =>
-        paladin.sendToHook(key, rd.group, rd.hook, ids.couponServicer, 'authorizeCouponPayments', [e.event_id, e.salt, e.commitment, entitlements]),
+        paladin.sendToHook(key, rd.group, rd.hook, ids.couponServicer, 'authorize', [e.event_id, e.salt, e.commitment, entitlements]),
       );
       if (authorized.status === 'pending') return waitEvent(e, `the Payment Authorizations are not confirmed: ${authorized.reason ?? 'submitted'}`);
       if (authorized.status === 'failed') {
@@ -260,7 +261,7 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeL
       receipt = { transactionHash: authorized.receipt.transactionHash, blockNumber: authorized.receipt.blockNumber, commitment: e.commitment };
     }
     // AC-10.4: what the RD group holds must be the commitment registered in the Series' group; the groups cannot read each other.
-    const held = await paladin.couponFunding(rd.group, rd.hook, e.event_id);
+    const held = await paladin.eventFunding(rd.group, rd.hook, e.event_id);
     const { transactionHash, blockNumber } = receipt;
     if (held.commitment.toLowerCase() !== e.commitment.toLowerCase() || held.amount !== e.total) {
       // Held like any anomaly: the attempt fails, so only a coupon-event.retry override reads the hook back again.
@@ -284,7 +285,7 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeL
   /** Moves one Entitlement as far as it goes now. */
   async function pay(e: EventRow, n: EntitlementRow, paladin: PaladinAdapter) {
     if (n.status === 'AUTHORIZED' || n.status === 'PAYMENT_BLOCKED') {
-      const blocked = couponPaymentRefusal(await currentRdPolicy(pool), { organizationId: n.organization_id, wallet: `${n.organization_id}.rd.settlement` }, String(n.amount));
+      const blocked = couponPaymentRefusal(await currentRdPolicy(pool), { organizationId: n.organization_id, wallet: `${n.organization_id}.rd.settlement` });
       if (blocked) {
         if (blocked !== n.failure || n.status !== 'PAYMENT_BLOCKED') await setEntitlement(pool, e, n, 'PAYMENT_BLOCKED', blocked);
         return;
@@ -300,7 +301,7 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeL
     if (!rd) throw new Error('RD has no active Asset Instance');
     const attempt = await engine.open(paymentSpec(n));
     const to = `${n.organization_id}.rd.settlement@${n.organization_id}`;
-    const sent = await engine.submit(attempt, 'transfer', (key) => paladin.transferNoto(key, rd.noto, treasury, to, String(n.amount), couponPaymentKey(n.entitlement_id, e.salt)), {
+    const sent = await engine.submit(attempt, 'transfer', (key) => paladin.transferNoto(key, rd.noto, treasury, to, String(n.amount), paymentKey(n.entitlement_id, e.salt)), {
       newOperation: true,
     });
     if (sent.status === 'pending') return setEntitlement(pool, e, n, 'PAYMENT_PENDING', `The COUPON transfer is not confirmed: ${sent.reason ?? 'submitted'}`);
@@ -316,7 +317,7 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeL
     const block = await finalBlock(rd.noto, sent.receipt.transactionHash);
     if (!block) return;
     const payment = { transactionHash: sent.receipt.transactionHash, blockNumber: Number(block) };
-    // The Fixed Coupon Module records it on BI's word (spec §5.9); the Series' group cannot see the RD transfer.
+    // The Series' module records it on BI's word (spec §5.9); the Series' group cannot see the RD transfer.
     const s = await seriesOf(pool, e.instance_id);
     const recorded = await engine.submit(attempt, 'record', (key) =>
       paladin.sendToHook(key, { id: s.group_id, address: s.group_address } satisfies HookGroup, s.hook_address, dfabiSigningIdentities.couponServicer, 'recordEntitlementPayment', [
@@ -325,7 +326,7 @@ export function couponPayments({ pool, engine, paladin, mockRtgs, chainId, timeL
       ]),
     );
     if (recorded.status !== 'success') {
-      return setEntitlement(pool, e, n, 'PAYMENT_PENDING', `Paid on the ledger; the Fixed Coupon Module has not recorded it: ${recorded.status === 'failed' ? recorded.failure : 'submitted'}`);
+      return setEntitlement(pool, e, n, 'PAYMENT_PENDING', `Paid on the ledger; the Series' module has not recorded it: ${recorded.status === 'failed' ? recorded.failure : 'submitted'}`);
     }
     await transaction(pool, async (db) => {
       await setEntitlement(db, e, n, 'PAID', null, { ...payment, notified: false });

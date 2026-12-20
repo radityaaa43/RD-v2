@@ -19,10 +19,7 @@ const bi = {
   id: 'bi',
   name: 'Bank Indonesia',
   role: 'bi',
-  wallets: [
-    { id: 'bi.rd.treasury', function: 'rd.treasury', signingIdentity: 'bi.rd.treasury' },
-    { id: 'bi.custodian', function: 'custodian', signingIdentity: 'bi.custodian' },
-  ],
+  wallets: [{ id: 'bi.rd.treasury', function: 'rd.treasury', signingIdentity: 'bi.rd.treasury' }],
 };
 
 describe('Organization configuration', () => {
@@ -34,7 +31,7 @@ describe('Organization configuration', () => {
     expect(config.wallets.map((w) => w.id)).toEqual(['bri.rd.settlement', 'bri.dfabi.holding', 'bri.rd.liquidity']);
   });
 
-  it('accepts BI with its Treasury and Custodian Wallets', () => {
+  it('accepts BI with its Treasury Wallet', () => {
     expect(parseOrganizationConfig(bi).role).toBe('bi');
   });
 
@@ -52,8 +49,8 @@ describe('Organization configuration', () => {
     );
   });
 
-  it('refuses BI without a Custodian Wallet', () => {
-    expect(() => parseOrganizationConfig({ ...bi, wallets: [bi.wallets[0]] })).toThrow('bi needs exactly one custodian Wallet');
+  it('refuses BI without a Treasury Wallet', () => {
+    expect(() => parseOrganizationConfig({ ...bi, wallets: [{ id: 'bi.other', function: 'other', signingIdentity: 'bi.other' }] })).toThrow('bi needs exactly one rd.treasury Wallet');
   });
 
   it('refuses two Wallets with the same id', () => {

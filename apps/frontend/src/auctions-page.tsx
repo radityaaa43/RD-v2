@@ -10,7 +10,6 @@ import {
   type Auction,
   type Awards,
   type Instruction,
-  type InventoryBurn,
   type MintAuthorization,
   type OwnBid,
   type Page,
@@ -20,7 +19,7 @@ import {
   type Session,
   type Tranche,
 } from './api.ts';
-import { awardsFrom, bidWindow, canProposeInventoryBurn, canProposeMint, canSetAwards, decidesAwards, decidesInventoryBurn, decidesMint } from './dfabi-actions.ts';
+import { awardsFrom, bidWindow, canProposeMint, canSetAwards, decidesAwards, decidesMint } from './dfabi-actions.ts';
 import { formatNominal, formatRupiah, nominalFromText } from './format.ts';
 import { Bank, businessTime, Decision, Empty, formatDate, middleTruncate, organizationName, PageHeader, ProblemNotice, StatusPill, time, useOrganizationNames } from './ui.tsx';
 
@@ -168,47 +167,18 @@ async function approvedTranches(): Promise<Tranche[]> {
   return pages.flatMap((p) => p.items).filter((t) => t.status === 'APPROVED');
 }
 
-/** Where a Tranche's latest mint authorization stands on the ledger. */
-function mintState(latest?: MintAuthorization) {
-  if (latest?.status !== 'APPROVED') return '—';
-  if (!latest.minted) return 'Minting to the Custodian Wallet';
-  return (
-    <>
-      Minted to the Custodian Wallet,{' '}
-      <span className="mono" title={latest.minted.transactionHash}>
-        {middleTruncate(latest.minted.transactionHash)}
-      </span>{' '}
-      in block {latest.minted.blockNumber}
-    </>
-  );
-}
-
-/** Where a Tranche's latest inventory burn stands on the ledger. */
-function burnState(latest?: InventoryBurn) {
-  if (!latest) return '—';
-  if (latest.status !== 'APPROVED') return <StatusPill status={latest.status} />;
-  if (!latest.burned) return latest.failure ? `Waiting: ${latest.failure}` : 'Burning from the Custodian Wallet';
-  return (
-    <>
-      Burned, <span className="mono" title={latest.burned.transactionHash}>{middleTruncate(latest.burned.transactionHash)}</span> in block {latest.burned.blockNumber}
-    </>
-  );
-}
-
 /**
  * Mint authorizations (spec §5.6), one row per approved Tranche: once every Auction of it has approved Awards a BI Operator
- * proposes the mint of their total Nominal; a BI Approver, never the maker, approves it, and BI mints it to the Custodian
- * Wallet, from where each Primary Award delivers. Once every Award is terminal, what the Custodian Wallet still holds is
- * burned the same way: minted = settled + burned.
+ * proposes issuing their total Nominal; a BI Approver, never the maker, approves it. Each Award's units then come into being
+ * in the settlement that pays for them, straight in the bank's DFABI Holding Wallet.
  */
 function MintAuthorizations({ session, auctions }: { session: Session; auctions?: Auction[] }) {
   const tranches = usePollTask('approved-tranches', approvedTranches);
   const mints = usePoll<MintAuthorization[]>('/v1/mint-authorizations');
-  const burns = usePoll<InventoryBurn[]>('/v1/inventory-burns');
   const awards = usePoll<PrimaryAward[]>('/v1/primary-awards');
   const [problem, setProblem] = useState<Problem>();
   const [busy, setBusy] = useState(false);
-  const failed = tranches.problem ?? mints.problem ?? burns.problem ?? awards.problem;
+  const failed = tranches.problem ?? mints.problem ?? awards.problem;
 
   const act = async (path: string) => {
     setBusy(true);
@@ -216,7 +186,6 @@ function MintAuthorizations({ session, auctions }: { session: Session; auctions?
     setBusy(false);
     setProblem(result.problem);
     mints.reload();
-    burns.reload();
   };
 
   return (
@@ -224,10 +193,10 @@ function MintAuthorizations({ session, auctions }: { session: Session; auctions?
       <h2>Mint authorizations</h2>
       {failed ? (
         <ProblemNotice problem={failed} />
-      ) : !tranches.data || !mints.data || !burns.data || !awards.data ? (
+      ) : !tranches.data || !mints.data || !awards.data ? (
         <div className="skeleton" />
       ) : tranches.data.length === 0 ? (
-        <Empty line="No approved Tranche yet" helper="Once every Auction of a Tranche has approved Awards, a BI Operator proposes its mint to the Custodian Wallet." />
+        <Empty line="No approved Tranche yet" helper="Once every Auction of a Tranche has approved Awards, a BI Operator proposes its mint authorization." />
       ) : (
         <table>
           <thead>
@@ -235,9 +204,7 @@ function MintAuthorizations({ session, auctions }: { session: Session; auctions?
               <th scope="col">Tranche</th>
               <th scope="col" className="num">Awarded Nominal</th>
               <th scope="col">Status</th>
-              <th scope="col">Mint</th>
               <th scope="col" className="num">Settled</th>
-              <th scope="col">Unsold inventory</th>
               <th scope="col">
                 <span className="visually-hidden">Decision</span>
               </th>
@@ -249,26 +216,13 @@ function MintAuthorizations({ session, auctions }: { session: Session; auctions?
               const own = mints.data!.filter((m) => m.trancheId === t.id);
               const latest = own[0];
               const auctionStatuses = (auctions ?? []).filter((a) => a.trancheReference === t.trancheReference).map((a) => a.status ?? '');
-              const ownBurns = burns.data!.filter((b) => b.trancheId === t.id);
-              const burn = ownBurns[0];
-              const tranchesAwards = awards.data!.filter((w) => w.trancheReference === t.trancheReference);
-              const settled = tranchesAwards.filter((w) => w.status === 'SETTLED').reduce((sum, w) => sum + BigInt(w.nominal), 0n);
+              const settled = awards.data!.filter((w) => w.trancheReference === t.trancheReference && w.status === 'SETTLED').reduce((sum, w) => sum + BigInt(w.nominal), 0n);
               return (
                 <tr key={t.id}>
                   <td>{t.trancheReference}</td>
                   <td className="num">{latest ? formatNominal(latest.amount) : '—'}</td>
                   <td>{latest ? <StatusPill status={latest.status} /> : '—'}</td>
-                  <td>{mintState(latest)}</td>
-                  <td className="num">{latest?.minted ? formatNominal(settled.toString()) : '—'}</td>
-                  <td>
-                    {burn ? (
-                      <>
-                        {formatNominal(burn.amount)} · {burnState(burn)}
-                      </>
-                    ) : (
-                      '—'
-                    )}
-                  </td>
+                  <td className="num">{latest?.status === 'APPROVED' ? formatNominal(settled.toString()) : '—'}</td>
                   <td className="num">
                     {canProposeMint(auctionStatuses, own, session.user) && (
                       <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/tranches/${t.id}/mint-authorizations`)}>
@@ -286,29 +240,6 @@ function MintAuthorizations({ session, auctions }: { session: Session; auctions?
                       </>
                     ) : (
                       latest?.status === 'PENDING_APPROVAL' && <span className="helper">Awaiting a BI Approver</span>
-                    )}
-                    {latest &&
-                      canProposeInventoryBurn(
-                        latest,
-                        tranchesAwards.map((w) => w.status),
-                        ownBurns,
-                        session.user,
-                      ) && (
-                        <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/tranches/${t.id}/inventory-burns`)}>
-                          Propose inventory burn
-                        </button>
-                      )}
-                    {burn && decidesInventoryBurn(burn, session.user) ? (
-                      <>
-                        <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/inventory-burns/${burn.id}/reject`)}>
-                          Reject
-                        </button>
-                        <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/inventory-burns/${burn.id}/approve`)}>
-                          Approve burn
-                        </button>
-                      </>
-                    ) : (
-                      burn?.status === 'PENDING_APPROVAL' && <span className="helper">Burn awaiting a BI Approver</span>
                     )}
                   </td>
                 </tr>

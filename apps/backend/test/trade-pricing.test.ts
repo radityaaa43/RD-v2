@@ -4,7 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { percentUnits, priceFromYield } from '@rd-v2/convention';
 import { cumCouponBound, tradeAmounts, type SeriesTerms } from '../src/trade-pricing.ts';
 
-const calendar = { identifier: 'IDJA' as const, version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta' as const, businessDays: [1, 2, 3, 4, 5], holidays: [] };
+const calendar = { identifier: 'IDJA' as const, version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta' as const, businessDays: [1, 2, 3, 4, 5], holidays: [], cutOffWarning: '23:59' };
 const srbi: SeriesTerms = { interestType: 'ZERO_COUPON', issueDate: '2027-01-08', maturityDate: '2027-07-09', recordDateOffsetBusinessDays: 1 };
 const sbn: SeriesTerms = { interestType: 'FIXED', issueDate: '2027-01-15', maturityDate: '2032-01-15', couponRate: '6.5', firstCouponDate: '2027-07-15', recordDateOffsetBusinessDays: 2 };
 

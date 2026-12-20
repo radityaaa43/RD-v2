@@ -26,6 +26,9 @@ contract AssetRegistry is KeyRing {
     /// @notice Immutable once registered: the instance's identity, terms and contract binding (spec §2.6, §4.8).
     struct Registration {
         string seriesCode;
+        /// What the asset is, and its ISIN; a token of money has none.
+        string assetType;
+        string isin;
         string termsVersion;
         string termsManifestCid;
         string moduleVersion;
@@ -42,7 +45,8 @@ contract AssetRegistry is KeyRing {
         /// The Record Date freeze window: from the Record Date checkpoint to the payment date.
         uint64 freezeWindowStart;
         uint64 freezeWindowEnd;
-        bool paused;
+        /// BI stopped the instance and can let it go on: no settlement runs meanwhile, but a holder is still redeemed.
+        bool suspended;
     }
 
     struct AssetInstance {
@@ -121,14 +125,17 @@ contract AssetRegistry is KeyRing {
         emit StatusChanged(instanceId, Status.DEPLOYED, Status.ACTIVE);
     }
 
-    /// @notice The registrar's status changes: the hook's lifecycle mirrored (`SeriesLifecycle`), so it can never make an
+    /// @notice Status changes: the hook's lifecycle mirrored (`SeriesLifecycle`), so it can never make an
     ///         instance `DEPLOYED` or `ACTIVE`, skip a status or take one back; `RETIRED` is final and a `COMPROMISED`
-    ///         instance only retires, so a replaced instance never comes back.
-    function setStatus(bytes32 instanceId, Status to) external onlyRole(REGISTRAR) {
+    ///         instance only retires, so a replaced instance never comes back. `COMPROMISED` is for good, so it needs two
+    ///         keys: the registrar suspends the instance, which takes effect at once, and the approver then declares it.
+    function setStatus(bytes32 instanceId, Status to) external {
+        _onlyRole(to == Status.COMPROMISED ? APPROVER : REGISTRAR);
         AssetInstance storage assetInstance = _instances[instanceId];
         Status from = assetInstance.status;
         if (from == Status.NONE) revert NotRegistered();
         if (!SeriesLifecycle.allows(from, to)) revert InvalidStatus();
+        if (to == Status.COMPROMISED && !assetInstance.metadata.suspended) revert InvalidStatus();
         assetInstance.status = to;
         emit StatusChanged(instanceId, from, to);
     }
