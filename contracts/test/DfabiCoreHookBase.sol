@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.28;
 
-import {Test, Vm} from "forge-std/Test.sol";
+import {Vm} from "forge-std/Test.sol";
 import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
 import {IPenteExternalCall} from "paladin/domains/interfaces/IPenteExternalCall.sol";
 import {AssetRegistry} from "../src/AssetRegistry.sol";
@@ -10,12 +10,13 @@ import {DiscountModule} from "../src/DiscountModule.sol";
 import {LeaseGuard} from "../src/LeaseGuard.sol";
 import {SettlementDeadlineGuard} from "../src/SettlementDeadlineGuard.sol";
 import {TrancheModule} from "../src/TrancheModule.sol";
+import {RegistryFixture} from "./RegistryFixture.sol";
 
 /// An SRBI Series at S2: registry, public settlement guard, Discount Module and DFABI core hook.
 /// `_transition` stands in for Pente: it runs one private call and replays every `PenteExternalCall`
 /// the hook emits as a base-ledger call from the group address; a failed external call reverts the
 /// whole transition, as Pente does. The Noto token is not modelled, so calls to it are skipped.
-abstract contract DfabiCoreHookBase is Test {
+abstract contract DfabiCoreHookBase is RegistryFixture {
     bytes32 constant SERIES = keccak256("srbi-2027-01");
     bytes4 constant NOTO_MINT = bytes4(keccak256("mint(bytes32,bytes32[],bytes,bytes)"));
     bytes4 constant NOTO_TRANSFER = bytes4(keccak256("transfer(bytes32,bytes32[],bytes32[],bytes,bytes)"));
@@ -37,8 +38,6 @@ abstract contract DfabiCoreHookBase is Test {
     address policyAdmin = makeAddr("bi.policy.admin");
     address couponServicer = makeAddr("bi.coupon.servicer");
     address recovery = makeAddr("bi.recovery");
-    address registrar = makeAddr("bi.asset.registrar");
-    address leaseKeeper = makeAddr("bi.lease.keeper");
     address group = makeAddr("srbi-2027-01 group");
     address noto = makeAddr("srbi-2027-01 noto");
     address bri = makeAddr("bri.dfabi.holding");
@@ -51,9 +50,9 @@ abstract contract DfabiCoreHookBase is Test {
     DfabiCoreHook hook;
 
     function setUp() public virtual {
-        registry = new AssetRegistry(registrar);
+        registry = _newRegistry();
         guard = new SettlementDeadlineGuard(registry);
-        lease = new LeaseGuard(leaseKeeper);
+        lease = new LeaseGuard(registry);
         // Suites move Besu time across the Series' calendar; a lapsed lease is tested on its own.
         vm.prank(leaseKeeper);
         lease.renew(1_000_000_000);

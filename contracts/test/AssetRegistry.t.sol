@@ -1,18 +1,19 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.28;
 
-import {Test} from "forge-std/Test.sol";
 import {AssetRegistry} from "../src/AssetRegistry.sol";
+import {KeyRing} from "../src/KeyRing.sol";
+import {LeaseGuard} from "../src/LeaseGuard.sol";
+import {RegistryFixture} from "./RegistryFixture.sol";
 
-contract AssetRegistryTest is Test {
-    address registrar = makeAddr("bi.asset.registrar");
+contract AssetRegistryTest is RegistryFixture {
     address group = makeAddr("rd group");
     bytes32 constant RD = keccak256("rd");
 
     AssetRegistry registry;
 
     function setUp() public {
-        registry = new AssetRegistry(registrar);
+        registry = _newRegistry();
     }
 
     function _registration() internal returns (AssetRegistry.Registration memory) {
@@ -47,7 +48,7 @@ contract AssetRegistryTest is Test {
     }
 
     function test_onlyTheRegistrarRegisters() public {
-        vm.expectRevert(AssetRegistry.Unauthorized.selector);
+        vm.expectRevert(KeyRing.Unauthorized.selector);
         vm.prank(makeAddr("bi.policy.admin"));
         registry.register(RD, _registration());
     }
@@ -145,7 +146,7 @@ contract AssetRegistryTest is Test {
         _register();
         address[2] memory others = [registrar, makeAddr("other group")];
         for (uint256 i; i < others.length; i++) {
-            vm.expectRevert(AssetRegistry.Unauthorized.selector);
+            vm.expectRevert(KeyRing.Unauthorized.selector);
             vm.prank(others[i]);
             registry.activate(RD);
         }
@@ -189,7 +190,7 @@ contract AssetRegistryTest is Test {
 
     function test_onlyTheRegistrarChangesStatus() public {
         _register();
-        vm.expectRevert(AssetRegistry.Unauthorized.selector);
+        vm.expectRevert(KeyRing.Unauthorized.selector);
         vm.prank(group);
         registry.setStatus(RD, AssetRegistry.Status.COMPROMISED);
     }
@@ -235,7 +236,7 @@ contract AssetRegistryTest is Test {
         _register();
         address[2] memory others = [group, makeAddr("bi.policy.admin")];
         for (uint256 i; i < others.length; i++) {
-            vm.expectRevert(AssetRegistry.Unauthorized.selector);
+            vm.expectRevert(KeyRing.Unauthorized.selector);
             vm.prank(others[i]);
             registry.updateMetadata(RD, _metadata());
         }
@@ -272,20 +273,28 @@ contract AssetRegistryTest is Test {
         registry.setStatus(RD, AssetRegistry.Status.COMPROMISED);
     }
 
-    function test_theRegistrarAdmitsAndWithdrawsASettlementFactory() public {
+    function test_aFactoryIsAdmittedByTwoKeysAndWithdrawnByTheRegistrarAlone() public {
         Factory first = new Factory(makeAddr("atom 1"));
         Factory second = new Factory(makeAddr("atom 2"));
-        vm.startPrank(registrar);
-        registry.setSettlementFactory(address(first), true);
-        registry.setSettlementFactory(address(second), true);
-        vm.stopPrank();
+        vm.prank(registrar);
+        registry.proposeSettlementFactory(address(first), "instruction");
+        _refusedSettlementContract(makeAddr("atom 1")); // proposed is not admitted
+        vm.prank(approver);
+        registry.confirmSettlementFactory(address(first));
+        _admit(registry, address(second));
         registry.requireSettlementContract(makeAddr("atom 1"));
         registry.requireSettlementContract(makeAddr("atom 2"));
         _refusedSettlementContract(makeAddr("wallet"));
 
         vm.prank(registrar);
-        registry.setSettlementFactory(address(first), false);
-        _refusedSettlementContract(makeAddr("atom 1"));
+        registry.withdrawSettlementFactory(address(second));
+        _refusedSettlementContract(makeAddr("atom 2"));
+        registry.requireSettlementContract(makeAddr("atom 1"));
+
+        vm.expectRevert(AssetRegistry.InvalidFactory.selector); // admitting it again takes a new proposal
+        vm.prank(approver);
+        registry.confirmSettlementFactory(address(second));
+        _admit(registry, address(second));
         registry.requireSettlementContract(makeAddr("atom 2"));
     }
 
@@ -293,20 +302,176 @@ contract AssetRegistryTest is Test {
         _refusedSettlementContract(makeAddr("atom 1"));
     }
 
-    function test_onlyTheRegistrarAdmitsAFactoryAndOnlyAContractOnce() public {
+    function test_noKeyAdmitsAFactoryAlone() public {
         address factory = address(new Factory(makeAddr("atom 1")));
-        vm.expectRevert(AssetRegistry.Unauthorized.selector);
-        registry.setSettlementFactory(factory, true);
+        address[4] memory notRegistrar = [approver, keyRecovery, leaseKeeper, group];
+        for (uint256 i; i < 4; i++) {
+            vm.startPrank(notRegistrar[i]);
+            vm.expectRevert(KeyRing.Unauthorized.selector);
+            registry.proposeSettlementFactory(factory, "instruction");
+            vm.expectRevert(KeyRing.Unauthorized.selector);
+            registry.withdrawSettlementFactory(factory);
+            vm.stopPrank();
+        }
+        vm.prank(registrar);
+        registry.proposeSettlementFactory(factory, "instruction");
+        address[3] memory notApprover = [registrar, keyRecovery, leaseKeeper];
+        for (uint256 i; i < 3; i++) {
+            vm.expectRevert(KeyRing.Unauthorized.selector);
+            vm.prank(notApprover[i]);
+            registry.confirmSettlementFactory(factory);
+        }
+    }
 
+    function test_aReplacedProposalIsNotConfirmed() public {
+        address first = address(new Factory(makeAddr("atom 1")));
+        address second = address(new Factory(makeAddr("atom 2")));
+        vm.startPrank(registrar);
+        registry.proposeSettlementFactory(first, "instruction 1");
+        registry.proposeSettlementFactory(second, "instruction 2");
+        vm.stopPrank();
+        vm.startPrank(approver);
+        vm.expectRevert(AssetRegistry.InvalidFactory.selector);
+        registry.confirmSettlementFactory(first);
+        registry.confirmSettlementFactory(second);
+        vm.expectRevert(AssetRegistry.InvalidFactory.selector); // nothing waits any more
+        registry.confirmSettlementFactory(address(0));
+        vm.stopPrank();
+    }
+
+    function test_onlyAContractIsAdmittedAndOnlyOnce() public {
+        address factory = address(new Factory(makeAddr("atom 1")));
         vm.startPrank(registrar);
         vm.expectRevert(AssetRegistry.InvalidFactory.selector);
-        registry.setSettlementFactory(makeAddr("not a contract"), true);
+        registry.proposeSettlementFactory(makeAddr("not a contract"), "instruction");
         vm.expectRevert(AssetRegistry.InvalidFactory.selector);
-        registry.setSettlementFactory(factory, false);
-        registry.setSettlementFactory(factory, true);
-        vm.expectRevert(AssetRegistry.InvalidFactory.selector);
-        registry.setSettlementFactory(factory, true);
+        registry.withdrawSettlementFactory(factory);
         vm.stopPrank();
+        _admit(registry, factory);
+        vm.expectRevert(AssetRegistry.InvalidFactory.selector);
+        vm.prank(registrar);
+        registry.proposeSettlementFactory(factory, "instruction");
+    }
+
+    // ---- KeyRing: two of the three governing keys replace any key, and the new key takes the role itself. ----
+
+    function _agree(address by, bytes32 role, address next) internal {
+        vm.prank(by);
+        registry.agreeKey(role, next);
+    }
+
+    function _accept(address next, bytes32 role, bool works) internal {
+        if (!works) vm.expectRevert(KeyRing.NotAgreed.selector);
+        vm.prank(next);
+        registry.acceptKey(role);
+    }
+
+    function test_eachPairOfGoverningKeysReplacesEachKey() public {
+        address[3] memory keys = [registrar, approver, keyRecovery];
+        bytes32[4] memory roles =
+            [registry.REGISTRAR(), registry.APPROVER(), registry.KEY_RECOVERY(), registry.LEASE_KEEPER()];
+        address next = makeAddr("new key");
+        uint256 start = vm.snapshotState();
+        for (uint256 r; r < 4; r++) {
+            for (uint256 out; out < 3; out++) {
+                address from = registry.keyOf(roles[r]);
+                _agree(keys[(out + 1) % 3], roles[r], next);
+                _accept(next, roles[r], false); // one key alone
+                _agree(keys[(out + 1) % 3], roles[r], next);
+                _accept(next, roles[r], false); // the same key twice
+                _agree(keys[(out + 2) % 3], roles[r], next);
+                assertEq(registry.keyOf(roles[r]), from); // not before the new key accepts
+                _accept(makeAddr("another key"), roles[r], false);
+                _accept(next, roles[r], true);
+                assertEq(registry.keyOf(roles[r]), next);
+                vm.revertToState(start);
+            }
+        }
+    }
+
+    function test_aReplacedRegistrarWritesNoMoreAndNeverHoldsARoleAgain() public {
+        bytes32 role = registry.REGISTRAR();
+        address next = makeAddr("new key");
+        _agree(approver, role, next);
+        _agree(keyRecovery, role, next);
+        _accept(next, role, true);
+
+        vm.startPrank(registrar);
+        vm.expectRevert(KeyRing.Unauthorized.selector);
+        registry.register(RD, _registration());
+        vm.expectRevert(KeyRing.Unauthorized.selector);
+        registry.agreeKey(role, registrar);
+        vm.stopPrank();
+        vm.prank(next);
+        registry.register(RD, _registration());
+
+        _agree(approver, role, registrar);
+        _agree(keyRecovery, role, registrar);
+        vm.expectRevert(KeyRing.InvalidKey.selector);
+        vm.prank(registrar);
+        registry.acceptKey(role);
+    }
+
+    function test_aLeakedGoverningKeyCannotBlockItsReplacement() public {
+        bytes32 role = registry.REGISTRAR();
+        address next = makeAddr("new key");
+        _agree(approver, role, next);
+        _agree(keyRecovery, role, next);
+        _agree(registrar, role, makeAddr("thief"));
+        _accept(makeAddr("thief"), role, false);
+        _accept(next, role, true);
+    }
+
+    function test_anAgreementIsUsedOnceAndCanBeWithdrawn() public {
+        bytes32 role = registry.LEASE_KEEPER();
+        (address first, address second) = (makeAddr("first"), makeAddr("second"));
+        _agree(approver, role, first);
+        _agree(keyRecovery, role, first);
+        _agree(keyRecovery, role, address(0));
+        _accept(first, role, false);
+        _agree(keyRecovery, role, first);
+        _accept(first, role, true);
+        _agree(registrar, role, second); // the two earlier agreements no longer count
+        _accept(second, role, false);
+    }
+
+    function test_onlyGoverningKeysAgreeAndOnlyOnAKnownRole() public {
+        bytes32 role = registry.REGISTRAR();
+        address[2] memory others = [leaseKeeper, group];
+        for (uint256 i; i < 2; i++) {
+            vm.expectRevert(KeyRing.Unauthorized.selector);
+            _agree(others[i], role, makeAddr("new key"));
+        }
+        vm.expectRevert(KeyRing.InvalidKey.selector);
+        _agree(registrar, "unknown role", makeAddr("new key"));
+    }
+
+    function test_oneKeyNeverHoldsTwoRoles() public {
+        vm.expectRevert(KeyRing.InvalidKey.selector);
+        new AssetRegistry(registrar, registrar, keyRecovery, leaseKeeper);
+        vm.expectRevert(KeyRing.InvalidKey.selector);
+        new AssetRegistry(registrar, approver, address(0), leaseKeeper);
+
+        bytes32 role = registry.REGISTRAR();
+        _agree(registrar, role, approver);
+        _agree(keyRecovery, role, approver);
+        vm.expectRevert(KeyRing.InvalidKey.selector);
+        vm.prank(approver);
+        registry.acceptKey(role);
+    }
+
+    function test_aNewLeaseKeeperRenewsEveryGuardAndTheOldOneNone() public {
+        LeaseGuard lease = new LeaseGuard(registry);
+        bytes32 role = registry.LEASE_KEEPER();
+        address next = makeAddr("new key");
+        _agree(registrar, role, next);
+        _agree(approver, role, next);
+        _accept(next, role, true);
+        vm.expectRevert(LeaseGuard.Unauthorized.selector);
+        vm.prank(leaseKeeper);
+        lease.renew(600);
+        vm.prank(next);
+        lease.renew(600);
     }
 
     function _refusedSettlementContract(address account) internal {

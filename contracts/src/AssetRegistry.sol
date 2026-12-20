@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.28;
 
+import {KeyRing} from "./KeyRing.sol";
 import {SeriesLifecycle} from "./SeriesLifecycle.sol";
 
 /// @notice What a settlement factory answers: whether a contract is one it made.
@@ -11,7 +12,7 @@ interface ISettlementFactory {
 /// @title AssetRegistry
 /// @notice The public directory of Asset Instances on Besu (spec §2.6, §4.4). It is never a source of ownership, and a
 ///         status change here alone never activates or stops an instance: the hook's private lifecycle does.
-contract AssetRegistry {
+contract AssetRegistry is KeyRing {
     enum Status {
         NONE,
         DEPLOYED,
@@ -50,7 +51,6 @@ contract AssetRegistry {
         Status status;
     }
 
-    error Unauthorized();
     error AlreadyRegistered();
     error NotRegistered();
     error SeriesHasLiveInstance();
@@ -62,10 +62,14 @@ contract AssetRegistry {
     event InstanceRegistered(bytes32 indexed instanceId, string seriesCode, address noto, address group, address hook);
     event StatusChanged(bytes32 indexed instanceId, Status from, Status to);
     event MetadataUpdated(bytes32 indexed instanceId, Metadata metadata);
+    event SettlementFactoryProposed(address indexed factory, bytes32 instructionCommitment);
     event SettlementFactorySet(address indexed factory, bool admitted);
 
-    /// @notice `bi.asset.registrar`; maker-checker on its writes is enforced by BI's backend.
-    address public immutable registrar;
+    /// @notice `bi.asset.registrar`; maker-checker on its writes is enforced by BI's backend, except the admission of a
+    ///         settlement factory, which needs the approver's key here.
+    bytes32 public constant REGISTRAR = "bi.asset.registrar";
+    /// @notice The key that renews the lease of every instance's `LeaseGuard`.
+    bytes32 public constant LEASE_KEEPER = "bi.lease.keeper";
 
     mapping(bytes32 instanceId => AssetInstance) internal _instances;
     /// @notice The latest instance registered for each Series code.
@@ -74,14 +78,14 @@ contract AssetRegistry {
     /// @notice The factories whose contracts may hold a lock. The factory is admitted, not the contract: each settlement
     ///         has a contract of its own. A short list: `requireSettlementContract` asks each one.
     address[] public settlementFactories;
+    /// @notice The factory the registrar proposed and the approver has not confirmed yet.
+    address public proposedFactory;
 
-    constructor(address registrar_) {
-        registrar = registrar_;
-    }
-
-    modifier onlyRegistrar() {
-        if (msg.sender != registrar) revert Unauthorized();
-        _;
+    constructor(address registrar_, address approver_, address keyRecovery_, address leaseKeeper_) KeyRing(REGISTRAR) {
+        _setKey(REGISTRAR, registrar_);
+        _setKey(APPROVER, approver_);
+        _setKey(KEY_RECOVERY, keyRecovery_);
+        _setKey(LEASE_KEEPER, leaseKeeper_);
     }
 
     function instance(bytes32 instanceId) external view returns (AssetInstance memory) {
@@ -90,7 +94,7 @@ contract AssetRegistry {
 
     /// @notice Registers an instance as `DEPLOYED`. A Series gets a new instance only once its latest one is `RETIRED`
     ///         or `COMPROMISED`, so it never has two live ones.
-    function register(bytes32 instanceId, Registration calldata registration) external onlyRegistrar {
+    function register(bytes32 instanceId, Registration calldata registration) external onlyRole(REGISTRAR) {
         if (_instances[instanceId].status != Status.NONE) revert AlreadyRegistered();
         Status latest = _instances[latestInstance[registration.seriesCode]].status;
         if (latest != Status.NONE && latest != Status.RETIRED && latest != Status.COMPROMISED) {
@@ -120,7 +124,7 @@ contract AssetRegistry {
     /// @notice The registrar's status changes: the hook's lifecycle mirrored (`SeriesLifecycle`), so it can never make an
     ///         instance `DEPLOYED` or `ACTIVE`, skip a status or take one back; `RETIRED` is final and a `COMPROMISED`
     ///         instance only retires, so a replaced instance never comes back.
-    function setStatus(bytes32 instanceId, Status to) external onlyRegistrar {
+    function setStatus(bytes32 instanceId, Status to) external onlyRole(REGISTRAR) {
         AssetInstance storage assetInstance = _instances[instanceId];
         Status from = assetInstance.status;
         if (from == Status.NONE) revert NotRegistered();
@@ -131,7 +135,7 @@ contract AssetRegistry {
 
     /// @notice Updates only the mutable metadata. The registration (identity, terms, Noto, group, hook and module
     ///         binding) and the status are not parameters, so no metadata update can change them.
-    function updateMetadata(bytes32 instanceId, Metadata calldata metadata) external onlyRegistrar {
+    function updateMetadata(bytes32 instanceId, Metadata calldata metadata) external onlyRole(REGISTRAR) {
         AssetInstance storage assetInstance = _instances[instanceId];
         if (assetInstance.status == Status.NONE) revert NotRegistered();
         if (assetInstance.status == Status.RETIRED) revert InvalidStatus();
@@ -143,22 +147,38 @@ contract AssetRegistry {
         emit MetadataUpdated(instanceId, metadata);
     }
 
-    /// @notice Admits a factory, or withdraws one. A withdrawal stops new delegations to its contracts; a lock one of
-    ///         them already holds stays with it.
-    function setSettlementFactory(address factory, bool admitted) external onlyRegistrar {
-        uint256 count = settlementFactories.length;
-        uint256 at = count;
-        for (uint256 i = 0; i < count; i++) {
-            if (settlementFactories[i] == factory) at = i;
+    /// @notice The registrar proposes a factory; a new proposal replaces the one that waits.
+    function proposeSettlementFactory(address factory, bytes32 instructionCommitment) external onlyRole(REGISTRAR) {
+        if (factory.code.length == 0 || _factorySlot(factory) != 0) revert InvalidFactory();
+        proposedFactory = factory;
+        emit SettlementFactoryProposed(factory, instructionCommitment);
+    }
+
+    /// @notice The approver admits the factory that waits. It names the factory, so a proposal replaced in the meantime is
+    ///         not confirmed by mistake.
+    function confirmSettlementFactory(address factory) external onlyRole(APPROVER) {
+        if (factory == address(0) || factory != proposedFactory) revert InvalidFactory();
+        delete proposedFactory;
+        settlementFactories.push(factory);
+        emit SettlementFactorySet(factory, true);
+    }
+
+    /// @notice The registrar withdraws a factory alone, at once. It stops new delegations to the factory's contracts; a
+    ///         lock one of them already holds stays with it.
+    function withdrawSettlementFactory(address factory) external onlyRole(REGISTRAR) {
+        uint256 slot = _factorySlot(factory);
+        if (slot == 0) revert InvalidFactory();
+        settlementFactories[slot - 1] = settlementFactories[settlementFactories.length - 1];
+        settlementFactories.pop();
+        emit SettlementFactorySet(factory, false);
+    }
+
+    /// @dev Index in `settlementFactories` plus one; zero when not there.
+    function _factorySlot(address factory) internal view returns (uint256) {
+        for (uint256 i = 0; i < settlementFactories.length; i++) {
+            if (settlementFactories[i] == factory) return i + 1;
         }
-        if (admitted == (at < count) || (admitted && factory.code.length == 0)) revert InvalidFactory();
-        if (admitted) {
-            settlementFactories.push(factory);
-        } else {
-            settlementFactories[at] = settlementFactories[count - 1];
-            settlementFactories.pop();
-        }
-        emit SettlementFactorySet(factory, admitted);
+        return 0;
     }
 
     /// @notice Reverts unless an admitted factory made `account`. A hook calls it in the transaction that hands a lock

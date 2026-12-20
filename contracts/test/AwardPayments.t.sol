@@ -23,8 +23,8 @@ contract AwardPaymentsTest is RestrictedAtomBase {
         registry.register(
             RD_INSTANCE, AssetRegistry.Registration("RD-2", "1", "cid", "rd/1", address(rdNoto), rdGroup, makeAddr("h"))
         );
-        registry.setSettlementFactory(address(factory), true);
         vm.stopPrank();
+        _admit(registry, address(factory));
     }
 
     /// The bank hands its RD lock to the atom: the RD hook records it in the same transaction.

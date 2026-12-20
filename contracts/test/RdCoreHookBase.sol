@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.28;
 
-import {Test, Vm} from "forge-std/Test.sol";
+import {Vm} from "forge-std/Test.sol";
 import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
 import {IPenteExternalCall} from "paladin/domains/interfaces/IPenteExternalCall.sol";
 import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {LeaseGuard} from "../src/LeaseGuard.sol";
 import {RdCoreHook} from "../src/RdCoreHook.sol";
+import {RegistryFixture} from "./RegistryFixture.sol";
 
 /// Shared fixture. `_transition` stands in for Pente: it runs one private call and replays every
 /// `PenteExternalCall` the hook emits as a base-ledger call from the group address; a failed external
 /// call reverts the whole transition, as Pente does.
-abstract contract RdCoreHookBase is Test {
+abstract contract RdCoreHookBase is RegistryFixture {
     bytes32 constant RD = keccak256("rd");
     bytes4 constant NOTO_MINT = bytes4(keccak256("mint(bytes32,bytes32[],bytes,bytes)"));
     bytes4 constant NOTO_TRANSFER = bytes4(keccak256("transfer(bytes32,bytes32[],bytes32[],bytes,bytes)"));
@@ -28,8 +29,6 @@ abstract contract RdCoreHookBase is Test {
     address couponServicer = makeAddr("bi.coupon.servicer");
     address recovery = makeAddr("bi.recovery");
     address treasury = makeAddr("bi.rd.treasury");
-    address registrar = makeAddr("bi.asset.registrar");
-    address leaseKeeper = makeAddr("bi.lease.keeper");
     address group = makeAddr("rd group");
     address noto = makeAddr("rd noto");
     address bri = makeAddr("bri.rd.settlement");
@@ -42,8 +41,8 @@ abstract contract RdCoreHookBase is Test {
     uint256 chainId = 1337;
 
     function setUp() public virtual {
-        registry = new AssetRegistry(registrar);
-        lease = new LeaseGuard(leaseKeeper);
+        registry = _newRegistry();
+        lease = new LeaseGuard(registry);
         vm.prank(leaseKeeper);
         lease.renew(600);
         vm.prank(deployer);

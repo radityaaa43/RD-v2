@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {AssetRegistry} from "../src/AssetRegistry.sol";
+import {KeyRing} from "../src/KeyRing.sol";
 import {RdCoreHook} from "../src/RdCoreHook.sol";
 import {RdCoreHookBase} from "./RdCoreHookBase.sol";
 
@@ -246,7 +247,7 @@ contract RdCoreHookActivationTest is RdCoreHookBase {
         hook.bindNoto(noto); // not registered: the registry refuses DEPLOYED → ACTIVE
         _initializePolicy();
 
-        vm.expectRevert(AssetRegistry.Unauthorized.selector);
+        vm.expectRevert(KeyRing.Unauthorized.selector);
         this.activateThroughPente();
 
         assertFalse(hook.active());

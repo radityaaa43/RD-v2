@@ -173,11 +173,14 @@ Contracts document their own rules in NatSpec; §4 is the specification and §4.
 
 | Contract | Role | Deployed by | Called by |
 |---|---|---|---|
-| [`AssetRegistry`](contracts/src/AssetRegistry.sol) | directory of Asset Instances: addresses, Terms Manifest CID, cutoff, Maturity, freeze window, status (§4.4); the admitted settlement factories | `bi.asset.registrar` | `bi.asset.registrar` writes; a hook activates its own entry; every backend reads |
+| [`AssetRegistry`](contracts/src/AssetRegistry.sol) | directory of Asset Instances: addresses, Terms Manifest CID, cutoff, Maturity, freeze window, status (§4.4); the admitted settlement factories | `bi.asset.registrar` | `bi.asset.registrar` writes, and `bi.approver` confirms a factory; a hook activates its own entry; every backend reads |
 | [`RestrictedAtomFactory`](contracts/src/RestrictedAtomFactory.sol) and [`RestrictedAtom`](contracts/src/RestrictedAtom.sol) | one atom per settlement: the guard check, then one `spendLock` per leg, all or nothing (§4.5) | factory: `bi.deployment`; atoms: the factory | the creating party (BI, or the seller); executors and cancellers through per-atom identities |
 | [`AwardPayments`](contracts/src/AwardPayments.sol) | which RD lock pays which Award, by fingerprint: the RD hook records it, a Series' hook asks before it hands its own lock over | not deployed yet | no hook calls it yet |
 | [`SettlementDeadlineGuard`](contracts/src/SettlementDeadlineGuard.sol) | Besu-time checks: deadline, trading cutoff, freeze window, Maturity, instance status (§4.6) | `bi.deployment` | every atom as operation 0; the DFABI hook on a mint and an FoP transfer |
-| [`LeaseGuard`](contracts/src/LeaseGuard.sol) | fail-closed lease and startup barrier around a BI outage (§9.6) | `bi.lease.keeper` | `bi.lease.keeper` renews; every core hook checks it before a new operation |
+| [`LeaseGuard`](contracts/src/LeaseGuard.sol) | fail-closed lease and startup barrier around a BI outage (§9.6) | `bi.lease.keeper` | `bi.lease.keeper` renews; `AssetRegistry` names that key; every core hook checks it before a new operation |
+
+`AssetRegistry` cannot be replaced, so its keys can ([`KeyRing`](contracts/src/KeyRing.sol)): two of the registrar, the
+approver and the recovery key agree on a new key for any role, and the new key accepts the role itself.
 
 In S4, [`apps/backend/s4/ledger-contracts.ts`](apps/backend/s4/ledger-contracts.ts) deploys these four from BI's node, once
 per chain. S3 files deploy their own.
@@ -228,7 +231,9 @@ backend never sees it (§3.4). BI uses one identity per function, so no single i
 |---|---|
 | `<series>.<instance>.notary` | Notary of one Asset Instance |
 | `bi.deployment` | deploys into hook groups, binds, activates |
-| `bi.asset.registrar` | writes `AssetRegistry` |
+| `bi.asset.registrar` | writes `AssetRegistry`; proposes a settlement factory and withdraws one |
+| `bi.approver` | admits a proposed settlement factory |
+| `bi.key.recovery` | agrees on the replacement of a key, and nothing else; kept off the daily node |
 | `bi.policy.admin` | policy parameters, Tranche and mint authorization, Series status, `REDEMPTION` Payment Authorizations |
 | `bi.rd.conversion.registrar` | registers and voids Conversion References; authorizes the **Proceeds Sweep** |
 | `bi.rd.minter`, `bi.dfabi.minter` | mint RD; mint DFABI to `bi.custodian` |

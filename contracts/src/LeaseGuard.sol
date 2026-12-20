@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {ILockableCapability} from "paladin/domains/interfaces/ILockableCapability.sol";
+import {AssetRegistry} from "./AssetRegistry.sol";
 
 // Besu `block.timestamp` at inclusion is the lease's clock (§6.6).
 // forge-lint: disable-start(block-timestamp)
@@ -28,19 +29,19 @@ contract LeaseGuard {
 
     event LeaseRenewed(uint64 validUntil);
 
-    /// @notice BI's backend's lease Signing Identity: the only renewer.
-    address public immutable keeper;
+    /// @notice Names the only renewer, BI's backend's lease Signing Identity, so a lost key never stops the instance for good.
+    AssetRegistry public immutable registry;
     /// @notice New operations run only before this Besu time.
     uint64 public validUntil;
 
-    constructor(address keeper_) {
-        if (keeper_ == address(0)) revert InvalidConfiguration();
-        keeper = keeper_;
+    constructor(AssetRegistry registry_) {
+        if (address(registry_) == address(0)) revert InvalidConfiguration();
+        registry = registry_;
     }
 
     /// @notice Renews the lease for `validFor` seconds from now (spec §6.2: 10 minutes, renewed every 5).
     function renew(uint64 validFor) external {
-        if (msg.sender != keeper) revert Unauthorized();
+        if (msg.sender != registry.keyOf(registry.LEASE_KEEPER())) revert Unauthorized();
         if (validFor == 0) revert InvalidTerm();
         validUntil = uint64(block.timestamp) + validFor;
         emit LeaseRenewed(validUntil);
