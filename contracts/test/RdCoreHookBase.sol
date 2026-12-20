@@ -57,8 +57,8 @@ abstract contract RdCoreHookBase is RegistryFixture {
     address atom = makeAddr("atom");
     address bri;
     uint256 briKey;
-    address mandiri = makeAddr("mandiri.rd.settlement");
-    address bca = makeAddr("bca.rd.settlement");
+    address mandiri;
+    address bca;
 
     AssetRegistry registry;
     LeaseGuard lease;
@@ -72,9 +72,15 @@ abstract contract RdCoreHookBase is RegistryFixture {
     /// The configured `CHAIN_ID` (spec §2.8): the sandbox's, as in the shared commitment vectors.
     uint256 chainId = 1337;
     uint256 references;
+    uint256 nonces;
+    mapping(address wallet => uint256) walletKeys;
 
     function setUp() public virtual {
-        (bri, briKey) = makeAddrAndKey("bri.rd.settlement");
+        (bri, mandiri, bca) =
+        (_wallet("bri.rd.settlement"), _wallet("mandiri.rd.settlement"), _wallet("bca.rd.settlement"));
+        briKey = walletKeys[bri];
+        _wallet("bi.rd.treasury");
+        _wallet("bi.recovery");
         registry = _newRegistry();
         lease = new LeaseGuard(registry);
         mandates = new MandateGuard();
@@ -90,6 +96,12 @@ abstract contract RdCoreHookBase is RegistryFixture {
         obligations = new RdObligation(hook, chainId);
         servicing = new RdServicing(hook, treasury, chainId);
         vm.stopPrank();
+    }
+
+    function _wallet(string memory name) internal returns (address wallet) {
+        uint256 key;
+        (wallet, key) = makeAddrAndKey(name);
+        walletKeys[wallet] = key;
     }
 
     function _configuration() internal view returns (RdCoreHook.Configuration memory) {
@@ -165,8 +177,11 @@ abstract contract RdCoreHookBase is RegistryFixture {
         Vm.Log[] memory logs = vm.getRecordedLogs();
         for (uint256 i; i < logs.length; i++) {
             if (logs[i].topics[0] != IPenteExternalCall.PenteExternalCall.selector) continue;
-            assertEq(logs[i].emitter, address(hook)); // no module calls Besu by itself
             address to = address(uint160(uint256(logs[i].topics[1])));
+            // A module calls nothing on Besu but the guard of the permissions it checks.
+            assertTrue(
+                logs[i].emitter == address(hook) || (logs[i].emitter == address(obligations) && to == address(mandates))
+            );
             if (to.code.length == 0) continue; // the Noto token is not modelled at S2
             vm.prank(group);
             (ok, ret) = to.call(abi.decode(logs[i].data, (bytes)));
@@ -235,6 +250,18 @@ abstract contract RdCoreHookBase is RegistryFixture {
             RdCoreHook.onCreateTransferLock,
             (from, id, from, amount, _to(to, amount), data, _prepared(NOTO_CREATE_LOCK))
         );
+    }
+
+    /// The payee's agreement to RD locked for it: what the `data` of a DvP lock carries.
+    function _accepted(address from, address to, uint256 amount) internal returns (bytes memory) {
+        return _accepted(
+            RdObligation.Acceptance(from, to, amount, uint64(block.timestamp + 300), keccak256(abi.encode(nonces++)))
+        );
+    }
+
+    function _accepted(RdObligation.Acceptance memory a) internal view returns (bytes memory) {
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(walletKeys[a.payee], obligations.acceptanceDigest(a));
+        return abi.encode(a.deadline, a.nonce, r, s, v);
     }
 
     function _burnLockCall(bytes32 id, address from, uint256 amount) internal view returns (bytes memory) {

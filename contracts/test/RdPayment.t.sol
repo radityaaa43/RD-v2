@@ -10,6 +10,8 @@ import {awardFingerprint} from "../src/AwardPayments.sol";
 import {KeyRing} from "../src/KeyRing.sol";
 import {LeaseGuard} from "../src/LeaseGuard.sol";
 import {CoreHook} from "../src/CoreHook.sol";
+import {DebitApproval, IRdObligation} from "../src/IRdModules.sol";
+import {DVP_CASH} from "../src/RdKinds.sol";
 import {RdCoreHook} from "../src/RdCoreHook.sol";
 import {AWARD_PAYMENT} from "../src/RdKinds.sol";
 import {RdObligation} from "../src/RdObligation.sol";
@@ -61,7 +63,9 @@ contract RdPaymentTest is RdCoreHookBase {
     }
 
     function test_pauseMarketFreezeAndEligibilityStopATransferAndALock() public {
-        bytes[2] memory calls = [_transferCall(bri, bri, mandiri, SEN, ""), _lockCall(LOCK, bri, mandiri, SEN, "")];
+        bytes[2] memory calls = [
+            _transferCall(bri, bri, mandiri, SEN, ""), _lockCall(LOCK, bri, mandiri, SEN, _accepted(bri, mandiri, SEN))
+        ];
         for (uint256 i; i < calls.length; i++) {
             _setPaused(true);
             _refused(notary, calls[i], _err(RdPolicy.TokenPaused.selector));
@@ -87,7 +91,7 @@ contract RdPaymentTest is RdCoreHookBase {
     // ---- Locks ----
 
     function test_aDelegatedLockIsSpentToItsPreparedRecipient() public {
-        _lockAndDelegate(LOCK, bri, mandiri, HALF, "");
+        _lockAndDelegate(LOCK, bri, mandiri, HALF, _accepted(bri, mandiri, HALF));
         assertEq(hook.balanceOf(bri), HALF);
         assertEq(hook.lockedBalanceOf(bri), HALF);
         assertEq(hook.incomingOf(mandiri), HALF);
@@ -101,7 +105,7 @@ contract RdPaymentTest is RdCoreHookBase {
     }
 
     function test_aCancelledLockReturnsToItsOwnerWhateverThePolicy() public {
-        _lockAndDelegate(LOCK, bri, mandiri, HALF, "");
+        _lockAndDelegate(LOCK, bri, mandiri, HALF, _accepted(bri, mandiri, HALF));
         _setPaused(true);
         _setFrozen(bri, true);
         _settle(LOCK, bri, HALF);
@@ -110,7 +114,7 @@ contract RdPaymentTest is RdCoreHookBase {
     }
 
     function test_theOwnerTakesBackALockWhateverThePolicy() public {
-        _transition(notary, _lockCall(LOCK, bri, mandiri, HALF, ""));
+        _transition(notary, _lockCall(LOCK, bri, mandiri, HALF, _accepted(bri, mandiri, HALF)));
         _refused(notary, _delegateCall(bri, LOCK, bri), _err(TransferLocks.NotRecovery.selector));
         _setPaused(true);
         _setFrozen(bri, true);
@@ -124,7 +128,7 @@ contract RdPaymentTest is RdCoreHookBase {
     }
 
     function test_aLockIsPreparedAgainOnlyBackToItsOwner() public {
-        _transition(notary, _lockCall(LOCK, bri, mandiri, HALF, ""));
+        _transition(notary, _lockCall(LOCK, bri, mandiri, HALF, _accepted(bri, mandiri, HALF)));
         _refused(notary, _backCall(bri, LOCK, bca, HALF), _err(CoreHook.Unsupported.selector));
         _refused(notary, _backCall(bri, LOCK, bri, HALF - SEN), _err(TransferLocks.AmountMismatch.selector));
         _refused(notary, _backCall(mandiri, LOCK, bri, HALF), _err(TransferLocks.NotLockOwner.selector));
@@ -156,11 +160,20 @@ contract RdPaymentTest is RdCoreHookBase {
             ),
             _err(TransferLocks.AmountMismatch.selector)
         );
+        bytes memory tooMuch = _lockCall(LOCK, bri, mandiri, AMOUNT + SEN, _accepted(bri, mandiri, AMOUNT + SEN));
         vm.expectRevert(); // arithmetic underflow
-        this.transitionThroughPente(address(hook), notary, _lockCall(LOCK, bri, mandiri, AMOUNT + SEN, ""));
-        _refused(notary, _lockCall(LOCK, bri, recovery, SEN, ""), _err(CoreHook.InvalidRecipient.selector));
-        _transition(notary, _lockCall(LOCK, bri, mandiri, SEN, ""));
-        _refused(notary, _lockCall(LOCK, bri, mandiri, SEN, ""), _err(TransferLocks.DuplicateLock.selector));
+        this.transitionThroughPente(address(hook), notary, tooMuch);
+        _refused(
+            notary,
+            _lockCall(LOCK, bri, recovery, SEN, _accepted(bri, recovery, SEN)),
+            _err(CoreHook.InvalidRecipient.selector)
+        );
+        _transition(notary, _lockCall(LOCK, bri, mandiri, SEN, _accepted(bri, mandiri, SEN)));
+        _refused(
+            notary,
+            _lockCall(LOCK, bri, mandiri, SEN, _accepted(bri, mandiri, SEN)),
+            _err(TransferLocks.DuplicateLock.selector)
+        );
     }
 
     function test_aLockWithAnUnknownPurposeIsRefused() public {
@@ -170,7 +183,7 @@ contract RdPaymentTest is RdCoreHookBase {
     }
 
     function test_anUnlockThatIsNeitherThePreparedSpendNorTheReturnIsRefused() public {
-        _lockAndDelegate(LOCK, bri, mandiri, HALF, "");
+        _lockAndDelegate(LOCK, bri, mandiri, HALF, _accepted(bri, mandiri, HALF));
         bytes memory err = _err(TransferLocks.UnexpectedUnlock.selector);
         _refused(notary, _settledCall(LOCK, _to(bca, HALF)), err);
         _refused(notary, _settledCall(LOCK, _to(mandiri, SEN)), err);
@@ -179,7 +192,13 @@ contract RdPaymentTest is RdCoreHookBase {
     }
 
     /// A lock that pays two Wallets: both count it as incoming, and both are paid.
+    /// No module agrees to one yet.
     function test_aLockMayPaySeveralWallets() public {
+        vm.mockCall(
+            address(obligations),
+            abi.encodeWithSelector(IRdObligation.authorizeDebit.selector),
+            abi.encode(DebitApproval(DVP_CASH, 0, 0, 0))
+        );
         INotoHooks.UnlockRecipient[] memory to = new INotoHooks.UnlockRecipient[](2);
         (to[0], to[1]) = (INotoHooks.UnlockRecipient(mandiri, SEN), INotoHooks.UnlockRecipient(bca, 2 * SEN));
         _transition(
@@ -201,7 +220,7 @@ contract RdPaymentTest is RdCoreHookBase {
 
     /// No plain key and no atom of an unknown factory ever holds a lock.
     function test_aLockGoesOnlyToAnAtomOfAnAdmittedFactory() public {
-        _transition(notary, _lockCall(LOCK, bri, mandiri, HALF, ""));
+        _transition(notary, _lockCall(LOCK, bri, mandiri, HALF, _accepted(bri, mandiri, HALF)));
         _onNoto(LOCK, true);
         address[3] memory others = [mandiri, makeAddr("another factory's atom"), group];
         for (uint256 i; i < others.length; i++) {
@@ -215,7 +234,7 @@ contract RdPaymentTest is RdCoreHookBase {
     }
 
     function test_pauseMarketAndFreezeStopTheHandOver() public {
-        _transition(notary, _lockCall(LOCK, bri, mandiri, HALF, ""));
+        _transition(notary, _lockCall(LOCK, bri, mandiri, HALF, _accepted(bri, mandiri, HALF)));
         bytes memory delegate = _delegateCall(bri, LOCK, atom);
         _setPaused(true);
         _refused(notary, delegate, _err(RdPolicy.TokenPaused.selector));
@@ -274,11 +293,11 @@ contract RdPaymentTest is RdCoreHookBase {
     // ---- The lease and the startup barrier ----
 
     function test_onceTheLeaseLapsesEveryNewOperationReverts() public {
-        _transition(notary, _lockCall("open", bri, mandiri, SEN, ""));
+        _transition(notary, _lockCall("open", bri, mandiri, SEN, _accepted(bri, mandiri, SEN)));
         vm.warp(block.timestamp + 601);
         bytes memory err = _err(LeaseGuard.LeaseLapsed.selector);
         _refused(notary, _transferCall(bri, bri, mandiri, SEN, ""), err);
-        _refused(notary, _lockCall(LOCK, bri, mandiri, SEN, ""), err);
+        _refused(notary, _lockCall(LOCK, bri, mandiri, SEN, _accepted(bri, mandiri, SEN)), err);
         _refused(notary, _burnLockCall(LOCK, bri, SEN), err);
         _refused(notary, _delegateCall(bri, "open", atom), err);
     }
@@ -294,7 +313,7 @@ contract RdPaymentTest is RdCoreHookBase {
     }
 
     function test_aDelegatedLockIsWatchedUntilItsCallback() public {
-        _lockAndDelegate(LOCK, bri, mandiri, HALF, "");
+        _lockAndDelegate(LOCK, bri, mandiri, HALF, _accepted(bri, mandiri, HALF));
         _onNoto(LOCK, false); // the atom ran while BI was away
         bytes memory transfer = _transferCall(bri, bri, mandiri, SEN, "");
         _refused(notary, transfer, abi.encodeWithSelector(LeaseGuard.UnprocessedUnlock.selector, LOCK));
@@ -305,13 +324,13 @@ contract RdPaymentTest is RdCoreHookBase {
     /// Any bank ends its own lock on Besu when it likes: until BI hears of it that bank waits, and nobody else does.
     function test_oneBanksUnlockStopsNoOtherBankAndNoMint() public {
         _fund(bca, AMOUNT);
-        _lockAndDelegate(LOCK, bri, mandiri, HALF, "");
-        _lockAndDelegate("bca 1", bca, mandiri, SEN, "");
+        _lockAndDelegate(LOCK, bri, mandiri, HALF, _accepted(bri, mandiri, HALF));
+        _lockAndDelegate("bca 1", bca, mandiri, SEN, _accepted(bca, mandiri, SEN));
         bytes32 second = "bca 2";
-        _lockAndDelegate(second, bca, mandiri, SEN, "");
+        _lockAndDelegate(second, bca, mandiri, SEN, _accepted(bca, mandiri, SEN));
         _onNoto(LOCK, false);
         _transition(notary, _transferCall(bca, bca, mandiri, SEN, ""));
-        _transition(notary, _lockCall("bca 3", bca, mandiri, SEN, ""));
+        _transition(notary, _lockCall("bca 3", bca, mandiri, SEN, _accepted(bca, mandiri, SEN)));
         _fund(mandiri, SEN);
         assertEq(hook.delegatedLocks().length, 3); // BI's own check after a restart still sees every one
         // Each owner's list keeps the rest as one of them ends.
@@ -348,7 +367,7 @@ contract RdPaymentTest is RdCoreHookBase {
     }
 
     function test_aFailedCallbackIsCorrectedByTheRecoveryIdentityOnly() public {
-        _lockAndDelegate(LOCK, bri, mandiri, HALF, "");
+        _lockAndDelegate(LOCK, bri, mandiri, HALF, _accepted(bri, mandiri, HALF));
         bytes memory correction = _correction(_locks(LOCK), _adjust(mandiri, INT_HALF));
         _refused(recovery, correction, abi.encodeWithSelector(LeaseGuard.LockStillActive.selector, LOCK));
         _onNoto(LOCK, false);
@@ -383,14 +402,14 @@ contract RdPaymentTest is RdCoreHookBase {
     }
 
     function test_onlyADelegatedLockIsDropped() public {
-        _transition(notary, _lockCall(LOCK, bri, mandiri, HALF, ""));
+        _transition(notary, _lockCall(LOCK, bri, mandiri, HALF, _accepted(bri, mandiri, HALF)));
         _onNoto(LOCK, false);
         _refused(recovery, _correction(_locks(LOCK), _adjust(bri, INT_HALF)), _err(TransferLocks.NotDelegated.selector));
     }
 
     /// Nobody but the obligation module spends a lock the group still holds (its use is tested with a later module).
     function test_onlyTheObligationModuleSpendsAHeldLock() public {
-        _transition(notary, _lockCall(LOCK, bri, mandiri, HALF, ""));
+        _transition(notary, _lockCall(LOCK, bri, mandiri, HALF, _accepted(bri, mandiri, HALF)));
         bytes memory spend = abi.encodeCall(ILockableCapability.spendLock, (LOCK, "", ""));
         address[3] memory others = [operator, notary, address(policy)];
         for (uint256 i; i < others.length; i++) {

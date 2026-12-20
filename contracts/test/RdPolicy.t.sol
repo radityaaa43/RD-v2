@@ -97,11 +97,15 @@ contract RdPolicyTest is RdCoreHookBase {
         _fund(bri, 10 * M);
         _fund(mandiri, 2 * M);
         _setLimit(RdPolicy.LimitType.HOLDING, 0, 4 * M);
-        _transition(notary, _lockCall("mandiri lock", mandiri, bca, M, "")); // 1M free, 1M locked
-        _transition(notary, _lockCall(LOCK, bri, mandiri, M, "")); // 1M incoming
+        _transition(notary, _lockCall("mandiri lock", mandiri, bca, M, _accepted(mandiri, bca, M))); // 1M free, 1M locked
+        _transition(notary, _lockCall(LOCK, bri, mandiri, M, _accepted(bri, mandiri, M))); // 1M incoming
         _transition(notary, _transfer(M)); // 4M: at the limit
         _refused(notary, _transfer(SEN), _above(RdPolicy.LimitType.HOLDING));
-        _refused(notary, _lockCall("lock 2", bri, mandiri, SEN, ""), _above(RdPolicy.LimitType.HOLDING));
+        _refused(
+            notary,
+            _lockCall("lock 2", bri, mandiri, SEN, _accepted(bri, mandiri, SEN)),
+            _above(RdPolicy.LimitType.HOLDING)
+        );
         _register("over", ISSUANCE, mandiri, SEN, 0);
         _refused(notary, _mintCall(minter, mandiri, SEN, "over"), _above(RdPolicy.LimitType.HOLDING));
 
@@ -114,8 +118,12 @@ contract RdPolicyTest is RdCoreHookBase {
         _setLimit(RdPolicy.LimitType.HOLDING, M, 0);
         _refused(notary, _transfer(4 * M + SEN), _below(RdPolicy.LimitType.HOLDING));
         _transition(notary, _transfer(2 * M));
-        _refused(notary, _lockCall(LOCK, bri, bca, 2 * M + SEN, ""), _below(RdPolicy.LimitType.HOLDING));
-        _transition(notary, _lockCall(LOCK, bri, bca, 2 * M, ""));
+        _refused(
+            notary,
+            _lockCall(LOCK, bri, bca, 2 * M + SEN, _accepted(bri, bca, 2 * M + SEN)),
+            _below(RdPolicy.LimitType.HOLDING)
+        );
+        _transition(notary, _lockCall(LOCK, bri, bca, 2 * M, _accepted(bri, bca, 2 * M)));
         _refused(notary, _burnLockCall("burn", bri, SEN), _below(RdPolicy.LimitType.HOLDING));
     }
 
