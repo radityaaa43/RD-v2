@@ -28,7 +28,7 @@ One TypeScript monorepo (pnpm workspaces), one backend image and one frontend im
 
 Each backend reads its Organization configuration from the JSON file named by `ORGANIZATION_CONFIG`
 (examples: `infra/local/organizations/`): identity, role (`bi` or `bank`) and Wallets with their Signing Identities.
-A bank needs exactly one `rd.settlement` and one `dfabi.holding` Wallet, BI one `rd.treasury` and one `custodian`;
+A bank needs exactly one `rd.settlement` and one `dfabi.holding` Wallet, BI one `rd.treasury`;
 further Wallets are free. The `bi` role switches on the BI-only modules; a bank backend refuses them with `403`.
 `CHAIN_ID` (required) is the EIP-712 chain id of every commitment; with `BESU_URL` set, the backend refuses to start when it is not its own Besu node's `eth_chainId`.
 Other settings: `DATABASE_URL`, `PORT`, `LOG_LEVEL`, `PALADIN_URL` (JSON-RPC of this Organization's own Paladin node), `BESU_URL` (JSON-RPC of its own Besu node, read only, for the Noto implementation integrity check of spec §8.7; without it no check runs), and `SEED_USER_PASSWORD`, which seeds one User per Business

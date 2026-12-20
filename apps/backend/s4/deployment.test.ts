@@ -3,6 +3,7 @@
 import { X509Certificate, randomUUID } from 'node:crypto';
 import { keccak256 } from 'ethers';
 import { describe, expect, test } from 'vitest';
+import { minutes, until } from './api.ts';
 import {
   frontendUrl,
   fromBackend,
@@ -47,10 +48,16 @@ describe('every stack runs against its own Organization\'s nodes (spec §3.3)', 
   test.each(orgs)('%s backend started against its own Paladin node, which names itself after the Organization', async (org) => {
     const env = await backendEnv(org);
     expect([env.PALADIN_URL, env.BESU_URL, env.IPFS_URL]).toEqual(Object.values(nodeUrls(org)));
-    const started = (await kubectl(namespaceOf(org), 'logs', 'deploy/backend'))
-      .split('\n')
-      .filter((line) => line.includes('"Paladin node"'))
-      .map((line) => (JSON.parse(line) as { paladin: unknown }).paladin);
+    // An earlier test may have restarted the backend a moment ago: it names its node once it has started.
+    const started = await until(
+      async () =>
+        (await kubectl(namespaceOf(org), 'logs', 'deploy/backend'))
+          .split('\n')
+          .filter((line) => line.includes('"Paladin node"'))
+          .map((line) => (JSON.parse(line) as { paladin: unknown }).paladin),
+      (nodes) => nodes.length > 0,
+      minutes(0.5),
+    );
     expect(started.at(-1)).toMatchObject({ ok: true, node: org });
     saveEvidence(`backend-start-${org}`, { org, nodes: nodeUrls(org), paladin: started.at(-1) });
   });
@@ -140,13 +147,13 @@ describe('the nodes the stacks use', () => {
 });
 
 describe('the ledger contracts every backend is configured with', () => {
-  test('every backend has the AssetRegistry, SettlementDeadlineGuard and RestrictedAtomFactory deployed once on this chain, and BI\'s backend the LeaseGuard', async () => {
+  test('every backend has the AssetRegistry, SettlementDeadlineGuard and RestrictedAtomFactory deployed once on this chain, and BI\'s backend the LeaseGuard, the MandateGuard and AwardPayments', async () => {
     const names = ['ASSET_REGISTRY_ADDRESS', 'ATOM_FACTORY_ADDRESS', 'SETTLEMENT_GUARD_ADDRESS'];
     const bi = (await resource<{ data: Record<string, string> }>(namespaceOf('bi'), 'configmap', 'ledger-contracts')).data;
-    expect(Object.keys(bi).sort()).toEqual([...names, 'LEASE_GUARD_ADDRESS'].sort());
+    expect(Object.keys(bi).sort()).toEqual([...names, 'AWARD_PAYMENTS_ADDRESS', 'LEASE_GUARD_ADDRESS', 'MANDATE_GUARD_ADDRESS'].sort());
     for (const org of orgs) {
       const contracts = (await resource<{ data: Record<string, string> }>(namespaceOf(org), 'configmap', 'ledger-contracts')).data;
-      // The same contracts for every Organization; only BI's backend renews the lease (spec §9.6).
+      // The same contracts for every Organization; only BI's backend renews the lease (spec §9.6) and deploys hooks that need the other two.
       expect(contracts).toEqual(org === 'bi' ? bi : Object.fromEntries(names.map((n) => [n, bi[n]])));
       const backend = await resource<Workload>(namespaceOf(org), 'deployment', 'backend');
       expect(backend.spec.template.spec.containers[0]!.envFrom).toContainEqual({ configMapRef: { name: 'ledger-contracts' } });

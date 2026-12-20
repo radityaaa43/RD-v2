@@ -6,7 +6,8 @@ import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinSc
 import { createPeerDirectory } from '../src/peers.ts';
 import { credentials, peerEntry } from './peer-stack.ts';
 import { startStack, type Session } from './stack.ts';
-import { leaseGuardAddress, retryAtOnce } from './issuance-stacks.ts';
+import { hookContracts, retryAtOnce } from './issuance-stacks.ts';
+import { couponPaymentRefusal, currentRdPolicy, mintPolicyRefusal, redemptionRefusal } from '../src/rd-policy.ts';
 import { approvedRdPolicyChange } from './rd-policy-change.ts';
 
 const rdTerms = {
@@ -36,7 +37,7 @@ async function biWithActiveRd() {
       // The banks of the approved Organization configuration (the peer directory).
       peers: createPeerDirectory(['bri', 'mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1'))),
     },
-    { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20, notoBaseline: ledger.baseline, leaseGuardAddress },
+    { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20, notoBaseline: ledger.baseline, ...hookContracts },
   );
   const operator = await stack.signIn('bi.operator');
   const approver = await stack.signIn('bi.approver');
@@ -82,7 +83,7 @@ describe('RD policy administration (FR-13)', () => {
     const res = await policy(admin);
 
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ policyVersion: 1, limits: limits(), paused: false, marketOpen: true, frozenWallets: [], eligibleWallets: [] });
+    expect(res.json()).toMatchObject({ policyVersion: 1, limits: limits(), paused: false, marketOpen: true, frozenWallets: [], suspendedWallets: [], eligibleWallets: [] });
     expect(env.hook.policyVersion).toBe(1);
     expect(env.hook.limits).toEqual(limits());
   });
@@ -100,11 +101,11 @@ describe('RD policy administration (FR-13)', () => {
   });
 
   it('lets a BI Policy Administrator change the limits without redeploy, as the next version on the hook, with maker and checker', async () => {
-    const made = await change({ change: 'limits', limits: limits({ perIssuance: RP_1M, perTransfer: RP_1M }) });
+    const made = await change({ change: 'limits', limits: limits({ perIssuance: RP_1M }) });
 
-    expect(made).toMatchObject({ version: 2, changedBy: admin.user.id, checkerId: env.approver.user.id, policy: { limits: limits({ perIssuance: RP_1M, perTransfer: RP_1M }) } });
+    expect(made).toMatchObject({ version: 2, changedBy: admin.user.id, checkerId: env.approver.user.id, policy: { limits: limits({ perIssuance: RP_1M }) } });
     expect(made!.transactionHash).toMatch(/^0x[0-9a-f]{64}$/);
-    expect(env.hook).toMatchObject({ policyVersion: 2, limits: limits({ perIssuance: RP_1M, perTransfer: RP_1M }) });
+    expect(env.hook).toMatchObject({ policyVersion: 2, limits: limits({ perIssuance: RP_1M }) });
   });
 
   it('versions pause, market status and Wallet freeze changes the same way', async () => {
@@ -186,11 +187,12 @@ describe('RD policy administration (FR-13)', () => {
     env.hook.policyVersion = 10;
   });
 
-  it('never drops an approved pause or freeze the hook refuses: it goes again until it lands, however often', async () => {
+  it('never drops an approved pause, freeze or suspension the hook refuses: it goes again until it lands, however often', async () => {
     await retryAtOnce(env.stack.pool);
     for (const [on, off] of [
       [{ change: 'pause', paused: true }, { change: 'pause', paused: false }],
       [{ change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: true }, { change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: false }],
+      [{ change: 'suspension', organizationId: 'bri', wallet: 'bri.rd.settlement', suspended: true }, { change: 'suspension', organizationId: 'bri', wallet: 'bri.rd.settlement', suspended: false }],
     ]) {
       const before = env.hook.policyVersion!;
       Object.assign(env.script, { refuse: /^(?!.*\/retry-[7-9]).*$/, refusal: 'Scripted' });
@@ -202,7 +204,7 @@ describe('RD policy administration (FR-13)', () => {
       expect(await change(off!)).toMatchObject({ version: before + 2 });
     }
     const { rows } = await env.stack.pool.query("SELECT status FROM incident WHERE kind = 'ledger-write-refused'");
-    expect(rows).toHaveLength(2); // raised at the fifth refusal, and the write went on
+    expect(rows).toHaveLength(3); // raised at the fifth refusal, and the write went on
     env.hook.policyVersion = 10;
     await env.stack.pool.query('DELETE FROM rd_policy_version WHERE version > 10');
   });
@@ -214,19 +216,53 @@ describe('RD policy administration (FR-13)', () => {
 
     const removed = await change({ change: 'eligibility', organizationId: 'mandiri', wallet: 'mandiri.rd.settlement', eligible: false });
     expect(removed).toMatchObject({ version: 12, policy: { eligibleWallets: [] } });
-    expect(env.hook.eligible.size).toBe(0);
+    expect(env.hook.eligible.has(env.ledger.addressOf('mandiri', 'mandiri.rd.settlement'))).toBe(false);
+  });
+
+  it('suspends a Wallet: the bank starts no RD Issuance or Redemption, and is still paid what it is owed', async () => {
+    const wallet = { organizationId: 'mandiri', wallet: 'mandiri.rd.settlement' };
+    await change({ change: 'eligibility', ...wallet, eligible: true });
+    expect(await change({ change: 'suspension', ...wallet, suspended: true })).toMatchObject({ version: 14, policy: { suspendedWallets: [wallet], eligibleWallets: [wallet] } });
+    const address = env.ledger.addressOf('mandiri', 'mandiri.rd.settlement');
+    expect(env.hook.suspended).toEqual(new Set([address]));
+
+    const current = await currentRdPolicy(env.stack.pool);
+    const bank = { organization_id: 'mandiri', wallet: 'mandiri.rd.settlement', amount: '100' };
+    expect(redemptionRefusal(current, bank)).toBe('The wallet is suspended');
+    expect(mintPolicyRefusal(current, { ...wallet, amount: '100', perIssuance: true })).toBe('The wallet is suspended');
+    expect(mintPolicyRefusal(current, { ...wallet, amount: '100', perIssuance: false })).toBeNull();
+    expect(couponPaymentRefusal(current, wallet)).toBeNull();
+
+    expect(await change({ change: 'suspension', ...wallet, suspended: false })).toMatchObject({ version: 15, policy: { suspendedWallets: [] } });
+    await change({ change: 'eligibility', ...wallet, eligible: false });
+    env.hook.policyVersion = 12;
+    await env.stack.pool.query('DELETE FROM rd_policy_version WHERE version > 12');
+  });
+
+  it('gives each limit of one change its own version, with the same maker and checker', async () => {
+    const made = await change({ change: 'limits', limits: limits({ perRedemption: RP_1M, perTransfer: RP_1M }) });
+
+    expect(made).toMatchObject({ version: 15, policy: { limits: limits({ perRedemption: RP_1M, perTransfer: RP_1M }) } });
+    const [transfer, redemption, issuance] = (await versions(supervisor)).json().items;
+    expect([issuance, redemption, transfer].map((v) => [v.version, v.policy.limits, v.changedBy, v.checkerId])).toEqual([
+      [13, limits(), admin.user.id, env.approver.user.id],
+      [14, limits({ perRedemption: RP_1M }), admin.user.id, env.approver.user.id],
+      [15, limits({ perRedemption: RP_1M, perTransfer: RP_1M }), admin.user.id, env.approver.user.id],
+    ]);
+    expect(env.hook).toMatchObject({ policyVersion: 15, limits: limits({ perRedemption: RP_1M, perTransfer: RP_1M }) });
   });
 });
 
-describe('RD hook policy functions (AC-13.2)', () => {
-  it('are exactly the limits, the four flags and eligibility: none reaches ledger scale or a Denomination', () => {
-    const { abi } = JSON.parse(readFileSync(new URL('../contracts/RdCoreHook.json', import.meta.url), 'utf8')) as {
+describe('RD policy module functions (AC-13.2)', () => {
+  it('are exactly the limits, the five flags and eligibility: none reaches ledger scale or a Denomination', () => {
+    const { abi } = JSON.parse(readFileSync(new URL('../contracts/RdPolicy.json', import.meta.url), 'utf8')) as {
       abi: { type: string; name?: string; stateMutability?: string; inputs?: { name: string }[] }[];
     };
     const writes = abi.filter((e) => e.type === 'function' && e.stateMutability !== 'view' && e.stateMutability !== 'pure');
-    const policy = writes.filter((f) => /^(set|initialize)/.test(f.name!));
 
-    expect(policy.map((f) => f.name).sort()).toEqual(['initializePolicy', 'setConversionPaused', 'setEligible', 'setFrozen', 'setLimits', 'setMarketOpen', 'setPaused']);
+    expect(writes.map((f) => f.name).sort()).toEqual([
+      'initializePolicy', 'setConversionPaused', 'setEligible', 'setFrozen', 'setLimit', 'setMarketOpen', 'setPaused', 'setSuspended', 'setWalletLimit', 'takeOver',
+    ]);
     expect(JSON.stringify(writes)).not.toMatch(/scale|decimals|denomination/i);
   });
 });

@@ -6,16 +6,15 @@
 import { id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { rdSigningIdentities } from '../src/instances.ts';
-import { paladinAdapter } from '../src/paladin.ts';
+import { paladinAdapter, type RegistryMetadata } from '../src/paladin.ts';
 import { clock, credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
 import type { Session } from '../test/stack.ts';
 import type { OrganizationConfig } from '../src/config.ts';
-import { DENOMINATION, deploySettlementFixture } from './settlement-fixture.ts';
-import { distribute, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { calendar, deploySettlementFixture, DENOMINATION, SRBI_ISSUED } from './settlement-fixture.ts';
+import { nodeOf, runId as run, saveEvidence } from './devnet.ts';
 
 const minutes = (n: number) => n * 60_000;
-const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
-const NOMINAL = DENOMINATION / 10_000n; // Rp1,000,000 per Denomination, in rupiah
+const NOMINAL = DENOMINATION / 10_000n; // Rp1,000,000,000 per Denomination, in rupiah
 const bank = (id: string, name: string): OrganizationConfig => ({
   id,
   name,
@@ -48,14 +47,15 @@ async function until<T>(read: () => Promise<T>, done: (value: T) => boolean, tim
 }
 
 describe('Secondary FoP between Bank BRI and Bank Mandiri on their own devnet nodes', () => {
-  const [biCreds, briCreds, mandiriCreds, bcaCreds] = [credentials('bi'), credentials('bri'), credentials('mandiri'), credentials('bca')] as const;
+  const [briCreds, mandiriCreds, bcaCreds] = [credentials('bri'), credentials('mandiri'), credentials('bca')] as const;
   const biPaladin = paladinAdapter(nodeOf('bi').paladinUrl);
   const briPaladin = paladinAdapter(nodeOf('bri').paladinUrl);
   const mandiriPaladin = paladinAdapter(nodeOf('mandiri').paladinUrl);
   const outsider = paladinAdapter(nodeOf('bca').paladinUrl);
   let f: Awaited<ReturnType<typeof deploySettlementFixture>>;
   let seriesCode: string;
-  let biStack: Awaited<ReturnType<typeof startPeerStack>>;
+  let biStack: Awaited<ReturnType<typeof deploySettlementFixture>>['biStack'];
+  let terms: RegistryMetadata;
   let briStack: Awaited<ReturnType<typeof startPeerStack>>;
   let mandiriStack: Awaited<ReturnType<typeof startPeerStack>>;
   let briOperator: Session;
@@ -106,38 +106,26 @@ describe('Secondary FoP between Bank BRI and Bank Mandiri on their own devnet no
   }
 
   const holding = async (adapter: typeof briPaladin, org: string) => BigInt(await adapter.notoBalance(f.srbi.noto, `${org}.dfabi.holding`));
-  const metadata = (m: { tradingCutoff?: number; freezeWindowStart?: number; freezeWindowEnd?: number }) =>
-    biPaladin.updateRegistryMetadata(`${run}/fop/metadata/${Date.now()}`, f.registry, rdSigningIdentities.registrar, f.srbi.instanceId, {
-      tradingCutoff: 0,
-      maturityDate: 0,
-      freezeWindowStart: 0,
-      freezeWindowEnd: 0,
-      paused: false,
-      ...m,
-    });
+  const metadata = (m: Partial<RegistryMetadata>) =>
+    biPaladin.updateRegistryMetadata(`${run}/fop/metadata/${Date.now()}`, f.contracts.assetRegistryAddress, rdSigningIdentities.registrar, f.srbi.instanceId, { ...terms, ...m });
 
   beforeAll(async () => {
-    f = await deploySettlementFixture(paladinOf('bi'), paladinOf('bri'));
-    seriesCode = `SRBI-${run}`;
-    // BI's policy: Bank Mandiri's DFABI Holding Wallet eligible, the market open; Bank BRI holds 10 Denominations, as after
-    // its Primary Award.
-    const mandiriHolding = await paladinOf('mandiri').getVerifiers('mandiri.dfabi.holding')[0]!.address();
-    await f.srbiPolicy('setEligible', { wallet: mandiriHolding, eligible_: true });
-    await f.srbiPolicy('setMarketOpen', { open: true });
-    const srbi = { noto: f.srbi.noto, hook: f.srbi.hook, group: { id: f.srbi.group.group.id, address: f.srbi.group.address } };
-    await distribute(biPaladin, `${run}/fop/seed`, srbi, 'bri.dfabi.holding@bri', (10n * DENOMINATION).toString());
+    // BI's side: the SRBI Series with its market open, both banks' Wallets eligible, and Bank BRI its first holder.
+    f = await deploySettlementFixture({ bi: biPaladin, bri: briPaladin, mandiri: mandiriPaladin }, 'bri');
+    ({ biStack } = f);
+    seriesCode = f.srbi.seriesCode;
+    terms = (await biPaladin.registryEntry(f.contracts.assetRegistryAddress, f.srbi.instanceId)).metadata;
 
-    const config = { assetRegistryAddress: f.registry, settlementGuardAddress: f.guard, registryPollMs: 2000, ledgerPollMs: 1000 };
-    [biStack, briStack, mandiriStack] = await Promise.all([
-      startPeerStack('bi', biCreds, { paladin: biPaladin }, config),
+    const config = { ...f.contracts, registryPollMs: 2000, ledgerPollMs: 1000 };
+    [briStack, mandiriStack] = await Promise.all([
       startPeerStack('bank', briCreds, { paladin: briPaladin }, config),
       startPeerStack('bank', mandiriCreds, { paladin: mandiriPaladin }, { ...config, organization: bank('mandiri', 'Bank Mandiri') }),
     ]);
     await biStack.reloadPeers([peerEntry(briCreds, briStack.url), peerEntry(mandiriCreds, mandiriStack.url), peerEntry(bcaCreds, 'https://127.0.0.1:1')]);
-    await briStack.reloadPeers([peerEntry(biCreds, biStack.url), peerEntry(mandiriCreds, mandiriStack.url)]);
-    await mandiriStack.reloadPeers([peerEntry(biCreds, biStack.url), peerEntry(briCreds, briStack.url)]);
+    await briStack.reloadPeers([peerEntry(f.biCreds, biStack.url), peerEntry(mandiriCreds, mandiriStack.url)]);
+    await mandiriStack.reloadPeers([peerEntry(f.biCreds, biStack.url), peerEntry(briCreds, briStack.url)]);
     // BI's Business Calendar version 1, as Bank BRI received it; Bank Mandiri fetches it from BI when it needs it.
-    for (const s of [biStack, briStack]) await s.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
+    await briStack.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
     [briOperator, briApprover, mandiriOperator, mandiriApprover, supervisor] = await Promise.all([
       briStack.stack.signIn('bank.operator'),
       briStack.stack.signIn('bank.approver'),
@@ -152,7 +140,7 @@ describe('Secondary FoP between Bank BRI and Bank Mandiri on their own devnet no
         minutes(3),
       );
     }
-    await until(() => holding(briPaladin, 'bri'), (b) => b === 10n * DENOMINATION, minutes(2));
+    await until(() => holding(briPaladin, 'bri'), (b) => b === SRBI_ISSUED, minutes(2));
   }, minutes(25));
 
   afterAll(async () => {
@@ -167,8 +155,8 @@ describe('Secondary FoP between Bank BRI and Bank Mandiri on their own devnet no
     expect(bri!.history.map((h) => h.status)).toEqual(['PROPOSED', 'ACCEPTED', 'TRANSFER_PENDING', 'LEDGER_SETTLED', 'SETTLED']);
     expect(mandiri).toMatchObject({ status: 'SETTLED', ledger: bri!.ledger });
 
-    // Canonical state on each party's own node: Rp2 m left Bank BRI's holding for Bank Mandiri's.
-    expect(await holding(briPaladin, 'bri')).toBe(8n * DENOMINATION);
+    // Canonical state on each party's own node: Rp2 bn left Bank BRI's holding for Bank Mandiri's.
+    expect(await holding(briPaladin, 'bri')).toBe(SRBI_ISSUED - 2n * DENOMINATION);
     expect(await holding(mandiriPaladin, 'mandiri')).toBe(2n * DENOMINATION);
     // No atom and no RD leg: the transaction holds the one Noto transfer, no lock.
     const receipt = await biPaladin.notoTransfers(f.srbi.noto, bri!.ledger!.blockNumber);

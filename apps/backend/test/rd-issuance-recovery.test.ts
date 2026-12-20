@@ -105,7 +105,7 @@ describe('RD Issuance failure handling and recovery', () => {
   });
 
   it('answers a duplicate conversion.request with the same Conversion Reference, before the outcome (#79)', async () => {
-    env.ledger.ledgerBarrierClosed = true; // keeps the issuance short of its outcome
+    env.ledger.leaseLapsed = true; // keeps the issuance short of its outcome
     const requestId = await env.requestIssuance('670000000');
     await env.bri.deliver();
     await env.bi.process();
@@ -119,7 +119,7 @@ describe('RD Issuance failure handling and recovery', () => {
     expect(await env.atBri(requestId)).toMatchObject({ conversionReference: held.conversionReference, status: expect.not.stringMatching(/ISSUED|VOIDED/) });
     expect(await env.atBi(requestId)).toHaveLength(1);
 
-    env.ledger.ledgerBarrierClosed = false;
+    env.ledger.leaseLapsed = false;
     await env.biUntil(requestId, (c) => c.status === 'ISSUED');
     await env.bi.deliver();
     await env.bri.process();
@@ -170,16 +170,16 @@ describe('RD Issuance failure handling and recovery', () => {
     }
   };
 
-  it('holds a mint the ledger barrier reverts and issues it once the barrier opens, never failing the issuance (§9.6)', async () => {
-    env.ledger.ledgerBarrierClosed = true;
+  it('holds a mint the lapsed lease reverts and issues it once the lease is renewed, never failing the issuance (§9.6)', async () => {
+    env.ledger.leaseLapsed = true;
     const before = mints();
     const requestId = await env.requestIssuance('650000000');
     await env.bri.deliver();
     await env.bi.process();
 
-    const held = await env.biUntil(requestId, (c) => c.status === 'MINT_PENDING' && /ledger barrier/.test(c.failure ?? ''));
+    const held = await env.biUntil(requestId, (c) => c.status === 'MINT_PENDING' && /lapsed lease/.test(c.failure ?? ''));
     expect(held.attempt).toMatchObject({ status: 'PENDING' });
-    env.ledger.ledgerBarrierClosed = false;
+    env.ledger.leaseLapsed = false;
     await env.bi.process();
     await env.biUntil(requestId, (c) => c.status === 'ISSUED');
     expect(mints()).toBe(before + 1);

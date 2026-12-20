@@ -6,10 +6,11 @@ import {AssetRegistry} from "./AssetRegistry.sol";
 // Besu `block.timestamp` at inclusion is the clock every party must respect here (§6.6).
 // forge-lint: disable-start(block-timestamp)
 /// @title SettlementDeadlineGuard
-/// @notice The public settlement guard (spec §4.6): the first operation of every atom, and the FoP check the DFABI
-///         hook calls. It reads Besu `block.timestamp`, never Pente time, and the registry. It guards execution only:
+/// @notice The public settlement guard (spec §4.6): the first operation of every atom, and what the hook of a Series
+///         asks of Besu when it issues, transfers free of payment or redeems. It reads Besu `block.timestamp`, never Pente time, and the registry. It guards execution only:
 ///         nothing here is ever on the cancellation or recovery path. Freeze, pause and market close do not stop a
-///         delegated atom (§6.4); only its deadline and a `COMPROMISED` or `RETIRED` instance do.
+///         delegated atom (§6.4); only its deadline and a suspended, `COMPROMISED` or `RETIRED` instance do. A
+///         suspended Series still redeems: what it owes does not wait for an incident.
 contract SettlementDeadlineGuard {
     enum Kind {
         PRIMARY,
@@ -20,6 +21,7 @@ contract SettlementDeadlineGuard {
     error InstanceNotRegistered(bytes32 instanceId);
     error InstanceCompromised(bytes32 instanceId);
     error InstanceRetired(bytes32 instanceId);
+    error InstanceSuspended(bytes32 instanceId);
     error DeadlinePassed();
     error TradingCutoffPassed();
     error InsideFreezeWindow();
@@ -32,17 +34,15 @@ contract SettlementDeadlineGuard {
     }
 
     /// @notice Reverts unless an atom of `kind` may execute now. `deadline` is `D_trade` for a Primary Award or a
-    ///         secondary DvP and `D_redemption` for a Redemption; `createdAt` is the atom's creation time, which the
+    ///         secondary DvP and `D_redemption` for a Redemption, whose date the hook of the Series checks; `createdAt` is the atom's creation time, which the
     ///         factory fixes, so `D_freeze` is the start of the first freeze window after the trade was priced.
     function checkAtom(Kind kind, bytes32 seriesInstance, bytes32 rdInstance, uint64 deadline, uint64 createdAt)
         external
         view
     {
-        AssetRegistry.Metadata memory series = _live(seriesInstance);
-        _live(rdInstance);
-        if (kind == Kind.REDEMPTION && (series.maturityDate == 0 || block.timestamp < series.maturityDate)) {
-            revert NotMatured();
-        }
+        AssetRegistry.Metadata memory series =
+            kind == Kind.REDEMPTION ? _live(seriesInstance) : _inService(seriesInstance);
+        _inService(rdInstance);
         if (block.timestamp >= deadline) revert DeadlinePassed();
         if (kind == Kind.SECONDARY) {
             _beforeCutoff(series);
@@ -63,17 +63,32 @@ contract SettlementDeadlineGuard {
     ///         enforce a trade deadline, which would come from untrusted transfer data. An unregistered or
     ///         `COMPROMISED` Series is refused, as for an atom.
     function checkTransfer(bytes32 seriesInstance) external view {
-        AssetRegistry.Metadata memory series = _live(seriesInstance);
+        AssetRegistry.Metadata memory series = _inService(seriesInstance);
         _beforeCutoff(series);
         if (block.timestamp >= series.freezeWindowStart && block.timestamp < series.freezeWindowEnd) {
             revert InsideFreezeWindow();
         }
     }
 
-    /// @notice The DFABI mint check, from the hook in the same Besu transaction as the Noto mint: no mint from the trading
-    ///         cutoff on (spec §5.11), on Besu time. A freeze window does not stop it: a mint reaches only `bi.custodian`.
-    function checkMint(bytes32 seriesInstance) external view {
-        _beforeCutoff(_live(seriesInstance));
+    /// @notice The issuance check, from the hook as it makes a mint-lock and as it hands one over: before the Award's
+    ///         deadline, which is also its atom's, and before the trading cutoff (spec §5.11). A freeze window does not
+    ///         stop it.
+    function checkMint(bytes32 seriesInstance, uint64 deadline) external view {
+        _beforeCutoff(_inService(seriesInstance));
+        if (block.timestamp >= deadline) revert DeadlinePassed();
+    }
+
+    /// @notice The redemption check, from the hook in the transaction of the burn: not before `due`, or, if that is zero,
+    ///         before the maturity date of the Series.
+    function checkRedemption(bytes32 seriesInstance, uint64 due) external view {
+        AssetRegistry.Metadata memory series = _live(seriesInstance);
+        if (due == 0) due = series.maturityDate;
+        if (due == 0 || block.timestamp < due) revert NotMatured();
+    }
+
+    function _inService(bytes32 instanceId) internal view returns (AssetRegistry.Metadata memory metadata) {
+        metadata = _live(instanceId);
+        if (metadata.suspended) revert InstanceSuspended(instanceId);
     }
 
     function _live(bytes32 instanceId) internal view returns (AssetRegistry.Metadata memory) {

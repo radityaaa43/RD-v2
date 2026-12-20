@@ -5,6 +5,7 @@ import { call, clock, credentials, peerEntry, signed, startPeerStack } from './p
 import { startStack, type Session } from './stack.ts';
 
 const weekdays = [1, 2, 3, 4, 5];
+const cutOffWarning = '16:00';
 const christmas = { date: '2026-12-25', name: 'Hari Raya Natal' };
 const newYear = { date: '2027-01-01', name: 'Tahun Baru Masehi' };
 
@@ -20,7 +21,7 @@ describe("BI's Business Calendar", () => {
   });
   afterAll(() => bi?.stop());
 
-  const propose = (body: object = { businessDays: weekdays, holidays: [christmas] }, session = operator) =>
+  const propose = (body: object = { businessDays: weekdays, holidays: [christmas], cutOffWarning }, session = operator) =>
     bi.app.inject({ method: 'POST', url: '/v1/calendar-changes', ...session, payload: body });
   const decide = (id: string, decision: 'approve' | 'reject', session = approver) =>
     bi.app.inject({ method: 'POST', url: `/v1/calendar-changes/${id}/${decision}`, ...session });
@@ -30,7 +31,7 @@ describe("BI's Business Calendar", () => {
   it('lets a BI Operator propose a change and a BI Approver approve it into a version that takes effect the next business day', async () => {
     const proposed = await propose();
     expect(proposed.statusCode).toBe(201);
-    expect(proposed.json()).toMatchObject({ status: 'pending', makerId: operator.user.id, version: null, businessDays: weekdays, holidays: [christmas] });
+    expect(proposed.json()).toMatchObject({ status: 'pending', makerId: operator.user.id, version: null, businessDays: weekdays, holidays: [christmas], cutOffWarning });
 
     const res = await decide(proposed.json().id, 'approve');
 
@@ -43,6 +44,7 @@ describe("BI's Business Calendar", () => {
       timezone: 'Asia/Jakarta',
       businessDays: weekdays,
       holidays: [christmas],
+      cutOffWarning: '16:00',
       acknowledgedBy: [],
     });
   });
@@ -61,7 +63,7 @@ describe("BI's Business Calendar", () => {
   it('counts the next business day with the version in effect, skipping its holidays', async () => {
     clock.at = new Date('2026-12-24T03:00:00Z'); // Thursday; Friday 25 December is a holiday in force
     try {
-      const { version } = await approved({ businessDays: weekdays, holidays: [christmas, newYear] });
+      const { version } = await approved({ businessDays: weekdays, holidays: [christmas, newYear], cutOffWarning });
 
       expect((await read(`/v1/calendar-versions/${version}`)).json().effectiveDate).toBe('2026-12-28');
       expect((await read('/v1/calendar-versions/current')).json().version).toBe(version - 1); // not yet in effect
@@ -128,12 +130,14 @@ describe("BI's Business Calendar", () => {
   });
 
   it.each([
-    ['a weekday outside 1–7', { businessDays: [0, 1], holidays: [] }],
-    ['a repeated weekday', { businessDays: [1, 1], holidays: [] }],
-    ['no business day', { businessDays: [], holidays: [] }],
-    ['a holiday that is not a date', { businessDays: weekdays, holidays: [{ date: '25-12-2026', name: 'Natal' }] }],
-    ['a holiday without a name', { businessDays: weekdays, holidays: [{ date: '2026-12-25' }] }],
-    ['an effective date chosen by the maker', { businessDays: weekdays, holidays: [], effectiveDate: '2026-12-19' }],
+    ['a weekday outside 1–7', { businessDays: [0, 1], holidays: [], cutOffWarning }],
+    ['a repeated weekday', { businessDays: [1, 1], holidays: [], cutOffWarning }],
+    ['no business day', { businessDays: [], holidays: [], cutOffWarning }],
+    ['a holiday that is not a date', { businessDays: weekdays, holidays: [{ date: '25-12-2026', name: 'Natal' }], cutOffWarning }],
+    ['a holiday without a name', { businessDays: weekdays, holidays: [{ date: '2026-12-25' }], cutOffWarning }],
+    ['no cut-off warning time', { businessDays: weekdays, holidays: [] }],
+    ['a cut-off warning that is no time of day', { businessDays: weekdays, holidays: [], cutOffWarning: '24:00' }],
+    ['an effective date chosen by the maker', { businessDays: weekdays, holidays: [], cutOffWarning, effectiveDate: '2026-12-19' }],
   ])('refuses a proposal with %s', async (_, body) => {
     expect((await propose(body)).statusCode).toBe(400);
   });
@@ -165,7 +169,7 @@ describe('Business Calendar distribution between BI and Bank BRI', () => {
   const approveAt = async (at: string, holidays: object[]) => {
     clock.offsetMs = Date.parse(at) - Date.now();
     try {
-      const { id } = (await bi.stack.app.inject({ method: 'POST', url: '/v1/calendar-changes', ...operator, payload: { businessDays: weekdays, holidays } })).json();
+      const { id } = (await bi.stack.app.inject({ method: 'POST', url: '/v1/calendar-changes', ...operator, payload: { businessDays: weekdays, holidays, cutOffWarning } })).json();
       return (await bi.stack.app.inject({ method: 'POST', url: `/v1/calendar-changes/${id}/approve`, ...approver })).json().version as number;
     } finally {
       clock.offsetMs = 0;
@@ -187,7 +191,7 @@ describe('Business Calendar distribution between BI and Bank BRI', () => {
     expect(await bri.process()).toBe(1);
 
     expect(await versionsAtBri()).toEqual([
-      { identifier: 'IDJA', version, effectiveDate: '2026-12-21', timezone: 'Asia/Jakarta', businessDays: weekdays, holidays: [christmas], acknowledgedBy: [] },
+      { identifier: 'IDJA', version, effectiveDate: '2026-12-21', timezone: 'Asia/Jakarta', businessDays: weekdays, holidays: [christmas], cutOffWarning, acknowledgedBy: [] },
     ]);
     expect((await bri.deliver()).delivered).toHaveLength(1);
     expect(await bi.process()).toBe(1);
@@ -247,7 +251,7 @@ describe('Business Calendar distribution between BI and Bank BRI', () => {
   it('stores no calendar.version a bank sends', async () => {
     const mandiri = credentials('mandiri');
     await bri.reloadPeers([peerEntry(biCreds, bi.url), peerEntry(mandiri, 'https://127.0.0.1:1')]);
-    const forged = { identifier: 'IDJA', version: 50, effectiveDate: '2026-12-30', timezone: 'Asia/Jakarta', businessDays: weekdays, holidays: [] };
+    const forged = { identifier: 'IDJA', version: 50, effectiveDate: '2026-12-30', timezone: 'Asia/Jakarta', businessDays: weekdays, holidays: [], cutOffWarning };
     try {
       await call(bri.url, mandiri, 'POST', '/v1/messages', signed(mandiri, 'bri', { messageType: 'calendar.version', payload: forged }));
       await bri.process();

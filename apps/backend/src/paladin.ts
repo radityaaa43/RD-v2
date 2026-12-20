@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import type paladinSdk from '@lfdecentralizedtrust/paladin-sdk';
 import { Algorithms, notoConstructorABI, TransactionType, Verifiers } from '@lfdecentralizedtrust/paladin-sdk';
 import type { ITransactionInput } from '@lfdecentralizedtrust/paladin-sdk';
-import { AbiCoder, dataSlice, id as eventTopic, Interface, keccak256, type JsonFragment } from 'ethers';
+import { AbiCoder, dataSlice, encodeBytes32String, id as eventTopic, Interface, keccak256, type JsonFragment } from 'ethers';
 
 // The SDK is CommonJS exporting its client as `exports.default`. Node and Vitest disagree on what a default import of it
 // gives; require gives the same everywhere.
@@ -28,48 +28,56 @@ export interface HookGroup {
   address: string;
 }
 
-/** The RD core hook's constructor (#76): Signing Identity names, resolved by the node, plus the registry binding. */
-export interface CoreHookArguments {
+/** What every core hook is configured with (CoreHook.Common): Signing Identity names, resolved by the node, and public contracts. */
+export interface CommonHookArguments {
   deployer: string;
   notary: string;
-  minter: string;
-  conversionRegistrar: string;
   policyAdmin: string;
-  /** `bi.rd.redemption`: the only delegate of an RD Redemption burn-lock. */
-  redemptionDelegate: string;
-  /** `bi.coupon.servicer`: the coupon Payment Authorizations, nothing else. */
-  couponServicer: string;
+  /** The second key: confirms a module, approves an Award, declares an instance COMPROMISED. */
+  approver: string;
+  /** Agrees on the replacement of a key, nothing else. */
+  keyRecovery: string;
   /** The recovery identity: mirror correction only (spec §9.7). */
   recovery: string;
-  /** `bi.rd.treasury`: the Treasury Wallet, whose locks pay out only under a payment authorization (spec §5.10). */
-  treasury: string;
   registry: string;
   /** The lease guard on Besu (spec §9.6), checked before every new operation. */
   leaseGuard: string;
-  /** The configured `CHAIN_ID` (spec §2.8): the commitment domain of the coupon Payment Authorizations. */
-  chainId: number;
+  mandateGuard: string;
+  awardPayments: string;
   instanceId: string;
 }
 
-/**
- * The DFABI core hook's configuration (#90): Signing Identity names, resolved by the node, the public contracts it is
- * bound to, its Contract Module and the Series Denomination in raw ledger units.
- */
-export interface DfabiHookArguments {
-  deployer: string;
-  notary: string;
+export interface CoreHookArguments extends CommonHookArguments {
   minter: string;
-  custodian: string;
-  policyAdmin: string;
+  conversionRegistrar: string;
+  /** `bi.rd.redemption`: the only delegate of an RD Redemption burn-lock. */
+  redemptionDelegate: string;
+  /** `bi.coupon.servicer`: the Payment Authorizations, nothing else. */
   couponServicer: string;
-  recovery: string;
-  registry: string;
+  /** Relays the debits a bank signed for. */
+  operator: string;
+}
+
+export interface DfabiHookArguments extends CommonHookArguments {
+  minter: string;
+  couponServicer: string;
+  /** Burns a holding as its holder is redeemed. */
+  redeemer: string;
   guard: string;
-  leaseGuard: string;
-  instanceId: string;
-  module: string;
+  /** The RD Asset Instance that pays for this Series. */
+  rdInstance: string;
+  /** Raw ledger units. */
   denomination: string;
 }
+
+/** The replaceable contracts of a hook group (ADR-0025, ADR-0026), each by the slot its core hook holds it in. */
+export const hookModules = {
+  RdPolicy: 'RdPolicy',
+  RdObligation: 'RdObligation',
+  RdServicing: 'RdServicing',
+  CashflowModule: 'SeriesModule',
+} as const;
+export type HookModule = keyof typeof hookModules;
 
 /** The two core hooks: RD's tracks activation in `active`, the DFABI hook in its lifecycle `status`. */
 export type HookKind = 'rd' | 'dfabi';
@@ -91,50 +99,75 @@ export interface NotoInspection {
   notary: string;
 }
 
-/**
- * Deployment-time and policy methods of the contracts in a hook group: `bindHook` is the Contract Module's; `setPaused` is
- * the hook pause, versioned on the RD core hook (#83), unversioned on the DFABI core hook.
- */
-export type DfabiPolicyMethod = 'approveTranche' | 'authorizeMint' | 'setEligible' | 'setFrozen' | 'setPaused' | 'setMarketOpen';
+/** A policy change on a Series' hook: versioned, one after the other. */
+export type DfabiPolicyMethod = 'setEligible' | 'setFrozen' | 'setPaused' | 'setMarketOpen';
 
-export type HookMethod =
-  | 'bindNoto'
-  | 'initializePolicy'
-  | 'activate'
-  | 'bindHook'
-  | 'approveTranche'
-  | 'authorizeMint'
-  | 'registerConversionReference'
-  | 'voidConversionReference'
-  | 'authorizeProceedsSweep'
-  | 'setLimits'
-  | 'setPaused'
-  | 'setMarketOpen'
-  | 'setFrozen'
-  | 'setEligible'
-  | 'setConversionPaused'
-  | 'registerCouponEvent'
-  | 'recordEntitlementPayment'
-  | 'registerPaymentAuthorization'
-  | 'setStatus'
-  | 'registerCouponFundingReference'
-  | 'registerRedemptionFundingReference'
-  | 'authorizeCouponPayments'
-  | 'correctMirror';
+/** What BI's Signing Identities call in a hook group, and the contract that answers: a core hook, or the module it holds. */
+const hookMethods = {
+  bindNoto: 'DfabiCoreHook',
+  activate: 'DfabiCoreHook',
+  correctMirror: 'DfabiCoreHook',
+  installModules: 'RdCoreHook',
+  registerConversionReference: 'RdCoreHook',
+  voidConversionReference: 'RdCoreHook',
+  initializePolicy: 'RdPolicy',
+  setLimit: 'RdPolicy',
+  setPaused: 'RdPolicy',
+  setConversionPaused: 'RdPolicy',
+  setMarketOpen: 'RdPolicy',
+  setFrozen: 'RdPolicy',
+  setEligible: 'RdPolicy',
+  setSuspended: 'RdPolicy',
+  authorize: 'RdServicing',
+  installModule: 'DfabiCoreHook',
+  initializeSeriesPolicy: 'DfabiCoreHook',
+  setStatus: 'DfabiCoreHook',
+  proposeAward: 'DfabiCoreHook',
+  approveAward: 'DfabiCoreHook',
+  expireAward: 'DfabiCoreHook',
+  approveTranche: 'CashflowModule',
+  setPayee: 'CashflowModule',
+  setSeriesSuspended: 'CashflowModule',
+  registerEvent: 'CashflowModule',
+  recordEntitlementPayment: 'CashflowModule',
+} as const;
+export type HookMethod = keyof typeof hookMethods;
+/** Methods of a Series that share their name with one of RD. */
+const named: Partial<Record<HookMethod, string>> = { initializeSeriesPolicy: 'initializePolicy', setSeriesSuspended: 'setSuspended' };
 
-/** A Coupon Event's funding in the RD hook (RdCoreHook.CouponFunding): raw units; `commitment` zero until authorized. */
-export interface CouponFunding {
-  treasury: string;
+/** An event's funding in the RD hook (RdServicing.Funding): raw units; `commitment` zero until authorized. */
+export interface EventFunding {
+  wallet: string;
   amount: string;
   reserved: string;
   commitment: string;
 }
 
-/** A Payment Authorization's lifecycle in the RD core hook (RdCoreHook.AuthorizationStatus, spec §5.10). */
+/** A Payment Authorization's lifecycle in the RD hook (RdServicing.AuthorizationStatus, spec §5.10). */
 export const authorizationStatuses = ['NONE', 'AUTHORIZED', 'RESERVED', 'CONSUMED', 'RELEASED'] as const;
 export type AuthorizationStatus = (typeof authorizationStatuses)[number];
-/** RdCoreHook.PaymentType. */
-export const paymentTypes = { COUPON: 0, REDEMPTION: 1, ISSUANCE_PROCEEDS_SWEEP: 2 } as const;
+/** What an RD movement is for (RdKinds.sol), as the hook takes it. */
+export const rdKinds = {
+  ISSUANCE: encodeBytes32String('ISSUANCE'),
+  PROCEEDS_SWEEP: encodeBytes32String('PROCEEDS_SWEEP'),
+  COUPON: encodeBytes32String('COUPON'),
+  PRINCIPAL: encodeBytes32String('PRINCIPAL'),
+  AWARD_PAYMENT: encodeBytes32String('AWARD_PAYMENT'),
+} as const;
+/** What a Series' lock is for (ISeriesModule.sol). */
+export const lockPurposes = { DVP: encodeBytes32String('DVP') } as const;
+/** CashflowModule.Kind. */
+export const cashflowKinds = { INTEREST: 1, REDEMPTION: 5 } as const;
+/** CashflowModule's 1: the whole principal outstanding, and a price at par. */
+export const par = (10n ** 18n).toString();
+/** The `data` of the burn of a redeemed holding: the event that lists it, the atom that pays for it and the payment's salt. */
+export const redemptionData = (eventId: string, atom: string, salt: string) => AbiCoder.defaultAbiCoder().encode(['bytes32', 'address', 'bytes32'], [eventId, atom, salt]);
+/**
+ * The `data` of an RD lock that pays for units: an Award's issuance, or the burn of a redeemed holding. Four words, of which
+ * the RD hook records a fingerprint on Besu for the Series' hook to ask for (AwardPayments.sol).
+ */
+export const paymentData = (p: { first: string; seriesNoto: string; reference: string; salt: string }) =>
+  AbiCoder.defaultAbiCoder().encode(['bytes32', 'address', 'bytes32', 'bytes32'], [p.first, p.seriesNoto, p.reference, p.salt]);
 
 /** A Conversion Reference in the RD hook's private state (RdCoreHook.ReferenceStatus). */
 export const referenceStatuses = ['NONE', 'REGISTERED', 'USED', 'VOIDED'] as const;
@@ -205,6 +238,8 @@ export type RegistryStatus = (typeof registryStatuses)[number];
 /** An `AssetRegistry` registration (spec §2.6), immutable once registered. */
 export interface Registration {
   seriesCode: string;
+  assetType: string;
+  isin: string;
   termsVersion: string;
   termsManifestCid: string;
   moduleVersion: string;
@@ -219,7 +254,8 @@ export interface RegistryMetadata {
   maturityDate: number;
   freezeWindowStart: number;
   freezeWindowEnd: number;
-  paused: boolean;
+  /** BI stopped the instance: the settlement guard refuses everything new; lifted again, unlike COMPROMISED. */
+  suspended: boolean;
 }
 
 export interface RegistryEntry {
@@ -307,22 +343,21 @@ export interface PaladinAdapter {
   createHookGroup(key: string, notary: string): Promise<HookGroup & { receipt: LedgerReceipt }>;
   /** Deploys the RD core hook into a group, inactive. */
   deployCoreHook(key: string, group: HookGroup, args: CoreHookArguments): Promise<LedgerReceipt>;
-  /** Deploys a Contract Module (by its exported artifact name) into a group; it serves no hook until bound. */
-  /** `chainId`: the configured `CHAIN_ID`, for a module whose constructor takes it (the Fixed Coupon Module, spec §2.8). */
-  deployModule(key: string, group: HookGroup, deployer: string, artifact: string, chainId: number): Promise<LedgerReceipt>;
+  /** Deploys a module for a hook into its group; it serves the hook once installed. `treasury`: `bi.rd.treasury`, for a module that takes it. */
+  deployModule(key: string, group: HookGroup, args: { deployer: string; module: HookModule; hook: string; treasury: string; chainId: number }): Promise<LedgerReceipt>;
   /** Deploys the DFABI core hook into a group, inactive. */
   deployDfabiHook(key: string, group: HookGroup, args: DfabiHookArguments): Promise<LedgerReceipt>;
-  /** The Contract Module a DFABI hook is bound to: its `VERSION` and its runtime code hash, read in the group. */
-  hookModule(group: HookGroup, hook: string): Promise<{ version: string; codehash: string }>;
+  /** The address of the module a core hook holds in a slot now, read in the group. */
+  installedModule(group: HookGroup, hook: string, module: HookModule): Promise<string>;
   /** Deploys a Noto in hooks mode whose notary authority on Besu is the group. */
   deployNoto(key: string, args: NotoArguments): Promise<LedgerReceipt>;
   inspectNoto(noto: string): Promise<NotoInspection>;
-  /** One of the hook's deployment-time methods, from a BI Signing Identity. */
+  /** A method of the core hook or of the module it holds now, from a BI Signing Identity. */
   sendToHook(key: string, group: HookGroup, hook: string, from: string, method: HookMethod, args: unknown[]): Promise<LedgerReceipt>;
   /**
    * A DFABI core hook policy change (spec §6.2): sent as the hook's next `policyVersion`, read when the change is first
    * sent; a change made from a version another change already took is refused (`StalePolicyVersion`). `args` follow the
-   * version.
+   * version and the instruction commitment, which is the hash of the key: it names the approved record.
    */
   dfabiPolicyChange(key: string, group: HookGroup, hook: string, from: string, method: DfabiPolicyMethod, args: unknown[]): Promise<LedgerReceipt>;
   hookActive(group: HookGroup, hook: string, kind?: HookKind): Promise<boolean>;
@@ -336,13 +371,13 @@ export interface PaladinAdapter {
   paymentAuthorization(group: HookGroup, hook: string, id: string): Promise<{ status: AuthorizationStatus; beneficiary: string; amount: string; lockId: string }>;
   /** A Conversion Reference's status in the RD hook, from the hook group's confirmed private state on this node. */
   conversionReferenceStatus(group: HookGroup, hook: string, key: string): Promise<ReferenceStatus>;
-  /** A Coupon Event's funding and authorization in the RD hook, from the hook group's confirmed private state on this node. */
-  couponFunding(group: HookGroup, hook: string, eventId: string): Promise<CouponFunding>;
+  /** An event's funding and authorization in the RD hook, from the hook group's confirmed private state on this node. */
+  eventFunding(group: HookGroup, hook: string, eventId: string): Promise<EventFunding>;
   /** The transaction under an idempotency key, without waiting; null when this node never received it. */
   transaction(key: string): Promise<TransactionState | null>;
   registerInstance(key: string, registry: string, registrar: string, instanceId: string, registration: Registration): Promise<LedgerReceipt>;
   updateRegistryMetadata(key: string, registry: string, registrar: string, instanceId: string, metadata: RegistryMetadata): Promise<LedgerReceipt>;
-  /** One of the registrar's authorized status changes (`TRADING_CLOSED`, `MATURED`, `RETIRED`, `COMPROMISED`). */
+  /** An authorized status change: the registrar's `TRADING_CLOSED` or `MATURED`, the approver's `COMPROMISED` and, from it, `RETIRED`. */
   setRegistryStatus(key: string, registry: string, registrar: string, instanceId: string, to: RegistryStatus): Promise<LedgerReceipt>;
   registryEntry(registry: string, instanceId: string): Promise<RegistryEntry>;
   /**
@@ -354,6 +389,11 @@ export interface PaladinAdapter {
   mintNoto(key: string, noto: string, from: string, to: string, amount: string, data: string): Promise<LedgerReceipt>;
   /** A Noto transfer from a local Signing Identity to an owner (`name@node`), with 32 bytes of `data` for the hook. The receipt is progress only. */
   transferNoto(key: string, noto: string, from: string, to: string, amount: string, data: string): Promise<LedgerReceipt>;
+  /**
+   * BI burns `amount` of a holder's balance (`name@node`), with `data` for the hook, which allows it only as the redemption
+   * of a listed holding in the transaction that pays the holder. The receipt is progress only.
+   */
+  burnNotoFrom(key: string, noto: string, from: string, holder: string, amount: string, data: string): Promise<LedgerReceipt>;
   /** A Noto burn of `amount` of a local Signing Identity's own balance, with 32 bytes of `data` for the hook. The receipt is progress only. */
   burnNoto(key: string, noto: string, from: string, amount: string, data: string): Promise<LedgerReceipt>;
   /** The owner's Noto balance in raw units, from the states this node holds. */
@@ -370,19 +410,21 @@ export interface PaladinAdapter {
   /** The outcome of the write submitted under `key`, or undefined if this node holds none. Never submits. */
   receiptOf(key: string): Promise<WriteOutcome | undefined>;
 
-  // The lock lifecycle of a DvP leg (spec §5.0): lock → prepareUnlock → delegateLock, then the delegate's spendLock.
-  /** Locks `amount` of the owner's Noto balance. */
-  lockNoto(key: string, noto: string, owner: string, amount: string): Promise<{ lockId: string; receipt: LedgerReceipt }>;
+  // The lock lifecycle of a DvP leg (spec §5.0): a lock with its spend prepared → delegateLock, then the delegate's spendLock.
+  /**
+   * The owner locks `amount` of its balance in one transaction, its spend prepared to `recipients` (for exactly that amount)
+   * and its cancel back to itself. `data` tells the hook what the lock is for.
+   */
+  createTransferLock(key: string, noto: string, owner: string, recipients: UnlockRecipient[], data: string): Promise<PreparedLock>;
+  /** `bi.dfabi.minter` prepares the issuance of one Award, named by `data`: its spend mints to `recipients`, its cancel gives nobody anything. */
+  createMintLock(key: string, noto: string, minter: string, recipients: UnlockRecipient[], data: string): Promise<PreparedLock>;
   /**
    * RD Redemption (spec §5.4): the owner burn-locks `amount` of its own balance in one transaction, its spend prepared as
    * the burn (no outputs) and its cancel back to itself.
    */
   createBurnLock(key: string, noto: string, owner: string, amount: string): Promise<Omit<PreparedLock, 'spendOutputs'>>;
-  /**
-   * The owner fixes the lock's spend to `recipients` (for exactly the locked amount) and its cancel back to itself. `data`
-   * goes to the hook: the Treasury Wallet names the Payment Authorization its spend reserves (spec §5.10).
-   */
-  prepareUnlock(key: string, noto: string, owner: string, lockId: string, recipients: UnlockRecipient[], data?: string): Promise<PreparedLock>;
+  /** The owner prepares its lock back to itself (§9.4), the only spend a hook lets it prepare again. */
+  prepareUnlock(key: string, noto: string, owner: string, lockId: string, recipients: UnlockRecipient[]): Promise<PreparedLock>;
   /** The owner hands a prepared lock to `delegate` (an address): an atom, or the owner's own Wallet to recover it. */
   delegateLock(key: string, noto: string, owner: string, lockId: string, delegate: string): Promise<LedgerReceipt>;
   /** The lock's delegate submits its prepared `spendLock` or `cancelLock` call on Besu. */
@@ -413,7 +455,7 @@ export interface PaladinAdapter {
    * the notary, that is every state of the token.
    */
   notoSupply(noto: string): Promise<Supply>;
-  /** A core hook's mirror (#76): its `totalSupply` and each given owner's holding, unlocked plus locked. Derived, never canonical. */
+  /** A core hook's mirror (#76): its `totalSupply` and each given owner's holding, whatever it may do with it. Derived, never canonical. */
   hookMirror(group: HookGroup, hook: string, owners: string[]): Promise<{ totalSupply: string; balances: Record<string, string> }>;
   /** What the RD hook counts against its limits: all RD, and what it `held` for a Wallet, its locked and incoming RD included. */
   rdHoldings(group: HookGroup, hook: string, wallet: string): Promise<{ totalSupply: string; held: string }>;
@@ -439,8 +481,10 @@ const coreHook = artifact('RdCoreHook');
 const dfabiHook = artifact('DfabiCoreHook');
 const assetRegistry = artifact('AssetRegistry');
 const leaseGuard = artifact('LeaseGuard');
-/** Every contract a hook group holds; a method name shared by several has the same signature in each. */
-const groupAbi = [...coreHook.abi, ...dfabiHook.abi, ...artifact('DiscountModule').abi];
+const modules = Object.fromEntries((Object.keys(hookModules) as HookModule[]).map((name) => [name, artifact(name)])) as Record<HookModule, ReturnType<typeof artifact>>;
+const groupContracts = { RdCoreHook: coreHook, DfabiCoreHook: dfabiHook, ...modules };
+/** Every contract a hook group holds. */
+const groupAbi = Object.values(groupContracts).flatMap((c) => c.abi);
 /** Every event a hook group's contracts declare, once per signature. */
 const groupEvents = new Interface([...new Map(groupAbi.filter((e) => e.type === 'event').map((e) => [`${e.name}(${(e.inputs ?? []).map((i) => i.type).join(',')})`, e])).values()]);
 const atomFactory = artifact('RestrictedAtomFactory');
@@ -454,10 +498,10 @@ const fragment = (abi: JsonFragment[], name: string) => {
 };
 
 /** SettlementDeadlineGuard's errors (spec §4.6): not in an exported artifact, the guard is deployed by the S3 fixture and CI. */
-const guardErrors = ['InstanceNotRegistered(bytes32)', 'InstanceCompromised(bytes32)', 'DeadlinePassed()', 'TradingCutoffPassed()', 'InsideFreezeWindow()', 'NotMatured()'];
+const guardErrors = ['InstanceNotRegistered(bytes32)', 'InstanceCompromised(bytes32)', 'InstanceSuspended(bytes32)', 'NotReached()', 'DeadlinePassed()', 'TradingCutoffPassed()', 'InsideFreezeWindow()', 'NotMatured()'];
 /** Error name by selector, for every error of our contracts a settlement can revert with. */
 const errorNames = new Map(
-  [...guardErrors, ...[coreHook, dfabiHook, atomFactory, restrictedAtom, leaseGuard].flatMap((a) => new Interface(a.abi).fragments.filter((f) => f.type === 'error').map((f) => f.format('sighash')))].map(
+  [...guardErrors, ...[...Object.values(groupContracts), atomFactory, restrictedAtom, leaseGuard, artifact('AwardPayments')].flatMap((a) => new Interface(a.abi).fragments.filter((f) => f.type === 'error').map((f) => f.format('sighash')))].map(
     (signature) => [eventTopic(signature).slice(0, 10), signature.slice(0, signature.indexOf('('))],
   ),
 );
@@ -600,6 +644,29 @@ export function paladinAdapter(url: string): PaladinAdapter {
     submit(key, () => client.ptx.sendTransaction({ idempotencyKey: key, type: TransactionType.PUBLIC, abi: [abi] as SdkAbi, function: abi.name, from, to, data }));
   const sendNoto = (key: string, noto: string, from: string, fn: string, data: Record<string, unknown>) =>
     submit(key, () => client.ptx.sendTransaction({ idempotencyKey: key, type: TransactionType.PRIVATE, abi: notoPrivateAbi as SdkAbi, function: fn, to: noto, from, data }));
+  /** Reads a contract of a hook group on this node. */
+  const callGroup = async (group: HookGroup, to: string, abi: JsonFragment[], name: string, input: unknown[] = []) =>
+    firstOutput(await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to, function: fragment(abi, name), input }));
+  const moduleAddress = async (group: HookGroup, hook: string, module: HookModule) => lower(await callGroup(group, hook, coreHook.abi, 'moduleOf', [encodeBytes32String(hookModules[module])]));
+  /** Reads the module the hook holds now: one may have replaced another. */
+  const callModule = async (group: HookGroup, hook: string, module: HookModule, name: string, input: unknown[]) =>
+    callGroup(group, await moduleAddress(group, hook, module), modules[module].abi, name, input);
+  const deployInGroup = async (key: string, group: HookGroup, from: string, contract: ReturnType<typeof artifact>, input: Record<string, unknown>) => {
+    const { id, receipt } = await submit(key, () =>
+      client.pgroup.sendTransaction({ idempotencyKey: key, domain: 'pente', group: group.id, from, bytecode: contract.bytecode, function: fragment(contract.abi, 'constructor'), input }),
+    );
+    return ledgerReceipt(id, receipt, receipt.domainReceipt?.receipt?.contractAddress);
+  };
+  const commonConfiguration = async ({ registry, leaseGuard, mandateGuard, awardPayments, instanceId, ...args }: CommonHookArguments) => {
+    const [notary, policyAdmin, approver, keyRecovery, recovery] = await Promise.all([args.notary, args.policyAdmin, args.approver, args.keyRecovery, args.recovery].map(resolve));
+    return { notary, policyAdmin, approver, keyRecovery, recovery, registry, leaseGuard, mandateGuard, awardPayments, instanceId };
+  };
+  /** A lock made with its spend, from the receipt that names both its calls. */
+  const preparedLock = (key: string, noto: string, { id, receipt }: { id: string; receipt: Receipt }): PreparedLock => {
+    const { lockId, unlockCall, cancelCall } = receipt.domainReceipt?.lockInfo ?? {};
+    if (!lockId || !unlockCall || !cancelCall) throw new Error(`${key}: the receipt names no prepared lock`);
+    return { noto, lockId: lower(lockId), spendCall: unlockCall, cancelCall, spendOutputs: spendOutputs(lockCall(unlockCall).args), receipt: ledgerReceipt(id, receipt) };
+  };
   let coinSchemaId: Promise<string> | undefined;
   const notoCoinSchema = async () => {
     const schemas = (await client.pstate.listSchemas('noto')) as { id: string; signature: string }[];
@@ -647,78 +714,26 @@ export function paladinAdapter(url: string): PaladinAdapter {
     },
 
     async deployCoreHook(key, group, args) {
-      const [notary, minter, conversionRegistrar, policyAdmin, redemptionDelegate, couponServicer, recovery, treasury] = await Promise.all(
-        [args.notary, args.minter, args.conversionRegistrar, args.policyAdmin, args.redemptionDelegate, args.couponServicer, args.recovery, args.treasury].map(resolve),
-      );
-      const { id, receipt } = await submit(key, () =>
-        client.pgroup.sendTransaction({
-          idempotencyKey: key,
-          domain: 'pente',
-          group: group.id,
-          from: args.deployer,
-          bytecode: coreHook.bytecode,
-          function: fragment(coreHook.abi, 'constructor'),
-          input: {
-            notary_: notary,
-            minter_: minter,
-            conversionRegistrar_: conversionRegistrar,
-            policyAdmin_: policyAdmin,
-            redemptionDelegate_: redemptionDelegate,
-            couponServicer_: couponServicer,
-            recovery_: recovery,
-            treasury_: treasury,
-            registry_: args.registry,
-            leaseGuard_: args.leaseGuard,
-            instanceId_: args.instanceId,
-            chainId_: args.chainId,
-          },
-        }),
-      );
-      return ledgerReceipt(id, receipt, receipt.domainReceipt?.receipt?.contractAddress);
+      const [common, minter, conversionRegistrar, redemptionDelegate, servicer, operator] = await Promise.all([
+        commonConfiguration(args),
+        ...[args.minter, args.conversionRegistrar, args.redemptionDelegate, args.couponServicer, args.operator].map(resolve),
+      ]);
+      return deployInGroup(key, group, args.deployer, coreHook, { c: { common, minter, conversionRegistrar, redemptionDelegate, servicer, operator } });
     },
 
-    async deployModule(key, group, deployer, name, chainId) {
-      const module = artifact(name);
-      const creation = fragment(module.abi, 'constructor');
-      const { id, receipt } = await submit(key, () =>
-        client.pgroup.sendTransaction({
-          idempotencyKey: key,
-          domain: 'pente',
-          group: group.id,
-          from: deployer,
-          bytecode: module.bytecode,
-          function: creation,
-          input: creation.inputs?.length ? { chainId_: chainId } : {},
-        }),
-      );
-      return ledgerReceipt(id, receipt, receipt.domainReceipt?.receipt?.contractAddress);
+    async deployModule(key, group, { deployer, module, hook, treasury, chainId }) {
+      const given: Record<string, unknown> = { core_: hook, treasury_: await resolve(treasury), chainId, chainId_: chainId };
+      const inputs = fragment(modules[module].abi, 'constructor').inputs ?? [];
+      return deployInGroup(key, group, deployer, modules[module], Object.fromEntries(inputs.map(({ name }) => [name!, given[name!]])));
     },
 
     async deployDfabiHook(key, group, args) {
-      const [notary, minter, custodian, policyAdmin, couponServicer, recovery] = await Promise.all(
-        [args.notary, args.minter, args.custodian, args.policyAdmin, args.couponServicer, args.recovery].map(resolve),
-      );
-      const { registry, guard, leaseGuard, instanceId, module, denomination } = args;
-      const { id, receipt } = await submit(key, () =>
-        client.pgroup.sendTransaction({
-          idempotencyKey: key,
-          domain: 'pente',
-          group: group.id,
-          from: args.deployer,
-          bytecode: dfabiHook.bytecode,
-          function: fragment(dfabiHook.abi, 'constructor'),
-          input: { c: { notary, minter, custodian, policyAdmin, couponServicer, recovery, registry, guard, leaseGuard, instanceId, module, denomination } },
-        }),
-      );
-      return ledgerReceipt(id, receipt, receipt.domainReceipt?.receipt?.contractAddress);
+      const [common, minter, servicer, redeemer] = await Promise.all([commonConfiguration(args), ...[args.minter, args.couponServicer, args.redeemer].map(resolve)]);
+      const { guard, rdInstance, denomination } = args;
+      return deployInGroup(key, group, args.deployer, dfabiHook, { c: { common, minter, servicer, redeemer, guard, rdInstance, denomination } });
     },
 
-    async hookModule(group, hook) {
-      const read = async (name: string) =>
-        firstOutput(await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(dfabiHook.abi, name), input: [] }));
-      const [version, codehash] = await Promise.all([read('moduleVersion'), read('moduleCodehash')]);
-      return { version: String(version), codehash: hex(codehash) };
-    },
+    installedModule: moduleAddress,
 
     async deployNoto(key, args) {
       const { members } = (await client.pgroup.getGroupById('pente', args.group.id)) as { members: string[] };
@@ -750,41 +765,46 @@ export function paladinAdapter(url: string): PaladinAdapter {
     },
 
     async sendToHook(key, group, hook, from, method, args) {
-      // RD and DFABI hooks share method names with different inputs (`initializePolicy`, `setPaused`): match by arity.
-      const fn = groupAbi.find((e) => e.name === method && e.inputs?.length === args.length) ?? fragment(groupAbi, method);
-      const { id, receipt } = await submit(key, () =>
-        client.pgroup.sendTransaction({ idempotencyKey: key, domain: 'pente', group: group.id, from, to: hook, function: fn, input: args }),
-      );
+      const contract = hookMethods[method];
+      const fn = fragment(groupContracts[contract].abi, named[method] ?? method);
+      const { id, receipt } = await submit(key, async () => {
+        const to = contract in modules ? await moduleAddress(group, hook, contract as HookModule) : hook;
+        return client.pgroup.sendTransaction({ idempotencyKey: key, domain: 'pente', group: group.id, from, to, function: fn, input: args });
+      });
       return ledgerReceipt(id, receipt);
     },
 
     async dfabiPolicyChange(key, group, hook, from, method, args) {
       const { id, receipt } = await submit(key, async () => {
-        const version = BigInt(String(firstOutput(await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(dfabiHook.abi, 'policyVersion'), input: [] }))));
-        return client.pgroup.sendTransaction({ idempotencyKey: key, domain: 'pente', group: group.id, from, to: hook, function: fragment(dfabiHook.abi, method), input: [(version + 1n).toString(), ...args] });
+        const version = BigInt(String(await callGroup(group, hook, dfabiHook.abi, 'policyVersion')));
+        return client.pgroup.sendTransaction({
+          idempotencyKey: key,
+          domain: 'pente',
+          group: group.id,
+          from,
+          to: hook,
+          function: fragment(dfabiHook.abi, method),
+          input: [(version + 1n).toString(), eventTopic(key), ...args],
+        });
       });
       return ledgerReceipt(id, receipt);
     },
 
     async hookMirror(group, hook, owners) {
-      const read = async (name: string, input: unknown[]) =>
-        BigInt(String(firstOutput(await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, name), input })))).toString();
+      const read = async (name: string, input: unknown[]) => BigInt(String(await callGroup(group, hook, coreHook.abi, name, input))).toString();
       const balances: Record<string, string> = {};
-      // Canonical supply counts locked states too, so an owner's mirrored holding is its unlocked plus its locked RD.
-      for (const owner of owners) balances[owner] = (BigInt(await read('balanceOf', [owner])) + BigInt(await read('lockedBalanceOf', [owner]))).toString();
+      for (const owner of owners) balances[owner] = await read('holdingOf', [owner]);
       return { totalSupply: await read('totalSupply', []), balances };
     },
 
     async rdHoldings(group, hook, wallet) {
-      const read = async (name: string, input: unknown[]) =>
-        BigInt(String(firstOutput(await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, name), input }))));
-      const held = (await read('balanceOf', [wallet])) + (await read('lockedBalanceOf', [wallet])) + (await read('incomingOf', [wallet]));
+      const read = async (name: string, input: unknown[]) => BigInt(String(await callGroup(group, hook, coreHook.abi, name, input)));
+      const held = (await read('holdingOf', [wallet])) + (await read('incomingOf', [wallet]));
       return { totalSupply: String(await read('totalSupply', [])), held: String(held) };
     },
 
     async delegatedLocks(group, hook) {
-      const result = await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, 'delegatedLocks'), input: [] });
-      return (firstOutput(result) as string[]).map(hex);
+      return ((await callGroup(group, hook, coreHook.abi, 'delegatedLocks')) as string[]).map(hex);
     },
 
     async hookEvents(transactionId) {
@@ -810,40 +830,30 @@ export function paladinAdapter(url: string): PaladinAdapter {
     },
 
     async hookActive(group, hook, kind = 'rd') {
-      const abi = kind === 'rd' ? coreHook.abi : dfabiHook.abi;
-      const result = firstOutput(
-        await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(abi, kind === 'rd' ? 'active' : 'status'), input: [] }),
-      );
+      const result = await (kind === 'rd' ? callGroup(group, hook, coreHook.abi, 'active') : callGroup(group, hook, dfabiHook.abi, 'status'));
       // A DFABI hook leaves DEPLOYED only by its activation.
       return kind === 'rd' ? String(result) === 'true' : registryStatuses[Number(result)] !== 'DEPLOYED';
     },
 
     async hookLock(group, hook, lockId) {
-      const lock = firstOutput(await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, 'lockOf'), input: [lockId] })) as {
-        owner: string;
-        amount: string | number;
-        spend: string;
-        delegate: string;
-      };
+      const lock = (await callGroup(group, hook, coreHook.abi, 'lockOf', [lockId])) as { owner: string; amount: string | number; spend: string; delegate: string };
       if (/^(0x)?0*$/.test(String(lock.owner))) return null;
       return { owner: lower(lock.owner), amount: BigInt(lock.amount).toString(), burn: lower(lock.spend) === burnSpend, delegate: lower(lock.delegate) };
     },
 
     async paymentAuthorization(group, hook, id) {
-      const result = await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, 'paymentAuthorization'), input: [id] });
-      const a = firstOutput(result) as { status: string | number; beneficiary: string; amount: string | number; lockId: string };
+      const a = (await callModule(group, hook, 'RdServicing', 'paymentAuthorization', [id])) as { status: string | number; beneficiary: string; amount: string | number; lockId: string };
       return { status: authorizationStatuses[Number(a.status)]!, beneficiary: lower(a.beneficiary), amount: BigInt(a.amount).toString(), lockId: lower(a.lockId) };
     },
 
     async conversionReferenceStatus(group, hook, key) {
-      const result = await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, 'conversionReference'), input: [key] });
-      return referenceStatuses[Number((firstOutput(result) as { status: string | number }).status)]!;
+      const reference = (await callGroup(group, hook, coreHook.abi, 'conversionReference', [key])) as { status: string | number };
+      return referenceStatuses[Number(reference.status)]!;
     },
 
-    async couponFunding(group, hook, eventId) {
-      const result = await client.pgroup.call({ domain: 'pente', group: group.id, from: caller, to: hook, function: fragment(coreHook.abi, 'couponFunding'), input: [eventId] });
-      const f = firstOutput(result) as { treasury: string; amount: string | number; reserved: string | number; commitment: string };
-      return { treasury: lower(f.treasury), amount: BigInt(f.amount).toString(), reserved: BigInt(f.reserved).toString(), commitment: hex(f.commitment) };
+    async eventFunding(group, hook, eventId) {
+      const f = (await callModule(group, hook, 'RdServicing', 'funding', [eventId])) as { wallet: string; amount: string | number; reserved: string | number; commitment: string };
+      return { wallet: lower(f.wallet), amount: BigInt(f.amount).toString(), reserved: BigInt(f.reserved).toString(), commitment: hex(f.commitment) };
     },
 
     async transaction(key) {
@@ -920,7 +930,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
           maturityDate: Number(m.maturityDate),
           freezeWindowStart: Number(m.freezeWindowStart),
           freezeWindowEnd: Number(m.freezeWindowEnd),
-          paused: String(m.paused) === 'true',
+          suspended: String(m.suspended) === 'true',
         },
       };
     },
@@ -973,6 +983,11 @@ export function paladinAdapter(url: string): PaladinAdapter {
 
     async burnNoto(key, noto, from, amount, data) {
       const { id, receipt } = await sendNoto(key, noto, from, 'burn', { amount, data });
+      return ledgerReceipt(id, receipt);
+    },
+
+    async burnNotoFrom(key, noto, from, holder, amount, data) {
+      const { id, receipt } = await sendNoto(key, noto, from, 'burnFrom', { from: holder, amount, data });
       return ledgerReceipt(id, receipt);
     },
 
@@ -1145,11 +1160,12 @@ export function paladinAdapter(url: string): PaladinAdapter {
       return receipt.success ? { status: 'success', receipt: ledgerReceipt(existing.id, receipt) } : { status: 'failed', failure: namedReverts(receipt.failureMessage ?? 'reverted') };
     },
 
-    async lockNoto(key, noto, owner, amount) {
-      const { id, receipt } = await sendNoto(key, noto, owner, 'lock', { amount, data: '0x' });
-      const lockId = receipt.domainReceipt?.lockInfo?.lockId;
-      if (!lockId) throw new Error(`${key}: the receipt names no lock`);
-      return { lockId, receipt: ledgerReceipt(id, receipt) };
+    async createTransferLock(key, noto, owner, recipients, data) {
+      return preparedLock(key, noto, await sendNoto(key, noto, owner, 'createTransferLock', { from: owner, recipients, unlockData: '0x', data }));
+    },
+
+    async createMintLock(key, noto, minter, recipients, data) {
+      return preparedLock(key, noto, await sendNoto(key, noto, minter, 'createMintLock', { recipients, unlockData: '0x', data }));
     },
 
     async createBurnLock(key, noto, owner, amount) {
@@ -1159,8 +1175,8 @@ export function paladinAdapter(url: string): PaladinAdapter {
       return { noto, lockId: lower(lockId), spendCall: unlockCall, cancelCall, receipt: ledgerReceipt(id, receipt) };
     },
 
-    async prepareUnlock(key, noto, owner, lockId, recipients, data = '0x') {
-      const { id, receipt } = await sendNoto(key, noto, owner, 'prepareUnlock', { lockId, from: owner, recipients, unlockData: '0x', data });
+    async prepareUnlock(key, noto, owner, lockId, recipients) {
+      const { id, receipt } = await sendNoto(key, noto, owner, 'prepareUnlock', { lockId, from: owner, recipients, unlockData: '0x', data: '0x' });
       const { unlockCall, cancelCall } = receipt.domainReceipt?.lockInfo ?? {};
       if (!unlockCall || !cancelCall) throw new Error(`${key}: the receipt names no prepared calls`);
       return { noto, lockId, spendCall: unlockCall, cancelCall, spendOutputs: spendOutputs(lockCall(unlockCall).args), receipt: ledgerReceipt(id, receipt) };

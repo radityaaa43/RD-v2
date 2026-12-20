@@ -1,198 +1,131 @@
-// What a DvP needs on the devnet, deployed for one S3 run: an AssetRegistry, the public settlement guard, a lease guard
-// whose lease holds for the run (no BI backend renews it here), the RestrictedAtomFactory, an active RD instance and an active SRBI Series instance (Discount Module), each behind its own
-// BI-only hook group, with RD minted to Bank BRI's RD Settlement Wallet and SRBI minted to BI's Custodian Wallet. Until
-// the SRBI deployment saga exists (#91) both instances are deployed here with the SDK, the way the sagas do.
-import { id as keccakText } from 'ethers';
-import { deployLeaseGuard, fixture, leaseForTheRun, type PaladinClient, runId, sdk } from './devnet.ts';
-import { defaultRdPolicy } from '../src/rd-policy.ts';
+// What a DvP needs on the devnet, deployed for one S3 run: the public contracts, whose lease holds for the run, RD and one SRBI
+// Series, both through a BI backend's own sagas. Bank BRI and the Series' first holder are eligible and hold RD, and the
+// holder was issued SRBI_ISSUED of the Series by a Primary Award.
+import { expect } from 'vitest';
+import { besuAdapter } from '../src/besu.ts';
+import { dfabiSigningIdentities } from '../src/instances.ts';
+import { ipfsAdapter } from '../src/ipfs.ts';
+import type { DfabiPolicyMethod, PaladinAdapter } from '../src/paladin.ts';
+import { credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
+import { approvedRdPolicyChange } from '../test/rd-policy-change.ts';
+import type { Session } from '../test/stack.ts';
+import { approvedNotoBaseline, AWARD_CASH, deployContracts, issue, type LedgerInstance, leaseForTheRun, mintRd, nodeOf, onLedger, runId } from './devnet.ts';
 
-const WAIT_MS = 120_000;
-/** Rp1,000,000 at ledger scale 4: the SRBI Denomination here. */
-export const DENOMINATION = 10_000_000_000n;
-export const SRBI_MINTED = 20n * DENOMINATION;
+type Stack = Awaited<ReturnType<typeof startPeerStack>>;
+const minutes = (n: number) => n * 60_000;
+/** Rp1,000,000,000 at ledger scale 4: the SRBI Denomination (its Product's). */
+export const DENOMINATION = 10_000_000_000_000n;
+export const SRBI_ISSUED = 20n * DENOMINATION;
+/** What Bank BRI holds of RD once the fixture is deployed. */
 export const RD_MINTED = 50n * DENOMINATION;
+export const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [], cutOffWarning: '23:59' };
+export const rdTerms = { tokenName: 'Rupiah Digital', symbol: 'RD', currency: 'IDR', ledgerScale: 4, mockRtgsConversionAccount: 'bi.rd.technical', businessCalendar: 'IDJA-2026-v1' };
 
-type Receipt = { success?: boolean; failureMessage?: string; contractAddress?: string; transactionHash?: string };
-type Future = { waitForReceipt(ms: number, full?: boolean): Promise<Receipt | undefined> };
-const done = async (future: Future, what: string) => {
-  const receipt = await future.waitForReceipt(WAIT_MS, true);
-  if (!receipt?.success) throw new Error(`${what}: ${receipt?.failureMessage ?? 'no receipt'}`);
-  return receipt;
-};
-
-/** A public contract deployed from a BI Signing Identity. */
-async function deployPublic(bi: PaladinClient, from: string, file: string, name: string, data: Record<string, unknown>) {
-  const { abi, bytecode } = fixture(file, name);
-  const id = await bi.ptx.sendTransaction({ type: sdk.TransactionType.PUBLIC, abi: abi as never, bytecode, function: '', from, data });
-  const receipt = (await bi.pollForReceipt(id, WAIT_MS)) as Receipt | undefined;
-  if (!receipt?.success) throw new Error(`deploy ${name}: ${receipt?.failureMessage ?? 'no receipt'}`);
-  return receipt.contractAddress!;
+/** Runs an approved Asset Instance's deployment saga through BI's API to ACTIVE. */
+export async function deployInstance(app: Stack['stack']['app'], operator: Session, approver: Session, payload: object) {
+  const { id } = (await app.inject({ method: 'POST', url: '/v1/asset-instances', ...operator, payload })).json();
+  await app.inject({ method: 'POST', url: `/v1/asset-instances/${id}/submit`, ...operator });
+  await app.inject({ method: 'POST', url: `/v1/asset-instances/${id}/approve`, ...approver });
+  for (const deadline = Date.now() + minutes(15); ; await new Promise((r) => setTimeout(r, 1000))) {
+    const instance = (await app.inject({ method: 'GET', url: `/v1/asset-instances/${id}`, cookies: operator.cookies })).json();
+    if (instance.status === 'ACTIVE') return instance;
+    if (instance.failure || Date.now() > deadline) throw new Error(`the Asset Instance is ${instance.status}: ${instance.failure}`);
+  }
 }
 
-export interface Instance {
-  instanceId: string;
-  noto: string;
-  group: InstanceType<typeof sdk.PentePrivacyGroup>;
-  hook: string;
-  hookAbi: { type: string; name?: string }[];
+/**
+ * RD for a bank through its own issuance request (spec §5.2), so the Mock RTGS and BI's records account for it, as a test
+ * needs whose BI backend reconciles. `exchange` carries the Business Messages both ways.
+ */
+export async function requestRd(bank: Stack, exchange: () => Promise<unknown>, amount: bigint) {
+  const { app, signIn } = bank.stack;
+  const [operator, approver] = [await signIn('bank.operator'), await signIn('bank.approver')];
+  const get = async (url: string) => (await app.inject({ method: 'GET', url, cookies: operator.cookies })).json();
+  const until = async (done: () => Promise<boolean>) => {
+    for (const deadline = Date.now() + minutes(5); !(await done()); await new Promise((r) => setTimeout(r, 1000))) {
+      if (Date.now() > deadline) throw new Error('the bank never received the RD it asked for');
+      await exchange();
+    }
+  };
+  await until(async () => (await get('/v1/asset-registry')).items?.some((i: { seriesCode: string; status: string }) => i.seriesCode === 'RD' && i.status === 'ACTIVE'));
+  const balance = async () => BigInt((await get('/v1/rd/balance')).balance);
+  const before = await balance();
+  const made = await app.inject({ method: 'POST', url: '/v1/instructions', ...operator, payload: { operation: 'rd.issuance', payload: { amount: amount.toString() } } });
+  expect(made.statusCode, made.body).toBe(201);
+  const approved = await app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...approver });
+  expect(approved.statusCode, approved.body).toBe(200);
+  await until(async () => (await balance()) === before + amount);
 }
 
-export async function deploySettlementFixture(bi: PaladinClient, bri: PaladinClient) {
-  const resolve = (client: PaladinClient, name: string) => client.getVerifiers(name)[0]!;
-  const address = (client: PaladinClient, name: string) => resolve(client, name).address();
-  const [deployer, registrar, policyAdmin] = ['bi.deployment', 'bi.asset.registrar', 'bi.policy.admin'];
+/**
+ * Runs `settle`, which issues `nominal` to the bank, and leaves in BI's records the Award it stands for, so that BI's
+ * reconciliation finds the Series as its records say. `trancheReference` is a Tranche BI's backend knows.
+ */
+export async function issueOnRecord(bi: Stack, trancheReference: string, instanceId: string, bank: string, nominal: bigint, settle: () => Promise<void>) {
+  const reference = `AW-${trancheReference}-${bank}`;
+  // Recovering while it settles: BI's flow leaves it alone, and a difference meanwhile is a settlement under way.
+  await bi.stack.pool.query(
+    `INSERT INTO primary_award (award_reference, organization_id, auction_id, bid_id, series_code, series_instance, rd_instance, tranche_reference, nominal, price,
+                                settlement_amount, settlement_date, calendar_version, deadline, salt, commitment, status, history)
+     SELECT $1, $2, gen_random_uuid(), gen_random_uuid(), series_code, instance_id, $3, $3, $4, '100', $4::numeric * 10000, '2026-07-15', 1, now(), '0x', '0x', 'RECOVERY_PENDING', '[]'
+       FROM asset_instance WHERE lower(instance_id) = lower($5)`,
+    [reference, bank, trancheReference, String(nominal / 10_000n), instanceId],
+  );
+  await settle();
+  await bi.stack.pool.query(`UPDATE primary_award SET status = 'SETTLED' WHERE award_reference = $1`, [reference]);
+}
 
-  const registry = await deployPublic(bi, registrar, 'AssetRegistry.sol', 'AssetRegistry', { registrar_: await address(bi, registrar) });
-  const guard = await deployPublic(bi, deployer, 'SettlementDeadlineGuard.sol', 'SettlementDeadlineGuard', { registry_: registry });
-  const factory = await deployPublic(bi, deployer, 'RestrictedAtomFactory.sol', 'RestrictedAtomFactory', { guard_: guard });
-  const leaseGuard = await deployLeaseGuard(`${runId}/settlement-fixture/lease-guard`, leaseForTheRun);
-  const registryAbi = fixture('AssetRegistry.sol', 'AssetRegistry').abi;
-  const fn = (abi: { type: string; name?: string }[], name: string) => abi.find((e) => e.type === 'function' && e.name === name)!;
+export async function deploySettlementFixture(nodes: { bi: PaladinAdapter; bri: PaladinAdapter; mandiri: PaladinAdapter }, holder: 'bri' | 'mandiri') {
+  const contracts = await deployContracts('settlement-fixture', leaseForTheRun);
+  const biCreds = credentials('bi');
+  const biStack = await startPeerStack(
+    'bi',
+    biCreds,
+    { paladin: nodes.bi, besu: besuAdapter(nodeOf('bi').besuUrl), ipfs: ipfsAdapter(nodeOf('bi').ipfsUrl) },
+    { ...contracts, registryPollMs: 2000, ledgerPollMs: 1000, notoBaseline: await approvedNotoBaseline() },
+  );
+  // BI's peer directory holds every bank of the approved configuration; a test reloads it with those that run.
+  await biStack.reloadPeers(['bri', 'mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1')));
+  const { app, pool, signIn } = biStack.stack;
+  await pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
+  const [operator, approver, policyAdmin] = [await signIn('bi.operator'), await signIn('bi.approver'), await signIn('bi.policy-admin')];
+  const post = async (url: string, session: Session, payload?: object) => (await app.inject({ method: 'POST', url, ...session, payload })).json();
 
-  /** Group, hook (`deployHook` deploys it into the group), Noto, bind, policy, registration and activation. */
-  async function instance(
-    code: string,
-    notaryName: string,
-    hookAbi: Instance['hookAbi'],
-    deployHook: (group: Instance['group']) => Promise<string>,
-    policy: Record<string, unknown> = {},
-  ): Promise<Instance> {
-    // Group members and the notary are reached across nodes, so they are named with their node.
-    const notary = resolve(bi, `${notaryName}@bi`);
-    const group = (await new sdk.PenteFactory(bi, 'pente')
-      .newPrivacyGroup({ members: [notary], evmVersion: 'shanghai', externalCallsEnabled: true })
-      .waitForDeploy(WAIT_MS))!;
-    const hook = await deployHook(group);
-    const noto = (await new sdk.NotoFactory(bi, 'noto')
-      .newNoto(notary, {
-        name: `${code} ${runId}`,
-        symbol: code,
-        notary,
-        notaryMode: 'hooks',
-        options: { hooks: { privateGroup: group, publicAddress: group.address, privateAddress: hook } },
-      })
-      .waitForDeploy(WAIT_MS))!;
-    const send = (from: string, name: string, data: Record<string, unknown>) =>
-      done(group.sendTransaction({ from, to: hook, methodAbi: fn(hookAbi, name), data }), `${code} ${name}`);
-    await send(deployer, 'bindNoto', { noto_: noto.address });
-    await send(policyAdmin, 'initializePolicy', { policyVersion_: 1, ...policy });
-    const instanceId = keccakText(`${runId}/${code}`);
-    const registered = await bi.ptx.sendTransaction({
-      type: sdk.TransactionType.PUBLIC,
-      abi: [fn(registryAbi, 'register')] as never,
-      function: 'register',
-      from: registrar,
-      to: registry,
-      data: {
-        instanceId,
-        registration: { seriesCode: code === 'RD' ? code : `${code}-${runId}`, termsVersion: '1', termsManifestCid: 'bafy-s3', moduleVersion: code, noto: noto.address, group: group.address, hook },
-      },
-    });
-    if (!((await bi.pollForReceipt(registered, WAIT_MS)) as Receipt | undefined)?.success) throw new Error(`register ${code}`);
-    await send(deployer, 'activate', {});
-    return { instanceId, noto: noto.address, group, hook, hookAbi };
+  const rd = onLedger(await deployInstance(app, operator, approver, { terms: rdTerms }));
+  for (const organizationId of ['bri', 'mandiri']) {
+    const change = { change: 'eligibility', organizationId, wallet: `${organizationId}.rd.settlement`, eligible: true };
+    expect(await approvedRdPolicyChange(app, policyAdmin, approver, change, minutes(2))).not.toBeNull();
   }
 
-  // RD: its core hook, with the Conversion Reference rule the mint needs.
-  const rdHook = fixture('RdCoreHook.sol', 'RdCoreHook');
-  const rdIds = ['rd.notary', 'bi.rd.minter', 'bi.rd.conversion.registrar', policyAdmin, 'bi.rd.redemption', 'bi.coupon.servicer', 'bi.recovery', 'bi.rd.treasury'];
-  const [rdNotary, rdMinter, rdRegistrar, rdPolicyAdmin, rdRedemption, couponServicer, recovery, rdTreasury] = await Promise.all(rdIds.map((n) => address(bi, n)));
-  const rd = await instance('RD', 'rd.notary', rdHook.abi, (group) =>
-    group
-      .deploy({
-        ...rdHook,
-        from: deployer,
-        inputs: { notary_: rdNotary, minter_: rdMinter, conversionRegistrar_: rdRegistrar, policyAdmin_: rdPolicyAdmin,
-          redemptionDelegate_: rdRedemption,
-          couponServicer_: couponServicer,
-          recovery_: recovery,
-          treasury_: rdTreasury,
-          registry_: registry, leaseGuard_: leaseGuard, instanceId_: keccakText(`${runId}/RD`), chainId_: 1337 },
-      })
-      .waitForDeploy(WAIT_MS),
-    { limits_: defaultRdPolicy.limits },
-  );
+  const product = await post('/v1/products', operator, { name: `SRBI ${runId}`, preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' });
+  await post(`/v1/products/${product.id}/approve`, approver);
+  const { id: seriesId } = await post('/v1/series', operator, { productId: product.id, terms: { name: `SRBI ${runId}`, tokenSymbol: 'SRBIDVP', issueDate: '2027-01-08', maturityDate: '2027-07-09' } });
+  await post(`/v1/series/${seriesId}/submit`, operator);
+  await post(`/v1/series/${seriesId}/approve`, approver);
+  const deployed = await deployInstance(app, operator, approver, { seriesId });
+  const srbi: LedgerInstance & { seriesCode: string } = { ...onLedger(deployed), seriesCode: deployed.seriesCode };
 
-  // SRBI: Discount Module and DFABI core hook, bound to each other before the hook is activated.
-  const dfabiHook = fixture('DfabiCoreHook.sol', 'DfabiCoreHook');
-  const discountModule = fixture('DiscountModule.sol', 'DiscountModule');
-  const srbiNotary = 'srbi.notary';
-  const srbi = await instance('SRBI', srbiNotary, dfabiHook.abi, async (group) => {
-    const module: string = await group.deploy({ ...discountModule, from: deployer }).waitForDeploy(WAIT_MS);
-    const c = {
-      notary: await address(bi, srbiNotary),
-      minter: await address(bi, 'bi.dfabi.minter'),
-      custodian: await address(bi, 'bi.custodian'),
-      policyAdmin: rdPolicyAdmin,
-      couponServicer,
-      recovery,
-      registry,
-      guard,
-      leaseGuard,
-      instanceId: keccakText(`${runId}/SRBI`),
-      module,
-      denomination: DENOMINATION.toString(),
-    };
-    const hook: string = await group.deploy({ ...dfabiHook, from: deployer, inputs: { c } }).waitForDeploy(WAIT_MS);
-    await done(group.sendTransaction({ from: deployer, to: module, methodAbi: fn(discountModule.abi, 'bindHook'), data: { hook_: hook } }), 'bindHook');
-    return hook;
-  });
-
+  /** A policy change on the SRBI hook from `bi.policy.admin`, as its next `policyVersion`. */
+  let change = 0;
+  const srbiPolicy = (method: DfabiPolicyMethod, args: unknown[]) =>
+    nodes.bi.dfabiPolicyChange(`${runId}/srbi-policy/${++change}`, srbi.group, srbi.hook, dfabiSigningIdentities.policyAdmin, method, args);
+  const address = async (node: PaladinAdapter, name: string) => (await node.resolveSigningIdentity(name)).toLowerCase();
   const wallets = {
-    custodian: await address(bi, 'bi.custodian'),
-    treasury: await address(bi, 'bi.rd.treasury'),
-    briHolding: await address(bri, 'bri.dfabi.holding'),
-    briSettlement: await address(bri, 'bri.rd.settlement'),
+    treasury: await address(nodes.bi, 'bi.rd.treasury'),
+    briHolding: await address(nodes.bri, 'bri.dfabi.holding'),
+    briSettlement: await address(nodes.bri, 'bri.rd.settlement'),
+    mandiriHolding: await address(nodes.mandiri, 'mandiri.dfabi.holding'),
+    mandiriSettlement: await address(nodes.mandiri, 'mandiri.rd.settlement'),
   };
+  for (const wallet of [wallets.briHolding, wallets.mandiriHolding]) await srbiPolicy('setEligible', [wallet, true]);
+  await srbiPolicy('setMarketOpen', [true]);
 
-  /** A private policy change on the SRBI hook from `bi.policy.admin`, as its next `policyVersion`. */
-  const srbiPolicy = async (name: string, data: Record<string, unknown>) => {
-    const current = Object.values(await srbi.group.call({ from: policyAdmin, to: srbi.hook, methodAbi: fn(srbi.hookAbi, 'policyVersion'), data: {} }))[0] as string;
-    const version = (BigInt(current) + 1n).toString();
-    return done(srbi.group.sendTransaction({ from: policyAdmin, to: srbi.hook, methodAbi: fn(srbi.hookAbi, name), data: { version, ...data } }), `SRBI ${name}`);
-  };
+  await mintRd(nodes.bi, `${runId}/rd/bri`, rd, 'bri', RD_MINTED + (holder === 'bri' ? AWARD_CASH : 0n));
+  if (holder === 'mandiri') await mintRd(nodes.bi, `${runId}/rd/mandiri`, rd, 'mandiri', AWARD_CASH);
+  await issue(nodes, `${runId}/issue`, contracts, rd, srbi, holder, SRBI_ISSUED);
 
-  // SRBI minted to the custodian against an approved Tranche; the custodian and Bank BRI's holding Wallet eligible.
-  const tranche = keccakText(`${runId}/SRBI/T1`);
-  await srbiPolicy('approveTranche', { trancheReference: tranche, cap: SRBI_MINTED.toString(), cumulativeCap: SRBI_MINTED.toString() });
-  await srbiPolicy('authorizeMint', { trancheReference: tranche, amount: SRBI_MINTED.toString() });
-  await srbiPolicy('setEligible', { wallet: wallets.custodian, eligible_: true });
-  await srbiPolicy('setEligible', { wallet: wallets.briHolding, eligible_: true });
-  await done(
-    new sdk.NotoInstance(bi, srbi.noto).mint(resolve(bi, 'bi.dfabi.minter'), { to: resolve(bi, 'bi.custodian'), amount: SRBI_MINTED.toString(), data: tranche }),
-    'SRBI mint',
-  );
+  /** What a hook's mirror counts as a Wallet's: free and locked together. */
+  const mirror = async (inst: LedgerInstance, wallet: string) => BigInt((await nodes.bi.hookMirror(inst.group, inst.hook, [wallet])).balances[wallet] ?? '0');
 
-  // RD eligibility (#82, #93): Bank BRI's RD Settlement Wallet locks the RD leg, BI's Treasury Wallet receives it.
-  for (const [version, wallet] of [[2, wallets.briSettlement], [3, wallets.treasury]] as const) {
-    await done(
-      rd.group.sendTransaction({ from: policyAdmin, to: rd.hook, methodAbi: fn(rd.hookAbi, 'setEligible'), data: { version, wallet, eligible_: true } }),
-      'RD setEligible',
-    );
-  }
-
-  // RD minted to Bank BRI's RD Settlement Wallet against a registered Conversion Reference.
-  const reference = keccakText(`${runId}/conversion`);
-  await done(
-    rd.group.sendTransaction({
-      from: 'bi.rd.conversion.registrar',
-      to: rd.hook,
-      methodAbi: fn(rd.hookAbi, 'registerConversionReference'),
-      data: { key: reference, conversionType: 0, wallet: wallets.briSettlement, amount: RD_MINTED.toString(), rtgsConfirmation: keccakText(`${runId}/rtgs`) },
-    }),
-    'registerConversionReference',
-  );
-  await done(
-    new sdk.NotoInstance(bi, rd.noto).mint(resolve(bi, 'bi.rd.minter'), { to: resolve(bi, 'bri.rd.settlement@bri'), amount: RD_MINTED.toString(), data: reference }),
-    'RD mint',
-  );
-
-  /** A hook's mirror for a Wallet: spendable and locked balance. */
-  async function mirror(inst: Instance, wallet: string) {
-    const read = async (name: string) =>
-      BigInt(Object.values(await inst.group.call({ from: policyAdmin, to: inst.hook, methodAbi: fn(inst.hookAbi, name), data: { wallet } }))[0] as string);
-    return { balance: await read('balanceOf'), locked: await read('lockedBalanceOf') };
-  }
-
-  return { registry, guard, leaseGuard, factory, rd, srbi, wallets, srbiPolicy, mirror };
+  return { contracts, rd, srbi, wallets, srbiPolicy, mirror, biStack, biCreds };
 }

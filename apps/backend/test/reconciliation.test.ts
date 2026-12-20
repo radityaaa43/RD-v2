@@ -10,7 +10,8 @@ import { scriptedIpfs } from './scripted-ipfs.ts';
 import { scriptedBesu } from './scripted-besu.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
-import { leaseGuardAddress } from './issuance-stacks.ts';
+import { hookContracts } from './issuance-stacks.ts';
+import { approvedRdPolicyChange } from './rd-policy-change.ts';
 import { inFlightExplains } from '../src/reconciliation.ts';
 
 const rdTerms = {
@@ -135,7 +136,7 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     ({ rtgs, adapter: mockRtgs } = await rtgsService());
     const polling = { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20, reconciliationIntervalMs: 50 };
     [bi, bri] = await Promise.all([
-      startPeerStack('bi', biCreds, { paladin: biPaladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs }, { ...polling, notoBaseline: ledger.baseline, leaseGuardAddress }),
+      startPeerStack('bi', biCreds, { paladin: biPaladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs }, { ...polling, notoBaseline: ledger.baseline, ...hookContracts }),
       startPeerStack('bank', briCreds, { paladin: scriptedPaladin({ node: 'bri', blockHeight: 1 }, ledger) }, polling),
     ]);
     await bi.reloadPeers([peerEntry(briCreds, bri.url)]);
@@ -158,6 +159,8 @@ describe('RD supply reconciliation and the conversion pause', { timeout: 30_000 
     );
     hook = instance.hook;
     noto = instance.noto;
+    // RD is issued only to an eligible Wallet.
+    expect(await approvedRdPolicyChange(bi.stack.app, policyAdmin, biApprover, { change: 'eligibility', organizationId: 'bri', wallet: 'bri.rd.settlement', eligible: true })).not.toBeNull();
   });
   afterAll(async () => {
     clock.offsetMs = 0;

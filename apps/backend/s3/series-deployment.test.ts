@@ -3,16 +3,16 @@
 // (AC-02.4), a second Series from the same Product with no code change (AC-N01.1 at S3), the first Tranche approved on
 // the hook, and two bank backends (Bank BRI and Bank Mandiri nodes) discovering both Series with their terms (AC-02.6). Each run deploys its own AssetRegistry
 // and settlement guard, so runs never meet.
-import { TransactionType } from '@lfdecentralizedtrust/paladin-sdk';
+import { readFileSync } from 'node:fs';
 import { id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { besuAdapter } from '../src/besu.ts';
 import { instanceNotary } from '../src/deployments.ts';
-import { rdSigningIdentities } from '../src/instances.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter, type PaladinAdapter } from '../src/paladin.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployLeaseGuard, leaseForTheRun, deployAssetRegistry, fixture, fn, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { type Abi, approvedNotoBaseline, deployContracts, fn, type LedgerContracts, leaseForTheRun, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { deployInstance, rdTerms } from './settlement-fixture.ts';
 
 const bi = nodeOf('bi');
 const minutes = (n: number) => n * 60_000;
@@ -24,9 +24,10 @@ const calendar = {
   effectiveDate: '2026-01-01',
   timezone: 'Asia/Jakarta',
   businessDays: [1, 2, 3, 4, 5],
+  cutOffWarning: '23:59',
   holidays: [{ date: '2027-07-08', name: 'S3 holiday' }],
 };
-const metadata = { tradingCutoff: Date.parse('2027-07-07T17:00:00Z') / 1000, maturityDate: Date.parse('2027-07-08T17:00:00Z') / 1000, freezeWindowStart: 0, freezeWindowEnd: 0, paused: false };
+const metadata = { tradingCutoff: Date.parse('2027-07-07T17:00:00Z') / 1000, maturityDate: Date.parse('2027-07-08T17:00:00Z') / 1000, freezeWindowStart: 0, freezeWindowEnd: 0, suspended: false };
 
 /** Wraps the real adapter so the next call of one method loses its reply after reaching the node. */
 function interruptible(adapter: PaladinAdapter) {
@@ -60,6 +61,7 @@ type Instance = { id: string; instanceId: string; seriesCode: string; status: st
 describe('SRBI Series deployment on the devnet', () => {
   const biPaladin = paladinAdapter(bi.paladinUrl);
   const { adapter, plan } = interruptible(biPaladin);
+  let contracts: LedgerContracts;
   let registry: string;
   let biStack: Awaited<ReturnType<typeof startStack>>;
   let operator: Session;
@@ -68,21 +70,20 @@ describe('SRBI Series deployment on the devnet', () => {
   const deployed: Instance[] = [];
 
   beforeAll(async () => {
-    registry = await deployAssetRegistry('bi', `${run}/series-registry`, rdSigningIdentities.registrar);
-    const { abi, bytecode } = fixture('SettlementDeadlineGuard.sol', 'SettlementDeadlineGuard');
-    const client = paladinOf('bi');
-    const guardTx = await client.ptx.sendTransaction({ type: TransactionType.PUBLIC, abi, bytecode, function: '', from: `${run}.guard-deployer`, data: { registry_: registry } } as never);
-    const guard = ((await client.pollForReceipt(guardTx, minutes(2))) as { contractAddress: string }).contractAddress;
+    contracts = await deployContracts('series-deployment', leaseForTheRun);
+    registry = contracts.assetRegistryAddress;
     biStack = await startStack(
       'bi',
       { paladin: adapter, besu: besuAdapter(bi.besuUrl), ipfs: ipfsAdapter(bi.ipfsUrl) },
-      { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 2000, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/series-deployment/lease-guard`, leaseForTheRun) },
+      { ...contracts, registryPollMs: 2000, notoBaseline: await approvedNotoBaseline() },
     );
     await biStack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
     operator = await biStack.signIn('bi.operator');
     approver = await biStack.signIn('bi.approver');
-    product = (await post('/v1/products', operator, { name: `SRBI ${run}`, preset: 'SRBI', contractModule: 'discount-module/1.0.0' })).json();
-  }, minutes(4));
+    await deployInstance(biStack.app, operator, approver, { terms: rdTerms }); // a Series is paid in RD, so RD comes first
+    product = (await post('/v1/products', operator, { name: `SRBI ${run}`, preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' })).json();
+    await post(`/v1/products/${product.id}/approve`, approver);
+  }, minutes(15));
   afterAll(() => biStack?.stop());
 
   const post = (url: string, session: Session, payload?: object) => biStack.app.inject({ method: 'POST', url, ...session, payload });
@@ -113,11 +114,11 @@ describe('SRBI Series deployment on the devnet', () => {
 
     expect(active).toMatchObject({ status: 'ACTIVE', failure: null, seriesCode: 'SRBI-001' });
     expect(active.steps).toHaveLength(13);
-    expect(active.steps.find((s) => s.step === 'deploy-core-hook')!.verification).toMatchObject({ moduleVersion: 'discount-module/1.0.0', moduleCodehashVerified: true });
+    expect(active.steps.find((s) => s.step === 'install-modules')!.verification).toEqual({ modules: { CashflowModule: active.module } });
     expect(await biPaladin.hookActive(groupOf(active), active.hook, 'dfabi')).toBe(true);
     expect(await biPaladin.registryEntry(registry, active.instanceId)).toMatchObject({
       status: 'ACTIVE',
-      registration: { seriesCode: 'SRBI-001', termsVersion: '1', termsManifestCid: active.termsManifestCid, moduleVersion: 'discount-module/1.0.0' },
+      registration: { seriesCode: 'SRBI-001', termsVersion: '1', termsManifestCid: active.termsManifestCid, moduleVersion: 'cashflow-module/1.0.0' },
       metadata,
     });
     expect(refused.json()).toMatchObject({ type: 'urn:rd-v2:problem:series-has-live-instance' });
@@ -147,7 +148,7 @@ describe('SRBI Series deployment on the devnet', () => {
     const approved = await post(`/v1/tranches/${tranche.id}/approve`, approver);
 
     expect(approved.json()).toMatchObject({ status: 'APPROVED' });
-    const { abi } = fixture('DiscountModule.sol', 'DiscountModule');
+    const { abi } = JSON.parse(readFileSync(new URL('../contracts/CashflowModule.json', import.meta.url), 'utf8')) as { abi: Abi };
     const onLedger = (await paladinOf('bi').pgroup.call({
       domain: 'pente',
       group: groupOf(first!).id,
@@ -162,21 +163,21 @@ describe('SRBI Series deployment on the devnet', () => {
 
   test.each(['bri', 'mandiri'])("the %s bank backend discovers both Series from AssetRegistry and shows their verified terms (AC-02.6)", async (org) => {
     const node = nodeOf(org);
-    const bank = await startStack('bank', { paladin: paladinAdapter(node.paladinUrl), ipfs: ipfsAdapter(node.ipfsUrl) }, { assetRegistryAddress: registry, registryPollMs: 2000 });
+    const bank = await startStack('bank', { paladin: paladinAdapter(node.paladinUrl), ipfs: ipfsAdapter(node.ipfsUrl) }, { ...contracts, registryPollMs: 2000 });
     try {
       const viewer = await bank.signIn('bank.viewer');
       const page = await until(
         async () => (await bank.app.inject({ method: 'GET', url: '/v1/asset-registry', cookies: viewer.cookies })).json(),
-        (p) => p.items?.filter((i: { status: string }) => i.status === 'ACTIVE').length === 2,
+        (p) => p.items?.filter((i: { status: string }) => i.status === 'ACTIVE').length === 3,
         minutes(3),
       );
       const terms = await Promise.all(
         deployed.map(async (d) => (await bank.app.inject({ method: 'GET', url: `/v1/asset-registry/${d.instanceId}/terms`, cookies: viewer.cookies })).json()),
       );
 
-      expect(page.items.map((i: { seriesCode: string }) => i.seriesCode).sort()).toEqual(['SRBI-001', 'SRBI-002']);
-      for (const item of page.items) {
-        expect(item).toMatchObject({ moduleVersion: 'discount-module/1.0.0', tradingCutoff: '2027-07-07T17:00:00.000Z', maturityDate: '2027-07-08T17:00:00.000Z', freezeWindow: null });
+      expect(page.items.map((i: { seriesCode: string }) => i.seriesCode).sort()).toEqual(['RD', 'SRBI-001', 'SRBI-002']);
+      for (const item of page.items.filter((i: { seriesCode: string }) => i.seriesCode !== 'RD')) {
+        expect(item).toMatchObject({ moduleVersion: 'cashflow-module/1.0.0', tradingCutoff: '2027-07-07T17:00:00.000Z', maturityDate: '2027-07-08T17:00:00.000Z', freezeWindow: null });
       }
       for (const t of terms) expect(t).toMatchObject({ verified: true, problems: [] });
       saveEvidence(`series-deployment-${org}`, { registry, instances: deployed.map(({ id, instanceId, seriesCode, group, module, hook, noto, termsManifestCid }) => ({ id, instanceId, seriesCode, group, module, hook, noto, termsManifestCid })), bankView: page.items });

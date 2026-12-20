@@ -1,18 +1,19 @@
 // S3 (spec §11.2): the Noto lock lifecycle every DvP leg uses (§5.0) and per-atom Signing Identities (§8.6), through the
-// Paladin adapter, between BI and Bank BRI on the devnet (#87). A Primary Award shaped DvP: SRBI from BI's Custodian
-// Wallet to Bank BRI's DFABI Holding Wallet against RD from Bank BRI's RD Settlement Wallet to BI's Treasury Wallet.
+// Paladin adapter, between two banks on the devnet (#87): SRBI from Bank Mandiri's DFABI Holding Wallet to Bank BRI's
+// against RD from Bank BRI's RD Settlement Wallet to Bank Mandiri's. BI's node is only the notary of both tokens.
 // Every Paladin call goes through an RPC trace, which T32-A inspects at the end.
+import { id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { atomSigningIdentity, verifyAtom } from '../src/atoms.ts';
 import { besuAdapter } from '../src/besu.ts';
-import { paladinAdapter, type PaladinAdapter, type PreparedLock } from '../src/paladin.ts';
-import { besu, nodeOf, rpcTrace, runId, saveEvidence, sdk } from './devnet.ts';
-import { DENOMINATION, deploySettlementFixture, RD_MINTED, SRBI_MINTED } from './settlement-fixture.ts';
+import { lockPurposes, paladinAdapter, type PaladinAdapter, type PreparedLock } from '../src/paladin.ts';
+import { besu, type LedgerInstance, nodeOf, rpcTrace, runId, saveEvidence } from './devnet.ts';
+import { DENOMINATION, deploySettlementFixture, RD_MINTED, SRBI_ISSUED } from './settlement-fixture.ts';
 
 const minutes = (n: number) => n * 60_000;
 const NOMINAL = 2n * DENOMINATION;
-const PRICE = 19_800_000_000n; // the RD settlement amount of one Award here
-const custodian = 'bi.custodian';
+const PRICE = 19_800_000_000n; // the RD settlement amount of one trade here
+const mandiriHolding = 'mandiri.dfabi.holding';
 const briSettlement = 'bri.rd.settlement';
 
 async function until<T>(read: () => Promise<T>, ok: (value: T) => boolean, timeoutMs = minutes(2)): Promise<T> {
@@ -25,58 +26,59 @@ async function until<T>(read: () => Promise<T>, ok: (value: T) => boolean, timeo
   }
 }
 
-describe('Noto lock lifecycle and per-atom Signing Identities between BI and Bank BRI', () => {
+describe('Noto lock lifecycle and per-atom Signing Identities between Bank Mandiri and Bank BRI', () => {
   let traces: Awaited<ReturnType<typeof rpcTrace>>[];
   let bi: PaladinAdapter;
   let bri: PaladinAdapter;
+  let mandiri: PaladinAdapter;
   let f: Awaited<ReturnType<typeof deploySettlementFixture>>;
   const evidence: Record<string, unknown> = { ticket: 87, runId };
-  /** The expected spendable SRBI of BI's custodian and RD of Bank BRI, kept as the tests move them. */
-  let custodianSrbi = SRBI_MINTED;
+  /** The expected free SRBI of Bank Mandiri and RD of Bank BRI, kept as the tests move them. */
+  let mandiriSrbi = SRBI_ISSUED;
   let briRd = RD_MINTED;
 
   beforeAll(async () => {
-    traces = await Promise.all([rpcTrace(nodeOf('bi').paladinUrl), rpcTrace(nodeOf('bri').paladinUrl)]);
-    const [biTrace, briTrace] = traces as [(typeof traces)[0], (typeof traces)[0]];
-    bi = paladinAdapter(biTrace.url);
-    bri = paladinAdapter(briTrace.url);
-    const client = (url: string) => new sdk.default({ url, onError: () => {} });
-    f = await deploySettlementFixture(client(biTrace.url), client(briTrace.url));
-    evidence.fixture = { registry: f.registry, guard: f.guard, factory: f.factory, rd: f.rd.noto, srbi: f.srbi.noto };
-  }, minutes(15));
+    traces = await Promise.all(['bi', 'bri', 'mandiri'].map((org) => rpcTrace(nodeOf(org).paladinUrl)));
+    [bi, bri, mandiri] = traces.map((trace) => paladinAdapter(trace.url)) as [PaladinAdapter, PaladinAdapter, PaladinAdapter];
+    f = await deploySettlementFixture({ bi, bri, mandiri }, 'mandiri');
+    evidence.fixture = { ...f.contracts, rd: f.rd.noto, srbi: f.srbi.noto };
+  }, minutes(25));
 
   afterAll(async () => {
     saveEvidence('87-lock-lifecycle', evidence);
+    await f?.biStack.stop();
     await Promise.all(traces?.map((t) => t.close()) ?? []);
   });
 
-  /** BI prepares the SRBI leg to Bank BRI, Bank BRI the RD leg to BI's Treasury (spec §5.0 steps 1 and 2). */
-  async function prepareLegs(ref: string) {
-    const srbiLock = await bi.lockNoto(`${ref}/srbi/lock`, f.srbi.noto, custodian, NOMINAL.toString());
-    const srbi = await bi.prepareUnlock(`${ref}/srbi/prepare`, f.srbi.noto, custodian, srbiLock.lockId, [{ to: 'bri.dfabi.holding@bri', amount: NOMINAL.toString() }]);
-    const rdLock = await bri.lockNoto(`${ref}/rd/lock`, f.rd.noto, briSettlement, PRICE.toString());
-    const rd = await bri.prepareUnlock(`${ref}/rd/prepare`, f.rd.noto, briSettlement, rdLock.lockId, [{ to: 'bi.rd.treasury@bi', amount: PRICE.toString() }]);
-    return { srbi, rd };
-  }
+  /** Bank Mandiri locks SRBI with its spend prepared to Bank BRI (spec §5.0 steps 1 and 2). */
+  const srbiLeg = (key: string) =>
+    mandiri.createTransferLock(key, f.srbi.noto, mandiriHolding, [{ to: 'bri.dfabi.holding@bri', amount: NOMINAL.toString() }], lockPurposes.DVP);
+  /** Both legs: Bank Mandiri's SRBI, and Bank BRI's RD to Bank Mandiri. */
+  const prepareLegs = async (ref: string) => ({
+    srbi: await srbiLeg(`${ref}/srbi/lock`),
+    rd: await bri.createTransferLock(`${ref}/rd/lock`, f.rd.noto, briSettlement, [{ to: 'mandiri.rd.settlement@mandiri', amount: PRICE.toString() }], '0x'),
+  });
 
-  /** Each Organization's per-atom Signing Identity, resolved on its own node; BI creates the atom with its own. */
+  /** Each Organization's per-atom Signing Identity, resolved on its own node; the seller creates the atom with its own. */
   async function createAtom(ref: string, legs: PreparedLock[], deadlineSeconds = 3600, key = `${ref}/atom`) {
-    const names = { bi: atomSigningIdentity('bi', ref), bri: atomSigningIdentity('bri', ref) };
-    const ids = { bi: await bi.resolveSigningIdentity(names.bi), bri: await bri.resolveSigningIdentity(names.bri) };
+    const names = { mandiri: atomSigningIdentity('mandiri', ref), bri: atomSigningIdentity('bri', ref) };
+    const ids = { mandiri: await mandiri.resolveSigningIdentity(names.mandiri), bri: await bri.resolveSigningIdentity(names.bri) };
     const now = Number((await besu<{ timestamp: string }>('eth_getBlockByNumber', ['latest', false])).timestamp);
     const settlement = {
-      kind: 'PRIMARY' as const,
+      kind: 'SECONDARY' as const,
       seriesInstance: f.srbi.instanceId,
       rdInstance: f.rd.instanceId,
       deadline: now + deadlineSeconds,
       tradeCommitment: `0x${'ab'.repeat(32)}`,
     };
-    const { atom, receipt } = await bi.createAtom(key, f.factory, names.bi, settlement, legs, [ids.bi, ids.bri], [ids.bi, ids.bri]);
+    const { atom, receipt } = await mandiri.createAtom(key, f.contracts.atomFactoryAddress, names.mandiri, settlement, legs, [ids.mandiri, ids.bri], [ids.mandiri, ids.bri]);
     // What every verifier checks besides its legs (spec §5.0): the factory deployed it, and it calls the guard first.
-    const deployed = { factory: f.factory, deployment: receipt.transactionHash, settlement: { ...settlement, guard: f.guard } };
+    const deployed = { factory: f.contracts.atomFactoryAddress, deployment: receipt.transactionHash, settlement: { ...settlement, guard: f.contracts.settlementGuardAddress } };
     return { atom, names, ids, deadline: now + deadlineSeconds, deployed };
   }
 
+  /** The hook has applied the end of the lock: its mirror holds it no more. */
+  const unlocked = (inst: LedgerInstance, lockId: string) => until(() => bi.hookLock(inst.group, inst.hook, lockId), (lock) => lock === null);
   const balance = (adapter: PaladinAdapter, noto: string, owner: string, expected: bigint) =>
     until(() => adapter.notoBalance(noto, owner), (b) => b === expected.toString());
 
@@ -86,31 +88,28 @@ describe('Noto lock lifecycle and per-atom Signing Identities between BI and Ban
     const { atom, names, ids, deployed } = await createAtom(ref, [legs.srbi, legs.rd]);
 
     // T15: Bank BRI checks, on its own nodes, the outputs the atom's SRBI leg creates and that its own RD leg and release
-    // are exactly what it prepared; BI checks the RD leg for its Treasury the same way. Both read the atom's code on Besu.
-    const [biBesu, briBesu] = [besuAdapter(nodeOf('bi').besuUrl), besuAdapter(nodeOf('bri').besuUrl)];
+    // are exactly what it prepared; Bank Mandiri checks the RD leg the same way. Both read the atom's code on Besu.
+    const [mandiriBesu, briBesu] = [besuAdapter(nodeOf('mandiri').besuUrl), besuAdapter(nodeOf('bri').besuUrl)];
     const briView = { receive: [{ noto: f.srbi.noto, owner: f.wallets.briHolding, amount: NOMINAL.toString() }], give: [legs.rd], identity: ids.bri, ...deployed };
     expect(await verifyAtom(bri, briBesu, atom, briView)).toEqual([]);
-    expect(await verifyAtom(bi, biBesu, atom, { receive: [{ noto: f.rd.noto, owner: f.wallets.treasury, amount: PRICE.toString() }], give: [legs.srbi], identity: ids.bi, ...deployed })).toEqual([]);
+    expect(await verifyAtom(mandiri, mandiriBesu, atom, { receive: [{ noto: f.rd.noto, owner: f.wallets.mandiriSettlement, amount: PRICE.toString() }], give: [legs.srbi], identity: ids.mandiri, ...deployed })).toEqual([]);
     const wrongAmount = { ...briView, receive: [{ ...briView.receive[0]!, amount: (NOMINAL + DENOMINATION).toString() }] };
     expect((await verifyAtom(bri, briBesu, atom, wrongAmount)).length).toBeGreaterThan(0);
     // A non-party bank's node holds none of the prepared outputs.
     const outputs = (await bri.atom(atom)).legs.flatMap((l) => l.outputs);
-    for (const bank of ['mandiri', 'bca']) {
-      const node = paladinAdapter(nodeOf(bank).paladinUrl);
-      expect(await node.notoStates(f.srbi.noto, outputs)).toEqual([]);
-      expect(await node.notoStates(f.rd.noto, outputs)).toEqual([]);
-    }
+    const outsider = paladinAdapter(nodeOf('bca').paladinUrl);
+    for (const noto of [f.srbi.noto, f.rd.noto]) expect(await outsider.notoStates(noto, outputs)).toEqual([]);
 
     // T24: the atom names per-atom identities only; no Wallet address appears in it.
     const onLedger = await bi.atom(atom);
-    const parties = [ids.bi, ids.bri].map((a) => a.toLowerCase());
+    const parties = [ids.mandiri, ids.bri].map((a) => a.toLowerCase());
     expect(onLedger.executors).toEqual(parties);
     expect(onLedger.cancellers).toEqual(parties);
     const atomText = JSON.stringify(onLedger).toLowerCase();
     for (const wallet of Object.values(f.wallets)) expect(atomText).not.toContain(wallet.slice(2).toLowerCase());
     expect(Object.values(f.wallets).map((w) => w.toLowerCase())).not.toContain(ids.bri.toLowerCase());
 
-    await bi.delegateLock(`${ref}/srbi/delegate`, f.srbi.noto, custodian, legs.srbi.lockId, atom);
+    await mandiri.delegateLock(`${ref}/srbi/delegate`, f.srbi.noto, mandiriHolding, legs.srbi.lockId, atom);
     await bri.delegateLock(`${ref}/rd/delegate`, f.rd.noto, briSettlement, legs.rd.lockId, atom);
     expect(await bi.notoLock(f.srbi.noto, legs.srbi.lockId)).toEqual({ active: true, spender: atom, prepared: true });
     const executed = await bri.executeAtom(`${ref}/execute`, atom, names.bri);
@@ -120,20 +119,22 @@ describe('Noto lock lifecycle and per-atom Signing Identities between BI and Ban
     expect(tx.from.toLowerCase()).toBe(ids.bri.toLowerCase());
     expect((await bi.atom(atom)).status).toBe('EXECUTED');
     expect(await bi.notoLock(f.srbi.noto, legs.srbi.lockId)).toEqual({ active: false });
-    custodianSrbi -= NOMINAL;
+    mandiriSrbi -= NOMINAL;
     briRd -= PRICE;
     await balance(bri, f.srbi.noto, 'bri.dfabi.holding', NOMINAL);
-    await balance(bi, f.rd.noto, 'bi.rd.treasury', PRICE);
-    await balance(bi, f.srbi.noto, custodian, custodianSrbi);
+    await balance(mandiri, f.rd.noto, 'mandiri.rd.settlement', PRICE);
+    await balance(mandiri, f.srbi.noto, mandiriHolding, mandiriSrbi);
     await balance(bri, f.rd.noto, briSettlement, briRd);
     const [received] = await bri.notoStates(f.srbi.noto, legs.srbi.spendOutputs);
     expect(received).toMatchObject({ owner: f.wallets.briHolding.toLowerCase(), amount: NOMINAL.toString(), confirmed: true, spent: false });
     // handleDelegateUnlock moved both mirrors.
-    await until(() => f.mirror(f.srbi, f.wallets.briHolding), (m) => m.balance === NOMINAL);
-    await until(() => f.mirror(f.rd, f.wallets.treasury), (m) => m.balance === PRICE);
+    await until(() => f.mirror(f.srbi, f.wallets.briHolding), (m) => m === NOMINAL);
+    await until(() => f.mirror(f.rd, f.wallets.mandiriSettlement), (m) => m === PRICE);
 
-    // T24: a per-atom identity is never reused (a new write: the same key would find the first atom).
-    await expect(createAtom(ref, [legs.srbi], 3600, `${ref}/atom-again`)).rejects.toThrow(/IdentityReused|reverted/);
+    // T24: a per-atom identity is never reused (a new write: the same key would find the first atom). A node that did not
+    // deploy the factory reports its error by selector.
+    const reused = new RegExp(`IdentityReused|${keccakText('IdentityReused(address)').slice(2, 10)}`);
+    await expect(createAtom(ref, [legs.srbi], 3600, `${ref}/atom-again`)).rejects.toThrow(reused);
     evidence.settled = { atom, executor: ids.bri, identities: ids, transactionHash: executed.transactionHash };
   }, minutes(15));
 
@@ -141,7 +142,7 @@ describe('Noto lock lifecycle and per-atom Signing Identities between BI and Ban
     const ref = `${runId}-b`;
     const legs = await prepareLegs(ref);
     const { atom, names, ids } = await createAtom(ref, [legs.srbi, legs.rd]);
-    await bi.delegateLock(`${ref}/srbi/delegate`, f.srbi.noto, custodian, legs.srbi.lockId, atom);
+    await mandiri.delegateLock(`${ref}/srbi/delegate`, f.srbi.noto, mandiriHolding, legs.srbi.lockId, atom);
 
     const cancelled = await bri.cancelAtom(`${ref}/cancel`, atom, names.bri);
     expect((await bi.atom(atom)).status).toBe('CANCELLED');
@@ -149,20 +150,20 @@ describe('Noto lock lifecycle and per-atom Signing Identities between BI and Ban
     const tx = await besu<{ from: string }>('eth_getTransactionByHash', [cancelled.transactionHash]);
     expect(tx.from.toLowerCase()).toBe(ids.bri.toLowerCase());
     const settled = (evidence.settled as { identities?: typeof ids } | undefined)?.identities;
-    if (settled) for (const org of ['bi', 'bri'] as const) expect(ids[org].toLowerCase()).not.toBe(settled[org].toLowerCase());
+    if (settled) for (const org of ['mandiri', 'bri'] as const) expect(ids[org].toLowerCase()).not.toBe(settled[org].toLowerCase());
     expect(await bi.notoLock(f.srbi.noto, legs.srbi.lockId)).toEqual({ active: false });
 
     // T16-A-U: BI online, Bank BRI prepares its lock back to itself (checkpoint 2: never self-delegated while the spend pays
-    // BI), delegates it to its own Wallet and runs the lock's cancelCall.
+    // Bank Mandiri), delegates it to its own Wallet and runs the lock's cancelCall.
     const back = await bri.prepareUnlock(`${ref}/rd/back`, f.rd.noto, briSettlement, legs.rd.lockId, [{ to: briSettlement, amount: PRICE.toString() }]);
     await bri.delegateLock(`${ref}/rd/recover`, f.rd.noto, briSettlement, legs.rd.lockId, f.wallets.briSettlement);
     await bri.spendLock(`${ref}/rd/cancel`, briSettlement, f.rd.noto, back.cancelCall);
     expect(await bri.notoLock(f.rd.noto, legs.rd.lockId)).toEqual({ active: false });
 
-    await balance(bi, f.srbi.noto, custodian, custodianSrbi);
+    await balance(mandiri, f.srbi.noto, mandiriHolding, mandiriSrbi);
     await balance(bri, f.rd.noto, briSettlement, briRd);
-    await until(() => f.mirror(f.srbi, f.wallets.custodian), (m) => m.locked === 0n && m.balance === custodianSrbi);
-    await until(() => f.mirror(f.rd, f.wallets.briSettlement), (m) => m.locked === 0n && m.balance === briRd);
+    await unlocked(f.srbi, legs.srbi.lockId);
+    await unlocked(f.rd, legs.rd.lockId);
     evidence.cancelled = { atom, canceller: ids.bri, identities: ids, transactionHash: cancelled.transactionHash };
   }, minutes(15));
 
@@ -170,59 +171,50 @@ describe('Noto lock lifecycle and per-atom Signing Identities between BI and Ban
     const ref = `${runId}-c`;
     const legs = await prepareLegs(ref);
     const { atom, names } = await createAtom(ref, [legs.srbi, legs.rd]);
-    await bi.delegateLock(`${ref}/srbi/delegate`, f.srbi.noto, custodian, legs.srbi.lockId, atom);
+    await mandiri.delegateLock(`${ref}/srbi/delegate`, f.srbi.noto, mandiriHolding, legs.srbi.lockId, atom);
     await bri.delegateLock(`${ref}/rd/delegate`, f.rd.noto, briSettlement, legs.rd.lockId, atom);
 
-    const [execute, cancel] = await Promise.allSettled([bri.executeAtom(`${ref}/execute`, atom, names.bri), bi.cancelAtom(`${ref}/cancel`, atom, names.bi)]);
+    const [execute, cancel] = await Promise.allSettled([bri.executeAtom(`${ref}/execute`, atom, names.bri), mandiri.cancelAtom(`${ref}/cancel`, atom, names.mandiri)]);
     expect([execute.status, cancel.status].filter((s) => s === 'fulfilled')).toHaveLength(1);
     const status = (await bi.atom(atom)).status;
     expect(status).toBe(execute.status === 'fulfilled' ? 'EXECUTED' : 'CANCELLED');
     const loser = execute.status === 'fulfilled' ? `${ref}/cancel` : `${ref}/execute`;
-    expect(await (loser.endsWith('cancel') ? bi : bri).receiptOf(loser)).toMatchObject({ status: 'failed' });
+    expect(await (loser.endsWith('cancel') ? mandiri : bri).receiptOf(loser)).toMatchObject({ status: 'failed' });
     if (status === 'EXECUTED') {
-      custodianSrbi -= NOMINAL;
+      mandiriSrbi -= NOMINAL;
       briRd -= PRICE;
       await balance(bri, f.srbi.noto, 'bri.dfabi.holding', 2n * NOMINAL);
     }
-    await balance(bi, f.srbi.noto, custodian, custodianSrbi);
+    await balance(mandiri, f.srbi.noto, mandiriHolding, mandiriSrbi);
     await balance(bri, f.rd.noto, briSettlement, briRd);
     evidence.race = { atom, outcome: status };
   }, minutes(15));
 
   test('cancellation and the return of a lock to its owner succeed under freeze, pause, eligibility change and past the deadline (AC-13.3)', async () => {
     const ref = `${runId}-d`;
-    const delegated = await bi.prepareUnlock(
-      `${ref}/a/prepare`, f.srbi.noto, custodian,
-      (await bi.lockNoto(`${ref}/a/lock`, f.srbi.noto, custodian, NOMINAL.toString())).lockId,
-      [{ to: 'bri.dfabi.holding@bri', amount: NOMINAL.toString() }],
-    );
-    const undelegated = await bi.prepareUnlock(
-      `${ref}/b/prepare`, f.srbi.noto, custodian,
-      (await bi.lockNoto(`${ref}/b/lock`, f.srbi.noto, custodian, NOMINAL.toString())).lockId,
-      [{ to: 'bri.dfabi.holding@bri', amount: NOMINAL.toString() }],
-    );
+    const [delegated, undelegated] = [await srbiLeg(`${ref}/a/lock`), await srbiLeg(`${ref}/b/lock`)];
     const { atom, names, deadline } = await createAtom(ref, [delegated], 20);
-    await bi.delegateLock(`${ref}/a/delegate`, f.srbi.noto, custodian, delegated.lockId, atom);
+    await mandiri.delegateLock(`${ref}/a/delegate`, f.srbi.noto, mandiriHolding, delegated.lockId, atom);
 
-    await f.srbiPolicy('setFrozen', { wallet: f.wallets.custodian, frozen_: true });
-    await f.srbiPolicy('setPaused', { paused_: true });
-    await f.srbiPolicy('setEligible', { wallet: f.wallets.custodian, eligible_: false });
+    await f.srbiPolicy('setFrozen', [f.wallets.mandiriHolding, true]);
+    await f.srbiPolicy('setPaused', [true]);
+    await f.srbiPolicy('setEligible', [f.wallets.mandiriHolding, false]);
     await until(() => besu<{ timestamp: string }>('eth_getBlockByNumber', ['latest', false]), (b) => Number(b.timestamp) > deadline);
     try {
-      await expect(bi.executeAtom(`${ref}/execute`, atom, names.bi)).rejects.toThrow();
-      await expect(bi.lockNoto(`${ref}/c/lock`, f.srbi.noto, custodian, NOMINAL.toString())).rejects.toThrow();
+      await expect(mandiri.executeAtom(`${ref}/execute`, atom, names.mandiri)).rejects.toThrow();
+      await expect(srbiLeg(`${ref}/c/lock`)).rejects.toThrow();
 
-      await bi.cancelAtom(`${ref}/cancel`, atom, names.bi);
-      const back = await bi.prepareUnlock(`${ref}/b/back`, f.srbi.noto, custodian, undelegated.lockId, [{ to: custodian, amount: NOMINAL.toString() }]);
-      await bi.delegateLock(`${ref}/b/recover`, f.srbi.noto, custodian, undelegated.lockId, f.wallets.custodian);
-      await bi.spendLock(`${ref}/b/cancel`, custodian, f.srbi.noto, back.cancelCall);
+      await mandiri.cancelAtom(`${ref}/cancel`, atom, names.mandiri);
+      const back = await mandiri.prepareUnlock(`${ref}/b/back`, f.srbi.noto, mandiriHolding, undelegated.lockId, [{ to: mandiriHolding, amount: NOMINAL.toString() }]);
+      await mandiri.delegateLock(`${ref}/b/recover`, f.srbi.noto, mandiriHolding, undelegated.lockId, f.wallets.mandiriHolding);
+      await mandiri.spendLock(`${ref}/b/cancel`, mandiriHolding, f.srbi.noto, back.cancelCall);
 
-      await balance(bi, f.srbi.noto, custodian, custodianSrbi);
-      await until(() => f.mirror(f.srbi, f.wallets.custodian), (m) => m.locked === 0n && m.balance === custodianSrbi);
+      await balance(mandiri, f.srbi.noto, mandiriHolding, mandiriSrbi);
+      for (const lock of [delegated, undelegated]) await unlocked(f.srbi, lock.lockId);
     } finally {
-      await f.srbiPolicy('setFrozen', { wallet: f.wallets.custodian, frozen_: false });
-      await f.srbiPolicy('setPaused', { paused_: false });
-      await f.srbiPolicy('setEligible', { wallet: f.wallets.custodian, eligible_: true });
+      await f.srbiPolicy('setFrozen', [f.wallets.mandiriHolding, false]);
+      await f.srbiPolicy('setPaused', [false]);
+      await f.srbiPolicy('setEligible', [f.wallets.mandiriHolding, true]);
     }
     evidence.restricted = { atom, deadline };
   }, minutes(15));

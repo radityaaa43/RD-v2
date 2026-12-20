@@ -287,6 +287,9 @@ export async function seriesRoutes(
     },
     async (request, reply) => {
       const product = await productOf(request.body.productId);
+      if (product.status !== 'APPROVED') {
+        await refuse(pool, request, 'create-series', `product ${product.id}`, new Problem(409, 'product-not-approved', 'A Series is prepared from an approved Product only'));
+      }
       const pattern = product.configuration.seriesCodePattern;
       const client = await pool.connect();
       let id: string;

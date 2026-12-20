@@ -8,6 +8,7 @@ import type { Config } from '../src/config.ts';
 import { mockRtgsAdapter, type MockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { call, credentials, peerEntry, signed, startPeerStack } from './peer-stack.ts';
+import { approvedRdPolicyChange } from './rd-policy-change.ts';
 import { scriptedBesu } from './scripted-besu.ts';
 import { scriptedIpfs } from './scripted-ipfs.ts';
 import { deployScriptedRegistry, scriptedFactory, scriptedGuard, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
@@ -63,6 +64,19 @@ export async function until<T>(read: () => Promise<T>, done: (value: T) => boole
 
 /** The lease guard every S1 stack binds its hooks to (spec §9.6); the scripted ledger keeps its lease. */
 export const leaseGuardAddress = '0x00000000000000000000000000000000000ea5e0';
+/** The public contracts every core hook calls on Besu. */
+export const hookContracts = { leaseGuardAddress, mandateGuardAddress: '0x00000000000000000000000000000000000a0da7', awardPaymentsAddress: '0x00000000000000000000000000000000000a0a4d' };
+
+/** RD, approved by a second person, deployed and active: what every Series is paid in. */
+export async function deployRd(app: PeerStack['stack']['app'], operator: Session, approver: Session) {
+  const { id } = (await app.inject({ method: 'POST', url: '/v1/asset-instances', ...operator, payload: { terms: rdTerms } })).json();
+  await app.inject({ method: 'POST', url: `/v1/asset-instances/${id}/submit`, ...operator });
+  await app.inject({ method: 'POST', url: `/v1/asset-instances/${id}/approve`, ...approver });
+  return until(
+    async () => (await app.inject({ method: 'GET', url: `/v1/asset-instances/${id}`, cookies: operator.cookies })).json(),
+    (i) => i.status === 'ACTIVE',
+  );
+}
 
 export async function startIssuanceStacks(
   wrapRtgs: (adapter: MockRtgsAdapter) => MockRtgsAdapter = (a) => a,
@@ -84,7 +98,7 @@ export async function startIssuanceStacks(
   const polling = { assetRegistryAddress: registry, registryPollMs: 20, ledgerPollMs: 20, settlementGuardAddress: scriptedGuard, atomFactoryAddress: scriptedFactory };
   const briScript: PaladinScript = { node: 'bri', blockHeight: 1, submitted: [] };
   const [bi, bri] = await Promise.all([
-    startPeerStack('bi', biCreds, { paladin: biPaladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs: wrapRtgs(mockRtgs), ...biAdapters }, { ...polling, notoBaseline: ledger.baseline, leaseGuardAddress, ...biConfig }),
+    startPeerStack('bi', biCreds, { paladin: biPaladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(), mockRtgs: wrapRtgs(mockRtgs), ...biAdapters }, { ...polling, notoBaseline: ledger.baseline, ...hookContracts, ...biConfig }),
     startPeerStack('bank', briCreds, { paladin: scriptedPaladin(briScript, ledger), besu: scriptedBesu(ledger), ...briAdapters }, { ...polling, ...briConfig }),
   ]);
   // BI's peer directory holds every bank of the approved configuration; only Bank BRI runs here.
@@ -97,13 +111,10 @@ export async function startIssuanceStacks(
     bri.stack.signIn('bank.approver'),
   ]);
 
-  const { id } = (await bi.stack.app.inject({ method: 'POST', url: '/v1/asset-instances', ...biOperator, payload: { terms: rdTerms } })).json();
-  await bi.stack.app.inject({ method: 'POST', url: `/v1/asset-instances/${id}/submit`, ...biOperator });
-  await bi.stack.app.inject({ method: 'POST', url: `/v1/asset-instances/${id}/approve`, ...biApprover });
-  const instance = await until(
-    async () => (await bi.stack.app.inject({ method: 'GET', url: `/v1/asset-instances/${id}`, cookies: biOperator.cookies })).json(),
-    (i) => i.status === 'ACTIVE',
-  );
+  const instance = await deployRd(bi.stack.app, biOperator, biApprover);
+  // RD is issued only to an eligible Wallet.
+  const policyAdmin = await bi.stack.signIn('bi.policy-admin');
+  expect(await approvedRdPolicyChange(bi.stack.app, policyAdmin, biApprover, { change: 'eligibility', organizationId: 'bri', wallet: 'bri.rd.settlement', eligible: true })).not.toBeNull();
   // Bank BRI knows RD only from AssetRegistry.
   await until(
     async () => (await bri.stack.app.inject({ method: 'GET', url: '/v1/asset-registry', cookies: briOperator.cookies })).json().items,
@@ -156,6 +167,36 @@ export async function startIssuanceStacks(
       await rtgs.stop();
     },
   };
+}
+
+/** Two persons declare an instance the integrity monitor found COMPROMISED: the ledger then holds it so, for good. */
+export async function declareCompromised(app: PeerStack['stack']['app'], operator: Session, approver: Session, instanceId: string) {
+  const made = await app.inject({ method: 'POST', url: '/v1/instructions', ...operator, payload: { operation: 'instance.declare-compromised', payload: { instanceId } } });
+  expect(made.statusCode, made.body).toBe(201);
+  const approved = await app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...approver });
+  expect(approved.statusCode, approved.body).toBe(200);
+  return until(
+    async () => (await app.inject({ method: 'GET', url: '/v1/asset-registry', cookies: operator.cookies })).json().items.find((r: { instanceId: string }) => r.instanceId === instanceId),
+    (r) => r?.status === 'COMPROMISED',
+  );
+}
+
+/** A Series' distribution records, as its Primary Awards leave them: reconciliation finds in them what the scripted Noto holds. */
+export async function distributed(pool: pg.Pool, assetInstanceId: string, instanceId: string, settled: number) {
+  const reference = `T-${instanceId.slice(2, 10)}`;
+  await pool.query(
+    `WITH u AS (SELECT array_agg(id ORDER BY id) AS ids FROM app_user),
+          t AS (INSERT INTO tranche (asset_instance_id, tranche_reference, cap, status, maker_id, checker_id) SELECT $1, $2, $3, 'APPROVED', ids[1], ids[2] FROM u RETURNING id)
+     INSERT INTO mint_authorization (tranche_id, amount, status, maker_id, checker_id) SELECT t.id, $3, 'APPROVED', ids[1], ids[2] FROM t, u`,
+    [assetInstanceId, reference, settled],
+  );
+  await pool.query(
+    `INSERT INTO primary_award (award_reference, organization_id, auction_id, bid_id, series_code, series_instance, rd_instance, tranche_reference, nominal, price,
+                                settlement_amount, settlement_date, calendar_version, deadline, salt, commitment, status, history)
+     SELECT 'AW-' || $1, 'bri', gen_random_uuid(), gen_random_uuid(), series_code, instance_id, $1, $1, $2, '100', $2::numeric * 10000, '2027-01-15', 1, now(), '0x', '0x', 'SETTLED', '[]'
+       FROM asset_instance WHERE id = $3`,
+    [reference, settled, assetInstanceId],
+  );
 }
 
 type IssuanceStacks = Awaited<ReturnType<typeof startIssuanceStacks>>;

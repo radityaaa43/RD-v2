@@ -41,11 +41,10 @@ describe('Recovery Engine', () => {
   const balance = (node: PaladinAdapter, owner: string) => node.notoBalance(rd, owner);
   const minutes = (m: number) => m * 60_000;
 
-  /** Locks and prepares `amount` of the owner's RD on its node, the way a flow's forward steps do. */
+  /** Locks `amount`, its spend prepared, of the owner's RD on its node, the way a flow's forward steps do. */
   async function preparedLock(node: PaladinAdapter, ref: string, owner: string, to: string, amount = '1000') {
-    const { lockId } = await node.lockNoto(`${ref}/lock/${owner}`, rd, owner, amount);
-    const prepared = await node.prepareUnlock(`${ref}/prepare/${owner}`, rd, owner, lockId, [{ to, amount }]);
-    return { prepared, lock: { noto: rd, lockId, owner, amount, cancelCall: prepared.cancelCall } };
+    const prepared = await node.createTransferLock(`${ref}/lock/${owner}`, rd, owner, [{ to, amount }], '0x');
+    return { prepared, lock: { noto: rd, lockId: prepared.lockId, owner, amount, cancelCall: prepared.cancelCall } };
   }
 
   /** A DvP-shaped attempt between BI and Bank BRI: each prepares a lock to the other; BI creates the atom. */
@@ -192,7 +191,7 @@ describe('Recovery Engine', () => {
     expect(await biNode.notoLock(rd, lock.lockId)).toEqual({ active: false });
     expect(await balance(biNode, 'bi.rd.treasury')).toBe('10000');
     // prepared back to itself, delegated to itself, then the cancelCall (checkpoint 2: never self-delegated while the spend pays BRI)
-    expect(script.submitted).toEqual(['lockNoto', 'prepareUnlock', 'prepareUnlock', 'delegateLock', 'spendLock']);
+    expect(script.submitted).toEqual(['createTransferLock', 'prepareUnlock', 'delegateLock', 'spendLock']);
   });
 
   it('recovers only an attempt its flow already saw in recovery: a poll that crosses the grace period leaves it to the next poll', async () => {
@@ -216,9 +215,9 @@ describe('Recovery Engine', () => {
     expect(seen.slice(0, seen.indexOf('ended'))).toEqual(['execution', 'recovery']);
   });
 
-  it('recovers a lock that was never prepared through the matching Noto path: prepare back to the owner, then §9.4', async () => {
+  it('recovers a lock whose cancel call was never recorded through the matching Noto path: prepare back to the owner, then §9.4', async () => {
     const a = await open({ signingIdentities: ['bi.rd.treasury'] });
-    const { lockId } = await biNode.lockNoto(`${a.businessReference}/lock`, rd, 'bi.rd.treasury', '1000');
+    const { lockId } = await biNode.createTransferLock(`${a.businessReference}/lock`, rd, 'bi.rd.treasury', [{ to: 'bri.rd.settlement@bri', amount: '1000' }], '0x');
     await engine.track(a, { lock: { noto: rd, lockId, owner: 'bi.rd.treasury', amount: '1000' } });
 
     expect(await engine.recover(a.id)).toBe('cancelled');
@@ -233,7 +232,7 @@ describe('Recovery Engine', () => {
     // Bank Mandiri, not a party, holds a lock of its own on the same Noto; then it goes offline too.
     const mandiriNode = scriptedPaladin(mandiri, ledger);
     ledger.fund(rd, ledger.addressOf('mandiri', 'mandiri.rd.settlement'), 1000n);
-    const unrelated = await mandiriNode.lockNoto('mandiri/own', rd, 'mandiri.rd.settlement', '1000');
+    const unrelated = await mandiriNode.createTransferLock('mandiri/own', rd, 'mandiri.rd.settlement', [{ to: 'bri.rd.settlement@bri', amount: '1000' }], '0x');
     bri.down = true;
     mandiri.down = true;
 

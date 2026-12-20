@@ -1,107 +1,48 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.28;
 
-import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
+import {ILockableCapability} from "paladin/domains/interfaces/ILockableCapability.sol";
 import {AssetRegistry} from "./AssetRegistry.sol";
-import {EntitlementBatch} from "./EntitlementBatch.sol";
-import {ICouponModule} from "./ICouponModule.sol";
-import {LeaseGuard} from "./LeaseGuard.sol";
+import {AwardPayments, awardFingerprint} from "./AwardPayments.sol";
+import {CoreHook} from "./CoreHook.sol";
+import {Debit, DebitApproval, IRdObligation, IRdPolicy, IRdServicing, Movement} from "./IRdModules.sol";
+import {MandateGuard} from "./MandateGuard.sol";
+import {ISSUANCE, PROCEEDS_SWEEP, REDEMPTION} from "./RdKinds.sol";
 import {TransferLocks} from "./TransferLocks.sol";
 
 /// @title RdCoreHook
-/// @notice The only policy entry point for RD (spec §4.2, §4.3). Runs privately in RD's BI-only Pente group as the
-///         hook of RD's Noto token. Noto stays canonical for ownership; the mirror here is derived from hook callbacks.
-/// @dev Security standard §4.7: every Noto entry point checks `msg.sender == notary`, activation and the bound Noto;
-///      the only external calls are the prepared Noto call (Noto address and expected selector), the lease guard's check
-///      before it on every new operation (§9.6) and the registry's activation; no upstream `NotoLocks` is used. The
-///      transfer-lock path of a DvP leg (spec §5.0) and the RD Redemption burn-lock (spec §5.4: `createBurnLock`,
-///      delegated only to `bi.rd.redemption`) are open, and so is a burn under a Primary Award proceeds sweep
-///      authorization (spec §5.11); mint-lock, prepared burn of a plain lock and direct unlock paths are refused.
-contract RdCoreHook is INotoHooks {
+/// @notice What must always hold for RD (spec §4.2, §4.3): supply, balances, locks and single-use Conversion References.
+///         It runs privately in RD's BI-only Pente group as the hook of RD's Noto token. Noto stays canonical for
+///         ownership. RD never matures, so this contract is never replaced: every rule that may change is in a module
+///         (`IRdModules.sol`).
+contract RdCoreHook is CoreHook {
     using TransferLocks for TransferLocks.Book;
 
     bytes4 internal constant NOTO_MINT = bytes4(keccak256("mint(bytes32,bytes32[],bytes,bytes)"));
-    bytes4 internal constant NOTO_TRANSFER = bytes4(keccak256("transfer(bytes32,bytes32[],bytes32[],bytes,bytes)"));
-    bytes4 internal constant NOTO_CREATE_LOCK = bytes4(keccak256("createLock(bytes,bytes32,bytes32,bytes)"));
-    bytes4 internal constant NOTO_UPDATE_LOCK = bytes4(keccak256("updateLock(bytes32,bytes,bytes32,bytes32,bytes)"));
     /// @dev One sen at ledger scale 4 (spec §2.7): every RD settlement amount is a multiple of it.
     uint256 internal constant SEN = 100;
-    bytes4 internal constant NOTO_DELEGATE_LOCK = bytes4(keccak256("delegateLock(bytes32,bytes,address,bytes)"));
 
-    error InvalidConfiguration();
-    error Unauthorized();
-    error AlreadyBound();
-    error NotoNotBound();
-    error NotActive();
-    error AlreadyActive();
-    error WrongNoto();
-    error WrongNotoCall();
-    error Unsupported();
+    /// @notice The only Signing Identity whose mint is accepted. It never registers or voids references.
+    bytes32 public constant MINTER = "bi.rd.minter";
+    /// @notice Registers Conversion References against verified funding, and voids them.
+    bytes32 public constant CONVERSION_REGISTRAR = "bi.rd.conversion.registrar";
+    /// @notice The only delegate of an RD Redemption burn-lock (AC-05.1). It never owns RD.
+    bytes32 public constant REDEMPTION_DELEGATE = "bi.rd.redemption";
+    /// @notice Authorizes coupon and principal payments from approved terms.
+    bytes32 public constant SERVICER = "bi.coupon.servicer";
+    /// @notice Debits a bank, only as the bank agreed.
+    bytes32 public constant OPERATOR = "bi.rd.operator";
+
+    bytes32 public constant POLICY = "RdPolicy";
+    bytes32 public constant OBLIGATION = "RdObligation";
+    bytes32 public constant SERVICING = "RdServicing";
+
     error InvalidReference();
     error AlreadyRegistered();
     error ReferenceMismatch();
-    error PolicyNotInitialized();
-    error AlreadyInitialized();
-    error InvalidRecipient();
-    error StalePolicyVersion();
     error TokenPaused();
-    error MarketClosed();
-    error WalletFrozen();
-    error CirculationLimitExceeded();
-    error IssuanceLimitExceeded();
-    error RedemptionLimitExceeded();
-    error TransferLimitExceeded();
-    error MaximumBalanceExceeded();
-    error BelowMinimumBalance();
-    error ConversionPaused();
-    error InvalidDelegate();
-    error NotEligible();
     error NotWholeSen();
-    error InvalidAuthorization();
-    error AlreadyFunded();
-    error NotFunded();
-    error AlreadyAuthorized();
-    error InvalidEntitlements();
-    error InvalidCommitment();
-    error FundingMismatch();
-    error PaymentNotAuthorized();
-    error AuthorizationMismatch();
-    error AuthorizationConsumed();
     error ReservedFunds();
-    error NotInReconciliationOrPause();
-
-    /// @dev `COUPON_FUNDING`: the Government's funding of one Coupon Event, minted to the Treasury Wallet (spec §5.9 step 6).
-    ///      `REDEMPTION_FUNDING`: the Issuer's funding of one Redemption Event, minted to the Treasury Wallet (spec §5.10).
-    enum ConversionType {
-        ISSUANCE,
-        REDEMPTION,
-        COUPON_FUNDING,
-        REDEMPTION_FUNDING
-    }
-
-    /// @notice The `ISSUANCE_PROCEEDS_SWEEP` Payment Authorization (spec §4.3, §5.11): `treasury` burns exactly `amount`
-    ///         of its own RD, once, consumed in the same Pente transition as the Noto burn (T19-A).
-    struct ProceedsSweepAuthorization {
-        address treasury;
-        uint256 amount;
-        AuthorizationStatus status;
-    }
-
-    /// @notice A Coupon Event's funding: minted once to the Treasury Wallet and reserved for the event until paid out.
-    ///         `commitment` is the `EntitlementBatch` commitment its authorizations produced; zero until authorized.
-    struct CouponFunding {
-        address treasury;
-        uint256 amount;
-        uint256 reserved;
-        bytes32 commitment;
-    }
-
-    /// @notice A Redemption Event's funding (spec §5.10): minted once to the Treasury Wallet; `reserved` is what its
-    ///         holders not yet paid still have allocated. A lock reserving a `REDEMPTION` authorization draws on it.
-    struct RedemptionFunding {
-        uint256 amount;
-        uint256 reserved;
-    }
 
     enum ReferenceStatus {
         NONE,
@@ -110,477 +51,146 @@ contract RdCoreHook is INotoHooks {
         VOIDED
     }
 
-    /// @notice The typed Payment Authorizations of spec §4.3: `COUPON` (#100) and `REDEMPTION` (#101); sweep #95.
-    enum PaymentType {
-        COUPON,
-        REDEMPTION,
-        ISSUANCE_PROCEEDS_SWEEP
+    /// @notice The Signing Identities, each a different key, and the contracts on Besu.
+    struct Configuration {
+        Common common;
+        address minter;
+        address conversionRegistrar;
+        address redemptionDelegate;
+        address servicer;
+        address operator;
     }
 
-    /// @notice The payment authorization lifecycle (spec §5.10, reserve-consume-release).
-    enum AuthorizationStatus {
-        NONE,
-        AUTHORIZED,
-        RESERVED,
-        CONSUMED,
-        RELEASED
-    }
-
-    /// @notice One single-use payment from the Treasury Wallet: its beneficiary and exact amount, the event it serves,
-    ///         and while `RESERVED` the Treasury lock that holds it. A `COUPON` goes AUTHORIZED to CONSUMED only.
-    struct PaymentAuthorization {
-        PaymentType paymentType;
-        bytes32 eventId;
-        address beneficiary;
-        uint256 amount;
-        AuthorizationStatus status;
-        bytes32 lockId;
-    }
-
-    /// @notice A funded Conversion Reference: the destination Wallet and amount Mock RTGS confirmed.
+    /// @notice A Conversion Reference: the one mint or sweep burn that Wallet, amount and confirmation allow.
     struct ConversionReference {
-        ConversionType conversionType;
+        bytes32 kind;
         address wallet;
         uint256 amount;
         bytes32 rtgsConfirmation;
+        /// The event a funding is for; zero for an issuance or a sweep.
+        bytes32 eventId;
         ReferenceStatus status;
     }
 
-    /// @notice BI's six Garuda limits for RD (spec §6.3), in raw ledger units. Zero means the limit is not active.
-    struct Limits {
-        uint256 totalCirculation;
-        uint256 perIssuance;
-        uint256 perRedemption;
-        uint256 perTransfer;
-        uint256 maximumBalance;
-        uint256 minimumBalance;
+    /// @dev What the hook keeps of an open lock besides the mirror's own record.
+    struct LockTerms {
+        bytes32 kind;
+        /// What the hand-over records on Besu; zero for a lock that names nothing it pays for.
+        bytes32 fingerprint;
+        /// A lock whose prepared spend is the burn of an RD Redemption.
+        bool burn;
+        /// A lock that uses a servicing authorization.
+        bool servicing;
+        /// Its prepared recipients, whose committed incoming settlement it is.
+        UnlockRecipient[] incoming;
     }
 
-    event Activated();
-    event PolicyInitialized(uint256 policyVersion);
-    /// @notice The private audit trail (AC-13.1): every policy change with its version and the exact call that made it.
-    event PolicyChanged(uint256 policyVersion, bytes change);
-    event ConversionPauseSet(bool paused);
-    event PaymentAuthorizationChanged(bytes32 indexed authorizationId, AuthorizationStatus status);
-    /// @notice The private audit trail of a mirror correction (spec §9.7 control 6).
-    event MirrorCorrected(bytes32[] settledLocks, TransferLocks.Adjustment[] adjustments);
-
-    /// @notice The instance's notary Signing Identity (`rd.notary`): the only caller of the Noto entry points.
-    address public immutable notary;
-    /// @notice `bi.rd.minter`: the only Signing Identity whose mint is accepted. It never registers or voids references.
-    address public immutable minter;
-    /// @notice `bi.rd.conversion.registrar`: registers Conversion References against verified Mock RTGS funding and
-    ///         voids them under the approved compensation workflow.
-    address public immutable conversionRegistrar;
-    /// @notice `bi.policy.admin`: initializes and administers private policy.
-    address public immutable policyAdmin;
-    /// @notice `bi.rd.redemption`: the only delegate of an RD Redemption burn-lock (AC-05.1). It burns or cancels the lock
-    ///         on Besu and never owns RD.
-    address public immutable redemptionDelegate;
-    /// @notice `bi.coupon.servicer` (spec §4.3): registers coupon Payment Authorizations from approved terms, and nothing
-    ///         else; it never holds RD. The `COUPON` transfers themselves are the Treasury Wallet's, under its authorizations.
-    address public immutable couponServicer;
-    /// @notice The recovery identity (spec §2.3, §9.7): mirror correction only, under BI's maker-checker; it holds no RD.
-    address public immutable recovery;
-    /// @notice `bi.rd.treasury`: the Treasury Wallet. A lock of its RD pays out only under a payment authorization.
-    address public immutable treasury;
-    /// @notice The deployment identity: binds Noto and activates, orchestrated by BI's deployment saga.
-    address public immutable deployer;
-    address public immutable registry;
-    /// @notice The lease guard on Besu (spec §9.6), checked before the Noto call of every new operation.
-    address public immutable leaseGuard;
-    bytes32 public immutable instanceId;
-    /// @dev The one canonical commitment domain (spec §2.8) for the configured `CHAIN_ID`, as the Fixed Coupon Module's.
-    bytes32 internal immutable _domainSeparator;
-
-    address public noto;
-    bool public active;
-    /// @notice Zero until `bi.policy.admin` initializes private policy; activation needs it. Every policy change
-    ///         moves it up by one.
-    uint256 public policyVersion;
-    /// @notice The dedicated conversion pause (spec §4.3): blocks new RD Issuance and RD Redemption only, never transfers.
-    bool public conversionPaused;
-
-    Limits internal _limits;
-    mapping(address wallet => bool) public frozen;
-    /// @notice The RD eligibility registry (spec §6.1 rule 3): a transfer needs an eligible sender and recipient.
-    mapping(address wallet => bool) public eligible;
-    bool public paused;
-    /// @notice The market status flag BI toggles (spec §6.1 rule 6); open from policy initialization.
-    bool public marketOpen;
-
-    /// @dev Keyed by the commitment the mint carries as its Noto `data`; the plaintext reference never goes on-ledger.
+    /// @dev Keyed by the commitment the mint or burn carries as its Noto `data`; the plaintext reference never goes
+    ///      on-ledger.
     mapping(bytes32 key => ConversionReference) internal _references;
-    /// @dev Keyed by the commitment of the sweep's Conversion Reference, which the Noto burn carries as its `data`.
-    mapping(bytes32 key => ProceedsSweepAuthorization) internal _sweeps;
 
-    /// @dev The Coupon or Redemption Event each funding reference funds; set only by its funding registration.
-    mapping(bytes32 key => bytes32 eventId) internal _fundingEvents;
-    mapping(bytes32 eventId => CouponFunding) internal _couponFundings;
-    mapping(bytes32 eventId => RedemptionFunding) internal _redemptionFundings;
-    mapping(bytes32 entitlementId => PaymentAuthorization) internal _authorizations;
-    /// @dev The opaque payment key a `COUPON` transfer carries as its Noto `data`, to its Entitlement id.
-    mapping(bytes32 paymentKey => bytes32 entitlementId) internal _paymentKeys;
-    /// @notice A Treasury Wallet: one that received coupon funding. It pays only under a Payment Authorization (§4.3).
-    mapping(address wallet => bool) public treasuries;
-    /// @notice RD a Wallet holds reserved for Coupon Events not yet paid: no lock or ordinary transfer may spend it.
-    mapping(address wallet => uint256) public reservedOf;
-    /// @dev The part of the Treasury Wallet's `reservedOf` that Redemption Events hold: its locks may draw on it.
-    uint256 internal _redemptionReserved;
-
-    /// @notice The mirror: derived from hook callbacks and reconciled against Noto, never a source of ownership.
-    ///         `balanceOf` is the unlocked balance; locked RD is in `lockedBalanceOf` until its lock is spent or returned.
-    mapping(address wallet => uint256) public balanceOf;
-    uint256 public totalSupply;
-    TransferLocks.Book internal _locks;
     /// @notice A Wallet's committed incoming settlements: the prepared spends of locks addressed to it, not yet settled.
-    ///         With its locked balance they count towards its maximum balance (spec §6.3).
     mapping(address wallet => uint256) public incomingOf;
-    /// @dev The prepared non-owner recipients of each lock, so its incoming amounts are released when it settles.
-    mapping(bytes32 lockId => UnlockRecipient[]) internal _incoming;
-    /// @dev The RD Redemption burn-locks not yet settled: their prepared spend is the burn.
-    mapping(bytes32 lockId => bool) internal _burnLocks;
-    /// @dev The authorization each Treasury lock reserves, until its `handleDelegateUnlock` callback.
-    mapping(bytes32 lockId => bytes32 authorizationId) internal _reservations;
+    mapping(bytes32 lockId => LockTerms) internal _terms;
+    /// @notice The RD in burn-locks: supply until it is burned, but no longer there for the circulation minimum.
+    uint256 public pendingBurn;
+    /// @dev The Conversion Reference each confirmation was last registered for.
+    mapping(bytes32 rtgsConfirmation => bytes32 key) internal _referenceOf;
 
-    constructor(
-        address notary_,
-        address minter_,
-        address conversionRegistrar_,
-        address policyAdmin_,
-        address redemptionDelegate_,
-        address couponServicer_,
-        address recovery_,
-        address treasury_,
-        address registry_,
-        address leaseGuard_,
-        bytes32 instanceId_,
-        uint256 chainId_
-    ) {
-        if (registry_ == address(0) || leaseGuard_ == address(0) || chainId_ == 0) {
-            revert InvalidConfiguration();
-        }
-        address[9] memory ids = [
-            msg.sender,
-            notary_,
-            minter_,
-            conversionRegistrar_,
-            policyAdmin_,
-            redemptionDelegate_,
-            couponServicer_,
-            recovery_,
-            treasury_
-        ];
-        for (uint256 i; i < ids.length; i++) {
-            if (ids[i] == address(0)) revert InvalidConfiguration();
-            for (uint256 j = i + 1; j < ids.length; j++) {
-                if (ids[i] == ids[j]) revert InvalidConfiguration();
-            }
-        }
-        notary = notary_;
-        minter = minter_;
-        conversionRegistrar = conversionRegistrar_;
-        policyAdmin = policyAdmin_;
-        redemptionDelegate = redemptionDelegate_;
-        couponServicer = couponServicer_;
-        recovery = recovery_;
-        treasury = treasury_;
-        deployer = msg.sender;
-        registry = registry_;
-        leaseGuard = leaseGuard_;
-        instanceId = instanceId_;
-        _domainSeparator = EntitlementBatch.domainSeparator(chainId_);
+    constructor(Configuration memory c) CoreHook(c.common) {
+        _setKey(MINTER, c.minter);
+        _setKey(CONVERSION_REGISTRAR, c.conversionRegistrar);
+        _setKey(REDEMPTION_DELEGATE, c.redemptionDelegate);
+        _setKey(SERVICER, c.servicer);
+        _setKey(OPERATOR, c.operator);
     }
 
-    modifier onlyDeployer() {
-        if (msg.sender != deployer) revert Unauthorized();
-        _;
+    /// @notice Installs the first modules, once, before activation.
+    function installModules(address policy, address obligation, address servicing) external onlyDeployer {
+        if (moduleOf[POLICY] != address(0)) revert AlreadyBound();
+        _install(POLICY, policy);
+        _install(OBLIGATION, obligation);
+        _install(SERVICING, servicing);
     }
 
-    modifier onlyConversionRegistrar() {
-        _onlyConversionRegistrar();
-        _;
+    function _ready() internal view override returns (bool) {
+        return moduleOf[POLICY] != address(0) && _policy().policyVersion() != 0;
     }
 
-    function _onlyConversionRegistrar() internal view {
-        if (!active) revert NotActive();
-        if (msg.sender != conversionRegistrar) revert Unauthorized();
+    function _stopped() internal view override returns (bool) {
+        return _policy().paused() || _policy().conversionPaused();
     }
 
-    /// @dev A policy change: by `bi.policy.admin` only, on initialized policy, to exactly the next version, audited.
-    modifier policyChange(uint256 version) {
-        _policyChange(version);
-        _;
+    function _policy() internal view returns (IRdPolicy) {
+        return IRdPolicy(moduleOf[POLICY]);
     }
 
-    function _policyChange(uint256 version) internal {
-        if (msg.sender != policyAdmin) revert Unauthorized();
-        if (policyVersion == 0) revert PolicyNotInitialized();
-        if (version != policyVersion + 1) revert StalePolicyVersion();
-        policyVersion = version;
-        emit PolicyChanged(version, msg.data);
-    }
-
-    modifier onlyActive() {
-        if (!active) revert NotActive();
-        _;
-    }
-
-    /// @dev Every Noto entry point: from the notary, once active, for the bound Noto only.
-    modifier fromNoto(PreparedTransaction calldata prepared) {
-        _fromNoto(prepared.contractAddress);
-        _;
-    }
-
-    function _fromNoto(address target) internal view {
-        if (msg.sender != notary) revert Unauthorized();
-        if (!active) revert NotActive();
-        if (target != noto) revert WrongNoto();
-    }
-
-    function bindNoto(address noto_) external onlyDeployer {
-        if (noto != address(0)) revert AlreadyBound();
-        if (noto_ == address(0)) revert InvalidConfiguration();
-        noto = noto_;
-    }
-
-    /// @notice Initializes mandatory private policy once (spec §5.1 step 9): the Garuda limits, an open market.
-    function initializePolicy(uint256 policyVersion_, Limits calldata limits_) external {
-        if (msg.sender != policyAdmin) revert Unauthorized();
-        if (policyVersion != 0) revert AlreadyInitialized();
-        if (policyVersion_ == 0) revert InvalidConfiguration();
-        _setLimits(limits_);
-        marketOpen = true;
-        policyVersion = policyVersion_;
-        emit PolicyInitialized(policyVersion_);
-    }
-
-    function limits() external view returns (Limits memory) {
-        return _limits;
-    }
-
-    // ---- Policy administration (spec §6.2): `bi.policy.admin` only, without redeploy, prospectively. No policy
-    //      function reaches ledger scale (Noto's, fixed) or a Denomination (AC-13.2). ----
-
-    function setLimits(uint256 version, Limits calldata limits_) external policyChange(version) {
-        _setLimits(limits_);
-    }
-
-    function setPaused(uint256 version, bool paused_) external policyChange(version) {
-        paused = paused_;
-    }
-
-    function setMarketOpen(uint256 version, bool open) external policyChange(version) {
-        marketOpen = open;
-    }
-
-    function setFrozen(uint256 version, address wallet, bool frozen_) external policyChange(version) {
-        frozen[wallet] = frozen_;
-    }
-
-    function setEligible(uint256 version, address wallet, bool eligible_) external policyChange(version) {
-        eligible[wallet] = eligible_;
-    }
-
-    function _setLimits(Limits calldata l) internal {
-        if (l.minimumBalance != 0 && l.maximumBalance != 0 && l.minimumBalance > l.maximumBalance) {
-            revert InvalidConfiguration();
-        }
-        _limits = l;
-    }
-
-    /// @notice Activates the hook and, in the same Pente transition, moves the registry entry `DEPLOYED → ACTIVE`
-    ///         (AC-02.5). Fails closed until Noto is bound and policy is initialized; if the registry refuses, the
-    ///         whole transition reverts.
-    function activate() external onlyDeployer {
-        if (noto == address(0)) revert NotoNotBound();
-        if (active) revert AlreadyActive();
-        if (policyVersion == 0) revert PolicyNotInitialized();
-        active = true;
-        emit Activated();
-        emit PenteExternalCall(registry, abi.encodeCall(AssetRegistry.activate, (instanceId)));
-    }
-
-    function lockedBalanceOf(address wallet) external view returns (uint256) {
-        return _locks.lockedBalanceOf[wallet];
-    }
-
-    function lockOf(bytes32 lockId) external view returns (TransferLocks.Lock memory) {
-        return _locks.locks[lockId];
-    }
-
-    /// @notice The locks the mirror holds as delegated: BI's backend checks them during post-restart event catch-up.
-    function delegatedLocks() external view returns (bytes32[] memory) {
-        return _locks.delegated;
-    }
-
-    /// @notice Sets or lifts the conversion pause. BI's backend sets it on an unexplained supply difference and lifts it
-    ///         only after maker-checker (spec §5.4, §9.5). A policy change like any other (spec §6.2): the next
-    ///         `policyVersion`, in the `PolicyChanged` audit trail; setting the value it already has changes nothing else.
-    function setConversionPaused(uint256 version, bool paused_) external policyChange(version) {
-        conversionPaused = paused_;
-        emit ConversionPauseSet(paused_);
+    function _servicing() internal view returns (IRdServicing) {
+        return IRdServicing(moduleOf[SERVICING]);
     }
 
     function conversionReference(bytes32 key) external view returns (ConversionReference memory) {
         return _references[key];
     }
 
-    /// @notice Records a Conversion Reference once Mock RTGS confirmed the funding; a key is registered only once.
+    // ---- Conversion References ----
+
+    /// @notice Records a Conversion Reference; a key is registered only once. Every mint needs the confirmation that its
+    ///         funding arrived, and one confirmation funds one mint: another reference takes it over only once the first
+    ///         is voided, for a new attempt on the same debit. An issuance and a sweep name no event; every other kind funds exactly one.
     function registerConversionReference(
         bytes32 key,
-        ConversionType conversionType,
+        bytes32 kind,
         address wallet,
         uint256 amount,
-        bytes32 rtgsConfirmation
-    ) external onlyConversionRegistrar {
-        if (conversionType == ConversionType.COUPON_FUNDING) revert InvalidReference(); // it needs its Coupon Event
-        _registerReference(key, conversionType, wallet, amount, rtgsConfirmation);
-    }
-
-    /// @notice Registers the one funding Conversion Reference of a Coupon Event (spec §5.9 step 6) once Mock RTGS confirmed
-    ///         the Government account's debit: its mint goes to the Treasury Wallet and is reserved for the event.
-    function registerCouponFundingReference(
-        bytes32 key,
-        bytes32 eventId,
-        address wallet,
-        uint256 amount,
-        bytes32 rtgsConfirmation
-    ) external onlyConversionRegistrar {
-        if (eventId == bytes32(0)) revert InvalidReference();
-        if (_couponFundings[eventId].amount != 0) revert AlreadyFunded();
-        _registerReference(key, ConversionType.COUPON_FUNDING, wallet, amount, rtgsConfirmation);
-        _fundingEvents[key] = eventId;
-    }
-
-    /// @notice Registers the one funding Conversion Reference of a Redemption Event (spec §5.10) once Mock RTGS confirmed the
-    ///         Issuer account's debit: its mint goes to the Treasury Wallet and is reserved for the event.
-    function registerRedemptionFundingReference(bytes32 key, bytes32 eventId, uint256 amount, bytes32 rtgsConfirmation)
-        external
-        onlyConversionRegistrar
-    {
-        if (eventId == bytes32(0)) revert InvalidReference();
-        if (_redemptionFundings[eventId].amount != 0) revert AlreadyFunded();
-        _registerReference(key, ConversionType.REDEMPTION_FUNDING, treasury, amount, rtgsConfirmation);
-        _fundingEvents[key] = eventId;
-    }
-
-    function redemptionFunding(bytes32 eventId) external view returns (RedemptionFunding memory) {
-        return _redemptionFundings[eventId];
-    }
-
-    function _registerReference(
-        bytes32 key,
-        ConversionType conversionType,
-        address wallet,
-        uint256 amount,
-        bytes32 rtgsConfirmation
-    ) internal {
+        bytes32 rtgsConfirmation,
+        bytes32 eventId
+    ) external onlyActive onlyRole(CONVERSION_REGISTRAR) {
         // The hook pause is BI's containment of a COMPROMISED RD (spec §5.11, ADR-0021): no new conversion starts.
-        if (paused) revert TokenPaused();
-        if (wallet == address(0) || _isSigningIdentity(wallet) || amount == 0 || rtgsConfirmation == bytes32(0)) {
-            revert InvalidReference();
-        }
+        if (_policy().paused()) revert TokenPaused();
+        if (
+            key == bytes32(0) || kind == bytes32(0) || wallet == address(0) || _isSigningIdentity(wallet) || amount == 0
+                || (rtgsConfirmation == bytes32(0)) != (kind == PROCEEDS_SWEEP)
+                || (eventId == bytes32(0)) != (kind == ISSUANCE || kind == PROCEEDS_SWEEP)
+        ) revert InvalidReference();
         if (amount % SEN != 0) revert NotWholeSen();
         if (_references[key].status != ReferenceStatus.NONE) revert AlreadyRegistered();
+        if (rtgsConfirmation != bytes32(0)) {
+            ReferenceStatus earlier = _references[_referenceOf[rtgsConfirmation]].status;
+            if (earlier == ReferenceStatus.REGISTERED || earlier == ReferenceStatus.USED) revert AlreadyRegistered();
+            _referenceOf[rtgsConfirmation] = key;
+        }
         _references[key] =
-            ConversionReference(conversionType, wallet, amount, rtgsConfirmation, ReferenceStatus.REGISTERED);
+            ConversionReference(kind, wallet, amount, rtgsConfirmation, eventId, ReferenceStatus.REGISTERED);
     }
 
-    function couponFunding(bytes32 eventId) external view returns (CouponFunding memory) {
-        return _couponFundings[eventId];
-    }
-
-    function paymentAuthorization(bytes32 entitlementId) external view returns (PaymentAuthorization memory) {
-        return _authorizations[entitlementId];
-    }
-
-    /// @notice The opaque `data` of a Coupon Payment: no Entitlement id or payment type appears on the base ledger.
-    function couponPaymentKey(bytes32 entitlementId, bytes32 salt) public pure returns (bytes32) {
-        return keccak256(abi.encode(PaymentType.COUPON, entitlementId, salt));
-    }
-
-    /// @notice Registers the Payment Authorizations of a funded Coupon Event (spec §5.9 step 7), by `bi.coupon.servicer`
-    ///         from approved terms. The list must produce `commitment`, the `EntitlementBatch` commitment registered in the
-    ///         Series' Fixed Coupon Module, and sum to exactly the funded total.
-    function authorizeCouponPayments(
-        bytes32 eventId,
-        bytes32 salt,
-        bytes32 commitment,
-        ICouponModule.Entitlement[] calldata entitlements
-    ) external onlyActive {
-        if (msg.sender != couponServicer) revert Unauthorized();
-        CouponFunding storage f = _couponFundings[eventId];
-        if (f.amount == 0) revert NotFunded();
-        if (f.commitment != bytes32(0)) revert AlreadyAuthorized();
-        if (entitlements.length == 0) revert InvalidEntitlements();
-        if (EntitlementBatch.commitment(_domainSeparator, eventId, entitlements, salt) != commitment) {
-            revert InvalidCommitment();
-        }
-        uint256 total;
-        for (uint256 i; i < entitlements.length; i++) {
-            ICouponModule.Entitlement calldata e = entitlements[i];
-            if (i > 0 && e.entitlementId <= entitlements[i - 1].entitlementId) revert InvalidEntitlements();
-            if (
-                e.beneficiary == address(0) || _isSigningIdentity(e.beneficiary) || e.amount == 0 || e.amount % SEN != 0
-            ) {
-                revert InvalidEntitlements();
-            }
-            if (_authorizations[e.entitlementId].status != AuthorizationStatus.NONE) revert AlreadyAuthorized();
-            _authorizations[e.entitlementId] = PaymentAuthorization(
-                PaymentType.COUPON, eventId, e.beneficiary, e.amount, AuthorizationStatus.AUTHORIZED, 0
-            );
-            _paymentKeys[couponPaymentKey(e.entitlementId, salt)] = e.entitlementId;
-            total += e.amount;
-        }
-        if (total != f.amount) revert FundingMismatch();
-        f.commitment = commitment;
-    }
-
-    /// @notice Voids an unused reference, so its pending mint fails (void-before-compensate, spec §5.2).
-    function voidConversionReference(bytes32 key) external onlyConversionRegistrar {
-        if (_references[key].status != ReferenceStatus.REGISTERED) revert InvalidReference();
+    /// @notice Voids an unused reference, so its pending mint fails (void-before-compensate, spec §5.2). One that was never
+    ///         registered is voided too: a registration that arrives late is then refused.
+    function voidConversionReference(bytes32 key) external onlyActive onlyRole(CONVERSION_REGISTRAR) {
+        if (uint8(_references[key].status) > uint8(ReferenceStatus.REGISTERED)) revert InvalidReference();
         _references[key].status = ReferenceStatus.VOIDED;
     }
 
-    function proceedsSweepAuthorization(bytes32 key) external view returns (ProceedsSweepAuthorization memory) {
-        return _sweeps[key];
-    }
-
-    /// @notice Authorizes one proceeds sweep: the Treasury Wallet burns exactly `amount`, in whole sen, once per key.
-    ///         `bi.rd.conversion.registrar` records it after BI's maker-checker approved the sweep; the Treasury Wallet
-    ///         never authorizes itself.
-    function authorizeProceedsSweep(bytes32 key, address wallet, uint256 amount) external onlyConversionRegistrar {
-        if (wallet != treasury || amount == 0) revert InvalidAuthorization();
-        if (amount % SEN != 0) revert NotWholeSen();
-        if (_sweeps[key].status != AuthorizationStatus.NONE) revert AlreadyAuthorized();
-        _sweeps[key] = ProceedsSweepAuthorization(wallet, amount, AuthorizationStatus.AUTHORIZED);
-    }
-
-    /// @notice Registers one single-use `REDEMPTION` Payment Authorization of Redemption Event `eventId` (spec §5.10), from
-    ///         `bi.policy.admin`; an id is registered only once. Coupons are authorized by `authorizeCouponPayments`.
-    ///         Not a policy change: `policyVersion` does not move.
-    function registerPaymentAuthorization(
-        bytes32 id,
-        PaymentType paymentType,
-        bytes32 eventId,
-        address beneficiary,
-        uint256 amount
-    ) external onlyActive {
-        if (msg.sender != policyAdmin) revert Unauthorized();
-        if (paymentType != PaymentType.REDEMPTION) revert InvalidAuthorization();
-        if (id == bytes32(0) || beneficiary == address(0) || _isSigningIdentity(beneficiary) || beneficiary == treasury)
-        {
-            revert InvalidAuthorization();
+    /// @dev Uses up the reference `data` names, for exactly this Wallet and amount.
+    function _use(bytes calldata data, address wallet, uint256 amount, bool burn)
+        internal
+        returns (ConversionReference storage ref)
+    {
+        if (data.length != 32) revert InvalidReference();
+        // casting to bytes32 is safe because data is exactly 32 bytes
+        // forge-lint: disable-next-line(unsafe-typecast)
+        ref = _references[bytes32(data)];
+        if (ref.status != ReferenceStatus.REGISTERED) revert InvalidReference();
+        if ((ref.kind == PROCEEDS_SWEEP) != burn || ref.wallet != wallet || ref.amount != amount) {
+            revert ReferenceMismatch();
         }
-        if (amount == 0 || amount % SEN != 0) revert InvalidAuthorization();
-        if (_authorizations[id].status != AuthorizationStatus.NONE) revert AlreadyRegistered();
-        _authorizations[id] =
-            PaymentAuthorization(paymentType, eventId, beneficiary, amount, AuthorizationStatus.AUTHORIZED, 0);
-        emit PaymentAuthorizationChanged(id, AuthorizationStatus.AUTHORIZED);
+        ref.status = ReferenceStatus.USED;
     }
 
-    /// @notice Mints only for `bi.rd.minter`, consuming one registered issuance reference bound to `to` and `amount`.
+    // ---- Noto entry points ----
+
+    /// @notice Mints only for `bi.rd.minter`, using up one registered reference bound to `to` and `amount`. What funds an
+    ///         event is set aside for it at once.
     function onMint(
         address sender,
         address to,
@@ -588,55 +198,16 @@ contract RdCoreHook is INotoHooks {
         bytes calldata data,
         PreparedTransaction calldata prepared
     ) external fromNoto(prepared) {
-        if (sender != minter) revert Unauthorized();
-        if (amount % SEN != 0) revert NotWholeSen();
-        _requireOpen(to);
-        if (conversionPaused) revert ConversionPaused();
-        if (data.length != 32) revert InvalidReference();
-        // casting to bytes32 is safe because data is exactly 32 bytes
-        // forge-lint: disable-next-line(unsafe-typecast)
-        ConversionReference storage ref = _references[bytes32(data)];
-        if (ref.status != ReferenceStatus.REGISTERED) revert InvalidReference();
-        if (ref.conversionType == ConversionType.REDEMPTION || ref.wallet != to || ref.amount != amount) {
-            revert ReferenceMismatch();
-        }
-        ref.status = ReferenceStatus.USED;
-        if (ref.conversionType == ConversionType.COUPON_FUNDING) {
-            // casting to bytes32 is safe because data is exactly 32 bytes
-            // forge-lint: disable-next-line(unsafe-typecast)
-            CouponFunding storage f = _couponFundings[_fundingEvents[bytes32(data)]];
-            if (f.amount != 0) revert AlreadyFunded();
-            f.treasury = to;
-            f.amount = amount;
-            f.reserved = amount;
-            reservedOf[to] += amount;
-            treasuries[to] = true;
-        } else if (ref.conversionType == ConversionType.REDEMPTION_FUNDING) {
-            // casting to bytes32 is safe because data is exactly 32 bytes
-            // forge-lint: disable-next-line(unsafe-typecast)
-            RedemptionFunding storage r = _redemptionFundings[_fundingEvents[bytes32(data)]];
-            if (r.amount != 0) revert AlreadyFunded();
-            r.amount = amount;
-            r.reserved = amount;
-            reservedOf[to] += amount;
-            _redemptionReserved += amount;
-        }
-        // A Redemption funding is not an RD Issuance: the per-issuance limit is not its own (spec §5.10, §6.3).
-        if (ref.conversionType != ConversionType.REDEMPTION_FUNDING && _exceeds(amount, _limits.perIssuance)) {
-            revert IssuanceLimitExceeded();
-        }
-        if (_exceeds(totalSupply + amount, _limits.totalCirculation)) revert CirculationLimitExceeded();
-        _checkMaximumBalance(to, amount);
-
+        if (sender != keyOf[MINTER]) revert Unauthorized();
+        ConversionReference storage ref = _use(data, to, amount, false);
         totalSupply += amount;
         balanceOf[to] += amount;
-        _submitNew(prepared, NOTO_MINT);
+        if (ref.eventId != bytes32(0)) _servicing().reserve(ref.eventId, ref.kind, to, amount);
+        _check(ref.kind, address(0), to, amount, amount, 0);
+        _submitNew(address(0), prepared, NOTO_MINT);
     }
 
-    /// @notice A Wallet moves only its own RD (spec §5.3), in whole sen, unpaused, on an open market, between eligible
-    ///         unfrozen Wallets, within BI's per-transfer and balance limits. Any refusal reverts the whole Noto
-    ///         transfer (T5). The lock paths check eligibility too (a DvP RD leg); a mint reaches only a registered
-    ///         reference's Wallet.
+    /// @notice Moves RD for its owner, or for BI as the owner agreed. Any refusal reverts the whole Noto transfer (T5).
     function onTransfer(
         address sender,
         address from,
@@ -645,106 +216,18 @@ contract RdCoreHook is INotoHooks {
         bytes calldata data,
         PreparedTransaction calldata prepared
     ) external fromNoto(prepared) {
-        if (sender != from) revert Unauthorized();
-        if (_isSigningIdentity(to)) revert InvalidRecipient();
-        if (amount % SEN != 0) revert NotWholeSen();
-        _requireOpen(from);
-        _requireOpen(to);
-        if (!eligible[from] || !eligible[to]) revert NotEligible();
-        if (_exceeds(amount, _limits.perTransfer)) revert TransferLimitExceeded();
-        if (from != to) _checkMaximumBalance(to, amount);
-        // casting to bytes32 is safe because data is exactly 32 bytes
-        // forge-lint: disable-next-line(unsafe-typecast)
-        bytes32 entitlementId = data.length == 32 ? _paymentKeys[bytes32(data)] : bytes32(0);
-        if (entitlementId != bytes32(0)) _consumeCouponAuthorization(entitlementId, from, to, amount);
-        else if (treasuries[from]) revert PaymentNotAuthorized();
-        _checkMinimumBalance(from, amount);
+        UnlockRecipient[] memory recipients = new UnlockRecipient[](1);
+        recipients[0] = UnlockRecipient(to, amount);
+        _requireRecipients(from, recipients);
+        (bytes32 kind,) = _authorize(Debit(sender, from, recipients, amount, 0, data));
         balanceOf[from] -= amount;
         balanceOf[to] += amount;
-        _submitNew(prepared, NOTO_TRANSFER);
+        _check(kind, from, to, amount, amount, _spendable(from));
+        _submitNew(from, prepared, NOTO_TRANSFER);
     }
 
-    /// @dev A `COUPON` Treasury transfer (spec §5.9 step 9): consumes its single-use authorization in this transition,
-    ///      so a transfer that fails on Besu leaves it authorized (T19-A), and releases the amount from the event's reserve.
-    function _consumeCouponAuthorization(bytes32 entitlementId, address from, address to, uint256 amount) internal {
-        PaymentAuthorization storage a = _authorizations[entitlementId];
-        if (a.status == AuthorizationStatus.CONSUMED) revert AuthorizationConsumed();
-        CouponFunding storage f = _couponFundings[a.eventId];
-        if (f.treasury != from || a.beneficiary != to || a.amount != amount) revert AuthorizationMismatch();
-        a.status = AuthorizationStatus.CONSUMED;
-        f.reserved -= amount;
-        reservedOf[from] -= amount;
-    }
-
-    /// @dev Pause, market close and freeze block new operations only (spec §6.4): never on a cancellation, a lock
-    ///      recovery (prepare or delegate back to the owner) or `handleDelegateUnlock`.
-    function _requireOpen(address wallet) internal view {
-        if (paused) revert TokenPaused();
-        if (!marketOpen) revert MarketClosed();
-        if (frozen[wallet]) revert WalletFrozen();
-    }
-
-    /// @dev An inactive (zero) limit is never exceeded.
-    function _exceeds(uint256 value, uint256 limit) internal pure returns (bool) {
-        return limit != 0 && value > limit;
-    }
-
-    /// @dev Maximum balance counts locked balance and committed incoming settlements (spec §6.3).
-    function _checkMaximumBalance(address wallet, uint256 incoming) internal view {
-        if (_exceeds(
-                balanceOf[wallet] + _locks.lockedBalanceOf[wallet] + incomingOf[wallet] + incoming,
-                _limits.maximumBalance
-            )) {
-            revert MaximumBalanceExceeded();
-        }
-    }
-
-    /// @dev Every outgoing path: RD reserved for a Coupon Event is never spent by it (spec §5.9), and the minimum balance
-    ///      is checked against spendable balance after the operation (spec §6.3).
-    function _checkMinimumBalance(address wallet, uint256 outgoing) internal view {
-        _checkSpendable(wallet, outgoing, reservedOf[wallet]);
-    }
-
-    function _checkSpendable(address wallet, uint256 outgoing, uint256 reserved) internal view {
-        if (reserved != 0 && balanceOf[wallet] < outgoing + reserved) revert ReservedFunds();
-        uint256 min = _limits.minimumBalance;
-        if (min != 0 && balanceOf[wallet] < outgoing + reserved + min) revert BelowMinimumBalance();
-    }
-
-    /// @dev The RD Redemption burn-lock path: BI's per-redemption and minimum balance limits.
-    function _checkRedemption(address wallet, uint256 amount) internal view {
-        if (_exceeds(amount, _limits.perRedemption)) revert RedemptionLimitExceeded();
-        _checkMinimumBalance(wallet, amount);
-    }
-
-    /// @dev The hook's Signing Identities never hold RD (spec §2.3). A mint reaches only a registered reference's Wallet,
-    ///      which is checked at registration.
-    function _isSigningIdentity(address account) internal view returns (bool) {
-        return account == notary || account == minter || account == conversionRegistrar || account == policyAdmin
-            || account == redemptionDelegate || account == couponServicer || account == recovery || account == deployer;
-    }
-
-    /// @dev Passes the prepared Noto call on, only if it is the call this hook path expects.
-    function _submit(PreparedTransaction calldata prepared, bytes4 selector) internal {
-        if (prepared.encodedCall.length < 4 || bytes4(prepared.encodedCall[:4]) != selector) revert WrongNotoCall();
-        emit PenteExternalCall(prepared.contractAddress, prepared.encodedCall);
-    }
-
-    /// @dev A new operation: the lease guard first, then the Noto call, in one transition.
-    function _submitNew(PreparedTransaction calldata prepared, bytes4 selector) internal {
-        _checkLease();
-        _submit(prepared, selector);
-    }
-
-    /// @dev The lease and the startup barrier (spec §9.6): reverts the whole transition on Besu while either is closed.
-    function _checkLease() internal {
-        emit PenteExternalCall(leaseGuard, abi.encodeCall(LeaseGuard.check, (noto, _locks.delegated)));
-    }
-
-    /// @notice The Primary Award proceeds sweep (spec §5.11): a Wallet burns its own RD only under a proceeds sweep
-    ///         authorization for exactly that Wallet and amount, consumed in this transition, and never RD reserved for a
-    ///         Coupon Event (AC-12.2). A new conversion: not while conversions are paused, unpaused, on an open market,
-    ///         unfrozen.
+    /// @notice The proceeds sweep (spec §5.11): a Wallet burns its own RD under a sweep's reference. A bank ends its RD only
+    ///         through a burn-lock. BI burns a bank's RD only as the obligation module allows.
     function onBurn(
         address sender,
         address from,
@@ -752,100 +235,62 @@ contract RdCoreHook is INotoHooks {
         bytes calldata data,
         PreparedTransaction calldata prepared
     ) external fromNoto(prepared) {
-        if (sender != from) revert Unauthorized();
-        if (data.length != 32) revert InvalidAuthorization();
-        // casting to bytes32 is safe because data is exactly 32 bytes
-        // forge-lint: disable-next-line(unsafe-typecast)
-        ProceedsSweepAuthorization storage auth = _sweeps[bytes32(data)];
-        if (auth.status != AuthorizationStatus.AUTHORIZED || auth.treasury != from || auth.amount != amount) {
-            revert InvalidAuthorization();
-        }
-        if (conversionPaused) revert ConversionPaused();
-        _requireOpen(from);
-        _checkMinimumBalance(from, amount);
-        auth.status = AuthorizationStatus.CONSUMED;
+        bytes32 kind = PROCEEDS_SWEEP;
+        if (sender == from) _use(data, from, amount, true);
+        else (kind,) = _authorize(Debit(sender, from, new UnlockRecipient[](0), amount, 0, data));
         balanceOf[from] -= amount;
         totalSupply -= amount;
-        _submitNew(prepared, NOTO_TRANSFER);
+        _check(kind, from, address(0), amount, amount, _spendable(from));
+        _submitNew(from, prepared, NOTO_TRANSFER);
     }
 
-    /// @notice A Wallet locks only its own RD, never more than its unlocked balance, unpaused, on an open market, eligible,
-    ///         unfrozen, keeping its minimum spendable balance: a lock starts a new settlement.
-    function onLock(
+    /// @notice A Wallet locks its own RD for a settlement, with the spend prepared: the RD leg of a DvP (spec §5.0).
+    ///         `data` says what the lock is for, as the modules read it: empty, one word, or four. Four words are that word,
+    ///         then the securities token, the Award or Entitlement and a salt; the hand-over then records on Besu, as a
+    ///         fingerprint, what this lock pays for, so the hook of that Series can ask.
+    function onCreateTransferLock(
         address sender,
         bytes32 lockId,
         address from,
         uint256 amount,
-        bytes calldata,
+        UnlockRecipient[] calldata recipients,
+        bytes calldata data,
         PreparedTransaction calldata prepared
     ) external fromNoto(prepared) {
         if (sender != from) revert Unauthorized();
-        _requireOpen(from);
-        if (!eligible[from]) revert NotEligible();
-        // The Treasury Wallet may lock its Redemption funding, never a Coupon Event's: such a lock pays out only under a
-        // `REDEMPTION` authorization, whose reservation draws on its own event's funding (`_reserve`).
-        uint256 reserved = reservedOf[from];
-        _checkSpendable(from, amount, from == treasury ? reserved - _redemptionReserved : reserved);
+        _requireRecipients(from, recipients);
         _locks.open(balanceOf, lockId, from, amount);
-        _submitNew(prepared, NOTO_CREATE_LOCK);
+        _locks.prepare(lockId, from, recipients);
+        _commit(lockId, from, amount, recipients, data);
+        _submitNew(from, prepared, ILockableCapability.createLock.selector);
     }
 
-    function onPrepareMintUnlock(
-        address,
-        bytes32,
-        UnlockRecipient[] calldata,
-        bytes calldata,
-        PreparedTransaction calldata prepared
-    ) external view fromNoto(prepared) {
-        revert Unsupported();
+    /// @dev What a new lock is for, and its recipients' committed incoming settlements.
+    function _commit(
+        bytes32 lockId,
+        address from,
+        uint256 amount,
+        UnlockRecipient[] calldata recipients,
+        bytes calldata data
+    ) internal {
+        LockTerms storage t = _terms[lockId];
+        (t.kind, t.servicing) = _authorize(Debit(from, from, recipients, amount, lockId, data));
+        if (data.length == 128) {
+            if (recipients.length != 1) revert InvalidRecipient();
+            (, address securitiesNoto, bytes32 id, bytes32 salt) =
+                abi.decode(data, (bytes32, address, bytes32, bytes32));
+            t.fingerprint = awardFingerprint(from, recipients[0].to, amount, securitiesNoto, id, salt);
+        }
+        uint256 fromAfter = _spendable(from);
+        for (uint256 i; i < recipients.length; i++) {
+            incomingOf[recipients[i].to] += recipients[i].amount;
+            t.incoming.push(recipients[i]);
+            _check(t.kind, from, recipients[i].to, recipients[i].amount, amount, fromAfter);
+        }
     }
 
-    function onPrepareBurnUnlock(
-        address,
-        bytes32,
-        address,
-        uint256,
-        bytes calldata,
-        PreparedTransaction calldata prepared
-    ) external view fromNoto(prepared) {
-        revert Unsupported();
-    }
-
-    function onUnlock(
-        address,
-        bytes32,
-        UnlockRecipient[] calldata,
-        bytes calldata,
-        PreparedTransaction calldata prepared
-    ) external view fromNoto(prepared) {
-        revert Unsupported();
-    }
-
-    function onCreateTransferLock(
-        address,
-        bytes32,
-        address,
-        uint256,
-        UnlockRecipient[] calldata,
-        bytes calldata,
-        PreparedTransaction calldata prepared
-    ) external view fromNoto(prepared) {
-        revert Unsupported();
-    }
-
-    function onCreateMintLock(
-        address,
-        bytes32,
-        UnlockRecipient[] calldata,
-        bytes calldata,
-        PreparedTransaction calldata prepared
-    ) external view fromNoto(prepared) {
-        revert Unsupported();
-    }
-
-    /// @notice RD Redemption step 2 (spec §5.4): the bank burn-locks its own RD with the burn prepared, in whole sen. A
-    ///         new conversion: not while conversions are paused, unpaused, on an open market, unfrozen, within BI's
-    ///         per-redemption limit and keeping the minimum spendable balance. The RD stays supply until the burn.
+    /// @notice RD Redemption step 2 (spec §5.4): the bank burn-locks its own RD with the burn prepared. The RD stays supply
+    ///         until the burn.
     function onCreateBurnLock(
         address sender,
         bytes32 lockId,
@@ -855,197 +300,160 @@ contract RdCoreHook is INotoHooks {
         PreparedTransaction calldata prepared
     ) external fromNoto(prepared) {
         if (sender != from) revert Unauthorized();
-        if (amount % SEN != 0) revert NotWholeSen();
-        if (conversionPaused) revert ConversionPaused();
-        _requireOpen(from);
-        _checkRedemption(from, amount);
+        if (amount == 0 || amount % SEN != 0) revert NotWholeSen();
         _locks.open(balanceOf, lockId, from, amount);
         _locks.locks[lockId].spend = keccak256(abi.encode(new UnlockRecipient[](0)));
-        _burnLocks[lockId] = true;
-        _submitNew(prepared, NOTO_CREATE_LOCK);
+        _terms[lockId].kind = REDEMPTION;
+        _terms[lockId].burn = true;
+        pendingBurn += amount;
+        _check(REDEMPTION, from, address(0), amount, amount, _spendable(from));
+        _submitNew(from, prepared, ILockableCapability.createLock.selector);
     }
 
-    /// @notice The lock's owner prepares its spend, for exactly the locked amount, never to a Signing Identity. A spend to
-    ///         others is a new settlement: open eligible parties, BI's per-transfer limit, and each recipient's maximum balance with
-    ///         the spend counted as its committed incoming settlement. A spend back to the owner is a recovery: no policy.
-    ///         The Treasury Wallet's lock pays only its beneficiary, under the `REDEMPTION` authorization `data` names,
-    ///         which it reserves (spec §5.10).
-    function onPrepareUnlock(
-        address sender,
-        bytes32 lockId,
-        UnlockRecipient[] calldata recipients,
-        bytes calldata data,
-        PreparedTransaction calldata prepared
-    ) external fromNoto(prepared) {
-        for (uint256 i; i < recipients.length; i++) {
-            if (_isSigningIdentity(recipients[i].to)) revert InvalidRecipient();
-        }
-        bool toOwner = _locks.prepare(lockId, sender, recipients);
-        if (_burnLocks[lockId]) {
-            // A burn-lock never becomes a payment: only its return to the owner, which ends it as a burn-lock.
-            if (!toOwner) revert InvalidDelegate();
-            delete _burnLocks[lockId];
-        }
-        if (!toOwner && sender == treasury) _reserve(lockId, recipients, data);
-        _releaseIncoming(lockId); // a lock prepared again replaces its earlier spend
-        if (!toOwner) {
-            _requireOpen(sender);
-            if (!eligible[sender]) revert NotEligible();
-            uint256 outgoing;
-            for (uint256 i; i < recipients.length; i++) {
-                UnlockRecipient calldata r = recipients[i];
-                if (r.to == sender) continue;
-                _requireOpen(r.to);
-                if (!eligible[r.to]) revert NotEligible();
-                _checkMaximumBalance(r.to, r.amount);
-                incomingOf[r.to] += r.amount;
-                _incoming[lockId].push(r);
-                outgoing += r.amount;
-            }
-            if (_exceeds(outgoing, _limits.perTransfer)) revert TransferLimitExceeded();
-            _checkLease();
-        }
-        _submit(prepared, NOTO_UPDATE_LOCK);
+    /// @dev The lock then pays no Award and is no redemption.
+    function _takenBack(bytes32 lockId) internal override {
+        _endTerms(lockId, _locks.locks[lockId].amount);
+        _terms[lockId].fingerprint = 0;
     }
 
-    /// @notice The lock's owner delegates its prepared lock: to an atom while open, or, once prepared back to itself, to
-    ///         itself to recover it at any time (spec §6.4, §9.4). A burn-lock goes to `bi.rd.redemption` only, and nothing
-    ///         else ever does (AC-05.1).
+    /// @notice The owner hands its lock over. A burn-lock goes to `bi.rd.redemption` only, and nothing else ever does
+    ///         (AC-05.1). Any other lock goes only to a contract of an admitted settlement factory, which Besu checks in
+    ///         this transaction, or, once prepared back, to its owner.
     function onDelegateLock(address sender, bytes32 lockId, address delegate, PreparedTransaction calldata prepared)
         external
         fromNoto(prepared)
     {
-        bool toOwner = _locks.delegate(lockId, sender, delegate);
-        if (!toOwner && (_burnLocks[lockId] != (delegate == redemptionDelegate))) revert InvalidDelegate();
-        if (!toOwner) {
-            _requireOpen(sender);
-            _checkLease();
+        if (!_locks.delegate(lockId, sender, delegate)) {
+            LockTerms storage t = _terms[lockId];
+            if (t.burn != (delegate == keyOf[REDEMPTION_DELEGATE])) revert InvalidDelegate();
+            _policy().checkDelegation(t.kind, sender);
+            _checkLease(sender);
+            if (t.fingerprint != bytes32(0)) {
+                _onBesu(
+                    awardPayments,
+                    abi.encodeCall(AwardPayments.recordPayment, (instanceId, delegate, lockId, t.fingerprint))
+                );
+            } else if (!t.burn) {
+                _onBesu(registry, abi.encodeCall(AssetRegistry.requireSettlementContract, (delegate)));
+            }
         }
-        _submit(prepared, NOTO_DELEGATE_LOCK);
+        _submit(prepared, ILockableCapability.delegateLock.selector);
     }
 
-    /// @notice After the delegate spent or cancelled a lock on Besu: updates the mirror, if the outcome is the prepared
-    ///         spend or the return to the owner (spec §4.7 rule 7). A burn reduces the supply by what nobody received.
-    function handleDelegateUnlock(address, bytes32 lockId, UnlockRecipient[] calldata recipients, bytes calldata)
+    /// @notice Spends a lock still held here, for the obligation module: before a hand-over the spender on Besu is this
+    ///         hook's own group. The spend must be the prepared one, so the module chooses the moment, never who is paid.
+    ///         Noto sends no callback for it, so the mirror changes in the same transaction.
+    function spendHeldLock(bytes32 lockId, UnlockRecipient[] calldata recipients, bytes calldata encodedCall)
         external
+        onlyActive
     {
-        if (msg.sender != notary) revert Unauthorized();
-        if (!active) revert NotActive();
-        _releaseIncoming(lockId);
-        uint256 locked = _locks.locks[lockId].amount;
+        if (msg.sender != moduleOf[OBLIGATION]) revert Unauthorized();
+        TransferLocks.Lock storage lock = _locks.locks[lockId];
+        if (lock.delegate != address(0) || keccak256(abi.encode(recipients)) != lock.spend) revert InvalidDelegate();
+        address owner = lock.owner;
+        _settle(lockId, recipients);
+        _checkLease(owner);
+        _submitOwn(lockId, encodedCall, ILockableCapability.spendLock.selector);
+    }
+
+    function onCreateMintLock(
+        address,
+        bytes32,
+        UnlockRecipient[] calldata,
+        bytes calldata,
+        PreparedTransaction calldata
+    ) external pure {
+        revert Unsupported();
+    }
+
+    /// @dev Noto's outcome of a payment's lock, as BI read it: the whole amount back with its payer and nothing to the
+    ///      beneficiary is a return, free for a new attempt (spec §5.10). Anything else is taken as paid: never paid twice. A
+    ///      lock prepared back to its owner can only return.
+    function _correct(bytes32 lockId, uint256[] memory credits, TransferLocks.Adjustment[] calldata adjustments)
+        internal
+        override
+    {
+        address owner = _locks.locks[lockId].owner;
+        uint256 amount = _locks.drop(lockId);
+        totalSupply -= amount;
+        LockTerms storage t = _terms[lockId];
+        if (t.servicing) {
+            bool back = t.incoming.length == 0
+                || (!_take(credits, adjustments, t.incoming[0].to, amount, false)
+                    && _take(credits, adjustments, owner, amount, true));
+            _servicing().settlePayment(lockId, !back);
+        }
+        _endTerms(lockId, amount);
+        delete _terms[lockId];
+    }
+
+    // ---- Internals ----
+
+    /// @dev Who may debit. A servicing payment runs under its authorization, by the Wallet itself. For anything else the
+    ///      obligation module answers, and a debit by BI is also used up on Besu, whatever that module says.
+    function _authorize(Debit memory d) internal returns (bytes32 kind, bool servicing) {
+        kind = _servicing().authorizePayment(d);
+        servicing = kind != bytes32(0);
+        DebitApproval memory a;
+        if (!servicing) {
+            a = IRdObligation(moduleOf[OBLIGATION]).authorizeDebit(d);
+            kind = a.kind;
+        }
+        if (d.sender != d.from) {
+            if (d.sender != keyOf[OPERATOR] || a.batchId == bytes32(0)) revert Unauthorized();
+            _onBesu(mandateGuard, abi.encodeCall(MandateGuard.consume, (a.batchId, a.notBefore, a.expiry)));
+        }
+    }
+
+    /// @dev Asks the policy about one recipient's part, on the balances as they are after it.
+    function _check(bytes32 kind, address from, address to, uint256 amount, uint256 total, uint256 fromAfter) internal {
+        uint256 toAfter = to == address(0) ? 0 : balanceOf[to] + _locks.lockedBalanceOf[to] + incomingOf[to];
+        // A burn leaves the supply without what other burn-locks will take; anything else counts all there is.
+        uint256 supplyAfter = to == address(0) ? totalSupply - pendingBurn : totalSupply;
+        _policy().check(Movement(kind, from, to, amount, total, supplyAfter, fromAfter, toAfter));
+    }
+
+    /// @dev What a payer may still spend: RD reserved for an event is never spent by anything else (spec §5.9).
+    function _spendable(address wallet) internal view returns (uint256) {
+        uint256 reserved = _servicing().reservedOf(wallet);
+        if (balanceOf[wallet] < reserved) revert ReservedFunds();
+        return balanceOf[wallet] - reserved;
+    }
+
+    /// @dev Whole sen, to others than the payer, and never to a Signing Identity (spec §2.3).
+    function _requireRecipients(address from, UnlockRecipient[] memory recipients) internal view {
+        if (recipients.length == 0) revert InvalidRecipient();
+        for (uint256 i; i < recipients.length; i++) {
+            address to = recipients[i].to;
+            if (to == address(0) || to == from || _isSigningIdentity(to)) revert InvalidRecipient();
+            if (recipients[i].amount == 0 || recipients[i].amount % SEN != 0) revert NotWholeSen();
+        }
+    }
+
+    /// @dev A burn reduces the supply by what nobody received.
+    function _settle(bytes32 lockId, UnlockRecipient[] calldata recipients) internal override {
+        TransferLocks.Lock memory lock = _locks.locks[lockId];
         _locks.settle(balanceOf, lockId, recipients);
         uint256 received;
         for (uint256 i; i < recipients.length; i++) {
             received += recipients[i].amount;
         }
-        totalSupply -= locked - received;
-        delete _burnLocks[lockId];
-        bytes32 id = _reservations[lockId];
-        if (id != bytes32(0)) {
-            // The spend paid the beneficiary: consumed. The whole lock back to the Treasury: released for a new attempt.
-            bool returned = recipients.length == 1 && recipients[0].to == treasury;
-            _settleAuthorization(id, returned ? AuthorizationStatus.RELEASED : AuthorizationStatus.CONSUMED);
-            delete _reservations[lockId];
+        totalSupply -= lock.amount - received;
+        if (_terms[lockId].servicing) {
+            _servicing().settlePayment(lockId, recipients.length != 1 || recipients[0].to != lock.owner);
         }
+        _endTerms(lockId, lock.amount);
+        delete _terms[lockId];
     }
 
-    /// @notice Mirror correction (spec §9.7, AC-14.3): a failed `handleDelegateUnlock` callback is final, so the recovery
-    ///         identity, under BI's maker-checker, brings the mirror back to canonical Noto. It drops delegated locks Noto
-    ///         has already ended (the lease guard checks each on Besu), then moves mirrored balances by the differences BI
-    ///         read from Noto. It never calls Noto: canonical ownership and supply stay as they are. Only while the instance
-    ///         is in reconciliation (a dropped lock is an unapplied unlock, so the startup barrier is closed) or paused (the
-    ///         hook pause or the conversion pause). BI's backend reruns reconciliation afterwards.
-    function correctMirror(bytes32[] calldata settledLocks, TransferLocks.Adjustment[] calldata adjustments)
-        external
-        onlyActive
-    {
-        if (msg.sender != recovery) revert Unauthorized();
-        if (settledLocks.length == 0 && !paused && !conversionPaused) revert NotInReconciliationOrPause();
-        uint256 returned = _credit(adjustments, treasury);
-        for (uint256 i; i < settledLocks.length; i++) {
-            bytes32 lockId = settledLocks[i];
-            _releaseIncoming(lockId);
-            delete _burnLocks[lockId];
-            uint256 amount = _locks.drop(lockId);
-            totalSupply -= amount;
-            bytes32 id = _reservations[lockId];
-            if (id != bytes32(0)) {
-                // Noto's outcome as BI read it: the whole lock back in the Treasury and nothing to the beneficiary is a
-                // return, RELEASED for a new attempt (spec §5.10). Anything else is taken as paid: never paid twice.
-                bool back = returned >= amount && _credit(adjustments, _authorizations[id].beneficiary) < amount;
-                if (back) returned -= amount;
-                _settleAuthorization(id, back ? AuthorizationStatus.RELEASED : AuthorizationStatus.CONSUMED);
-                delete _reservations[lockId];
-            }
+    /// @dev Ends what a lock was to do: its recipients' committed incoming settlements, or its burn.
+    function _endTerms(bytes32 lockId, uint256 amount) internal {
+        LockTerms storage t = _terms[lockId];
+        for (uint256 i; i < t.incoming.length; i++) {
+            incomingOf[t.incoming[i].to] -= t.incoming[i].amount;
         }
-        totalSupply = TransferLocks.adjust(balanceOf, totalSupply, adjustments);
-        if (settledLocks.length > 0) {
-            emit PenteExternalCall(leaseGuard, abi.encodeCall(LeaseGuard.requireUnlocked, (noto, settledLocks)));
-        }
-        emit MirrorCorrected(settledLocks, adjustments);
-    }
-
-    /// @dev What a mirror correction adds to `wallet`'s mirrored balance.
-    function _credit(TransferLocks.Adjustment[] calldata adjustments, address wallet)
-        internal
-        pure
-        returns (uint256 c)
-    {
-        for (uint256 i; i < adjustments.length; i++) {
-            // casting to uint256 is safe because the amount is positive
-            // forge-lint: disable-next-line(unsafe-typecast)
-            if (adjustments[i].wallet == wallet && adjustments[i].amount > 0) c += uint256(adjustments[i].amount);
-        }
-    }
-
-    /// @dev Reserves an `AUTHORIZED` or `RELEASED` `REDEMPTION` authorization for a Treasury lock paying exactly its
-    ///      beneficiary. A `RESERVED` one is never reserved again, nor a lock that already reserves one.
-    function _reserve(bytes32 lockId, UnlockRecipient[] calldata recipients, bytes calldata data) internal {
-        if (data.length != 32 || _reservations[lockId] != bytes32(0)) revert InvalidAuthorization();
-        // casting to bytes32 is safe because data is exactly 32 bytes
-        // forge-lint: disable-next-line(unsafe-typecast)
-        bytes32 id = bytes32(data);
-        PaymentAuthorization storage a = _authorizations[id];
-        if (a.status != AuthorizationStatus.AUTHORIZED && a.status != AuthorizationStatus.RELEASED) {
-            revert InvalidAuthorization();
-        }
-        if (a.paymentType != PaymentType.REDEMPTION) revert InvalidAuthorization();
-        if (recipients.length != 1 || recipients[0].to != a.beneficiary || recipients[0].amount != a.amount) {
-            revert InvalidAuthorization();
-        }
-        if (_redemptionFundings[a.eventId].reserved < a.amount) revert NotFunded();
-        a.lockId = lockId;
-        _reservations[lockId] = id;
-        _settleAuthorization(id, AuthorizationStatus.RESERVED);
-    }
-
-    /// @dev A `REDEMPTION` authorization's amount leaves its event's reserve when a lock reserves it and comes back when
-    ///      it is released; a consumed one was paid, and its share stays out.
-    function _settleAuthorization(bytes32 id, AuthorizationStatus status) internal {
-        PaymentAuthorization storage a = _authorizations[id];
-        RedemptionFunding storage r = _redemptionFundings[a.eventId];
-        if (status == AuthorizationStatus.RESERVED) {
-            r.reserved -= a.amount;
-            reservedOf[treasury] -= a.amount;
-            _redemptionReserved -= a.amount;
-        } else {
-            if (status == AuthorizationStatus.RELEASED) {
-                r.reserved += a.amount;
-                reservedOf[treasury] += a.amount;
-                _redemptionReserved += a.amount;
-            }
-            a.lockId = 0;
-        }
-        a.status = status;
-        emit PaymentAuthorizationChanged(id, status);
-    }
-
-    /// @dev Drops a lock's prepared spend from its recipients' committed incoming settlements.
-    function _releaseIncoming(bytes32 lockId) internal {
-        UnlockRecipient[] storage pending = _incoming[lockId];
-        for (uint256 i; i < pending.length; i++) {
-            incomingOf[pending[i].to] -= pending[i].amount;
-        }
-        delete _incoming[lockId];
+        delete t.incoming;
+        if (t.burn) pendingBurn -= amount;
+        t.burn = false;
     }
 }

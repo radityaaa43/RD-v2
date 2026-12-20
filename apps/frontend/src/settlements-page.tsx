@@ -2,15 +2,14 @@
 // Settlement detail (timeline, legs, ledger evidence, Settlement Attempt), and the balances they move. Ledger components
 // appear only as evidence on the record (navigation decision 2026-12-18).
 import { useState } from 'react';
-import { send, usePoll, type DfabiBalance, type PrimaryAward, type Problem, type Session } from './api.ts';
-import { cancelsAward } from './dfabi-actions.ts';
+import { usePoll, type DfabiBalance, type PrimaryAward } from './api.ts';
 import { formatNominal, formatRupiah } from './format.ts';
 import { Bank, businessTime, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, useOrganizationNames } from './ui.tsx';
 
 /** The steps of a Settlement Attempt, as people name them; recovery steps keep the backend's name. */
 const stepNames: Record<string, string> = { lock: 'Lock', prepare: 'Prepare', atom: 'Create atom', delegate: 'Delegate lock', execute: 'Execute' };
 
-export function SettlementsPage({ isBank, session }: { isBank: boolean; session: Session }) {
+export function SettlementsPage({ isBank }: { isBank: boolean }) {
   const awards = usePoll<PrimaryAward[]>('/v1/primary-awards');
   const names = useOrganizationNames();
   const [selected, setSelected] = useState<string>();
@@ -29,7 +28,7 @@ export function SettlementsPage({ isBank, session }: { isBank: boolean; session:
         ) : awards.data.length === 0 ? (
           <Empty
             line="No Primary Awards yet"
-            helper={isBank ? 'Awards BI makes to this bank appear here once BI notifies them.' : 'Approved Awards appear here once their Tranche is minted to the Custodian Wallet.'}
+            helper={isBank ? 'Awards BI makes to this bank appear here once BI notifies them.' : 'Approved Awards appear here once the mint authorization of their Tranche is approved.'}
           />
         ) : (
           <table>
@@ -77,7 +76,7 @@ export function SettlementsPage({ isBank, session }: { isBank: boolean; session:
           </table>
         )}
       </section>
-      {chosen && <SettlementDetail award={chosen} isBank={isBank} names={names} session={session} onChange={awards.reload} />}
+      {chosen && <SettlementDetail award={chosen} isBank={isBank} names={names} />}
     </>
   );
 }
@@ -94,33 +93,14 @@ function Evidence({ hash, block }: { hash: string; block: number }) {
   );
 }
 
-function SettlementDetail({ award: w, isBank, names, session, onChange }: { award: PrimaryAward; isBank: boolean; names: Record<string, string>; session: Session; onChange: () => void }) {
+function SettlementDetail({ award: w, isBank, names }: { award: PrimaryAward; isBank: boolean; names: Record<string, string> }) {
   const transactions = Object.entries(w.attempt?.transactions ?? {});
-  const [problem, setProblem] = useState<Problem>();
-  const [busy, setBusy] = useState(false);
-  // T16-B: stops the Award; BI is told, and each side's Recovery Engine returns its own lock by canonical state.
-  const cancel = async () => {
-    setBusy(true);
-    const result = await send('POST', `/v1/primary-awards/${encodeURIComponent(w.awardReference)}/cancel`, undefined, session.csrfToken);
-    setBusy(false);
-    setProblem(result.problem);
-    onChange();
-  };
   return (
     <>
       <section className="card">
         <h2>
           Primary Award <StatusPill status={w.status} />
         </h2>
-        {cancelsAward(w, session.user) && (
-          <p>
-            <button type="button" className="quiet" disabled={busy} onClick={cancel}>
-              Cancel Award and recover RD
-            </button>{' '}
-            <span className="helper">Only while its atom is not final; nothing is paid without DFABI delivered.</span>
-          </p>
-        )}
-        {problem && <ProblemNotice problem={problem} />}
         <dl className="facts">
           <dt>Award reference</dt>
           <dd className="mono">{w.awardReference}</dd>
@@ -189,7 +169,7 @@ function SettlementDetail({ award: w, isBank, names, session, onChange }: { awar
           <tbody>
             <tr>
               <td>DFABI</td>
-              <td>Custodian Wallet to the bank's DFABI Holding Wallet</td>
+              <td>Issued to the bank's DFABI Holding Wallet</td>
               <td className="num">Nominal {formatNominal(w.nominal)}</td>
               <td className="mono" title={w.dfabiLockId ?? undefined}>
                 {w.dfabiLockId ? middleTruncate(w.dfabiLockId) : '—'}
@@ -293,7 +273,7 @@ function HoldingBalances() {
   );
 }
 
-/** BI: per Series the issuer inventory in the Custodian Wallet beside circulating supply. The Treasury Wallet is on Asset servicing. */
+/** BI: each Series' circulating supply. The Treasury Wallet is on Asset servicing. */
 function IssuerBalances() {
   const dfabi = usePoll<DfabiBalance[]>('/v1/dfabi/balances');
   return (
@@ -312,7 +292,6 @@ function IssuerBalances() {
               <thead>
                 <tr>
                   <th scope="col">Series</th>
-                  <th scope="col" className="num">Issuer inventory (Custodian Wallet)</th>
                   <th scope="col" className="num">Circulating supply</th>
                 </tr>
               </thead>
@@ -320,13 +299,12 @@ function IssuerBalances() {
                 {dfabi.data.map((b) => (
                   <tr key={b.seriesCode}>
                     <td>{b.seriesCode}</td>
-                    <td className="num">{formatRupiah(b.issuerInventory ?? '0')}</td>
                     <td className="num">{formatRupiah(b.circulatingSupply ?? '0')}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-            <p className="helper">Nominal. What the Custodian Wallet holds is unsold issuer inventory, not circulating supply: it circulates once a Primary Award delivers it to a bank.</p>
+            <p className="helper">Nominal. Units come into being only when a bank pays for its Primary Award, so every unit is a bank's.</p>
           </>
         )}
       </section>

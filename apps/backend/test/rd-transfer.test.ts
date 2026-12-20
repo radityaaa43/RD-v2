@@ -78,7 +78,6 @@ describe('RD transfer from Bank BRI to Bank Mandiri', () => {
     await env.bri.deliver();
     await env.bi.process();
     await env.biUntil(requestId, (c) => c.status === 'ISSUED');
-    await eligible('bri', true);
   }, 30_000);
   afterAll(async () => {
     await Promise.all([mandiri?.stop(), bca?.stop()]);

@@ -63,15 +63,16 @@ Paladin node reaches a Paladin node's transport but not its RPC (`apps/backend/s
 
 ## Ledger contracts
 
-The first `s4:up` on a chain deploys the AssetRegistry, SettlementDeadlineGuard, RestrictedAtomFactory and LeaseGuard (keeper
-`bi.lease.keeper`) from BI's node with BI's Signing Identities (`apps/backend/s4/ledger-contracts.ts`) and keeps their addresses
-in ConfigMap `ledger-contracts` in every Organization namespace, passed to every backend: `ASSET_REGISTRY_ADDRESS`,
-`SETTLEMENT_GUARD_ADDRESS`, `ATOM_FACTORY_ADDRESS`, and `LEASE_GUARD_ADDRESS` for BI's backend only (it renews the lease, spec §9.6).
-Deployed code never changes, and the RD Asset Instance is reused too. So `s4:up` records a hash of these four contracts and
-`RdCoreHook` on BI's ConfigMap, and refuses when the checkout's differ: the tests would pass against the old code. Then run
+The first `s4:up` on a chain deploys the AssetRegistry, SettlementDeadlineGuard, RestrictedAtomFactory (admitted to the registry
+with two keys), LeaseGuard (keeper `bi.lease.keeper`), MandateGuard and AwardPayments from BI's node with BI's Signing
+Identities (`apps/backend/s4/ledger-contracts.ts`) and keeps their addresses in ConfigMap `ledger-contracts` in every
+Organization namespace: `ASSET_REGISTRY_ADDRESS`, `SETTLEMENT_GUARD_ADDRESS` and `ATOM_FACTORY_ADDRESS` for every backend, and
+`LEASE_GUARD_ADDRESS`, `MANDATE_GUARD_ADDRESS` and `AWARD_PAYMENTS_ADDRESS` for BI's only (it renews the lease, spec §9.6, and
+deploys the hooks that use the other two). Deployed code never changes, and the RD Asset Instance is reused too. So `s4:up`
+records a hash of these contracts, `RdCoreHook` and its modules on BI's ConfigMap, and refuses when the checkout's differ: the tests would pass against the old code. Then run
 `pnpm s4:reset`. It empties every application database (Mock RTGS and Mock D-ETP too), drops ConfigMap `ledger-contracts` and
 runs `s4:up`; the first S4 test that needs RD deploys it again. The nodes, Secrets and Noto baseline pin stay. If it is
-interrupted, run it again. A changed `DfabiCoreHook` or Contract Module needs no reset, only `s4:up`: each run deploys its own
+interrupted, run it again. A changed `DfabiCoreHook` or `CashflowModule` needs no reset, only `s4:up`: each run deploys its own
 Series.
 
 A later `s4:up` on a chain without them (a new devnet) refuses until `ledger-contracts` and `noto-baseline` are deleted in every

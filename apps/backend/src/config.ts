@@ -63,6 +63,9 @@ export interface Config {
   atomDeadlineMs?: number;
   /** The lease guard on Besu (spec §9.6), bound into every core hook at deployment; BI's backend renews its lease. */
   leaseGuardAddress?: string;
+  /** BI only, on Besu: what a module replacement waits for, and which RD lock pays for which units. Deployment needs both. */
+  mandateGuardAddress?: string;
+  awardPaymentsAddress?: string;
   /** How often BI's backend renews the lease (spec §6.2: 5 minutes). */
   leaseRenewMs?: number;
   /** How long a renewed lease holds (spec §6.2: 10 minutes). */
@@ -115,7 +118,7 @@ export function modulesFor(role: Role): readonly string[] {
 
 /** Wallet functions every Organization of a role holds exactly once (spec §2.3); further functions are free. */
 export const requiredWallets: Record<Role, string[]> = {
-  bi: ['rd.treasury', 'custodian'],
+  bi: ['rd.treasury'],
   bank: ['rd.settlement', 'dfabi.holding'],
 };
 
@@ -185,6 +188,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     atomFactoryAddress: env.ATOM_FACTORY_ADDRESS || undefined,
     atomDeadlineMs: env.ATOM_DEADLINE_MS ? Number(env.ATOM_DEADLINE_MS) : undefined,
     leaseGuardAddress: env.LEASE_GUARD_ADDRESS || undefined,
+    mandateGuardAddress: env.MANDATE_GUARD_ADDRESS || undefined,
+    awardPaymentsAddress: env.AWARD_PAYMENTS_ADDRESS || undefined,
     leaseRenewMs: env.LEASE_RENEW_MS ? Number(env.LEASE_RENEW_MS) : undefined,
     leaseValidMs: env.LEASE_VALID_MS ? Number(env.LEASE_VALID_MS) : undefined,
     reconciliationIntervalMs: env.RECONCILIATION_INTERVAL_MS ? Number(env.RECONCILIATION_INTERVAL_MS) : undefined,

@@ -1,5 +1,5 @@
 // DFABI policy on Policies & limits (spec §5.8, #97): a Series' market status, which banks' DFABI Holding Wallets may lock
-// for a DvP or are frozen, and pausing a whole Series. A BI Policy Administrator proposes each change, a BI Approver approves it here, then BI's backend applies
+// for a DvP or are suspended or frozen, and pausing a whole Series. A BI Policy Administrator proposes each change, a BI Approver approves it here, then BI's backend applies
 // it to the Series' DFABI core hook. The BI Supervisor and the Policy Administrator read the applied changes.
 import { useState, type FormEvent } from 'react';
 import { send, usePoll, type Instruction, type Page, type Problem, type RegistryInstance, type Session } from './api.ts';
@@ -8,13 +8,21 @@ import { Bank, businessTime, Decision, Empty, ProblemNotice, StatusPill, useOrga
 interface DfabiPolicyChange {
   instructionId: string;
   seriesCode: string;
-  change: { change: 'market'; open: boolean } | { change: 'eligibility'; organizationId: string; eligible: boolean } | { change: 'freeze'; organizationId: string; frozen: boolean };
+  change: { change: 'market'; open: boolean } | { change: 'eligibility'; organizationId: string; eligible: boolean } | { change: 'freeze'; organizationId: string; frozen: boolean } | { change: 'suspension'; organizationId: string; suspended: boolean };
   status: 'PENDING' | 'APPLIED' | 'FAILED';
   failure: string | null;
   createdAt: string;
 }
 
-const operations = ['dfabi.market-status', 'dfabi.eligibility', 'dfabi.freeze', 'dfabi.pause'];
+const operations = ['dfabi.market-status', 'dfabi.eligibility', 'dfabi.freeze', 'dfabi.suspension', 'dfabi.pause'];
+
+/** What BI may do to one bank's DFABI Holding Wallet in a Series: one choice on the form, one Instruction each. */
+const restrictions = [
+  { name: 'Suspend: starts nothing new, still receives', operation: 'dfabi.suspension', payload: { suspended: true } },
+  { name: 'End suspension', operation: 'dfabi.suspension', payload: { suspended: false } },
+  { name: 'Freeze: neither sends nor receives', operation: 'dfabi.freeze', payload: { frozen: true } },
+  { name: 'Release freeze', operation: 'dfabi.freeze', payload: { frozen: false } },
+];
 
 export function DfabiPolicySection({ session }: { session: Session }) {
   const roles = session.user.roles;
@@ -42,7 +50,7 @@ export function DfabiPolicySection({ session }: { session: Session }) {
     instructions.reload();
     changes.reload();
   };
-  const describe = (p: Instruction['payload'] & { open?: boolean; organizationId?: string; eligible?: boolean; frozen?: boolean }, operation: string) =>
+  const describe = (p: Instruction['payload'] & { open?: boolean; organizationId?: string; eligible?: boolean; frozen?: boolean; suspended?: boolean }, operation: string) =>
     operation === 'dfabi.market-status' ? (
       `${p.seriesCode} · ${p.open ? 'open the market' : 'close the market'}`
     ) : operation === 'dfabi.pause' ? (
@@ -50,6 +58,10 @@ export function DfabiPolicySection({ session }: { session: Session }) {
     ) : operation === 'dfabi.freeze' ? (
       <>
         {p.seriesCode} · {p.frozen ? 'freeze' : 'release'} <Bank id={p.organizationId ?? ''} names={names} /> DFABI Holding Wallet
+      </>
+    ) : operation === 'dfabi.suspension' ? (
+      <>
+        {p.seriesCode} · {p.suspended ? 'suspend' : 'end the suspension of'} <Bank id={p.organizationId ?? ''} names={names} /> DFABI Holding Wallet
       </>
     ) : (
       <>
@@ -60,10 +72,10 @@ export function DfabiPolicySection({ session }: { session: Session }) {
   return (
     <>
       <section className="card" aria-live="polite">
-        <h2>DFABI market, DvP eligibility, freezes and pauses</h2>
+        <h2>DFABI market, DvP eligibility, suspensions, freezes and pauses</h2>
         <p className="helper">
-          A closed market refuses new secondary transfers and DvP locks for the Series; Primary Award settlement from the custodian is not affected. A
-          frozen DFABI Holding Wallet can neither send nor receive the Series; a paused Series moves for nobody until every pause is lifted on Reconciliation. Each change
+          A closed market refuses new secondary transfers and DvP locks for the Series; issuance by a Primary Award is not affected. A
+          suspended DFABI Holding Wallet starts no transfer or lock, but still receives the Series and is paid and redeemed. A frozen one can neither send nor receive it; a paused Series moves for nobody until every pause is lifted on Reconciliation. Each change
           needs a BI Approver before BI applies it to the Series on the ledger.
         </p>
         {pending.length === 0 ? (
@@ -158,9 +170,10 @@ export function DfabiPolicySection({ session }: { session: Session }) {
             </form>
             <form
               className="request-form"
-              onSubmit={(event) =>
-                propose(event, 'dfabi.freeze', (data) => ({ seriesCode: String(data.get('seriesCode')), organizationId: String(data.get('organizationId')), frozen: data.get('frozen') === 'true' }))
-              }
+              onSubmit={(event) => {
+                const { operation, payload } = restrictions[Number(new FormData(event.currentTarget).get('restriction'))]!;
+                propose(event, operation, (data) => ({ seriesCode: String(data.get('seriesCode')), organizationId: String(data.get('organizationId')), ...payload }));
+              }}
             >
               <label>
                 Series
@@ -183,14 +196,17 @@ export function DfabiPolicySection({ session }: { session: Session }) {
                 </select>
               </label>
               <label>
-                Freeze
-                <select name="frozen" required>
-                  <option value="true">Frozen</option>
-                  <option value="false">Released</option>
+                Restriction
+                <select name="restriction" required>
+                  {restrictions.map((r, i) => (
+                    <option key={r.name} value={i}>
+                      {r.name}
+                    </option>
+                  ))}
                 </select>
               </label>
               <button type="submit" className="quiet" disabled={series.length === 0 || banks.length === 0}>
-                Propose freeze
+                Propose restriction
               </button>
             </form>
             <form
@@ -250,7 +266,11 @@ export function DfabiPolicySection({ session }: { session: Session }) {
                       ) : (
                         <>
                           <Bank id={c.change.organizationId} names={names} />{' '}
-                          {c.change.change === 'freeze' ? (c.change.frozen ? 'frozen' : 'released') : c.change.eligible ? 'eligible' : 'not eligible'}
+                          {c.change.change === 'freeze'
+                            ? c.change.frozen ? 'frozen' : 'released'
+                            : c.change.change === 'suspension'
+                              ? c.change.suspended ? 'suspended' : 'no longer suspended'
+                              : c.change.eligible ? 'eligible' : 'not eligible'}
                         </>
                       )}
                       {c.failure && <p className="helper">{c.failure}</p>}

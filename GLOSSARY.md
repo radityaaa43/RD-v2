@@ -30,11 +30,11 @@ The **Asset Template** for cash: a token minted only against confirmed funding a
 The **Asset Template** for every bond: parameterized by pricing (discount or coupon), cash-flow schedule and lifecycle, so new bond **Products** need configuration, not new design.
 
 **Product**:
-A BI-defined configuration of an **Asset Template**: default terms, eligibility, lifecycle and settlement options, and the **Contract Modules** it uses. New Products need no code while their behavior is covered by existing modules. **SRBI** and **SBN** are the first bond Products; **RD** is the Product of the **Cash Token** template.
+A BI-defined configuration of an **Asset Template**: default terms, eligibility, lifecycle and settlement options, and the **Contract Modules** it uses. New Products need no code while their behavior is covered by existing modules. A BI Operator submits a Product and a BI Approver approves it before any **Series** is prepared from it. **SRBI** and **SBN** are the first bond Products; **RD** is the Product of the **Cash Token** template.
 _Avoid_: template, instrument type
 
 **Contract Module**:
-A reusable, versioned, approved smart contract implementation that provides a defined set of business behaviors and policy enforcement for compatible **Products**, such as the Discount Module or the Fixed Coupon Module.
+A reusable, versioned, approved smart contract implementation that provides a defined set of business behaviors and policy enforcement for compatible **Products**, such as the Cashflow Module, which serves every bond **Product** with a fixed schedule.
 _Avoid_: contract template
 
 **Asset Instance**:
@@ -113,10 +113,6 @@ _Avoid_: issuer (the Issuer stays the legal party)
 **Treasury Wallet**:
 BI's **Wallet** that receives and pays **RD** for BI's own business: **Primary Award** proceeds, **Coupon Payments** and **Redemption** payments. It never mints.
 _Avoid_: BI wallet, reserve
-
-**Custodian Wallet**:
-BI's **Wallet** that holds the **DFABI** of a **Series** between its mint and its sale by **Primary Award**. What it holds is unsold inventory and earns no **Entitlement**.
-_Avoid_: issuer wallet, treasury
 
 **RD Settlement Wallet**:
 A bank's **Wallet** for **RD**: it receives **RD Issuance**, pays and receives in **DvP**, receives **Coupon Payments** and **Redemption**, and is the source of **RD Redemption**.

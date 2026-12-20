@@ -40,7 +40,6 @@ describe.skipIf(!fourOrganizations)('RD use cases on the four-Organization deplo
     await ensureRdEligible(u, [
       { organizationId: 'bri', wallet: 'bri.rd.settlement' },
       { organizationId: 'mandiri', wallet: 'mandiri.rd.settlement' },
-      { organizationId: 'bi', wallet: 'bi.rd.treasury' },
     ]);
   }, minutes(30));
   afterAll(async () => {

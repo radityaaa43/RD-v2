@@ -23,7 +23,7 @@ export interface Mint {
   /** The Wallet the mint goes to: a Signing Identity of the Organization. */
   wallet: string;
   amount: string;
-  /** The funding of a Redemption Event is no issuance: the per-issuance limit is not its own. */
+  /** False for the funding of an event, which is no issuance: only the limit on RD in circulation holds for it. */
   perIssuance: boolean;
 }
 
@@ -50,7 +50,7 @@ export async function reserveMint(
     const sum = (list: typeof rows) => list.reduce((total, r) => total + BigInt(r.amount), BigInt(mint.amount));
     const { totalSupply, held } = await paladin.rdHoldings(rd.group, rd.hook, await paladin.resolveSigningIdentity(`${mint.wallet}@${mint.organizationId}`));
     if (totalCirculation !== '0' && BigInt(totalSupply) + sum(rows) > BigInt(totalCirculation)) return 'The amount would pass the limit on RD in circulation';
-    if (maximumBalance !== '0' && BigInt(held) + sum(rows.filter((r) => r.organization_id === mint.organizationId)) > BigInt(maximumBalance)) {
+    if (mint.perIssuance && maximumBalance !== '0' && BigInt(held) + sum(rows.filter((r) => r.organization_id === mint.organizationId)) > BigInt(maximumBalance)) {
       return "The amount would pass the Wallet's maximum balance";
     }
     await reserve(db);

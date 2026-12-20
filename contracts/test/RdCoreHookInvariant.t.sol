@@ -1,169 +1,147 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.28;
 
-import {Test} from "forge-std/Test.sol";
 import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
-import {RdCoreHook} from "../src/RdCoreHook.sol";
+import {ISSUANCE} from "../src/RdKinds.sol";
+import {RdPolicy} from "../src/RdPolicy.sol";
 import {RdCoreHookBase} from "./RdCoreHookBase.sol";
 
-/// Drives the hook the way the notary would, keeping an independent ledger of what was minted.
-contract RdCoreHookHandler is Test {
-    bytes4 constant NOTO_MINT = bytes4(keccak256("mint(bytes32,bytes32[],bytes,bytes)"));
-    bytes4 constant NOTO_TRANSFER = bytes4(keccak256("transfer(bytes32,bytes32[],bytes32[],bytes,bytes)"));
-    bytes4 constant NOTO_CREATE_LOCK = bytes4(keccak256("createLock(bytes,bytes32,bytes32,bytes)"));
-    bytes4 constant NOTO_DELEGATE_LOCK = bytes4(keccak256("delegateLock(bytes32,bytes,address,bytes)"));
-
-    RdCoreHook hook;
-    address notary;
-    address minter;
-    address conversionRegistrar;
-    address noto;
-    address[] public wallets;
-    uint256 keyCount;
+/// Random mints, transfers, redemptions, DvP legs and forgeries, with an independent ledger of what was funded. The test
+/// contract is its own handler: only the functions listed in `setUp` run.
+contract RdCoreHookInvariantTest is RdCoreHookBase {
+    address[4] wallets;
     /// Keys already used or voided: no mint may ever succeed against them again.
     bytes32[] spentKeys;
-
+    uint256 nextId;
     /// Amounts of registered references that were not voided: what Mock RTGS funded and may be minted.
-    uint256 public sumOpenReferences;
-    bool public refusedMintSucceeded;
-    bool public forgedTransferSucceeded;
+    uint256 funded;
+    bool forged;
 
-    constructor(RdCoreHook hook_, address[] memory wallets_) {
-        hook = hook_;
-        notary = hook_.notary();
-        minter = hook_.minter();
-        conversionRegistrar = hook_.conversionRegistrar();
-        noto = hook_.noto();
-        wallets = wallets_;
+    function setUp() public override {
+        super.setUp();
+        _deployActive();
+        _setEligible(treasury, true);
+        wallets = [bri, mandiri, bca, treasury];
+        bytes4[] memory selectors = new bytes4[](6);
+        selectors[0] = this.issue.selector;
+        selectors[1] = this.mintForged.selector;
+        selectors[2] = this.pay.selector;
+        selectors[3] = this.redeem.selector;
+        selectors[4] = this.settleLeg.selector;
+        selectors[5] = this.payForged.selector;
+        targetContract(address(this));
+        targetSelector(FuzzSelector(address(this), selectors));
     }
 
-    function walletCount() external view returns (uint256) {
-        return wallets.length;
-    }
-
-    function _prepared(bytes4 selector) internal view returns (INotoHooks.PreparedTransaction memory) {
-        return INotoHooks.PreparedTransaction({contractAddress: noto, encodedCall: abi.encodePacked(selector)});
-    }
-
-    function _mint(address sender, address to, uint256 amount, bytes32 key) internal returns (bool) {
-        vm.prank(notary);
-        try hook.onMint(sender, to, amount, abi.encode(key), _prepared(NOTO_MINT)) {
+    function _try(bytes memory call) internal returns (bool ok) {
+        try this.transitionThroughPente(address(hook), notary, call) {
             return true;
         } catch {
             return false;
         }
     }
 
+    function _wallet(uint256 seed) internal view returns (address) {
+        return wallets[seed % wallets.length];
+    }
+
+    function _sen(uint256 amount, uint256 max) internal pure returns (uint256) {
+        return bound(amount, 1, max / SEN) * SEN;
+    }
+
     function _newKey(address wallet, uint256 amount) internal returns (bytes32 key) {
-        key = keccak256(abi.encode(keyCount++));
-        vm.prank(conversionRegistrar);
-        hook.registerConversionReference(
-            key, RdCoreHook.ConversionType.ISSUANCE, wallet, amount, keccak256(abi.encode("rtgs", key))
-        );
-        sumOpenReferences += amount;
+        key = keccak256(abi.encode("key", nextId++));
+        _register(key, ISSUANCE, wallet, amount, 0);
+        funded += amount;
     }
 
-    function issue(uint256 walletSeed, uint256 amount) external {
-        address wallet = wallets[walletSeed % wallets.length];
-        amount = bound(amount, 1, 1e22);
-        bytes32 key = _newKey(wallet, amount);
-        if (_mint(minter, wallet, amount, key)) spentKeys.push(key);
+    function issue(uint256 seed, uint256 amount) external {
+        amount = _sen(amount, RP_10_TRILIUN / 5);
+        bytes32 key = _newKey(_wallet(seed), amount);
+        if (_try(_mintCall(minter, _wallet(seed), amount, key))) spentKeys.push(key);
     }
 
-    function voidThenMint(uint256 walletSeed, uint256 amount) external {
-        address wallet = wallets[walletSeed % wallets.length];
-        amount = bound(amount, 1, 1e22);
-        bytes32 key = _newKey(wallet, amount);
-        vm.prank(conversionRegistrar);
-        hook.voidConversionReference(key);
-        sumOpenReferences -= amount;
-        spentKeys.push(key);
-        if (_mint(minter, wallet, amount, key)) refusedMintSucceeded = true;
-    }
-
-    function reuseReference(uint256 keySeed, uint256 walletSeed, uint256 amount) external {
-        if (spentKeys.length == 0) return;
-        if (_mint(minter, wallets[walletSeed % wallets.length], amount, spentKeys[keySeed % spentKeys.length])) {
-            refusedMintSucceeded = true;
+    function mintForged(uint256 seed, uint256 amount, uint256 keySeed, bool otherSender) external {
+        address wallet = _wallet(seed);
+        amount = _sen(amount, RP_10_TRILIUN / 5);
+        if (otherSender) {
+            if (_try(_mintCall(wallet, wallet, amount, _newKey(wallet, amount)))) forged = true;
+        } else if (spentKeys.length > 0) {
+            if (_try(_mintCall(minter, wallet, amount, spentKeys[keySeed % spentKeys.length]))) forged = true;
         }
     }
 
-    function mintAsAnotherIdentity(uint256 walletSeed, uint256 amount, address sender) external {
-        if (sender == minter) return;
-        address wallet = wallets[walletSeed % wallets.length];
-        amount = bound(amount, 1, 1e22);
-        bytes32 key = _newKey(wallet, amount);
-        if (_mint(sender, wallet, amount, key)) refusedMintSucceeded = true;
-        // Some refused references stay open: funded but never minted, so supply stays below the funded total.
-        if (amount % 2 == 0) return;
-        vm.prank(conversionRegistrar);
-        hook.voidConversionReference(key);
-        sumOpenReferences -= amount;
-        spentKeys.push(key);
+    function pay(uint256 from, uint256 to, uint256 amount) external {
+        uint256 balance = hook.balanceOf(_wallet(from));
+        if (balance == 0) return;
+        _try(_transferCall(_wallet(from), _wallet(from), _wallet(to), _sen(amount, balance), ""));
     }
 
-    /// An RD Redemption run to its end: burn-lock, delegate to `bi.rd.redemption`, then the burn or the cancel.
-    function redeem(uint256 walletSeed, uint256 amount, bool cancel) external {
-        address wallet = wallets[walletSeed % wallets.length];
-        if (hook.balanceOf(wallet) == 0) return;
-        amount = bound(amount, 1, hook.balanceOf(wallet));
-        bytes32 lockId = keccak256(abi.encode("burn", keyCount++));
-        vm.startPrank(notary);
-        hook.onCreateBurnLock(wallet, lockId, wallet, amount, "", _prepared(NOTO_CREATE_LOCK));
-        hook.onDelegateLock(wallet, lockId, hook.redemptionDelegate(), _prepared(NOTO_DELEGATE_LOCK));
-        INotoHooks.UnlockRecipient[] memory recipients = new INotoHooks.UnlockRecipient[](cancel ? 1 : 0);
-        if (cancel) recipients[0] = INotoHooks.UnlockRecipient(wallet, amount);
-        hook.handleDelegateUnlock(hook.redemptionDelegate(), lockId, recipients, "");
-        vm.stopPrank();
+    function payForged(uint256 seed, uint256 amount) external {
+        (address from, address other) = (_wallet(seed), _wallet(seed + 1));
+        uint256 balance = hook.balanceOf(from);
+        if (balance == 0) return;
+        bytes memory entry = abi.encode(nextId);
+        if (_try(_transferCall(other, from, other, _sen(amount, balance), entry))) forged = true;
+        if (_try(_transferCall(operator, from, other, _sen(amount, balance), entry))) forged = true;
+        if (_try(_burnCall(operator, from, _sen(amount, balance), entry))) forged = true;
     }
 
-    function transfer(uint256 fromSeed, uint256 toSeed, uint256 amount, bool forged) external {
-        address from = wallets[fromSeed % wallets.length];
-        address to = wallets[toSeed % wallets.length];
-        amount = bound(amount, 0, hook.balanceOf(from));
-        address sender = forged ? wallets[(fromSeed + 1) % wallets.length] : from;
-        vm.prank(notary);
-        try hook.onTransfer(sender, from, to, amount, "", _prepared(NOTO_TRANSFER)) {
-            if (forged) forgedTransferSucceeded = true;
-        } catch {}
-    }
-}
-
-contract RdCoreHookInvariantTest is RdCoreHookBase {
-    RdCoreHookHandler handler;
-
-    function setUp() public override {
-        super.setUp();
-        _deployActive();
-        address[] memory wallets = new address[](4);
-        wallets[0] = bri;
-        wallets[1] = mandiri;
-        wallets[2] = makeAddr("bca.rd.settlement");
-        wallets[3] = makeAddr("bi.rd.treasury");
-
-        handler = new RdCoreHookHandler(hook, wallets);
-        // The handler acts as the notary, the minter and the conversion registrar through vm.prank.
-        targetContract(address(handler));
+    /// A redemption, left open now and then.
+    function redeem(uint256 seed, uint256 amount, uint8 outcome) external {
+        address wallet = _wallet(seed);
+        uint256 balance = hook.balanceOf(wallet);
+        if (balance == 0) return;
+        amount = _sen(amount, balance);
+        bytes32 id = keccak256(abi.encode("burn", nextId++));
+        if (!_try(_burnLockCall(id, wallet, amount))) return;
+        if (outcome % 3 == 0) return;
+        _onNoto(id, true);
+        _transition(notary, _delegateCall(wallet, id, redemptionDelegate));
+        _onNoto(id, false);
+        _transition(
+            notary, _settledCall(id, outcome % 3 == 1 ? _to(wallet, amount) : new INotoHooks.UnlockRecipient[](0))
+        );
     }
 
-    function invariant_mirrorSupplyEqualsTheSumOfMirrorBalances() public view {
+    /// A leg of a DvP, left open now and then.
+    function settleLeg(uint256 from, uint256 to, uint256 amount, uint8 outcome) external {
+        (address payer, address payee) = (_wallet(from), _wallet(to));
+        uint256 balance = hook.balanceOf(payer);
+        if (balance == 0) return;
+        amount = _sen(amount, balance);
+        bytes32 id = keccak256(abi.encode("leg", nextId++));
+        if (!_try(_lockCall(id, payer, payee, amount, ""))) return;
+        if (outcome % 3 == 0) return;
+        _onNoto(id, true);
+        _transition(notary, _delegateCall(payer, id, atom));
+        _settle(id, outcome % 3 == 1 ? payee : payer, amount);
+    }
+
+    function invariant_theSupplyIsWhatTheWalletsHoldFreeAndLocked() public view {
         uint256 sum;
-        for (uint256 i; i < handler.walletCount(); i++) {
-            sum += hook.balanceOf(handler.wallets(i));
+        for (uint256 i; i < wallets.length; i++) {
+            sum += hook.balanceOf(wallets[i]) + hook.lockedBalanceOf(wallets[i]);
         }
         assertEq(hook.totalSupply(), sum);
     }
 
-    function invariant_mirrorSupplyNeverExceedsTheSumOfFundedReferences() public view {
-        assertLe(hook.totalSupply(), handler.sumOpenReferences());
+    function invariant_whatIsIncomingOrToBeBurnedIsLocked() public view {
+        uint256 incoming;
+        uint256 locked;
+        for (uint256 i; i < wallets.length; i++) {
+            incoming += hook.incomingOf(wallets[i]);
+            locked += hook.lockedBalanceOf(wallets[i]);
+        }
+        assertEq(incoming + hook.pendingBurn(), locked);
     }
 
-    function invariant_mirrorSupplyNeverExceedsTheCirculationCap() public view {
-        assertLe(hook.totalSupply(), hook.limits().totalCirculation);
+    function invariant_theSupplyNeverExceedsWhatWasFundedNorTheCap() public view {
+        assertLe(hook.totalSupply(), funded);
+        assertLe(hook.totalSupply(), policy.limitOf(address(0), RdPolicy.LimitType.CIRCULATION).max);
     }
 
-    function invariant_noRefusedMintOrForgedTransferEverSucceeds() public view {
-        assertFalse(handler.refusedMintSucceeded());
-        assertFalse(handler.forgedTransferSucceeded());
+    function invariant_nothingForgedEverSucceeds() public view {
+        assertFalse(forged);
     }
 }

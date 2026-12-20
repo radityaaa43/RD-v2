@@ -29,7 +29,7 @@ function suiteAmounts() {
   return amounts;
 }
 
-const walletIds = orgs.flatMap((o) => (o === 'bi' ? ['bi.rd.treasury', 'bi.custodian'] : [`${o}.rd.settlement`, `${o}.dfabi.holding`]));
+const walletIds = orgs.flatMap((o) => (o === 'bi' ? ['bi.rd.treasury'] : [`${o}.rd.settlement`, `${o}.dfabi.holding`]));
 
 /** What §7.7 forbids in a log line: an amount the suite moved, a Wallet id, a key or credential, a raw RPC payload. */
 function forbidden(line: string, amounts: Set<string>, secrets: string[]) {

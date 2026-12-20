@@ -6,7 +6,7 @@ import { scriptedBesu } from './scripted-besu.ts';
 import type { NotoBaseline } from '../src/config.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
-import { leaseGuardAddress } from './issuance-stacks.ts';
+import { hookContracts } from './issuance-stacks.ts';
 
 /** The ledger writes the saga submitted; BI's lease renewals (spec §9.6) go on alongside them. */
 const sagaWrites = (script: PaladinScript) => script.submitted!.filter((m) => m !== 'renewLease');
@@ -33,7 +33,7 @@ async function biStack(ledger = new ScriptedLedger(), swarm = new Map<string, Ui
   const stack = await startStack(
     'bi',
     { paladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(swarm) },
-    { assetRegistryAddress: registry, registryPollMs: 20, notoBaseline: { ...ledger.baseline, ...baseline }, leaseGuardAddress },
+    { assetRegistryAddress: registry, registryPollMs: 20, notoBaseline: { ...ledger.baseline, ...baseline }, ...hookContracts },
   );
   return { stack, script, paladin, registry, ledger, swarm };
 }
@@ -137,7 +137,7 @@ describe('RD Asset Instance deployment saga', () => {
         besu: scriptedBesu(env.ledger),
         ipfs: { add: async () => 'bafkreicqig7r64j56ichqq2t5axwusstley4wzhr6s2kllvp7s3sbemlei', cat: async () => new Uint8Array() },
       },
-      { assetRegistryAddress: env.registry, notoBaseline: env.ledger.baseline, leaseGuardAddress },
+      { assetRegistryAddress: env.registry, notoBaseline: env.ledger.baseline, ...hookContracts },
     );
     try {
       const op = await lying.signIn('bi.operator');
@@ -166,6 +166,10 @@ describe('RD Asset Instance deployment saga', () => {
       'resolve-signing-identities',
       'create-hook-group',
       'deploy-core-hook',
+      'deploy-policy-module',
+      'deploy-obligation-module',
+      'deploy-servicing-module',
+      'install-modules',
       'deploy-noto',
       'verify-noto',
       'bind-noto',
@@ -187,6 +191,10 @@ describe('RD Asset Instance deployment saga', () => {
       'Resolve Signing Identities',
       'Create the hook group',
       'Deploy the core hook',
+      'Deploy the policy module',
+      'Deploy the obligation module',
+      'Deploy the servicing module',
+      'Install the modules in the hook',
       'Deploy Noto',
       'Verify Noto',
       'Bind Noto to the hook',
@@ -197,6 +205,10 @@ describe('RD Asset Instance deployment saga', () => {
     expect(sagaWrites(env.script)).toEqual([
       'createHookGroup',
       'deployCoreHook',
+      'deployModule',
+      'deployModule',
+      'deployModule',
+      'sendToHook',
       'deployNoto',
       'sendToHook',
       'sendToHook',
@@ -261,12 +273,21 @@ describe('an interrupted or abandoned deployment (AC-02.4)', () => {
     const before = await stopped(id);
     expect(before.failure).toMatch(/^deploy-noto/);
     expect(before.stoppedAt).toBe('Deploy Noto');
-    expect(before.steps.map((s: { step: string }) => s.step)).toEqual(['pin-terms-manifest', 'resolve-signing-identities', 'create-hook-group', 'deploy-core-hook']);
+    expect(before.steps.map((s: { step: string }) => s.step)).toEqual([
+      'pin-terms-manifest',
+      'resolve-signing-identities',
+      'create-hook-group',
+      'deploy-core-hook',
+      'deploy-policy-module',
+      'deploy-obligation-module',
+      'deploy-servicing-module',
+      'install-modules',
+    ]);
 
     expect((await post(`/v1/asset-instances/${id}/deploy`, operator)).statusCode).toBe(202);
     const after = await active(id);
 
-    expect(after.steps.slice(0, 4)).toEqual(before.steps);
+    expect(after.steps.slice(0, before.steps.length)).toEqual(before.steps);
     expect(env.script.submitted!.filter((m) => m === 'createHookGroup' || m === 'deployCoreHook')).toEqual(['createHookGroup', 'deployCoreHook']);
   });
 
@@ -343,7 +364,19 @@ describe('an interrupted or abandoned deployment (AC-02.4)', () => {
 
     // A request that arrives once the instance is ACTIVE meets the deployment gate instead.
     for (const r of resumes) expect([202, 409]).toContain(r.statusCode);
-    expect(sagaWrites(env.script)).toEqual(['createHookGroup', 'deployCoreHook', 'deployNoto', 'sendToHook', 'sendToHook', 'registerInstance', 'sendToHook']);
+    expect(sagaWrites(env.script)).toEqual([
+      'createHookGroup',
+      'deployCoreHook',
+      'deployModule',
+      'deployModule',
+      'deployModule',
+      'sendToHook',
+      'deployNoto',
+      'sendToHook',
+      'sendToHook',
+      'registerInstance',
+      'sendToHook',
+    ]);
     const { items } = (await env.stack.app.inject({ method: 'GET', url: '/v1/asset-instances', cookies: operator.cookies })).json();
     expect(items.find((i: { id: string }) => i.id === second).status).toBe('PENDING_APPROVAL');
     expect(items.map((i: { status: string }) => i.status).sort()).toEqual(['ACTIVE', 'PENDING_APPROVAL']);
@@ -404,7 +437,7 @@ describe('Noto verification against the approved baseline (spec §5.1 step 8)', 
       const stopped = await until(env.stack, operator, id, (i) => i.failure !== null);
 
       expect(stopped.failure).toMatch(/^verify-noto: Noto implementation is not the approved baseline/);
-      expect(env.script.submitted).not.toContain('sendToHook');
+      expect(env.script.submitted!.filter((m) => m === 'sendToHook')).toHaveLength(1); // the modules, installed before Noto exists
     } finally {
       await env.stack.stop();
     }
@@ -481,7 +514,7 @@ describe("a bank backend's registry listener (AC-02.6)", () => {
 
   it('discovers the new Asset Instance from registry events, then follows it to ACTIVE by reconciliation', async () => {
     // Hold the saga before activation, so the bank first sees the instance DEPLOYED.
-    env.script.interrupt = { method: 'sendToHook', skip: 2 };
+    env.script.interrupt = { method: 'sendToHook', skip: 3 };
     const operator = await env.stack.signIn('bi.operator');
     const approver = await env.stack.signIn('bi.approver');
     const { id } = (await env.stack.app.inject({ method: 'POST', url: '/v1/asset-instances', ...operator, payload: { terms: rdTerms } })).json();

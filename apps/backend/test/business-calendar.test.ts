@@ -7,6 +7,7 @@ const calendar = (version: number, effectiveDate: string, holidays: string[] = [
   effectiveDate,
   timezone: 'Asia/Jakarta',
   businessDays: [1, 2, 3, 4, 5],
+  cutOffWarning: '23:59',
   holidays: holidays.map((date) => ({ date, name: 'Holiday' })),
 });
 

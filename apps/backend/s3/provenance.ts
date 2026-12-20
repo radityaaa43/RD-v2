@@ -131,7 +131,7 @@ export async function provenanceRecord() {
   };
 }
 
-const assetRegistry = JSON.parse(readFileSync(new URL('../contracts/AssetRegistry.json', import.meta.url), 'utf8')) as { abi: unknown[] };
+const assetRegistry = JSON.parse(readFileSync(new URL('../contracts/AssetRegistry.json', import.meta.url), 'utf8')) as { abi: unknown[]; deployedBytecode: string };
 const instanceRegisteredTopic = ethers.id('InstanceRegistered(bytes32,string,address,address,address)');
 type Chain = { chainId: number; genesisHash: string };
 type Log = { transactionHash: string; blockNumber: string; blockHash: string };
@@ -186,23 +186,25 @@ async function assetBindings(chain: Chain) {
     }[];
     for (const e of decoded.filter((d) => d.soliditySignature?.startsWith('event InstanceRegistered') && d.data?.instanceId)) {
       const instanceId = e.data!.instanceId!.startsWith('0x') ? e.data!.instanceId! : `0x${e.data!.instanceId}`;
-      const { status, registration: r } = await registry.registryEntry(e.address, instanceId);
+      // A registry of an earlier build has another source, and another layout: it is not this repository's to record.
+      const registryCode = await codeAt(e.address);
+      if (compilerMetadata(registryCode)?.metadataHash !== compilerMetadata(assetRegistry.deployedBytecode)?.metadataHash) continue;
+      const { status, metadata, registration: r } = await registry.registryEntry(e.address, instanceId);
       // Only what the RD deployment saga deployed; other S3 tests register placeholder bindings on their own registries.
       if (!r.moduleVersion.startsWith('RdCoreHook@')) continue;
       const [deployedBy] = (await bi.bidx.queryIndexedTransactions({ eq: [{ field: 'contractAddress', value: e.address }], limit: 1 })) as {
         hash: string;
         block: { number: number; hash: string };
       }[];
-      const registryCode = await codeAt(e.address);
       bindings.push({
         instanceId,
         seriesCode: r.seriesCode,
         status,
+        suspended: metadata.suspended,
         termsVersion: r.termsVersion,
         termsManifestCid: r.termsManifestCid,
         moduleVersion: r.moduleVersion,
         registry: {
-          // Runtime bytecode from the chain: a registry an earlier run deployed may predate the current artifact.
           source: 'contracts/src/AssetRegistry.sol',
           runtimeBytecodeHash: ethers.keccak256(registryCode),
           deployment: { ...chain, address: e.address.toLowerCase(), transaction: deployedBy?.hash, block: deployedBy?.block },

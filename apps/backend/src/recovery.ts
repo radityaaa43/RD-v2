@@ -45,6 +45,8 @@ export interface AttemptLock {
    * cancels it once delegated.
    */
   delegate?: string;
+  /** A lock its owner cannot take back through Noto, such as a mint-lock: the flow's handler releases it, after the deadline. */
+  releasedByFlow?: boolean;
 }
 
 /** The attempt's `RestrictedAtom` and this Organization's per-atom Signing Identity, one of its cancellers. */
@@ -116,7 +118,7 @@ export interface CanonicalState {
    * `ours`: the owner is one of this attempt's Signing Identities, so this Organization may recover the lock.
    * `delegateOurs`: the lock's named delegate is one of them, so this Organization may cancel it as that delegate.
    */
-  locks: { ours: boolean; delegateOurs?: boolean; lock: LockView }[];
+  locks: { ours: boolean; delegateOurs?: boolean; releasedByFlow?: boolean; lock: LockView }[];
 }
 
 export type RecoveryAction =
@@ -126,6 +128,7 @@ export type RecoveryAction =
   | { kind: 'prepare'; lock: number }
   | { kind: 'delegate-to-owner'; lock: number }
   | { kind: 'cancel-lock'; lock: number }
+  | { kind: 'release'; lock: number }
   | { kind: 'await-party'; reason: string }
   | { kind: 'done' };
 
@@ -145,12 +148,13 @@ export function decide(s: CanonicalState): RecoveryAction {
     // Spent (for a burn-lock, burned) or cancelled by its delegate: never called cancelled before the flow knows which.
     return { kind: 'await-party', reason: "a lock's delegate ended it; the flow settles it from canonical evidence" };
   }
-  for (const [i, { ours, delegateOurs, lock }] of s.locks.entries()) {
+  for (const [i, { ours, delegateOurs, releasedByFlow, lock }] of s.locks.entries()) {
     if (lock.active && lock.delegate === 'named') {
       // §9.4 as the named delegate: only it may cancel, returning the lock to its owner; anyone else waits for it.
       return delegateOurs ? { kind: 'cancel-lock', lock: i } : { kind: 'await-party', reason: "a lock waits for its named delegate" };
     }
     if (!lock.active || !ours) continue;
+    if (releasedByFlow) return { kind: 'release', lock: i };
     if (lock.delegate === 'owner') return { kind: 'cancel-lock', lock: i };
     if (!lock.prepared) return { kind: 'prepare', lock: i }; // prepare back to the owner (never prepared, or prepared to another), then §9.4
     return { kind: 'delegate-to-owner', lock: i }; // §9.4: the owner delegates to itself, then runs the cancelCall
@@ -168,6 +172,8 @@ export interface RecoveryHandler {
   operationType: string;
   run(): Promise<void>;
   ended?(attempt: Attempt): Promise<void>;
+  /** Releases a lock marked `releasedByFlow`, once the attempt's deadline and grace period are over. */
+  release?(attempt: Attempt, lock: AttemptLock, key: string): Promise<LedgerReceipt>;
 }
 
 export interface AttemptRow {
@@ -390,7 +396,8 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
         const ours = a.signingIdentities.includes(l.owner);
         const delegateOurs = !!l.delegate && a.signingIdentities.includes(l.delegate);
         const on = await paladin.notoLock(l.noto, l.lockId);
-        if (!on.active) return { ours, delegateOurs, lock: { active: false, byDelegate: !!l.delegate && !a.transactions[`recover/cancel-lock/${l.lockId}`] } as const };
+        const { releasedByFlow } = l;
+        if (!on.active) return { ours, delegateOurs, releasedByFlow, lock: { active: false, byDelegate: !!l.delegate && !a.transactions[`recover/cancel-lock/${l.lockId}`] } as const };
         // The spender is the notary until the lock is delegated. Another Organization's owner is never resolved: its node
         // may be down, and its lock is only ever released through the atom or its named delegate.
         const resolved = async (name: string) => (await paladin.resolveSigningIdentity(name)).toLowerCase();
@@ -405,7 +412,7 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
         // The owner delegates to itself only a lock prepared back to it (spec §9.4): a spend prepared to someone else is
         // prepared back first, so `prepared` here means this engine's own return landed.
         const prepared = on.prepared && !!a.transactions[`recover/prepare/${l.lockId}`];
-        return { ours, delegateOurs, lock: { active: true, prepared, delegate } as const };
+        return { ours, delegateOurs, releasedByFlow, lock: { active: true, prepared, delegate } as const };
       }),
     );
     const mayCancelAtom = !!a.atom && a.signingIdentities.includes(a.atom.canceller);
@@ -450,6 +457,8 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
         log.info({ attemptId: a.id, reason: action.reason }, 'Settlement Attempt recovery waits for another party');
         return 'awaiting-party';
       }
+      // Besu refuses the release before the deadline, whoever asks.
+      if (action.kind === 'release' && phase(a) !== 'recovery') return 'waiting';
       let step: string;
       let send: (key: string) => Promise<LedgerReceipt>;
       if (action.kind === 'cancel-atom') {
@@ -463,6 +472,10 @@ export function recoveryEngine({ pool, paladin, barrier, pollMs = 2000, recovery
           // A failed release leaves the transaction successful (LegReleaseFailed): each retry is a new write.
           step = `${step}/${Object.keys(a.transactions).filter((s) => s.startsWith(`${step}/`)).length + 1}`;
           send = (key) => paladin.retryRelease(key, a.atom!.address, a.atom!.canceller, index);
+        } else if (action.kind === 'release') {
+          const release = handlers.find((h) => h.operationType === a.operationType)?.release;
+          if (!release) throw new Error(`${a.operationType} releases no lock`);
+          send = (key) => release(a, l, key);
         } else if (action.kind === 'prepare') {
           send = async (key) => {
             const prepared = await paladin.prepareUnlock(key, l.noto, l.owner, l.lockId, [{ to: l.owner, amount: l.amount }]);

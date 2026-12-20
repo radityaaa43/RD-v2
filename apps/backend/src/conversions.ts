@@ -14,11 +14,12 @@
 // The Recovery Engine (#88, src/recovery.ts) runs it: this file is the RD Issuance handler. The engine opens the attempt,
 // sends each ledger write under its fixed key (UNKNOWN until the node answers), ends it from canonical state and escalates
 // it. It never compensates on its own: void and reversal stay maker-checker Instructions (spec §9.8).
+import { ZeroHash } from 'ethers';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import type { Envelope } from './business-message.ts';
-import { conversionReferenceCommitment, conversionTypes } from './commitments.ts';
+import { conversionReferenceCommitment } from './commitments.ts';
 import {
   advance,
   columns,
@@ -41,7 +42,7 @@ import { enqueueMessage, markSettlementFinalized, type Messaging } from './messa
 import { book } from './giro.ts';
 import { MockRtgsRefusal, type MockRtgsAdapter } from './mock-rtgs.ts';
 import { keysetPage, pageQuerySchema, pageSchema } from './pagination.ts';
-import type { HookGroup, LedgerReceipt, NotoTransfer, PaladinAdapter } from './paladin.ts';
+import { rdKinds, type HookGroup, type LedgerReceipt, type NotoTransfer, type PaladinAdapter } from './paladin.ts';
 import { reserveMint } from './mint-room.ts';
 import { errorResponses as errors, Problem, problemResponse } from './problem.ts';
 import { currentPause } from './pauses.ts';
@@ -301,10 +302,11 @@ export function issuances({ pool, engine, paladin, mockRtgs, pollMs, timeLimitMs
       const register = unlessPending(paladin, (key) =>
         paladin.sendToHook(key, rd.group, rd.hook, ids.conversionRegistrar, 'registerConversionReference', [
           c.commitment,
-          conversionTypes.ISSUANCE,
+          rdKinds.ISSUANCE,
           wallet,
           c.amount,
           confirmationBytes32(c.rtgs_confirmation!.confirmationId),
+          ZeroHash, // of no event
         ]),
       );
       await ledgerWrite(pool, keys.register!, async (key) => {

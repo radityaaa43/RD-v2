@@ -39,7 +39,8 @@ const registryEntry = (i: Instance) => s.ledger.registries.get(s.polling.assetRe
 
 /** A deployed DFABI Series of `preset`, scripted to MATURED in its hook and the registry, with nothing on the ledger. */
 async function maturedSeries(preset: 'SBN' | 'SRBI', n: number): Promise<Instance> {
-  const product = (await post('/v1/products', s.biOperator, { name: `${preset} retirement ${n}`, preset, contractModule: preset === 'SBN' ? 'fixed-coupon-module/1.0.0' : 'discount-module/1.0.0' })).json();
+  const product = (await post('/v1/products', s.biOperator, { name: `${preset} retirement ${n}`, preset, contractModule: 'cashflow-module/1.0.0' })).json();
+  await post(`/v1/products/${product.id}/approve`, s.biApprover);
   const terms =
     preset === 'SBN'
       ? { name: `SBN retirement ${n}`, tokenSymbol: `SBNRET${n}`, issueDate: '2027-01-15', maturityDate: '2028-01-15', couponRate: '6.5', firstCouponDate: '2027-07-15' }
@@ -64,13 +65,13 @@ const cleanRun = () => sql(`INSERT INTO reconciliation_run (organization_id, tri
 beforeAll(async () => {
   s = await startIssuanceStacks();
   await refuseFirstTries(s, 'retirement/.+');
-  await sql('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [{ identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] }]);
+  await sql('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [{ identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [], cutOffWarning: '23:59' }]);
   issuer = await s.bi.stack.signIn('bi.issuer-rep');
   policyAdmin = await s.bi.stack.signIn('bi.policy-admin');
 }, 60_000);
 
 afterAll(async () => {
-  expect(await retriedWrites(s)).toEqual(expect.arrayContaining(['retirement/hook', 'retirement/registry']));
+  expect(await retriedWrites(s)).toEqual(expect.arrayContaining(['retirement/hook']));
   await s.stop();
 });
 
@@ -110,18 +111,12 @@ describe('the conditions of a Retirement (AC-12.1)', () => {
     expect(await unmet(srbi)).toEqual([]);
   });
 
-  it('refuses while canonical Noto supply is not zero, and while the custodian holds inventory', async () => {
+  it('refuses while canonical Noto supply is not zero', async () => {
     const bri = s.ledger.addressOf('bri', 'bri.dfabi.holding');
     s.ledger.fund(srbi.noto, bri, 10_000n);
     expect(await unmet(srbi)).toEqual(['supply-zero']);
     expect((await request(srbi)).statusCode).toBe(409);
     s.ledger.balances.get(srbi.noto)!.set(bri, 0n);
-
-    const custodian = s.ledger.addressOf('bi', 'bi.custodian');
-    s.ledger.hooks.get(srbi.hook)!.mirror.set(custodian, 10_000n);
-    expect(await unmet(srbi)).toEqual(expect.arrayContaining(['no-custodian-inventory']));
-    expect((await request(srbi)).statusCode).toBe(409);
-    s.ledger.hooks.get(srbi.hook)!.mirror.delete(custodian);
     expect(await unmet(srbi)).toEqual([]);
   });
 
@@ -199,7 +194,8 @@ describe('Retirement under maker-checker (AC-12.1)', () => {
     expect((await post(`/v1/retirements/${r.id}/approve`, s.biApprover)).json().status).toBe('APPROVED');
     const done = await until(() => retirementOf(srbi), (x) => x.status === 'RETIRED');
 
-    expect(done).toMatchObject({ hook: expect.objectContaining({ transactionHash: expect.any(String) }), registry: expect.objectContaining({ transactionHash: expect.any(String) }), failure: null });
+    expect(done).toMatchObject({ hook: expect.objectContaining({ transactionHash: expect.any(String) }), failure: null });
+    expect(done.registry).toEqual(done.hook); // one transaction: the hook retires the Series in the registry
     expect((await sql('SELECT trigger FROM reconciliation_run WHERE id = $1', [done.reconciliationRunId])).rows[0].trigger).toBe('RETIREMENT');
     expect(s.ledger.hooks.get(srbi.hook)!.status).toBe('RETIRED');
     expect(registryEntry(srbi).status).toBe('RETIRED');

@@ -2,10 +2,11 @@
 //
 // A BI Operator requests it for a MATURED (or COMPROMISED) Series once every ledger and application condition holds; a
 // different BI Approver approves, and for SBN the Issuer Representative gives the Issuer's approval. BI's backend then runs
-// a reconciliation, checks every condition again, moves the DFABI hook to RETIRED (`bi.policy.admin`; the hook refuses while
-// its mirror holds any supply) and mirrors it in the registry (`bi.asset.registrar`), where every Organization's backend
-// discovers it. Retirement changes status only: the Asset Instance, its BDT and Terms Manifest, its transaction history and
+// a reconciliation, checks every condition again and moves the DFABI hook to RETIRED (`bi.policy.admin`; the hook refuses
+// while its mirror holds any supply), which retires it in the registry in the same transaction, where every Organization's
+// backend discovers it. A COMPROMISED Series is retired by the approver, on the hook and then in the registry. Retirement changes status only: the Asset Instance, its BDT and Terms Manifest, its transaction history and
 // its registry entry all remain for audit. A RETIRED Series never comes back and takes no business operation anywhere.
+import { id as keccakText } from 'ethers';
 import type { FastifyBaseLogger, FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { audit, auditSystem, refuse } from './audit.ts';
@@ -31,7 +32,6 @@ const keyOf = (id: string, step: 'hook' | 'registry') => `retirement/${id}/${ste
 export const retirementConditions = [
   'redemptions-settled',
   'supply-zero',
-  'no-custodian-inventory',
   'no-open-lock',
   'final-coupon-complete',
   'funding-reconciled',
@@ -90,11 +90,11 @@ async function seriesOf(pool: pg.Pool, assetInstanceId: string) {
 
 /**
  * Whether a Series may retire now (§5.11 items 1 to 7), each condition with why it is not met. Canonical Noto (BI's node
- * holds every state of the token) for supply; the hook's mirror for inventory and delegated locks; the application
+ * holds every state of the token) for supply; the hook's mirror for delegated locks; the application
  * database for obligations, coupons, sweeps and reconciliation. `run` is the reconciliation run to rely on; the latest
  * otherwise.
  */
-async function check(pool: pg.Pool, paladin: PaladinAdapter, custodian: string, s: SeriesRow, run?: string): Promise<Condition[]> {
+async function check(pool: pg.Pool, paladin: PaladinAdapter, s: SeriesRow, run?: string): Promise<Condition[]> {
   const instanceId = s.instance_id.toLowerCase();
   const group: HookGroup = { id: s.group_id, address: s.group_address };
   const result: Condition[] = [];
@@ -107,11 +107,9 @@ async function check(pool: pg.Pool, paladin: PaladinAdapter, custodian: string, 
   );
   add('redemptions-settled', open.rows[0]!.n === '0' ? null : 'A Redemption obligation is still open');
 
-  const [supply, custodianAddress] = [await paladin.notoSupply(s.noto_address), (await paladin.resolveSigningIdentity(custodian)).toLowerCase()];
-  const mirror = await paladin.hookMirror(group, s.hook_address, [custodianAddress]);
+  const supply = await paladin.notoSupply(s.noto_address);
+  const mirror = await paladin.hookMirror(group, s.hook_address, []);
   add('supply-zero', supply.total !== '0' ? `Canonical Noto supply is ${supply.total}` : mirror.totalSupply !== '0' ? `The hook's mirror still shows supply ${mirror.totalSupply}` : null);
-  const canonicalInventory = Object.entries(supply.balances).find(([owner]) => owner.toLowerCase() === custodianAddress)?.[1] ?? '0';
-  add('no-custodian-inventory', canonicalInventory !== '0' || mirror.balances[custodianAddress] !== '0' ? 'bi.custodian still holds inventory' : null);
   const locks = await paladin.delegatedLocks(group, s.hook_address);
   add('no-open-lock', locks.length ? `${locks.length} delegated lock(s) not ended in the hook's mirror` : null);
 
@@ -155,19 +153,17 @@ async function check(pool: pg.Pool, paladin: PaladinAdapter, custodian: string, 
 
 const unmet = (conditions: Condition[]) => conditions.filter((c) => !c.met);
 
-/** Each approved Retirement: a fresh reconciliation run, every condition again, then the hook and the registry, in order. */
+/** Each approved Retirement: a fresh reconciliation run, every condition again, then the hook, and the registry with it. */
 export function retirements({
   pool,
   paladin,
   registry,
-  custodian,
   reconcile,
   log,
 }: {
   pool: pg.Pool;
   paladin?: PaladinAdapter;
   registry?: string;
-  custodian: string;
   reconcile: (trigger: Trigger) => Promise<{ runId: string | null }>;
   log: FastifyBaseLogger;
 }) {
@@ -176,26 +172,25 @@ export function retirements({
   async function step(r: RetirementRow, paladin: PaladinAdapter, registry: string) {
     const s = await seriesOf(pool, r.asset_instance_id);
     if (!s) return wait(r.id, 'The Series has no active Asset Instance');
+    const compromised = (await paladin.registryEntry(registry, s.instance_id)).status === 'COMPROMISED';
     if (!r.hook_receipt) {
       // Fail closed: nothing changes unless every condition holds again, after a reconciliation run of its own.
-      const before = unmet(await check(pool, paladin, custodian, s));
+      const before = unmet(await check(pool, paladin, s));
       if (before.some((c) => c.condition !== 'reconciled')) return wait(r.id, before.map((c) => c.detail).join('; '));
       const { runId } = await reconcile('RETIREMENT');
       if (!runId) return wait(r.id, 'No reconciliation run could be made');
-      const after = unmet(await check(pool, paladin, custodian, s, runId));
+      const after = unmet(await check(pool, paladin, s, runId));
       if (after.length) return wait(r.id, after.map((c) => c.detail).join('; '));
       const receipt = await ledgerWrite(pool, keyOf(r.id, 'hook'), (key) =>
-        paladin.sendToHook(key, { id: s.group_id, address: s.group_address }, s.hook_address, dfabiSigningIdentities.policyAdmin, 'setStatus', [retired]),
+        paladin.sendToHook(key, { id: s.group_id, address: s.group_address }, s.hook_address, compromised ? dfabiSigningIdentities.approver : dfabiSigningIdentities.policyAdmin, 'setStatus', [retired, keccakText(`retirement/${r.id}`)]),
       );
       r.hook_receipt = { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber };
       await pool.query('UPDATE retirement SET hook_receipt = $2, reconciliation_run_id = $3 WHERE id = $1', [r.id, r.hook_receipt, runId]);
     }
-    // The registry mirrors the hook (spec §5.11); retried until it does.
-    const receipt = await ledgerWrite(pool, keyOf(r.id, 'registry'), (key) => paladin.setRegistryStatus(key, registry, dfabiSigningIdentities.registrar, s.instance_id, 'RETIRED'));
-    await pool.query(`UPDATE retirement SET status = 'RETIRED', registry_receipt = $2, failure = NULL, retired_at = now() WHERE id = $1`, [
-      r.id,
-      { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber },
-    ]);
+    const { transactionHash, blockNumber } = compromised
+      ? await ledgerWrite(pool, keyOf(r.id, 'registry'), (key) => paladin.setRegistryStatus(key, registry, dfabiSigningIdentities.approver, s.instance_id, 'RETIRED'))
+      : r.hook_receipt;
+    await pool.query(`UPDATE retirement SET status = 'RETIRED', registry_receipt = $2, failure = NULL, retired_at = now() WHERE id = $1`, [r.id, { transactionHash, blockNumber }]);
     await auditSystem(pool, 'retire-series', 'allowed', `retirement ${r.id}`);
   }
 
@@ -270,7 +265,7 @@ const toRetirement = (r: RetirementRow) => ({
 const idParams = { type: 'object', required: ['id'], properties: { id: { type: 'string', format: 'uuid' } } };
 const readers = ['bi.operator', 'bi.approver', 'bi.supervisor', 'bi.issuer-rep'] as const;
 
-export async function retirementRoutes(app: FastifyInstance, { pool, paladin, registry, custodian }: { pool: pg.Pool; paladin?: PaladinAdapter; registry?: string; custodian: string }) {
+export async function retirementRoutes(app: FastifyInstance, { pool, paladin, registry }: { pool: pg.Pool; paladin?: PaladinAdapter; registry?: string }) {
   const find = async (id: string) => {
     const { rows } = await pool.query<RetirementRow>(`SELECT ${columns} WHERE r.id = $1`, [id]);
     if (!rows[0]) throw new Problem(404, 'retirement-not-found', 'Retirement not found');
@@ -308,7 +303,7 @@ export async function retirementRoutes(app: FastifyInstance, { pool, paladin, re
       const { paladin, registry } = ledger();
       const s = await series(request.query.assetInstanceId);
       const { status } = await paladin.registryEntry(registry, s.instance_id);
-      return { seriesCode: s.series_code, status, conditions: await check(pool, paladin, custodian, s) };
+      return { seriesCode: s.series_code, status, conditions: await check(pool, paladin, s) };
     },
   );
 
@@ -342,7 +337,7 @@ export async function retirementRoutes(app: FastifyInstance, { pool, paladin, re
       const live = await pool.query(`SELECT 1 FROM retirement WHERE asset_instance_id = $1 AND status <> 'REJECTED'`, [s.id]);
       const exists = new Problem(409, 'retirement-exists', 'The Series already has a Retirement requested or done');
       if (live.rowCount) return refuse(pool, request, action, target, exists);
-      const conditions = await check(pool, paladin, custodian, s);
+      const conditions = await check(pool, paladin, s);
       const missing = unmet(conditions);
       if (missing.length) return refuse(pool, request, action, target, new Problem(409, 'retirement-conditions-unmet', missing.map((c) => c.detail).join('; ')));
       const { rows } = await pool

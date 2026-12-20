@@ -22,7 +22,7 @@ export async function heldVersions(db: pg.Pool | pg.PoolClient): Promise<Calenda
 
 const versionSchema = {
   type: 'object',
-  required: ['identifier', 'version', 'effectiveDate', 'timezone', 'businessDays', 'holidays', 'acknowledgedBy'],
+  required: ['identifier', 'version', 'effectiveDate', 'timezone', 'businessDays', 'holidays', 'cutOffWarning', 'acknowledgedBy'],
   properties: {
     ...versionFields,
     acknowledgedBy: { type: 'array', items: { type: 'string' }, description: 'Banks that stored and acknowledged this version (BI only)' },
@@ -105,7 +105,7 @@ export async function calendarVersionRoutes(app: FastifyInstance, { pool, now, a
 
 interface ChangeRow {
   id: string;
-  proposal: Pick<CalendarVersion, 'businessDays' | 'holidays'>;
+  proposal: Pick<CalendarVersion, 'businessDays' | 'holidays' | 'cutOffWarning'>;
   status: 'pending' | 'approved' | 'rejected';
   maker_id: string;
   checker_id: string | null;
@@ -130,14 +130,14 @@ const toChange = (r: ChangeRow) => ({
 
 const proposalSchema = {
   type: 'object',
-  required: ['businessDays', 'holidays'],
+  required: ['businessDays', 'holidays', 'cutOffWarning'],
   additionalProperties: false,
-  properties: { businessDays: versionFields.businessDays, holidays: versionFields.holidays },
+  properties: { businessDays: versionFields.businessDays, holidays: versionFields.holidays, cutOffWarning: versionFields.cutOffWarning },
 } as const;
 
 const changeSchema = {
   type: 'object',
-  required: ['id', 'status', 'businessDays', 'holidays', 'makerId', 'checkerId', 'version', 'createdAt', 'decidedAt'],
+  required: ['id', 'status', 'businessDays', 'holidays', 'cutOffWarning', 'makerId', 'checkerId', 'version', 'createdAt', 'decidedAt'],
   properties: {
     id: { type: 'string', format: 'uuid' },
     status: { type: 'string', enum: ['pending', 'approved', 'rejected'] },
@@ -163,9 +163,9 @@ export async function calendarChangeRoutes(app: FastifyInstance, { pool, now, pe
       schema: { summary: 'Propose a Business Calendar version (maker)', body: proposalSchema, response: { 201: changeSchema, ...errors } },
     },
     async (request, reply) => {
-      const { businessDays, holidays } = request.body;
+      const { businessDays, holidays, cutOffWarning } = request.body;
       const { rows } = await pool.query<ChangeRow>(`INSERT INTO calendar_change (proposal, maker_id) VALUES ($1, $2) RETURNING ${columns}`, [
-        { businessDays, holidays },
+        { businessDays, holidays, cutOffWarning },
         request.user!.id,
       ]);
       await audit(pool, request, 'propose-calendar-change', 'allowed', rows[0]!.id);

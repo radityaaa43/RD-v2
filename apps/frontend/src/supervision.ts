@@ -49,7 +49,6 @@ export const walletFunctions: Record<string, string> = {
   'rd.settlement': 'RD Settlement Wallet',
   'dfabi.holding': 'DFABI Holding Wallet',
   'rd.treasury': 'Treasury Wallet',
-  custodian: 'Custodian Wallet',
 };
 
 /** A Wallet as people name it (GLOSSARY.md): `bri.rd.settlement` is Bank BRI's RD Settlement Wallet. */

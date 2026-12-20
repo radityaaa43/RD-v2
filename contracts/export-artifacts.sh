@@ -4,6 +4,6 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 forge build --deny warnings >/dev/null
-for name in RdCoreHook LeaseGuard AssetRegistry RestrictedAtomFactory RestrictedAtom DfabiCoreHook DiscountModule FixedCouponModule; do
+for name in RdCoreHook RdPolicy RdObligation RdServicing MandateGuard AwardPayments LeaseGuard AssetRegistry RestrictedAtomFactory RestrictedAtom DfabiCoreHook CashflowModule; do
   jq '{abi, bytecode: .bytecode.object, deployedBytecode: .deployedBytecode.object, immutableReferences: .deployedBytecode.immutableReferences}' "out/$name.sol/$name.json" >"../apps/backend/contracts/$name.json"
 done

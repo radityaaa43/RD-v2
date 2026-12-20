@@ -5,16 +5,16 @@
 // Coupon Events BI notified it of, with only its own Entitlements, their calculation and their payment. Ledger evidence
 // (Checkpoint block, commitment, registration, funding, Coupon Payments) appears on the Coupon Event's detail.
 // Redemption: a BI Operator takes a Series' snapshot at its trading cutoff; a BI Approver, then for SBN the Issuer
-// Representative, approve; BI funds it once. Each holder bank's Operator redeems its own holding; BI pays from Maturity.
+// Representative, approve; BI funds it once. From Maturity BI burns each holding in the transaction that pays it; the bank does nothing.
 // BI also sees each Tranche's Primary Award proceeds sweep (spec §5.11): a BI Operator proposes it once every Award is
-// terminal and the unsold inventory is burned, a BI Approver, never the maker, approves it, and Mock RTGS credits the
+// terminal, a BI Approver, never the maker, approves it, and Mock RTGS credits the
 // issuer's account only once the Treasury Wallet's burn is final.
 // Retirement (spec §5.11): a BI Operator checks a MATURED Series against every condition and requests its Retirement; a BI
 // Approver, then for SBN the Issuer Representative, approve. BI's backend checks everything again, then the hook and the
 // registry move to RETIRED; nothing is deleted.
 import { useState, type FormEvent } from 'react';
-import { send, usePoll, type AssetInstance, type CouponEvent, type CouponScheduleEntry, type Instruction, type InventoryBurn, type MintAuthorization, type Page, type PrimaryAward, type Problem, type ProceedsSweep, type Redemption, type RedemptionEvent, type Retirement, type RetirementCheck, type RetirementCondition, type Session } from './api.ts';
-import { canProposeSweep, canRequestCouponOverride, decidesSweep, redeems, redemptionEventActions, requestsRetirement, retirementActions } from './dfabi-actions.ts';
+import { send, usePoll, type AssetInstance, type CouponEvent, type CouponScheduleEntry, type Instruction, type MintAuthorization, type Page, type PrimaryAward, type Problem, type ProceedsSweep, type Redemption, type RedemptionEvent, type Retirement, type RetirementCheck, type RetirementCondition, type Session } from './api.ts';
+import { canProposeSweep, canRequestCouponOverride, decidesSweep, redemptionEventActions, requestsRetirement, retirementActions } from './dfabi-actions.ts';
 import { formatNominal, formatRupiah } from './format.ts';
 import { Bank, businessTime, Decision, Empty, formatDate, middleTruncate, PageHeader, ProblemNotice, StatusPill, TableFooter, useOrganizationNames } from './ui.tsx';
 
@@ -32,7 +32,7 @@ export function AssetServicingPage({ session, isBank, focus }: { session: Sessio
       {reader && <CouponEvents session={session} isBank={isBank} focus={focus} />}
       {!isBank && <RedemptionEvents session={session} focus={focus} />}
       {!isBank && <Retirements session={session} focus={focus} />}
-      {reader && <Redemptions session={session} isBank={isBank} />}
+      {reader && <Redemptions isBank={isBank} />}
     </>
   );
 }
@@ -203,7 +203,7 @@ function CouponEventDetail({ event: e, session, isBank, names, onDecided }: { ev
         </dd>
         {e.registration && (
           <>
-            <dt>Registered in the Fixed Coupon Module</dt>
+            <dt>Registered in the Cashflow Module</dt>
             <dd>
               <span className="mono" title={e.registration.transactionHash}>
                 {middleTruncate(e.registration.transactionHash)}
@@ -522,7 +522,6 @@ function RedemptionEventDetail({ event: e, session, names, onDecided }: { event:
 const conditionLabels: Record<RetirementCondition['condition'], string> = {
   'redemptions-settled': 'Every Redemption obligation settled',
   'supply-zero': 'Canonical supply zero',
-  'no-custodian-inventory': 'No custodian inventory',
   'no-open-lock': 'No open or unrecovered delegated lock',
   'final-coupon-complete': 'Final Coupon Event complete',
   'funding-reconciled': 'No unreconciled funding or Proceeds Sweep',
@@ -740,22 +739,10 @@ function RetirementDetail({ retirement: r, session, onDecided }: { retirement: R
   );
 }
 
-/** Redemptions: BI sees every holder's with its Payment Authorization; a bank sees its own and redeems it. */
-function Redemptions({ session, isBank }: { session: Session; isBank: boolean }) {
+/** Redemptions: BI sees every holder's with its Payment Authorization; a bank sees its own. BI alone acts, from Maturity. */
+function Redemptions({ isBank }: { isBank: boolean }) {
   const redemptions = usePoll<Redemption[]>('/v1/redemptions');
   const names = useOrganizationNames();
-  const [problem, setProblem] = useState<Problem>();
-  const [busy, setBusy] = useState(false);
-
-  const redeem = async (r: Redemption) => {
-    setBusy(true);
-    // D5: the Operator asks; a Bank Approver approves it in Approvals before anything is burn-locked.
-    const result = await send('POST', '/v1/instructions', { operation: 'dfabi.redemption', payload: { entitlementId: r.entitlementId } }, session.csrfToken);
-    setBusy(false);
-    setProblem(result.problem);
-    redemptions.reload();
-  };
-
   return (
     <section className="card" aria-live="polite">
       <h2>Redemptions</h2>
@@ -780,9 +767,6 @@ function Redemptions({ session, isBank }: { session: Session; isBank: boolean })
                 <th scope="col" className="num">Maturity</th>
                 <th scope="col">Status</th>
                 {!isBank && <th scope="col">Payment Authorization</th>}
-                <th scope="col">
-                  <span className="visually-hidden">Action</span>
-                </th>
               </tr>
             </thead>
             <tbody>
@@ -802,13 +786,6 @@ function Redemptions({ session, isBank }: { session: Session; isBank: boolean })
                     {r.failure && <p className="helper">{r.failure}</p>}
                   </td>
                   {!isBank && <td>{r.authorizationStatus ? <StatusPill status={r.authorizationStatus} /> : '—'}</td>}
-                  <td className="num">
-                    {redeems(r, session.user) && (
-                      <button type="button" className="quiet" disabled={busy} onClick={() => redeem(r)}>
-                        Redeem
-                      </button>
-                    )}
-                  </td>
                 </tr>
               ))}
             </tbody>
@@ -816,7 +793,6 @@ function Redemptions({ session, isBank }: { session: Session; isBank: boolean })
           <TableFooter shown={redemptions.data.length} />
         </>
       )}
-      {problem && <ProblemNotice problem={problem} />}
     </section>
   );
 }
@@ -841,12 +817,11 @@ function sweepState(w?: ProceedsSweep) {
 function ProceedsSweeps({ session }: { session: Session }) {
   const mints = usePoll<MintAuthorization[]>('/v1/mint-authorizations');
   const awards = usePoll<PrimaryAward[]>('/v1/primary-awards');
-  const burns = usePoll<InventoryBurn[]>('/v1/inventory-burns');
   const sweeps = usePoll<ProceedsSweep[]>('/v1/proceeds-sweeps');
   const [problem, setProblem] = useState<Problem>();
   const [busy, setBusy] = useState(false);
-  const failed = mints.problem ?? awards.problem ?? burns.problem ?? sweeps.problem;
-  const minted = mints.data?.filter((m) => m.status === 'APPROVED' && m.minted);
+  const failed = mints.problem ?? awards.problem ?? sweeps.problem;
+  const authorized = mints.data?.filter((m) => m.status === 'APPROVED');
 
   const act = async (path: string) => {
     setBusy(true);
@@ -861,10 +836,10 @@ function ProceedsSweeps({ session }: { session: Session }) {
       <h2>Proceeds Sweeps</h2>
       {failed ? (
         <ProblemNotice problem={failed} />
-      ) : !minted || !awards.data || !burns.data || !sweeps.data ? (
+      ) : !authorized || !awards.data || !sweeps.data ? (
         <div className="skeleton" />
-      ) : minted.length === 0 ? (
-        <Empty line="No distributed Tranche yet" helper="Once a Tranche's Awards are terminal and its unsold inventory is burned, a BI Operator proposes sweeping its proceeds to the issuer." />
+      ) : authorized.length === 0 ? (
+        <Empty line="No distributed Tranche yet" helper="Once a Tranche's Awards are terminal, a BI Operator proposes sweeping its proceeds to the issuer." />
       ) : (
       <>
           <table>
@@ -881,7 +856,7 @@ function ProceedsSweeps({ session }: { session: Session }) {
               </tr>
             </thead>
             <tbody>
-              {minted.map((m) => {
+              {authorized.map((m) => {
                 const own = sweeps.data!.filter((w) => w.trancheId === m.trancheId);
                 const latest = own[0]; // newest first, as the backend lists them
                 const tranchesAwards = awards.data!.filter((w) => w.trancheReference === m.trancheReference);
@@ -893,13 +868,7 @@ function ProceedsSweeps({ session }: { session: Session }) {
                     <td>{latest ? <StatusPill status={latest.status} /> : '—'}</td>
                     <td>{sweepState(latest)}</td>
                     <td className="num">
-                      {canProposeSweep(
-                        m,
-                        tranchesAwards,
-                        burns.data!.filter((b) => b.trancheId === m.trancheId),
-                        own,
-                        session.user,
-                      ) && (
+                      {canProposeSweep(m, tranchesAwards, own, session.user) && (
                         <button type="button" className="quiet" disabled={busy} onClick={() => act(`/v1/tranches/${m.trancheId}/proceeds-sweeps`)}>
                           Propose Proceeds Sweep
                         </button>
@@ -922,7 +891,7 @@ function ProceedsSweeps({ session }: { session: Session }) {
               })}
             </tbody>
           </table>
-          <TableFooter shown={minted.length} />
+          <TableFooter shown={authorized.length} />
         </>
       )}
       {problem && <ProblemNotice problem={problem} />}

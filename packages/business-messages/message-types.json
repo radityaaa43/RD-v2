@@ -18,7 +18,7 @@
       "title": "calendar.version v1: one version of BI's Business Calendar (spec §7.9), BI to every bank; the bank stores it and acknowledges it",
       "type": "object",
       "additionalProperties": false,
-      "required": ["identifier", "version", "effectiveDate", "timezone", "businessDays", "holidays"],
+      "required": ["identifier", "version", "effectiveDate", "timezone", "businessDays", "holidays", "cutOffWarning"],
       "properties": {
         "identifier": { "const": "IDJA", "description": "The business day center (spec §2.5)" },
         "version": { "type": "integer", "minimum": 1 },
@@ -40,6 +40,11 @@
             "required": ["date", "name"],
             "properties": { "date": { "type": "string", "format": "date" }, "name": { "type": "string", "minLength": 1, "maxLength": 200 } }
           }
+        },
+        "cutOffWarning": {
+          "type": "string",
+          "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+          "description": "WIB, HH:MM: when a settlement day's last warning starts, the deadline of every Primary Award that settles that day"
         }
       }
     }
@@ -63,6 +68,20 @@
         "implementation": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The address found in the ERC-1967 implementation slot" },
         "codeHash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "keccak256 of that implementation's runtime bytecode" },
         "blockNumber": { "type": "integer", "minimum": 0, "description": "The Besu block the check read" }
+      }
+    }
+  },
+  "instance.cleared": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "instance.cleared v1: two persons at BI found an instance.compromised wrong and BI lifted its suspension (spec §8.7), BI to every bank",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instanceId", "seriesCode", "blockNumber"],
+      "properties": {
+        "instanceId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The Asset Instance id on AssetRegistry" },
+        "seriesCode": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "blockNumber": { "type": "integer", "minimum": 0, "description": "The Besu block of the finding: it and any earlier one are cleared" }
       }
     }
   },
@@ -530,7 +549,7 @@
   "award.refused": {
     "1": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "title": "award.refused v1: the winning bank refuses or cancels a Primary Award (spec §5.6, T16-B), bank to BI; BI recovers its DFABI leg at once instead of after D_trade",
+      "title": "award.refused v1: the winning bank's checks refuse a Primary Award before it locks anything (spec §5.6), bank to BI; BI recovers its DFABI leg at once instead of after D_trade",
       "type": "object",
       "additionalProperties": false,
       "required": ["awardReference", "reason"],
@@ -611,9 +630,9 @@
         "rdInstance": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
         "seriesCode": { "type": "string", "minLength": 1, "maxLength": 100 },
         "beneficiary": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The bank's RD Settlement Wallet address" },
-        "nominal": { "type": "string", "pattern": "^[1-9][0-9]{0,77}$", "description": "DFABI the bank held at the Checkpoint, raw units: what its burn-lock must hold" },
+        "nominal": { "type": "string", "pattern": "^[1-9][0-9]{0,77}$", "description": "DFABI the bank held at the Checkpoint, raw units: what BI burns as it pays" },
         "amount": { "type": "string", "pattern": "^[1-9][0-9]{0,77}$", "description": "RD principal, raw units" },
-        "maturityDate": { "type": "integer", "minimum": 1, "description": "Besu seconds: the atom executes from it" },
+        "maturityDate": { "type": "integer", "minimum": 1, "description": "Besu seconds: BI redeems from it" },
         "checkpoint": {
           "type": "object",
           "additionalProperties": false,
@@ -627,36 +646,24 @@
       }
     }
   },
-  "redemption.prepared": {
+  "redemption.paid": {
     "1": {
       "$schema": "http://json-schema.org/draft-07/schema#",
-      "title": "redemption.prepared v1: the holder bank's burn-lock of its own DFABI for one Settlement Attempt (spec §5.10), bank to BI, with its per-atom Signing Identity and the attempt's deadline",
+      "title": "redemption.paid v1: BI's word that the holder bank's Redemption Entitlement is paid and its holding burned in one transaction (spec §5.10), BI to that bank only, which checks the payment on its own node",
       "type": "object",
       "additionalProperties": false,
-      "required": ["entitlementId", "attemptNumber", "deadline", "lockId", "spendCall", "cancelCall", "executor"],
+      "required": ["entitlementId", "atom", "transactionHash", "spendOutputs"],
       "properties": {
         "entitlementId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
-        "attemptNumber": { "type": "integer", "minimum": 1 },
-        "deadline": { "type": "integer", "minimum": 1, "description": "D_redemption, Unix seconds: the atom's deadline" },
-        "lockId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
-        "spendCall": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "Noto spendLock calldata: the burn" },
-        "cancelCall": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "Noto cancelLock calldata: the return of the holding to the bank" },
-        "executor": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The bank's per-atom Signing Identity address: an executor and canceller of the atom" }
-      }
-    }
-  },
-  "redemption.atom": {
-    "1": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "title": "redemption.atom v1: the Redemption atom BI created for the bank's attempt (spec §5.10), BI to the bank, which verifies it on its own node before it delegates",
-      "type": "object",
-      "additionalProperties": false,
-      "required": ["entitlementId", "attemptNumber", "atom", "transactionHash"],
-      "properties": {
-        "entitlementId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
-        "attemptNumber": { "type": "integer", "minimum": 1 },
-        "atom": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$" },
-        "transactionHash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The transaction whose RestrictedAtomFactory AtomDeployed event names the atom; the bank checks it before it delegates (spec §5.0)" }
+        "atom": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The executed Redemption atom on Besu" },
+        "transactionHash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The transaction whose RestrictedAtomFactory AtomDeployed event names the atom" },
+        "spendOutputs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" },
+          "description": "The RD outputs the atom paid to the bank's RD Settlement Wallet, known to its node"
+        }
       }
     }
   },

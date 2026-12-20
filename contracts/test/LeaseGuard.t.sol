@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.28;
 
-import {Test} from "forge-std/Test.sol";
 import {ILockableCapability} from "paladin/domains/interfaces/ILockableCapability.sol";
+import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {LeaseGuard} from "../src/LeaseGuard.sol";
+import {RegistryFixture} from "./RegistryFixture.sol";
 
 /// The lease guard at S2 (spec §9.6): the lease BI's backend renews, and the startup barrier, which a delegated lock
 /// spent or cancelled on Besu sets by itself while BI's node is down.
-contract LeaseGuardTest is Test {
-    address keeper = makeAddr("bi.lease.keeper");
+contract LeaseGuardTest is RegistryFixture {
     address noto = makeAddr("rd noto");
     bytes32 constant OPEN = keccak256("open lock");
     bytes32 constant SPENT = keccak256("spent lock");
@@ -17,7 +17,7 @@ contract LeaseGuardTest is Test {
 
     function setUp() public {
         vm.warp(1_000_000);
-        lease = new LeaseGuard(keeper);
+        lease = new LeaseGuard(_newRegistry());
         vm.mockCall(noto, abi.encodeCall(ILockableCapability.isLockActive, (OPEN)), abi.encode(true));
         vm.mockCall(noto, abi.encodeCall(ILockableCapability.isLockActive, (SPENT)), abi.encode(false));
     }
@@ -38,7 +38,7 @@ contract LeaseGuardTest is Test {
     }
 
     function test_aRenewedLeaseHoldsUntilItLapses() public {
-        vm.prank(keeper);
+        vm.prank(leaseKeeper);
         vm.expectEmit(address(lease));
         emit LeaseGuard.LeaseRenewed(1_000_600);
         lease.renew(600);
@@ -52,23 +52,23 @@ contract LeaseGuardTest is Test {
     }
 
     function test_aRenewalCountsFromNow() public {
-        vm.prank(keeper);
+        vm.prank(leaseKeeper);
         lease.renew(600);
         vm.warp(1_000_300);
-        vm.prank(keeper);
+        vm.prank(leaseKeeper);
         lease.renew(60);
         assertEq(lease.validUntil(), 1_000_360);
     }
 
     function test_aZeroTermIsRefused() public {
-        vm.prank(keeper);
+        vm.prank(leaseKeeper);
         vm.expectRevert(LeaseGuard.InvalidTerm.selector);
         lease.renew(0);
     }
 
     /// T26-A: a valid lease does not open the barrier while the mirror holds a lock Besu already settled.
     function test_theBarrierHoldsWhileAMirroredDelegatedLockIsSettledOnBesuEvenWithAValidLease() public {
-        vm.prank(keeper);
+        vm.prank(leaseKeeper);
         lease.renew(600);
         bytes32[] memory both = new bytes32[](2);
         (both[0], both[1]) = (OPEN, SPENT);
@@ -79,9 +79,9 @@ contract LeaseGuardTest is Test {
         lease.barrier(noto, _locks(OPEN));
     }
 
-    function test_theKeeperIsRequired() public {
+    function test_theRegistryIsRequired() public {
         vm.expectRevert(LeaseGuard.InvalidConfiguration.selector);
-        new LeaseGuard(address(0));
+        new LeaseGuard(AssetRegistry(address(0)));
     }
 
     /// Mirror correction (spec §9.7) drops only a lock Noto has already ended, and needs no lease: BI corrects a mirror

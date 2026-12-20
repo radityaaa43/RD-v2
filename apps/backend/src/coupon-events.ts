@@ -10,7 +10,7 @@
 //   SNAPSHOT_FAILED Coupon Event that finalizes nothing, retaken only after a maker-checker override; a Checkpoint not yet
 //   final, a mirror still catching up or a reconciliation run that is not clean (spec §9.5) is tried again on the next run.
 // - The Entitlements (entitlements.ts) and their EntitlementBatch commitment (CALCULATED) are registered in the Series'
-//   Fixed Coupon Module from `bi.coupon.servicer` (the module recomputes the commitment), and each bank is sent an
+//   Cashflow Module from `bi.coupon.servicer` (the module recomputes the commitment), and each bank is sent an
 //   entitlement.notification with only its own Entitlement and how it was calculated (REGISTERED). A coupon no bank is
 //   entitled to closes at once with nothing to pay (CALCULATED, CLOSED).
 // - The Record Date freeze window in AssetRegistry moves on to the next coupon once this one's window ends (spec §2.6).
@@ -36,7 +36,7 @@ import { couponPaymentStatuses, heldColumn } from './coupon-payments.ts';
 import { couponEntitlements } from './entitlements.ts';
 import { ledgerWrite } from './ledger-writes.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
-import type { PaladinAdapter } from './paladin.ts';
+import { cashflowKinds, par, type PaladinAdapter } from './paladin.ts';
 import type { PeerDirectory } from './peers.ts';
 import { errorResponses as errors } from './problem.ts';
 import type { ProductConfiguration } from './products.ts';
@@ -91,7 +91,7 @@ const columns = `e.*, e.coupon_date::text AS coupon_date, e.record_date::text AS
               FROM entitlement n WHERE n.coupon_event_id = e.id), '[]') AS entitlements
   FROM coupon_event e`;
 
-/** The Coupon Event id on the Fixed Coupon Module: one per coupon date of an Asset Instance. */
+/** The Coupon Event id on the Cashflow Module: one per coupon date of an Asset Instance. */
 const eventIdOf = (instanceId: string, couponDate: string) => keccakText(`${instanceId}/coupon/${couponDate}`);
 /** One Entitlement per beneficiary Organization per Coupon Event. */
 const entitlementIdOf = (eventId: string, organizationId: string) => keccakText(`${eventId}/${organizationId}`);
@@ -135,7 +135,7 @@ const couponEventSchema = {
   required: ['id', 'eventId', 'instanceId', 'seriesCode', 'couponDate', 'recordDate', 'calendarVersion', 'status', 'checkpoint', 'held', 'entitlements', 'createdAt'],
   properties: {
     id: { type: 'string', format: 'uuid' },
-    eventId: { type: 'string', description: 'The Coupon Event id on the Fixed Coupon Module, bytes32' },
+    eventId: { type: 'string', description: 'The Coupon Event id on the Cashflow Module, bytes32' },
     instanceId: { type: 'string', description: "The Series' Asset Instance id" },
     seriesCode: { type: 'string' },
     couponDate: { type: 'string', format: 'date' },
@@ -149,7 +149,7 @@ const couponEventSchema = {
     },
     holdings: {
       type: ['array', 'null'],
-      description: 'BI: each holder at the Checkpoint, raw units; unsold custodian inventory left out',
+      description: 'BI: each holder at the Checkpoint, raw units',
       items: { type: 'object', properties: { organizationId: { type: 'string' }, owner: { type: 'string' }, unlocked: raw('Unlocked DFABI'), locked: raw('DFABI locked for an unsettled DvP') } },
     },
     termsReference: { ...hash32, description: 'keccak256 of the Terms Manifest CID in force' },
@@ -159,7 +159,7 @@ const couponEventSchema = {
     failure: { type: ['object', 'null'], additionalProperties: true, description: 'Why the snapshot failed; no Entitlement was finalized' },
     makerId: { type: ['string', 'null'] },
     checkerId: { type: ['string', 'null'] },
-    registration: { type: ['object', 'null'], additionalProperties: true, description: 'The registration in the Fixed Coupon Module' },
+    registration: { type: ['object', 'null'], additionalProperties: true, description: 'The registration in the Cashflow Module' },
     calculation: {
       type: ['object', 'null'],
       description: 'How the Entitlements were calculated: the annual rate in percent and the coupon period',
@@ -252,8 +252,6 @@ export interface CouponEventOptions {
   chainId: number;
   /** The AssetRegistry that holds each Series' Record Date freeze window. */
   registry?: string;
-  /** BI's Custodian Wallet Signing Identity: its holding at the Checkpoint is unsold inventory. */
-  custodian?: string;
 }
 
 /** Coupon Events on both stacks: BI's scheduler takes and registers them; a bank reads the ones it was notified of. */
@@ -311,7 +309,6 @@ export function couponEventScheduler({
   peers,
   chainId,
   registry,
-  custodian,
   reconcile,
   now = () => new Date(),
   log,
@@ -323,11 +320,11 @@ export function couponEventScheduler({
 }) {
   const action = 'take-record-date-snapshot';
 
-  async function snapshot(s: CouponSeriesRow, couponDate: string, recordDate: string, calendarVersion: number, paladin: PaladinAdapter, besu: BesuAdapter, custodian: string) {
+  async function snapshot(s: CouponSeriesRow, couponDate: string, recordDate: string, calendarVersion: number, paladin: PaladinAdapter, besu: BesuAdapter) {
     const eventId = eventIdOf(s.instance_id, couponDate);
-    // Every Wallet that may hold the Series: each bank's DFABI Holding Wallet, and BI's Custodian Wallet, which earns nothing.
+    // Every Wallet that may hold the Series: each bank's DFABI Holding Wallet.
     const banks = (peers?.organizationIds() ?? []).filter((o) => o !== biOrganizationId);
-    const holders = new Map<string, string | null>([[(await paladin.resolveSigningIdentity(custodian)).toLowerCase(), null]]);
+    const holders = new Map<string, string>();
     const beneficiaries = new Map<string, string>();
     for (const bank of banks) {
       holders.set((await paladin.resolveSigningIdentity(`${bank}.dfabi.holding@${bank}`)).toLowerCase(), bank);
@@ -407,23 +404,29 @@ export function couponEventScheduler({
     });
   }
 
-  /** Registers a CALCULATED Coupon Event in the Series' Fixed Coupon Module and tells each bank its own calculation. */
+  /** Registers a CALCULATED Coupon Event in the Series' Cashflow Module and tells each bank its own calculation. */
   async function register(event: CouponEventRow, s: CouponSeriesRow, paladin: PaladinAdapter) {
     const target = `coupon-event ${event.id}`;
     let registration;
     try {
       // The key makes a repeated registration the same transaction; the module refuses a second batch version 1.
       const receipt = await ledgerWrite(pool, `coupon-event/${event.id}/register`, (key) =>
-        paladin.sendToHook(key, { id: s.group_id, address: s.group_address }, s.hook_address, dfabiSigningIdentities.couponServicer, 'registerCouponEvent', [
+        paladin.sendToHook(key, { id: s.group_id, address: s.group_address }, s.hook_address, dfabiSigningIdentities.couponServicer, 'registerEvent', [
           {
             eventId: event.event_id,
-            checkpoint: event.checkpoint!.blockNumber,
-            termsReference: event.terms_reference,
+            kind: cashflowKinds.INTEREST,
             batchVersion: event.batch_version,
+            checkpoint: event.checkpoint!.blockNumber,
+            due: 0,
+            termsReference: event.terms_reference,
+            factorAfter: par, // a bullet bond owes its whole Nominal until it is redeemed
+            price: 0,
             commitment: event.commitment,
             salt: event.salt,
           },
           [...event.entitlements].sort(byId).map((e) => ({ entitlementId: e.entitlementId, beneficiary: e.beneficiary, amount: e.amount })),
+          [], // no holding ends
+          keccakText(`coupon-event/${event.id}`),
         ]),
       );
       registration = { transactionId: receipt.transactionId, transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber };
@@ -501,7 +504,7 @@ export function couponEventScheduler({
 
   return {
     async run() {
-      if (!paladin || !besu || !custodian) return;
+      if (!paladin || !besu) return;
       const [series, calendars, events] = await Promise.all([
         couponSeries(pool),
         heldVersions(pool),
@@ -522,7 +525,7 @@ export function couponEventScheduler({
               log.warn({ alert: 'coupon-snapshot-waits-for-reconciliation', seriesCode: s.series_code, couponDate }, 'The latest reconciliation run is not clean; the Record Date snapshot waits');
               continue;
             }
-            await snapshot(s, couponDate, recordDate, calendar.version, paladin, besu, custodian);
+            await snapshot(s, couponDate, recordDate, calendar.version, paladin, besu);
           } catch (err) {
             log.warn({ errorCategory: 'coupon-snapshot-failed', seriesCode: s.series_code, couponDate, err }, 'A Record Date snapshot could not be taken; it is tried again');
           }

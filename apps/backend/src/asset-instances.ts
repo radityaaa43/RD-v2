@@ -265,6 +265,13 @@ export async function assetInstanceRoutes(app: FastifyInstance, { pool, deployme
       const instance = await find(request.params.id);
       const target = `asset-instance ${instance.id}`;
       await assertMayDecide(pool, request, 'approve-asset-instance', target, { maker: instance.maker_id, approves: true });
+      // The registry keeps one live instance of a Series: until the old one is declared COMPROMISED there, a replacement cannot register.
+      const { rowCount: undeclared } = await pool.query(
+        `SELECT 1 FROM asset_instance a JOIN registry_instance r ON r.instance_id = a.instance_id
+          WHERE a.series_code = $1 AND a.status = 'COMPROMISED' AND r.status NOT IN ('COMPROMISED', 'RETIRED')`,
+        [instance.series_code],
+      );
+      if (undeclared) await refuse(pool, request, 'approve-asset-instance', target, new Problem(409, 'compromise-not-declared', "This Series' earlier Asset Instance is not yet declared COMPROMISED"));
       const approved = await transition(instance.id, 'PENDING_APPROVAL', 'APPROVED', request.user!.id);
       await audit(pool, request, 'approve-asset-instance', 'allowed', target);
       deployments.start(instance.id);

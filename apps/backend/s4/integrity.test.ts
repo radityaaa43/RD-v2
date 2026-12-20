@@ -9,7 +9,7 @@ import type paladinSdk from '@lfdecentralizedtrust/paladin-sdk';
 import { Interface, type InterfaceAbi } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { rdSigningIdentities } from '../src/instances.ts';
-import { hostNodes, minutes, psql, runId, until, users, type User, type Users, fourOrganizations } from './api.ts';
+import { hostNodes, instructed, minutes, nodeOf, psql, runId, until, users, type User, type Users, fourOrganizations } from './api.ts';
 import { cutRoute, restoreRoutes } from './faults.ts';
 import { saveEvidence } from './orgs.ts';
 import { deployedSeries, ensureCalendar, registryAddress, symbol, type Series } from './setup.ts';
@@ -25,7 +25,7 @@ const fixture = (file: string, contract: string) => {
 };
 type Receipt = { success: boolean; transactionHash: string; contractAddress?: string; domainReceipt?: { receipt?: { contractAddress?: string } } };
 
-describe.skipIf(!fourOrganizations)('T12-B: every backend detects a Noto implementation change and the instance becomes COMPROMISED', () => {
+describe.skipIf(!fourOrganizations)('T12-B: every backend detects a Noto implementation change and the instance ends COMPROMISED', () => {
   let u: Users;
   let series: Series;
   const seen = async (user: User) => ((await user.get('/v1/asset-registry')).body.items as { instanceId: string; integrityStatus: string; status: string; compromise: Record<string, unknown> | null }[]).find((r) => r.instanceId === series.instance.instanceId);
@@ -40,7 +40,7 @@ describe.skipIf(!fourOrganizations)('T12-B: every backend detects a Noto impleme
   }, minutes(30));
   afterAll(() => restoreRoutes(), minutes(2));
 
-  test('a Noto upgrade through the hook group is seen by BI and all three banks from the slot and bytecode hash; BI marks the instance COMPROMISED, the registry too', async () => {
+  test('a Noto upgrade through the hook group is seen by BI and all three banks from the slot and bytecode hash; BI suspends the instance at once, and two persons declare it COMPROMISED in the registry', async () => {
     const rogue = fixture('RogueUpgrade.sol', 'RogueNotoImplementation');
     const upgrader = fixture('RogueUpgrade.sol', 'RogueUpgrader');
     const sendPublic = async (data: Record<string, unknown>) => {
@@ -70,12 +70,16 @@ describe.skipIf(!fourOrganizations)('T12-B: every backend detects a Noto impleme
 
     const views: Record<string, unknown> = {};
     for (const user of [u.bi.operator, u.bri.viewer, u.mandiri.viewer, u.bca.viewer]) {
-      const view = await until(() => seen(user), (r) => r?.integrityStatus === 'COMPROMISED' && (user.org !== 'bi' || r.status === 'COMPROMISED'), minutes(5));
+      const view = await until(() => seen(user), (r) => r?.integrityStatus === 'COMPROMISED' && (user.org !== 'bi' || !!r.compromise?.suspended), minutes(5));
       expect(view!.compromise, user.org).toMatchObject({ source: 'integrity-check', implementation: slotTarget, upgrades: [{ implementation: rogueImplementation }] });
       expect((view!.compromise as { reasons: string[] }).reasons, user.org).toEqual(expect.arrayContaining(['implementation-changed', 'bytecode-changed']));
       views[user.org] = view;
     }
     expect((await u.bi.operator.get(`/v1/asset-instances/${series.instance.id}`)).body.status).toBe('COMPROMISED');
+    // Suspended, which BI may undo. COMPROMISED is for good: a BI Operator declares it and a BI Approver checks it.
+    expect(await nodeOf('bi').registryEntry(registry, series.instance.instanceId)).toMatchObject({ status: 'ACTIVE', metadata: { suspended: true } });
+    await instructed(u.bi.operator, u.bi.approver, 'instance.declare-compromised', { instanceId: series.instance.instanceId });
+    await until(async () => (await nodeOf('bi').registryEntry(registry, series.instance.instanceId)).status, (status) => status === 'COMPROMISED', minutes(3));
     // BI's notice reaches every bank once the routes reopen; it changes nothing a bank already found.
     const notices = await psql('bi', `SELECT string_agg(recipient_organization_id, ',' ORDER BY recipient_organization_id) FROM outbox_message WHERE message_type = 'instance.compromised' AND lower(correlation_id) = lower('instance.compromised.${series.instance.instanceId}')`);
     expect(notices).toBe('bca,bri,mandiri');

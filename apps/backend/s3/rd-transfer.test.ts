@@ -5,20 +5,19 @@
 import { id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import type { OrganizationConfig } from '../src/config.ts';
-import { rdSigningIdentities } from '../src/instances.ts';
 import { besuAdapter } from '../src/besu.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { paladinAdapter } from '../src/paladin.ts';
 import { createPeerDirectory } from '../src/peers.ts';
 import { credentials, peerEntry } from '../test/peer-stack.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployLeaseGuard, leaseForTheRun, deployAssetRegistry, nodeOf, runId as run, saveEvidence } from './devnet.ts';
+import { approvedNotoBaseline, deployContracts, leaseForTheRun, mintRd, nodeOf, onLedger, runId as run, saveEvidence } from './devnet.ts';
 import { approvedRdPolicyChange } from '../test/rd-policy-change.ts';
 
 const minutes = (n: number) => n * 60_000;
 const RP_100K = 1_000_000_000n; // Rp100,000 at ledger scale 4
 /** A revert of the hook, by name or by its selector, as the node reports it. */
-const reverted = (error: string) => new RegExp(`${error}|${keccakText(`${error}()`).slice(2, 10)}`);
+const reverted = (error: string, ...types: string[]) => new RegExp(`${error}|${keccakText(`${error}(${types.join()})`).slice(2, 10)}`);
 const rdTerms = { tokenName: 'Rupiah Digital', symbol: 'RD', currency: 'IDR', ledgerScale: 4, mockRtgsConversionAccount: 'bi.rd.technical', businessCalendar: 'IDJA-2026-v1' };
 const bank = (id: string, name: string, rdTransferLimits?: OrganizationConfig['rdTransferLimits']): OrganizationConfig => ({
   id,
@@ -73,13 +72,13 @@ describe('RD transfer on the devnet: Bank BRI pays Bank Mandiri, Bank BCA is not
   const outcome = (id: string) => until(async () => (await transfersOf(bri, 'bri')).find((t) => t.id === id)!, (t) => t.status === 'SETTLED' || t.status === 'FAILED');
 
   beforeAll(async () => {
-    const registry = await deployAssetRegistry('bi', `${run}/rd-transfer/asset-registry`, rdSigningIdentities.registrar);
-    const polling = { assetRegistryAddress: registry, registryPollMs: 2000, ledgerPollMs: 2000 };
+    const contracts = await deployContracts('rd-transfer', leaseForTheRun);
+    const polling = { ...contracts, registryPollMs: 2000, ledgerPollMs: 2000 };
     bi = await startStack(
       'bi',
       // BI's peer directory: the banks of the approved Organization configuration.
       { paladin: nodes.bi, besu: besuAdapter(nodeOf('bi').besuUrl), ipfs: ipfsAdapter(nodeOf('bi').ipfsUrl), peers: createPeerDirectory(['bri', 'mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1'))) },
-      { ...polling, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/rd-transfer/lease-guard`, leaseForTheRun) },
+      { ...polling, notoBaseline: await approvedNotoBaseline() },
     );
     [bri, mandiri, bca] = await Promise.all([
       startStack('bank', { paladin: nodes.bri }, { ...polling, organization: bank('bri', 'Bank BRI', { counterparties: { mandiri: '0', bca: '0' } }) }),
@@ -105,22 +104,13 @@ describe('RD transfer on the devnet: Bank BRI pays Bank Mandiri, Bank BCA is not
     );
     expect(instance).toMatchObject({ status: 'ACTIVE' });
     noto = instance.noto;
-    const group = { id: instance.steps.find((s: { step: string }) => s.step === 'create-hook-group').verification.groupId, address: instance.group };
 
     // Bank BRI and Bank Mandiri are eligible; Bank BCA is not.
     for (const org of ['bri', 'mandiri']) {
       expect(await approvedRdPolicyChange(bi.app, admin, approver, { change: 'eligibility', organizationId: org, wallet: `${org}.rd.settlement`, eligible: true }, minutes(2))).not.toBeNull();
     }
     // RD for Bank BRI: a funded Conversion Reference and its mint, as the issuance saga sends them.
-    const key = keccakText(`${run}/rd-transfer/issuance`);
-    await nodes.bi.sendToHook(`${run}/rd-transfer/register`, group, instance.hook, rdSigningIdentities.conversionRegistrar, 'registerConversionReference', [
-      key,
-      0,
-      await nodes.bi.resolveSigningIdentity('bri.rd.settlement@bri'),
-      String(10n * RP_100K),
-      keccakText(`${run}/rd-transfer/rtgs`),
-    ]);
-    await nodes.bi.mintNoto(`${run}/rd-transfer/mint`, noto, rdSigningIdentities.minter, 'bri.rd.settlement@bri', String(10n * RP_100K), key);
+    await mintRd(nodes.bi, `${run}/rd-transfer/issuance`, onLedger(instance), 'bri', 10n * RP_100K);
     await until(() => balanceOf(bri, 'bri'), (b) => b === String(10n * RP_100K));
   }, minutes(20));
 
@@ -132,7 +122,7 @@ describe('RD transfer on the devnet: Bank BRI pays Bank Mandiri, Bank BCA is not
   test('the RD hook refuses a transfer to an ineligible Wallet: the Noto transfer reverts and nothing moves (AC-04.1, T5)', async () => {
     const failed = await outcome(await pay('bca', RP_100K));
     expect(failed).toMatchObject({ status: 'FAILED', ledger: null });
-    expect(failed.failure).toMatch(reverted('NotEligible'));
+    expect(failed.failure).toMatch(reverted('NotEligible', 'address'));
     // A whole-sen check the backend's schema keeps from the API, straight on the node: refused by the hook.
     await expect(nodes.bri.transferNoto(`${run}/rd-transfer/not-whole-sen`, noto, 'bri.rd.settlement', 'mandiri.rd.settlement@mandiri', '150', keccakText('salted'))).rejects.toThrow(
       reverted('NotWholeSen'),

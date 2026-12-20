@@ -128,7 +128,7 @@ export function App() {
           ) : view === 'supply' && can('supply') ? (
             <SupplyPage key={focus} session={session.data} focus={focus} />
           ) : view === 'settlements' && can('settlements') ? (
-            <SettlementsPage isBank={organization.role === 'bank'} session={session.data} />
+            <SettlementsPage isBank={organization.role === 'bank'} />
           ) : view === 'asset-servicing' && can('asset-servicing') ? (
             <AssetServicingPage key={focus} session={session.data} isBank={organization.role === 'bank'} focus={focus} />
           ) : view === 'reconciliation' && can('reconciliation') ? (
@@ -1298,7 +1298,7 @@ const limitNames: [keyof RdLimits, string][] = [
 ];
 
 /**
- * The Wallets that hold RD, by Organization (GLOSSARY.md, spec §2.3): the ones a BI Policy Administrator may freeze. The
+ * The Wallets that hold RD, by Organization (GLOSSARY.md, spec §2.3): the ones a BI Policy Administrator may suspend or freeze. The
  * Organizations come from the peer directory, never a list kept here.
  */
 const rdWalletsOf = (names: Record<string, string>) =>
@@ -1326,6 +1326,8 @@ function describeChange(names: Record<string, string>, change: RdPolicyVersion['
       return change.paused ? 'Conversion pause set' : 'Conversion pause lifted';
     case 'freeze':
       return `${walletName(names, change as { organizationId: string; wallet: string })} ${change.frozen ? 'frozen' : 'unfrozen'}`;
+    case 'suspension':
+      return `${walletName(names, change as { organizationId: string; wallet: string })} ${change.suspended ? 'suspended' : 'no longer suspended'}`;
     case 'eligibility':
       return `${walletName(names, change as { organizationId: string; wallet: string })} ${change.eligible ? 'made eligible for RD transfers' : 'no longer eligible for RD transfers'}`;
     default:
@@ -1417,6 +1419,21 @@ function PolicyPage({ session }: { session: Session }) {
                   </button>
                 )}
               </dd>
+              <dt>Suspended Wallets</dt>
+              <dd>
+                {policy.data.suspendedWallets.length === 0
+                  ? 'None'
+                  : policy.data.suspendedWallets.map((w) => (
+                      <p key={`${w.organizationId}/${w.wallet}`} className="line">
+                        {walletName(names, w)}
+                        {canChange && (
+                          <button type="button" className="quiet" disabled={busy} onClick={() => change({ change: 'suspension', ...w, suspended: false })}>
+                            End suspension
+                          </button>
+                        )}
+                      </p>
+                    ))}
+              </dd>
               <dt>Frozen Wallets</dt>
               <dd>
                 {policy.data.frozenWallets.length === 0
@@ -1449,11 +1466,13 @@ function PolicyPage({ session }: { session: Session }) {
               </dd>
             </dl>
             <p className="helper">
-              Pause, market close and freeze block new operations only; cancellation and the return of locked RD stay available. An RD transfer needs an
-              eligible sender and payee.
+              Pause, market close and freeze block new operations only; cancellation and the return of locked RD stay available. A suspended Wallet starts
+              nothing new, but still receives RD, coupons and principal, and pays what it owes; a frozen one does neither. An RD transfer needs an eligible
+              sender and payee.
             </p>
             {canChange && (
               <>
+                <WalletForm names={names} busy={busy} exclude={policy.data.suspendedWallets} label="Wallet to suspend" action="Suspend Wallet" onChoose={(w) => change({ change: 'suspension', ...w, suspended: true })} />
                 <WalletForm names={names} busy={busy} exclude={policy.data.frozenWallets} label="Wallet to freeze" action="Freeze Wallet" onChoose={(w) => change({ change: 'freeze', ...w, frozen: true })} />
                 <WalletForm
                   names={names}

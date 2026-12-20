@@ -50,6 +50,7 @@ contract RestrictedAtomTest is RestrictedAtomBase {
         );
         address seller2 = makeAddr("bri.atom.trade-2");
         address buyer2 = makeAddr("mandiri.atom.trade-2");
+        vm.prank(seller2);
         RestrictedAtom other = factory.create(
             _settlement(SettlementDeadlineGuard.Kind.SECONDARY, dTrade),
             legs,
@@ -69,11 +70,35 @@ contract RestrictedAtomTest is RestrictedAtomBase {
         assertEq(abi.decode(logs[logs.length - 1].data, (address)), address(second));
     }
 
-    function test_aPerAtomIdentityIsNeverReused() public {
+    function test_theFactoryKnowsItsOwnAtoms() public {
+        assertTrue(factory.isAtom(address(atom)));
+        assertFalse(factory.isAtom(outsider));
+        RestrictedAtomFactory other = new RestrictedAtomFactory(guard);
+        assertFalse(other.isAtom(address(atom)));
+    }
+
+    function test_aCreatorUsesItsPerAtomIdentityOnce() public {
         vm.expectRevert(abi.encodeWithSelector(RestrictedAtomFactory.IdentityReused.selector, seller));
         _createDvp(seller, makeAddr("b2"), makeAddr("bi2"));
-        vm.expectRevert(abi.encodeWithSelector(RestrictedAtomFactory.IdentityReused.selector, bi));
-        _createDvp(makeAddr("s2"), makeAddr("b2"), bi);
+    }
+
+    function test_onlyAnExecutorCreatesTheAtom() public {
+        address[] memory executors = _trio(makeAddr("s2"), makeAddr("b2"), makeAddr("bi2"));
+        vm.expectRevert(abi.encodeWithSelector(RestrictedAtomFactory.CreatorNotExecutor.selector, outsider));
+        vm.prank(outsider);
+        factory.create(
+            _settlement(SettlementDeadlineGuard.Kind.SECONDARY, dTrade),
+            _legs(),
+            _releases(),
+            executors,
+            _pair(executors[0], executors[1])
+        );
+    }
+
+    function test_nobodyUsesUpAnotherPartysIdentity() public {
+        address victim = makeAddr("s2");
+        _createDvp(outsider, victim, makeAddr("bi2"));
+        assertTrue(factory.isAtom(address(_createDvp(victim, makeAddr("b2"), makeAddr("bi3")))));
     }
 
     function test_anIdentityAppearsOnceAmongTheExecutors() public {
@@ -85,6 +110,7 @@ contract RestrictedAtomTest is RestrictedAtomBase {
     function test_everyCancellerIsAnExecutor() public {
         address stranger = makeAddr("stranger");
         vm.expectRevert(abi.encodeWithSelector(RestrictedAtomFactory.CancellerNotExecutor.selector, stranger));
+        vm.prank(makeAddr("s2"));
         factory.create(
             _settlement(SettlementDeadlineGuard.Kind.SECONDARY, dTrade),
             _legs(),
@@ -113,6 +139,36 @@ contract RestrictedAtomTest is RestrictedAtomBase {
         );
         vm.expectRevert(abi.encodeWithSelector(RestrictedAtomFactory.IdentityReused.selector, address(0)));
         _createDvp(address(0), makeAddr("b2"), makeAddr("bi2"));
+    }
+
+    /// A leg on another token would move it under the rules of this Series.
+    function test_aLegIsOnTheTokensOfTheTwoInstancesOnly() public {
+        for (uint256 i; i < 2; i++) {
+            RestrictedAtom.Operation[] memory legs = _legs();
+            legs[i].contractAddress = address(new LockLedger());
+            vm.expectRevert(abi.encodeWithSelector(RestrictedAtomFactory.InvalidOperation.selector, i));
+            factory.create(
+                _settlement(SettlementDeadlineGuard.Kind.SECONDARY, dTrade),
+                legs,
+                _releases(),
+                _pair(address(this), makeAddr("b2")),
+                _pair(address(this), makeAddr("b2"))
+            );
+        }
+    }
+
+    function test_theFactorySaysWhichSeriesAnAtomTradesIn() public {
+        assertEq(factory.tradeOf(address(atom)), SERIES);
+        assertEq(factory.tradeOf(outsider), 0);
+        RestrictedAtom issuance = factory.create(
+            _settlement(SettlementDeadlineGuard.Kind.PRIMARY, dTrade),
+            _legs(),
+            _releases(),
+            _pair(address(this), makeAddr("b2")),
+            _pair(address(this), makeAddr("b2"))
+        );
+        assertTrue(factory.isAtom(address(issuance)));
+        assertEq(factory.tradeOf(address(issuance)), 0);
     }
 
     function test_aLegIsOnlyASpendLockAndAReleaseOnlyACancelLock() public {
@@ -160,11 +216,11 @@ contract RestrictedAtomTest is RestrictedAtomBase {
     }
 
     function test_aLegOnAnAddressWithoutCodeRevertsTheExecution() public {
-        RestrictedAtom.Operation[] memory legs = _legs();
-        legs[1].contractAddress = makeAddr("no code");
+        vm.etch(address(rdNoto), "");
+        vm.prank(makeAddr("s2"));
         RestrictedAtom codeless = factory.create(
             _settlement(SettlementDeadlineGuard.Kind.SECONDARY, dTrade),
-            legs,
+            _legs(),
             _releases(),
             _pair(makeAddr("s2"), makeAddr("b2")),
             _pair(makeAddr("s2"), makeAddr("b2"))
@@ -289,23 +345,29 @@ contract RestrictedAtomTest is RestrictedAtomBase {
         cumCoupon.cancel();
     }
 
-    function test_T23_aRedemptionAtomCannotExecuteBeforeMaturity() public {
-        RestrictedAtom redemption = factory.create(
-            _settlement(SettlementDeadlineGuard.Kind.REDEMPTION, MATURITY + 7 days),
-            _legs(),
-            _releases(),
-            _pair(makeAddr("bri.atom.redeem-1"), makeAddr("bi.atom.redeem-1")),
-            _pair(makeAddr("bri.atom.redeem-1"), makeAddr("bi.atom.redeem-1"))
-        );
-        atom = redemption;
+    /// A redemption pays only as the holding is burned: nobody but the Series' own group runs its atom.
+    function test_aRedemptionAtomIsRunByTheSeriesGroupAlone() public {
+        address creator = makeAddr("bi.atom.redeem-1");
+        address series = registry.instance(SERIES).registration.group;
+        address[] memory alone = new address[](1);
+        address[] memory cancellers = new address[](1);
+        (alone[0], cancellers[0]) = (creator, creator);
+        RestrictedAtomFactory.Settlement memory settlement =
+            _settlement(SettlementDeadlineGuard.Kind.REDEMPTION, MATURITY + 7 days);
+        vm.startPrank(creator);
+        vm.expectRevert(RestrictedAtomFactory.InvalidAtom.selector);
+        factory.create(settlement, _legs(), _releases(), alone, cancellers);
+        vm.expectRevert(RestrictedAtomFactory.InvalidAtom.selector);
+        factory.create(settlement, _legs(), _releases(), _pair(series, creator), cancellers);
+        alone[0] = series;
+        atom = factory.create(settlement, _legs(), _releases(), alone, cancellers);
+        vm.stopPrank();
         _delegateBoth();
-        vm.warp(MATURITY - 1);
-        vm.expectRevert(SettlementDeadlineGuard.NotMatured.selector);
-        vm.prank(makeAddr("bi.atom.redeem-1"));
-        redemption.execute();
-        vm.warp(MATURITY);
-        vm.prank(makeAddr("bi.atom.redeem-1"));
-        redemption.execute();
+        vm.prank(creator);
+        vm.expectRevert(abi.encodeWithSelector(RestrictedAtom.NotExecutor.selector, creator));
+        atom.execute();
+        vm.prank(series);
+        atom.execute();
     }
 
     // ---- one outcome ----
@@ -333,13 +395,13 @@ contract RestrictedAtomTest is RestrictedAtomBase {
     }
 
     function test_aLegCannotCancelTheAtomFromInsideItsExecution() public {
-        ReentrantLedger reentrant = new ReentrantLedger();
-        RestrictedAtom.Operation[] memory legs = _legs();
-        legs[1].contractAddress = address(reentrant);
+        vm.etch(address(rdNoto), address(new ReentrantLedger()).code);
+        ReentrantLedger reentrant = ReentrantLedger(address(rdNoto));
         address reentrantCanceller = address(reentrant);
+        vm.prank(makeAddr("s2"));
         RestrictedAtom target = factory.create(
             _settlement(SettlementDeadlineGuard.Kind.SECONDARY, dTrade),
-            legs,
+            _legs(),
             _releases(),
             _pair(makeAddr("s2"), reentrantCanceller),
             _pair(makeAddr("s2"), reentrantCanceller)
@@ -410,6 +472,7 @@ contract RestrictedAtomTest is RestrictedAtomBase {
 
         vm.recordLogs();
         vm.record();
+        vm.prank(s);
         (bool ok, bytes memory ret) = address(factory).call(callData);
         assertTrue(ok);
         RestrictedAtom created_ = abi.decode(ret, (RestrictedAtom));

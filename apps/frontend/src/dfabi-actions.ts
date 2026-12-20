@@ -40,6 +40,11 @@ export function canProposeTranche(instanceStatus: string, tranches: { status: st
   return user.roles.includes('bi.operator') && instanceStatus === 'ACTIVE' && tranches.every((t) => t.status === 'REJECTED');
 }
 
+/** A BI Approver decides a pending Product, never its maker. */
+export function decidesProduct(product: { status: string; makerId: string }, user: User): boolean {
+  return user.roles.includes('bi.approver') && product.status === 'PENDING_APPROVAL' && product.makerId !== user.id;
+}
+
 export function decidesTranche(tranche: { status: string; makerId: string }, user: User): boolean {
   return user.roles.includes('bi.approver') && tranche.status === 'PENDING_APPROVAL' && tranche.makerId !== user.id;
 }
@@ -67,51 +72,22 @@ export function decidesMint(authorization: { status: string; makerId: string }, 
 }
 
 /**
- * A BI Operator proposes burning a Tranche's unsold inventory once its mint is final and every Award of it is terminal,
- * while none of its burns is pending or approved (spec §5.6); after a rejection, again. The backend checks the ledger.
+ * The proceeds sweep (spec §5.11) is proposed by a BI Operator once the issuance is authorized and every Award of the Tranche
+ * is terminal with at least one settled.
  */
-export function canProposeInventoryBurn(mint: { status: string; minted: object | null }, awardStatuses: string[], burns: { status: string }[], user: User): boolean {
+export function canProposeSweep(mint: { status: string }, awards: { status: string }[], sweeps: { status: string }[], user: User): boolean {
   return (
     user.roles.includes('bi.operator') &&
     mint.status === 'APPROVED' &&
-    !!mint.minted &&
-    awardStatuses.length > 0 &&
-    awardStatuses.every((s) => s === 'SETTLED' || s === 'CANCELLED' || s === 'FAILED') &&
-    burns.every((b) => b.status === 'REJECTED')
+    awards.every((w) => w.status === 'SETTLED' || w.status === 'CANCELLED' || w.status === 'FAILED') &&
+    awards.some((w) => w.status === 'SETTLED') &&
+    sweeps.every((w) => w.status === 'REJECTED')
   );
-}
-
-/** A BI Approver decides a pending inventory burn, never its maker. */
-export function decidesInventoryBurn(burn: { status: string; makerId: string }, user: User): boolean {
-  return user.roles.includes('bi.approver') && burn.status === 'PENDING_APPROVAL' && burn.makerId !== user.id;
-}
-
-/**
- * The proceeds sweep (spec §5.11) is proposed by a BI Operator once the mint is final, every Award of the Tranche is terminal
- * with at least one settled, and the unsold inventory (minted − settled Nominal) is burned on the ledger.
- */
-export function canProposeSweep(
-  mint: { status: string; amount: string; minted: object | null },
-  awards: { status: string; nominal: string }[],
-  burns: { status: string; amount: string; burned: object | null }[],
-  sweeps: { status: string }[],
-  user: User,
-): boolean {
-  const terminal = awards.length > 0 && awards.every((w) => w.status === 'SETTLED' || w.status === 'CANCELLED' || w.status === 'FAILED');
-  const settled = awards.filter((w) => w.status === 'SETTLED').reduce((sum, w) => sum + BigInt(w.nominal), 0n);
-  const unsold = BigInt(mint.amount) - settled;
-  const burned = burns.filter((b) => b.burned).reduce((sum, b) => sum + BigInt(b.amount), 0n);
-  return user.roles.includes('bi.operator') && mint.status === 'APPROVED' && !!mint.minted && terminal && settled > 0n && burned === unsold && sweeps.every((w) => w.status === 'REJECTED');
 }
 
 /** A BI Approver decides a pending proceeds sweep, never its maker. */
 export function decidesSweep(sweep: { status: string; makerId: string }, user: User): boolean {
   return user.roles.includes('bi.approver') && sweep.status === 'PENDING_APPROVAL' && sweep.makerId !== user.id;
-}
-
-/** A Bank Operator cancels its Primary Award while its atom is not final and it is not already stopping (T16-B). */
-export function cancelsAward(award: { status: string }, user: User): boolean {
-  return user.roles.includes('bank.operator') && ['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'RECOVERY_PENDING'].includes(award.status);
 }
 
 /** Awards are set once the bid window has ended, and changed until a BI Approver approves them. */
@@ -130,7 +106,6 @@ export const instructionCheckers: Record<string, string | string[]> = {
   'rd.transfer': 'bank.approver',
   'rd.issuance': 'bank.approver',
   'rd.redemption': 'bank.approver',
-  'dfabi.redemption': 'bank.approver',
   'auction.bid': 'bank.approver',
   'trade.proposal': 'bank.approver',
   'trade.acceptance': 'bank.approver',
@@ -138,6 +113,7 @@ export const instructionCheckers: Record<string, string | string[]> = {
   'dfabi.market-status': 'bi.approver',
   'dfabi.eligibility': 'bi.approver',
   'dfabi.freeze': 'bi.approver',
+  'dfabi.suspension': 'bi.approver',
   'dfabi.pause': 'bi.approver',
   'rd.conversion-pause.lift': 'bi.approver',
   'rd.policy.change': 'bi.approver',
@@ -146,6 +122,8 @@ export const instructionCheckers: Record<string, string | string[]> = {
   'coupon-event.retry': 'bi.approver',
   'mirror.correction': 'bi.approver',
   'dfabi.pause.lift': 'bi.approver',
+  'instance.declare-compromised': 'bi.approver',
+  'instance.clear': 'bi.approver',
   // Recovery Console actions: each Organization's own Approver.
   'settlement-attempt.recover': ['bi.approver', 'bank.approver'],
   'incident.update': ['bi.approver', 'bank.approver'],
@@ -156,7 +134,6 @@ export const operationNames: Record<string, string> = {
   'rd.transfer': 'RD transfer',
   'rd.issuance': 'RD Issuance',
   'rd.redemption': 'RD Redemption',
-  'dfabi.redemption': 'Redemption',
   'auction.bid': 'Auction bid',
   'trade.proposal': 'Trade Proposal',
   'trade.acceptance': 'Trade Acceptance',
@@ -164,6 +141,7 @@ export const operationNames: Record<string, string> = {
   'dfabi.market-status': 'DFABI market status',
   'dfabi.eligibility': 'DFABI DvP eligibility',
   'dfabi.freeze': 'DFABI freeze',
+  'dfabi.suspension': 'DFABI suspension',
   'dfabi.pause': 'Series pause',
   'rd.conversion-pause.lift': 'Lift of the conversion pause',
   'rd.policy.change': 'RD policy change',
@@ -172,6 +150,8 @@ export const operationNames: Record<string, string> = {
   'coupon-event.retry': 'Release of a held Coupon Event',
   'mirror.correction': 'Mirror correction',
   'dfabi.pause.lift': 'Lift of a Series pause',
+  'instance.declare-compromised': 'Declaration that an asset is COMPROMISED',
+  'instance.clear': 'Return of a suspended asset to service',
   'settlement-attempt.recover': 'Recovery of a Settlement Attempt',
   'incident.update': 'Incident step',
 };
@@ -263,9 +243,4 @@ export const retirementActions = redemptionEventActions;
  */
 export function requestsRetirement(check: { status: string; conditions: { met: boolean }[] }, user: User): boolean {
   return user.roles.includes('bi.operator') && (check.status === 'MATURED' || check.status === 'COMPROMISED') && check.conditions.every((c) => c.met);
-}
-
-/** A Bank Operator redeems its bank's open Redemption: its own holding is burn-locked for one Settlement Attempt. */
-export function redeems(redemption: { status: string }, user: User): boolean {
-  return user.roles.includes('bank.operator') && redemption.status === 'OPEN';
 }

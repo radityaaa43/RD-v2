@@ -6,7 +6,7 @@ import { scriptedIpfs } from './scripted-ipfs.ts';
 import { scriptedBesu } from './scripted-besu.ts';
 import { deployScriptedRegistry, scriptedPaladin, ScriptedLedger, type PaladinScript } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
-import { leaseGuardAddress } from './issuance-stacks.ts';
+import { declareCompromised, deployRd, hookContracts } from './issuance-stacks.ts';
 
 /** The ledger writes the saga submitted; BI's lease renewals (spec §9.6) go on alongside them. */
 const sagaWrites = (script: PaladinScript) => script.submitted!.filter((m) => m !== 'renewLease');
@@ -20,6 +20,7 @@ const calendar = {
   effectiveDate: '2026-01-01',
   timezone: 'Asia/Jakarta',
   businessDays: [1, 2, 3, 4, 5],
+  cutOffWarning: '23:59',
   holidays: [{ date: '2027-07-08', name: 'Test holiday' }],
 };
 const srbiTerms = (n: number) => ({ name: `SRBI test ${n}`, tokenSymbol: `SRBIT${n}`, issueDate: '2027-01-08', maturityDate: '2027-07-09' });
@@ -33,13 +34,16 @@ async function biStack(ledger = new ScriptedLedger(), swarm = new Map<string, Ui
   const stack = await startStack(
     'bi',
     { paladin, besu: scriptedBesu(ledger), ipfs: scriptedIpfs(swarm) },
-    { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 20, notoBaseline: ledger.baseline, leaseGuardAddress, ...configured },
+    { assetRegistryAddress: registry, settlementGuardAddress: guard, registryPollMs: 20, notoBaseline: ledger.baseline, ...hookContracts, ...configured },
   );
   await stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
   const operator = await stack.signIn('bi.operator');
   const approver = await stack.signIn('bi.approver');
   const post = async (url: string, session: Session, payload?: object) => stack.app.inject({ method: 'POST', url, ...session, payload });
-  const product = (await post('/v1/products', operator, { name: 'SRBI', preset: 'SRBI', contractModule: 'discount-module/1.0.0' })).json();
+  await deployRd(stack.app, operator, approver);
+  script.submitted = [];
+  const product = (await post('/v1/products', operator, { name: 'SRBI', preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' })).json();
+  await post(`/v1/products/${product.id}/approve`, approver);
 
   /** Prepares and approves a Series, so its BDT document and Terms Manifest are pinned and verified. */
   const approvedSeries = async (n: number) => {
@@ -76,7 +80,8 @@ const sbnTerms = { name: 'SBN Simulasi 001', tokenSymbol: 'SBNSIM1', issueDate: 
 async function sbnStack() {
   const env = await biStack();
   const issuer = await env.stack.signIn('bi.issuer-rep');
-  const product = (await env.post('/v1/products', env.operator, { name: 'SBN Simulasi', preset: 'SBN', contractModule: 'fixed-coupon-module/1.0.0' })).json();
+  const product = (await env.post('/v1/products', env.operator, { name: 'SBN Simulasi', preset: 'SBN', contractModule: 'cashflow-module/1.0.0' })).json();
+  await env.post(`/v1/products/${product.id}/approve`, env.approver);
   const { id } = (await env.post('/v1/series', env.operator, { productId: product.id, terms: sbnTerms })).json();
   await env.post(`/v1/series/${id}/submit`, env.operator);
   return { ...env, issuer, seriesId: id as string };
@@ -89,7 +94,7 @@ describe('an approved SRBI Series deploys as its own Asset Instance', () => {
   });
   afterAll(() => env.stack.stop());
 
-  it('runs the bond steps: own notary, BI-only group, Discount Module bound to the DFABI core hook, Noto in hooks mode', async () => {
+  it('runs the bond steps: own notary, BI-only group, Cashflow Module installed in the DFABI core hook, Noto in hooks mode', async () => {
     const series = await env.approvedSeries(1);
 
     const active = await env.until(await env.deploy(series.id), (i) => i.status === 'ACTIVE' || i.failure !== null);
@@ -99,9 +104,9 @@ describe('an approved SRBI Series deploys as its own Asset Instance', () => {
       'verify-terms-documents',
       'resolve-signing-identities',
       'create-hook-group',
-      'deploy-module',
       'deploy-core-hook',
-      'bind-module',
+      'deploy-module',
+      'install-modules',
       'deploy-noto',
       'verify-noto',
       'bind-noto',
@@ -111,18 +116,17 @@ describe('an approved SRBI Series deploys as its own Asset Instance', () => {
       'activate',
     ]);
     const hook = env.ledger.hooks.get(active.hook)!;
-    expect(hook).toMatchObject({ kind: 'dfabi', notary: await env.paladin.resolveSigningIdentity(`srbi-001.${active.id}.notary`), active: true, noto: active.noto });
+    expect(hook).toMatchObject({ kind: 'dfabi', active: true, noto: active.noto });
     // Denomination Rp1.000.000.000 at ledger scale 4.
     expect(hook.denomination).toBe('10000000000000');
-    expect(hook.custodian).toBe(await env.paladin.resolveSigningIdentity('bi.custodian'));
-    expect(hook.minter).toBe(await env.paladin.resolveSigningIdentity('bi.dfabi.minter'));
-    expect(hook.guard).toBe(guard);
-    expect(env.ledger.modules.get(hook.module!)).toMatchObject({ version: 'discount-module/1.0.0', hook: active.hook });
+    const keys = { notary: `srbi-001.${active.id}.notary`, minter: 'bi.dfabi.minter', redeemer: 'bi.dfabi.redemption' };
+    for (const [role, name] of Object.entries(keys)) expect(hook.keys[role]).toBe(await env.paladin.resolveSigningIdentity(name));
+    // Paid in the RD that is active now, to BI's Treasury Wallet.
+    const rd = (await env.stack.app.inject({ method: 'GET', url: '/v1/asset-instances', cookies: env.operator.cookies })).json().items.find((i: { seriesCode: string }) => i.seriesCode === 'RD');
+    expect(hook.rdInstance).toBe(rd.instanceId);
+    expect(env.ledger.moduleOf(hook, 'CashflowModule')).toMatchObject({ hook: active.hook, treasury: await env.paladin.resolveSigningIdentity('bi.rd.treasury') });
     expect(env.ledger.notos.get(active.noto)).toMatchObject({ name: 'SRBI test 1', symbol: 'SRBIT1', notary: active.group, hook: active.hook });
-    expect(active.steps.find((s: { step: string }) => s.step === 'deploy-core-hook').verification).toMatchObject({
-      moduleVersion: 'discount-module/1.0.0',
-      moduleCodehashVerified: true,
-    });
+    expect(active.steps.find((s: { step: string }) => s.step === 'install-modules').verification).toEqual({ modules: { CashflowModule: active.module } });
   });
 
   it('registers Series code, terms version, Terms Manifest CID, module version, trading cutoff, Maturity and no freeze window', async () => {
@@ -136,9 +140,11 @@ describe('an approved SRBI Series deploys as its own Asset Instance', () => {
       status: 'ACTIVE',
       registration: {
         seriesCode: 'SRBI-001',
+        assetType: 'SRBI',
+        isin: '',
         termsVersion: '1',
         termsManifestCid: series.inForce.termsManifestCid,
-        moduleVersion: 'discount-module/1.0.0',
+        moduleVersion: 'cashflow-module/1.0.0',
         noto: active.noto,
         group: active.group,
         hook: active.hook,
@@ -149,7 +155,7 @@ describe('an approved SRBI Series deploys as its own Asset Instance', () => {
         maturityDate: Date.parse('2027-07-08T17:00:00Z') / 1000,
         freezeWindowStart: 0,
         freezeWindowEnd: 0,
-        paused: false,
+        suspended: false,
       },
     });
     expect(active.termsManifestCid).toBe(series.inForce.termsManifestCid);
@@ -208,7 +214,7 @@ describe("a Series' interrupted or abandoned deployment (AC-02.4)", () => {
     const approval = await env.post(`/v1/asset-instances/${second.id}/approve`, env.approver);
 
     expect(env.script.submitted!.filter((m) => m === 'deployModule')).toEqual(['deployModule']);
-    expect(env.ledger.modules.size).toBe(1);
+    expect([...env.ledger.modules.values()].filter((m) => m.name === 'CashflowModule')).toHaveLength(1);
     expect(approval.json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:series-has-live-instance' });
   });
 
@@ -242,10 +248,16 @@ describe('a replacement Asset Instance of a Series whose instance is COMPROMISED
     env.ledger.proxies.get(compromised.noto.toLowerCase())!.implementation = rogue;
     await env.until(compromised.id, (i) => i.status === 'COMPROMISED');
 
+    // The registry keeps one live instance of a Series, so the old one is declared COMPROMISED before another is approved.
+    const { id } = (await env.post('/v1/asset-instances', env.operator, { seriesId: series.id })).json();
+    await env.post(`/v1/asset-instances/${id}/submit`, env.operator);
+    expect((await env.post(`/v1/asset-instances/${id}/approve`, env.approver)).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:compromise-not-declared' });
+    await declareCompromised(env.stack.app, env.operator, env.approver, compromised.instanceId);
+
     const replacement = await env.until(await env.deploy(series.id), (i) => i.status === 'ACTIVE' || i.failure !== null);
 
-    expect(replacement).toMatchObject({ status: 'ACTIVE', seriesCode: series.seriesCode });
-    const [old, fresh] = [env.ledger.hooks.get(compromised.hook)!.notary, env.ledger.hooks.get(replacement.hook)!.notary];
+    expect(replacement).toMatchObject({ status: 'ACTIVE', failure: null, seriesCode: series.seriesCode });
+    const [old, fresh] = [env.ledger.hooks.get(compromised.hook)!.keys.notary, env.ledger.hooks.get(replacement.hook)!.keys.notary];
     expect(old).toBe(await env.paladin.resolveSigningIdentity(`srbi-001.${compromised.id}.notary`));
     expect(fresh).toBe(await env.paladin.resolveSigningIdentity(`srbi-001.${replacement.id}.notary`));
     expect(fresh).not.toBe(old);
@@ -267,8 +279,8 @@ describe('a second SRBI Series from the same Product (AC-N01.1)', () => {
     expect([one.seriesCode, two.seriesCode]).toEqual(['SRBI-001', 'SRBI-002']);
     for (const field of ['instanceId', 'group', 'noto', 'termsManifestCid']) expect(one[field]).not.toBe(two[field]);
     expect(env.ledger.hooks.get(one.hook)!.group.id).not.toBe(env.ledger.hooks.get(two.hook)!.group.id);
-    expect(env.ledger.hooks.get(two.hook)!.notary).toBe(await env.paladin.resolveSigningIdentity(`srbi-002.${two.id}.notary`));
-    expect(env.ledger.hooks.get(one.hook)!.notary).not.toBe(env.ledger.hooks.get(two.hook)!.notary);
+    expect(env.ledger.hooks.get(two.hook)!.keys.notary).toBe(await env.paladin.resolveSigningIdentity(`srbi-002.${two.id}.notary`));
+    expect(env.ledger.hooks.get(one.hook)!.keys.notary).not.toBe(env.ledger.hooks.get(two.hook)!.keys.notary);
     expect(env.ledger.modules.get(two.module)!.hook).toBe(two.hook);
   });
 });
@@ -284,7 +296,7 @@ describe('the first Tranche of a deployed Series under maker-checker', () => {
   });
   afterAll(() => env.stack.stop());
 
-  const capOnLedger = () => env.ledger.modules.get(env.ledger.hooks.get(hook)!.module!)!.tranches;
+  const capOnLedger = () => env.ledger.moduleOf(env.ledger.hooks.get(hook)!, 'CashflowModule')!.tranches;
 
   it('is refused for a Series with no active Asset Instance', async () => {
     const undeployed = await env.approvedSeries(2);
@@ -314,8 +326,7 @@ describe('the first Tranche of a deployed Series under maker-checker', () => {
 
     expect(approved.json()).toMatchObject({ status: 'APPROVED', checkerId: env.approver.user.id });
     // Rp50.000.000.000 at ledger scale 4, under the keccak256 of the Tranche Reference.
-    expect([...capOnLedger()]).toEqual([[keccakText('SRBI-001-T1'), 500000000000000n]]);
-    expect(env.ledger.modules.get(env.ledger.hooks.get(hook)!.module!)!.cumulativeCap).toBe(500000000000000n);
+    expect([...capOnLedger()]).toEqual([[keccakText('SRBI-001-T1'), { cap: 500000000000000n, used: 0n, issued: 0n }]]);
   });
 
   it('keeps the approved cap fixed: no second approval, and no further Tranche (reopening is Extended)', async () => {
@@ -327,7 +338,7 @@ describe('the first Tranche of a deployed Series under maker-checker', () => {
     expect(again.statusCode).toBe(409);
     expect(reopening.statusCode).toBe(409);
     expect(reopening.json()).toMatchObject({ type: 'urn:rd-v2:problem:tranche-exists' });
-    expect([...capOnLedger().values()]).toEqual([500000000000000n]);
+    expect([...capOnLedger().values()].map((t) => t.cap)).toEqual([500000000000000n]);
   });
 });
 
@@ -415,7 +426,7 @@ describe('a bank backend discovers a deployed Series (AC-02.6)', () => {
     let found;
     for (let i = 0; i < 300 && found?.status !== 'ACTIVE'; i++) {
       await new Promise((r) => setTimeout(r, 10));
-      found = (await bank.app.inject({ method: 'GET', url: '/v1/asset-registry', cookies: viewer.cookies })).json().items?.[0];
+      found = (await bank.app.inject({ method: 'GET', url: '/v1/asset-registry', cookies: viewer.cookies })).json().items?.find((i: { seriesCode: string }) => i.seriesCode === 'SRBI-001');
     }
     const terms = (await bank.app.inject({ method: 'GET', url: `/v1/asset-registry/${active.instanceId}/terms`, cookies: viewer.cookies })).json();
 
@@ -425,7 +436,7 @@ describe('a bank backend discovers a deployed Series (AC-02.6)', () => {
       status: 'ACTIVE',
       termsVersion: '1',
       termsManifestCid: series.inForce.termsManifestCid,
-      moduleVersion: 'discount-module/1.0.0',
+      moduleVersion: 'cashflow-module/1.0.0',
       tradingCutoff: '2027-07-07T17:00:00.000Z',
       maturityDate: '2027-07-08T17:00:00.000Z',
       freezeWindow: null,
@@ -440,7 +451,7 @@ describe('a bank backend discovers a deployed Series (AC-02.6)', () => {
   });
 });
 
-describe('an SBN Series deploys with the Fixed Coupon Module after the BI Approver and the Issuer Representative (AC-02.2)', () => {
+describe('an SBN Series deploys with the Cashflow Module after the BI Approver and the Issuer Representative (AC-02.2)', () => {
   let env: Awaited<ReturnType<typeof sbnStack>>;
   let bank: Awaited<ReturnType<typeof startStack>>;
   let instanceId: string;
@@ -466,7 +477,7 @@ describe('an SBN Series deploys with the Fixed Coupon Module after the BI Approv
     expect(res.json()).toMatchObject({ type: 'urn:rd-v2:problem:series-not-approved' });
   });
 
-  it('deploys through the saga once the Issuer Representative approves, the Fixed Coupon Module bound to its hook', async () => {
+  it('deploys through the saga once the Issuer Representative approves, the Cashflow Module installed in its hook', async () => {
     const series = (await env.post(`/v1/series/${env.seriesId}/issuer-approve`, env.issuer)).json();
     expect(series).toMatchObject({ status: 'APPROVED', seriesCode: 'SBN-SIM-001' });
 
@@ -475,17 +486,15 @@ describe('an SBN Series deploys with the Fixed Coupon Module after the BI Approv
     expect(active).toMatchObject({ status: 'ACTIVE', failure: null, seriesCode: 'SBN-SIM-001' });
     instanceId = active.instanceId;
     const hook = env.ledger.hooks.get(active.hook)!;
-    expect(hook).toMatchObject({ kind: 'dfabi', notary: await env.paladin.resolveSigningIdentity(`sbn-sim-001.${active.id}.notary`), active: true });
+    expect(hook).toMatchObject({ kind: 'dfabi', active: true });
+    expect(hook.keys.notary).toBe(await env.paladin.resolveSigningIdentity(`sbn-sim-001.${active.id}.notary`));
     // Denomination Rp1.000.000 at ledger scale 4.
     expect(hook.denomination).toBe('10000000000');
-    expect(env.ledger.modules.get(hook.module!)).toMatchObject({ version: 'fixed-coupon-module/1.0.0', hook: active.hook });
-    expect(active.steps.find((s: { step: string }) => s.step === 'deploy-core-hook').verification).toMatchObject({
-      moduleVersion: 'fixed-coupon-module/1.0.0',
-      moduleCodehashVerified: true,
-    });
+    expect(env.ledger.moduleOf(hook, 'CashflowModule')).toMatchObject({ hook: active.hook });
+    expect(active.steps.find((s: { step: string }) => s.step === 'install-modules').verification).toEqual({ modules: { CashflowModule: active.module } });
     expect(await env.paladin.registryEntry(env.registry, active.instanceId)).toMatchObject({
       status: 'ACTIVE',
-      registration: { seriesCode: 'SBN-SIM-001', moduleVersion: 'fixed-coupon-module/1.0.0', termsManifestCid: series.inForce.termsManifestCid },
+      registration: { seriesCode: 'SBN-SIM-001', moduleVersion: 'cashflow-module/1.0.0', termsManifestCid: series.inForce.termsManifestCid },
       // Trading stops at the end of the final coupon's Record Date (11 January WIB); Maturity at the start of 15 January WIB.
       metadata: { tradingCutoff: Date.parse('2029-01-11T17:00:00Z') / 1000, maturityDate: Date.parse('2029-01-14T17:00:00Z') / 1000, freezeWindowStart: 0, freezeWindowEnd: 0 },
     });
@@ -508,11 +517,11 @@ describe('an SBN Series deploys with the Fixed Coupon Module after the BI Approv
     expect(manifest).toMatchObject({
       seriesCode: 'SBN-SIM-001',
       extensionTerms: { couponRounding: 'whole-rupiah-per-beneficiary-half-down', recordDateOffsetBusinessDays: 2, ledgerScale: 4, tokenSymbol: 'SBNSIM1' },
-      configuration: { contractModule: 'fixed-coupon-module/1.0.0', preset: 'SBN' },
+      configuration: { contractModule: 'cashflow-module/1.0.0', preset: 'SBN' },
     });
   });
 
-  it('takes its first Tranche through the existing Tranche flow onto the Fixed Coupon Module', async () => {
+  it('takes its first Tranche through the existing Tranche flow onto the Cashflow Module', async () => {
     const created = await env.post(`/v1/series/${env.seriesId}/tranches`, env.operator, { cap: '5000000000' });
     expect(created.json()).toMatchObject({ trancheReference: 'SBN-SIM-001-T1', status: 'PENDING_APPROVAL' });
 
@@ -522,6 +531,6 @@ describe('an SBN Series deploys with the Fixed Coupon Module after the BI Approv
       (i: { seriesCode: string }) => i.seriesCode === 'SBN-SIM-001',
     );
     // Rp5.000.000.000 at ledger scale 4.
-    expect([...env.ledger.modules.get(env.ledger.hooks.get(hook)!.module!)!.tranches]).toEqual([[keccakText('SBN-SIM-001-T1'), 50000000000000n]]);
+    expect([...env.ledger.moduleOf(env.ledger.hooks.get(hook)!, 'CashflowModule')!.tranches]).toEqual([[keccakText('SBN-SIM-001-T1'), { cap: 50000000000000n, used: 0n, issued: 0n }]]);
   });
 });

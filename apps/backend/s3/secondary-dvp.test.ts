@@ -9,16 +9,15 @@ import { id as keccakText } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { besuAdapter } from '../src/besu.ts';
 import type { OrganizationConfig } from '../src/config.ts';
-import { dfabiSigningIdentities, rdSigningIdentities } from '../src/instances.ts';
+import { rdSigningIdentities } from '../src/instances.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
-import { paladinAdapter, type HookGroup, type RegistryMetadata } from '../src/paladin.ts';
+import { paladinAdapter, type RegistryMetadata } from '../src/paladin.ts';
 import { credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
 import type { Session } from '../test/stack.ts';
-import { approvedNotoBaseline, distribute, fn, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
-import { deploySettlementFixture } from './settlement-fixture.ts';
+import { AWARD_CASH, issue, type LedgerInstance, mintRd, nodeOf, onLedger, runId as run, saveEvidence } from './devnet.ts';
+import { calendar, deployInstance, deploySettlementFixture } from './settlement-fixture.ts';
 
 const minutes = (n: number) => n * 60_000;
-const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
 const sbnTerms = { name: `SBN DvP ${run}`, tokenSymbol: 'SBNDVP', issueDate: '2027-01-15', maturityDate: '2029-01-15', couponRate: '6.5', firstCouponDate: '2027-07-15' };
 /** The SBN Denomination, Rp1,000,000, at ledger scale 4. */
 const DENOMINATION = 10_000_000_000n;
@@ -61,15 +60,15 @@ async function until<T>(read: () => Promise<T>, done: (value: T) => boolean, tim
 }
 
 describe('Secondary DvP between Bank Mandiri and Bank BRI on their own devnet nodes', () => {
-  const [biCreds, briCreds, mandiriCreds, bcaCreds] = [credentials('bi'), credentials('bri'), credentials('mandiri'), credentials('bca')] as const;
-  const [bi, bri, mandiri] = [nodeOf('bi'), nodeOf('bri'), nodeOf('mandiri')];
-  const biPaladin = paladinAdapter(bi.paladinUrl);
+  const [briCreds, mandiriCreds, bcaCreds] = [credentials('bri'), credentials('mandiri'), credentials('bca')] as const;
+  const [bri, mandiri] = [nodeOf('bri'), nodeOf('mandiri')];
+  const biPaladin = paladinAdapter(nodeOf('bi').paladinUrl);
   const briPaladin = paladinAdapter(bri.paladinUrl);
   const mandiriPaladin = paladinAdapter(mandiri.paladinUrl);
   const outsider = paladinAdapter(nodeOf('bca').paladinUrl);
   let f: Awaited<ReturnType<typeof deploySettlementFixture>>;
-  let sbn: { seriesCode: string; instanceId: string; noto: string; hook: string; group: HookGroup; metadata: RegistryMetadata };
-  let biStack: Awaited<ReturnType<typeof startPeerStack>>;
+  let sbn: LedgerInstance & { seriesCode: string; metadata: RegistryMetadata };
+  let biStack: Awaited<ReturnType<typeof deploySettlementFixture>>['biStack'];
   let briStack: Awaited<ReturnType<typeof startPeerStack>>;
   let mandiriStack: Awaited<ReturnType<typeof startPeerStack>>;
   let biOperator: Session;
@@ -128,59 +127,25 @@ describe('Secondary DvP between Bank Mandiri and Bank BRI on their own devnet no
     rd: { mandiri: await rd(mandiriPaladin, 'mandiri'), bri: await rd(briPaladin, 'bri') },
   });
   const metadata = (m: Partial<RegistryMetadata>) =>
-    biPaladin.updateRegistryMetadata(`${run}/dvp/metadata/${Date.now()}`, f.registry, rdSigningIdentities.registrar, sbn.instanceId, { ...sbn.metadata, ...m });
+    biPaladin.updateRegistryMetadata(`${run}/dvp/metadata/${Date.now()}`, f.contracts.assetRegistryAddress, rdSigningIdentities.registrar, sbn.instanceId, { ...sbn.metadata, ...m });
 
   beforeAll(async () => {
-    // RD (Bank BRI's RD Settlement Wallet funded and eligible), the settlement guard, the atom factory and a lease guard.
-    f = await deploySettlementFixture(paladinOf('bi'), paladinOf('bri'));
-    const config = { assetRegistryAddress: f.registry, settlementGuardAddress: f.guard, atomFactoryAddress: f.factory, registryPollMs: 2000, ledgerPollMs: 1000 };
-    biStack = await startPeerStack(
-      'bi',
-      biCreds,
-      { paladin: biPaladin, besu: besuAdapter(bi.besuUrl), ipfs: ipfsAdapter(bi.ipfsUrl) },
-      { ...config, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: f.leaseGuard },
-    );
-    await biStack.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
+    // BI's side: RD, which Bank BRI holds and Bank Mandiri may receive, the public contracts and a running BI backend.
+    f = await deploySettlementFixture({ bi: biPaladin, bri: briPaladin, mandiri: mandiriPaladin }, 'mandiri');
+    ({ biStack } = f);
+    const config = { ...f.contracts, registryPollMs: 2000, ledgerPollMs: 1000 };
     [biOperator, biApprover, policyAdmin] = await Promise.all([biStack.stack.signIn('bi.operator'), biStack.stack.signIn('bi.approver'), biStack.stack.signIn('bi.policy-admin')]);
 
     // The SBN Series through BI's saga, approved by a BI Approver and the Issuer Representative.
     const issuer = await biStack.stack.signIn('bi.issuer-rep');
-    const product = (await post(biStack, '/v1/products', biOperator, { name: `SBN DvP ${run}`, preset: 'SBN', contractModule: 'fixed-coupon-module/1.0.0' })).json();
+    const product = (await post(biStack, '/v1/products', biOperator, { name: `SBN DvP ${run}`, preset: 'SBN', contractModule: 'cashflow-module/1.0.0' })).json();
+    await post(biStack, `/v1/products/${product.id}/approve`, biApprover);
     const { id: seriesId } = (await post(biStack, '/v1/series', biOperator, { productId: product.id, terms: sbnTerms })).json();
     await post(biStack, `/v1/series/${seriesId}/submit`, biOperator);
     await post(biStack, `/v1/series/${seriesId}/approve`, biApprover);
     await post(biStack, `/v1/series/${seriesId}/issuer-approve`, issuer);
-    const { id } = (await post(biStack, '/v1/asset-instances', biOperator, { seriesId })).json();
-    await post(biStack, `/v1/asset-instances/${id}/submit`, biOperator);
-    await post(biStack, `/v1/asset-instances/${id}/approve`, biApprover);
-    const active = await until(
-      async () => (await biStack.stack.app.inject({ method: 'GET', url: `/v1/asset-instances/${id}`, cookies: biOperator.cookies })).json(),
-      (i) => i.status === 'ACTIVE' || i.failure !== null,
-      minutes(15),
-    );
-    expect(active).toMatchObject({ status: 'ACTIVE', failure: null });
-    const group = { id: active.steps.find((s: { step: string }) => s.step === 'create-hook-group').verification.groupId as string, address: active.group as string };
-    sbn = { seriesCode: active.seriesCode, instanceId: active.instanceId, noto: active.noto, hook: active.hook, group, metadata: (await biPaladin.registryEntry(f.registry, active.instanceId)).metadata };
-
-    // Issuer inventory as after a Primary Award: a Tranche minted to bi.custodian, from which Bank Mandiri holds 20 Denominations.
-    const tranche = keccakText(`${run}/dvp/T1`);
-    const hookCall = (method: 'approveTranche' | 'authorizeMint' | 'setEligible', args: unknown[]) =>
-      biPaladin.dfabiPolicyChange(`${run}/dvp/${method}/${args.join('/')}`, group, sbn.hook, dfabiSigningIdentities.policyAdmin, method, args);
-    await hookCall('approveTranche', [tranche, (20n * DENOMINATION).toString(), (20n * DENOMINATION).toString()]);
-    await hookCall('authorizeMint', [tranche, (20n * DENOMINATION).toString()]);
-    await hookCall('setEligible', [await biPaladin.resolveSigningIdentity('bi.custodian'), true]);
-    await biPaladin.mintNoto(`${run}/dvp/mint`, sbn.noto, 'bi.dfabi.minter', 'bi.custodian', (20n * DENOMINATION).toString(), tranche);
-    await until(() => biPaladin.notoBalance(sbn.noto, 'bi.custodian'), (b) => b === (20n * DENOMINATION).toString(), minutes(2));
-
-    // Bank Mandiri's RD Settlement Wallet may receive RD (the fixture made Bank BRI's eligible at RD policy versions 2 and 3).
-    const mandiriSettlement = await paladinOf('mandiri').getVerifiers('mandiri.rd.settlement')[0]!.address();
-    const rdEligible = await f.rd.group.sendTransaction({
-      from: rdSigningIdentities.policyAdmin,
-      to: f.rd.hook,
-      methodAbi: fn(f.rd.hookAbi, 'setEligible'),
-      data: { version: 4, wallet: mandiriSettlement, eligible_: true },
-    }).waitForReceipt(minutes(2), true);
-    expect(rdEligible?.success, rdEligible?.failureMessage).toBe(true);
+    const active = await deployInstance(biStack.stack.app, biOperator, biApprover, { seriesId });
+    sbn = { ...onLedger(active), seriesCode: active.seriesCode, metadata: (await biPaladin.registryEntry(f.contracts.assetRegistryAddress, active.instanceId)).metadata };
 
     [briStack, mandiriStack] = await Promise.all([
       startPeerStack('bank', briCreds, { paladin: briPaladin, besu: besuAdapter(bri.besuUrl), ipfs: ipfsAdapter(bri.ipfsUrl) }, config),
@@ -192,8 +157,8 @@ describe('Secondary DvP between Bank Mandiri and Bank BRI on their own devnet no
       ),
     ]);
     await biStack.reloadPeers([peerEntry(briCreds, briStack.url), peerEntry(mandiriCreds, mandiriStack.url), peerEntry(bcaCreds, 'https://127.0.0.1:1')]);
-    await briStack.reloadPeers([peerEntry(biCreds, biStack.url), peerEntry(mandiriCreds, mandiriStack.url)]);
-    await mandiriStack.reloadPeers([peerEntry(biCreds, biStack.url), peerEntry(briCreds, briStack.url)]);
+    await briStack.reloadPeers([peerEntry(f.biCreds, biStack.url), peerEntry(mandiriCreds, mandiriStack.url)]);
+    await mandiriStack.reloadPeers([peerEntry(f.biCreds, biStack.url), peerEntry(briCreds, briStack.url)]);
     // BI's Business Calendar version 1, as the seller received it; the buyer fetches it from BI when it needs it.
     await mandiriStack.stack.pool.query('INSERT INTO calendar_version (version, calendar) VALUES (1, $1)', [calendar]);
     [briOperator, briApprover, mandiriOperator, mandiriApprover] = await Promise.all([
@@ -226,15 +191,16 @@ describe('Secondary DvP between Bank Mandiri and Bank BRI on their own devnet no
       minutes(5),
     );
     expect(changes.map((c) => c.status), JSON.stringify(changes)).toEqual(['APPLIED', 'APPLIED', 'APPLIED']);
-    // With the market open and Bank Mandiri eligible, issuer inventory moves to Bank Mandiri's DFABI Holding Wallet.
-    await distribute(biPaladin, `${run}/dvp/seed`, sbn, 'mandiri.dfabi.holding@mandiri', (20n * DENOMINATION).toString());
+    // Bank Mandiri, now eligible, is issued 20 Denominations as its Primary Award would issue them.
+    await mintRd(biPaladin, `${run}/dvp/cash`, f.rd, 'mandiri', AWARD_CASH);
+    await issue({ bi: biPaladin, mandiri: mandiriPaladin }, `${run}/dvp/seed`, f.contracts, f.rd, sbn, 'mandiri', 20n * DENOMINATION);
     await until(() => dfabi(mandiriPaladin, 'mandiri'), (b) => b === 20n * DENOMINATION, minutes(2));
     evidence.policy = changes;
   }, minutes(10));
 
   test("a frozen bank's transfer and any transfer of a paused Series are refused by the hook, until the release and the lift", async () => {
     const transfer = (name: string) =>
-      mandiriPaladin.transferNoto(`${run}/dvp/${name}`, sbn.noto, 'mandiri.dfabi.holding', 'bri.dfabi.holding@bri', DENOMINATION.toString(), '0x');
+      mandiriPaladin.transferNoto(`${run}/dvp/${name}`, sbn.noto, 'mandiri.dfabi.holding', 'bri.dfabi.holding@bri', DENOMINATION.toString(), keccakText(`${run}/fop`));
     const policyChange = async (frozen: boolean) => {
       const id = await instruct(biStack, policyAdmin, biApprover, 'dfabi.freeze', { seriesCode: sbn.seriesCode, organizationId: 'mandiri', frozen });
       const applied = await until(
@@ -263,7 +229,7 @@ describe('Secondary DvP between Bank Mandiri and Bank BRI on their own devnet no
     await transfer('after-release');
     await until(() => dfabi(briPaladin, 'bri'), (b) => b === before.dfabi.bri + DENOMINATION, minutes(2));
     // Back to Bank Mandiri, which sells all of its 20 Denominations below.
-    await briPaladin.transferNoto(`${run}/dvp/back`, sbn.noto, 'bri.dfabi.holding', 'mandiri.dfabi.holding@mandiri', DENOMINATION.toString(), '0x');
+    await briPaladin.transferNoto(`${run}/dvp/back`, sbn.noto, 'bri.dfabi.holding', 'mandiri.dfabi.holding@mandiri', DENOMINATION.toString(), keccakText(`${run}/fop`));
     await until(() => dfabi(mandiriPaladin, 'mandiri'), (b) => b === before.dfabi.mandiri, minutes(2));
     evidence.freezeAndPause = { frozen, paused };
   }, minutes(15));
@@ -283,7 +249,7 @@ describe('Secondary DvP between Bank Mandiri and Bank BRI on their own devnet no
 
     // The atom: guard first, both legs; seller, buyer and BI execute through per-atom identities, only the banks cancel.
     const atom = await biPaladin.atom(seller!.atom!);
-    expect(atom).toMatchObject({ status: 'EXECUTED', guard: { address: f.guard.toLowerCase(), kind: 'SECONDARY', seriesInstance: sbn.instanceId.toLowerCase() } });
+    expect(atom).toMatchObject({ status: 'EXECUTED', guard: { address: f.contracts.settlementGuardAddress.toLowerCase(), kind: 'SECONDARY', seriesInstance: sbn.instanceId.toLowerCase() } });
     expect(atom.legs.map((l) => l.noto)).toEqual([sbn.noto.toLowerCase(), f.rd.noto.toLowerCase()]);
     const biExecutor = (await biPaladin.resolveSigningIdentity(`bi.atom.${tradeId}-1`)).toLowerCase();
     expect(atom.executors).toHaveLength(3);

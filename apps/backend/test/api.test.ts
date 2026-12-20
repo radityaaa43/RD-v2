@@ -20,7 +20,7 @@ describe('BI stack', () => {
   it('lists Products in pages linked by an opaque cursor', async () => {
     await stack.pool.query(
       `INSERT INTO product (name, created_at, preset, asset_template, contract_module, configuration, maker_id)
-       SELECT name, created_at::timestamptz, 'SRBI', 'fixed-income-bond', 'discount-module/1.0.0', '{}', (SELECT id FROM app_user LIMIT 1)
+       SELECT name, created_at::timestamptz, 'SRBI', 'fixed-income-bond', 'cashflow-module/1.0.0', '{}', (SELECT id FROM app_user LIMIT 1)
          FROM (VALUES ('SRBI', '2026-12-01T00:00:00Z'), ('SRBI B', '2026-12-02T00:00:00Z'), ('SRBI C', '2026-12-03T00:00:00Z')) AS p (name, created_at)`,
     );
 

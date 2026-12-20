@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 pragma solidity ^0.8.28;
 
-import {Test} from "forge-std/Test.sol";
 import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {SettlementDeadlineGuard} from "../src/SettlementDeadlineGuard.sol";
+import {RegistryFixture} from "./RegistryFixture.sol";
 
 /// The public settlement guard at S2 (spec §4.6). Times are Besu seconds; the fixture Series has a
 /// trading cutoff, a maturity date and a Record Date freeze window.
-abstract contract GuardFixture is Test {
-    address registrar = makeAddr("bi.asset.registrar");
+abstract contract GuardFixture is RegistryFixture {
     bytes32 constant SERIES = keccak256("srbi-2027-01");
     bytes32 constant RD = keccak256("rd");
 
@@ -21,7 +20,7 @@ abstract contract GuardFixture is Test {
     SettlementDeadlineGuard guard;
 
     function setUp() public virtual {
-        registry = new AssetRegistry(registrar);
+        registry = _newRegistry();
         guard = new SettlementDeadlineGuard(registry);
         _register(SERIES, "SRBI-2027-01");
         _register(RD, "RD");
@@ -31,7 +30,7 @@ abstract contract GuardFixture is Test {
                 maturityDate: MATURITY,
                 freezeWindowStart: FREEZE_START,
                 freezeWindowEnd: FREEZE_END,
-                paused: false
+                suspended: false
             })
         );
     }
@@ -42,6 +41,8 @@ abstract contract GuardFixture is Test {
             instanceId,
             AssetRegistry.Registration({
                 seriesCode: seriesCode,
+                assetType: "SRBI",
+                isin: "",
                 termsVersion: "1",
                 termsManifestCid: "bafyterms",
                 moduleVersion: "module/1.0.0",
@@ -57,8 +58,16 @@ abstract contract GuardFixture is Test {
         registry.updateMetadata(SERIES, metadata);
     }
 
-    function _compromise(bytes32 instanceId) internal {
+    function _suspend(bytes32 instanceId) internal {
+        AssetRegistry.Metadata memory metadata = registry.instance(instanceId).metadata;
+        metadata.suspended = true;
         vm.prank(registrar);
+        registry.updateMetadata(instanceId, metadata);
+    }
+
+    function _compromise(bytes32 instanceId) internal {
+        _suspend(instanceId);
+        vm.prank(approver);
         registry.setStatus(instanceId, AssetRegistry.Status.COMPROMISED);
     }
 }

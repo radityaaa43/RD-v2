@@ -1,4 +1,4 @@
-// What became of a Tranche's Awards, as the inventory burn, the proceeds sweep and retirement ask before they act on it.
+// What became of a Tranche's Awards, as the proceeds sweep and retirement ask before they act on it.
 import type pg from 'pg';
 import { biSeriesInstance, rdInstance } from './instances.ts';
 import type { PaladinAdapter } from './paladin.ts';
@@ -40,8 +40,6 @@ export async function trancheDistribution(pool: pg.Pool, paladin: PaladinAdapter
   return {
     open: rows.filter((w) => !finalAwardStatuses.includes(w.status)).length,
     locked,
-    /** The Nominal of every Award BI has discovered for the Tranche, rupiah. */
-    awarded: rows.reduce((sum, w) => sum + BigInt(w.nominal), 0n),
     settled: rows.filter((w) => w.status === 'SETTLED').reduce((sum, w) => sum + BigInt(w.nominal), 0n),
     /** The RD the settled Awards paid into bi.rd.treasury, raw units: the Tranche's proceeds (spec §5.11). */
     received: rows.filter((w) => w.status === 'SETTLED').reduce((sum, w) => sum + BigInt(w.settlement_amount), 0n),

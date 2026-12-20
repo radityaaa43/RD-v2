@@ -21,6 +21,9 @@ export interface Product {
   preset: 'SRBI' | 'SBN';
   contractModuleName: string;
   configuration: { issuer: 'BI' | 'GOVERNMENT'; interestType: 'ZERO_COUPON' | 'FIXED'; defaultDenomination: string };
+  status: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
+  makerId: string;
+  rejectionReason: string | null;
   createdAt: string;
 }
 
@@ -126,27 +129,6 @@ export interface MintAuthorization {
   checkerId: string | null;
   createdAt: string;
   decidedAt: string | null;
-  /** The mint to the Custodian Wallet, once final. */
-  minted: LedgerEvidence | null;
-}
-
-/** The burn of a Tranche's unsold inventory (spec §5.6): N_b = minted − settled, burned by bi.custodian once approved. */
-export interface InventoryBurn {
-  id: string;
-  trancheId: string;
-  trancheReference: string;
-  /** N_b, whole rupiah. */
-  amount: string;
-  /** N_s, whole rupiah. */
-  settled: string;
-  status: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
-  makerId: string;
-  checkerId: string | null;
-  createdAt: string;
-  decidedAt: string | null;
-  /** The burn, once final. */
-  burned: LedgerEvidence | null;
-  failure: string | null;
 }
 
 /** One Entitlement of a Coupon Event (spec §5.9); nominal is DFABI and amount RD, raw ledger units. */
@@ -199,7 +181,7 @@ export interface CouponEvent {
 /** A Redemption Event (spec §5.10): BI's snapshot at the trading cutoff, its approvals and its one funding. BI only. */
 /** One condition of a Series' Retirement (spec §5.11), as the backend checked it. */
 export interface RetirementCondition {
-  condition: 'redemptions-settled' | 'supply-zero' | 'no-custodian-inventory' | 'no-open-lock' | 'final-coupon-complete' | 'funding-reconciled' | 'reconciled';
+  condition: 'redemptions-settled' | 'supply-zero' | 'no-open-lock' | 'final-coupon-complete' | 'funding-reconciled' | 'reconciled';
   met: boolean;
   /** Why it is not met. */
   detail: string | null;
@@ -350,13 +332,12 @@ export interface ProceedsSweep {
   failure: string | null;
 }
 
-/** DFABI of one Series from canonical Noto state, raw ledger units: a bank's holding, or BI's issuer inventory and circulating supply. */
+/** DFABI of one Series from canonical Noto state, raw ledger units: a bank's holding, or BI's circulating supply. */
 export interface DfabiBalance {
   seriesCode: string;
   noto: string;
   wallet?: string;
   balance?: string;
-  issuerInventory?: string;
   circulatingSupply?: string;
 }
 
@@ -464,8 +445,8 @@ export interface RegistryInstance {
   tradingCutoff: string | null;
   maturityDate: string | null;
   integrityStatus: 'UNVERIFIED' | 'CLEAN' | 'COMPROMISED';
-  /** BI only: `hookPause` is what the hook answered to the pause BI sends for good. */
-  compromise: { reasons: ('upgraded' | 'implementation-changed' | 'bytecode-changed')[]; hookPause?: 'paused' | 'failed' } | null;
+  /** BI only: `hookPause` is what the hook answered to the suspension BI sends; `declared` once two persons declared it. */
+  compromise: { reasons: ('upgraded' | 'implementation-changed' | 'bytecode-changed')[]; hookPause?: 'paused' | 'failed'; declared?: string; cleared?: object } | null;
   compromisedAt: string | null;
   discoveredAt: string;
 }
@@ -528,6 +509,7 @@ export interface Instruction {
     buyer?: string;
     seriesCode?: string;
     attemptId?: string;
+    instanceId?: string;
     incidentId?: string;
     status?: string;
     note?: string;
@@ -572,6 +554,8 @@ export interface RdPolicyState {
   paused: boolean;
   marketOpen: boolean;
   frozenWallets: { organizationId: string; wallet: string }[];
+  /** They start nothing new, but are paid and pay what they owe. */
+  suspendedWallets: { organizationId: string; wallet: string }[];
   eligibleWallets: { organizationId: string; wallet: string }[];
 }
 
@@ -584,7 +568,7 @@ export interface RdPolicy extends RdPolicyState {
 /** One applied policy version: the private audit trail. */
 export interface RdPolicyVersion {
   version: number;
-  change: { change: string; paused?: boolean; open?: boolean; frozen?: boolean; eligible?: boolean; organizationId?: string; wallet?: string };
+  change: { change: string; paused?: boolean; open?: boolean; frozen?: boolean; suspended?: boolean; eligible?: boolean; organizationId?: string; wallet?: string };
   policy: RdPolicyState;
   changedByName: string | null;
   createdAt: string;

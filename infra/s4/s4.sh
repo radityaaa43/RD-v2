@@ -66,12 +66,12 @@ pin_baseline() {
   fi
 }
 
-# A hash of the contracts an S4 deployment keeps across runs: the public ones and the RD hook. Each run deploys its own Series,
-# so the DFABI hook and the Contract Modules are not in it. solc's metadata hash, which changes with a comment, is left out.
+# A hash of the contracts an S4 deployment keeps across runs: the public ones, the RD hook and its modules. Each run deploys
+# its own Series, so the DFABI hook and the Cashflow Module are not in it. solc's metadata hash, which changes with a comment, is left out.
 contracts_sum() {
   forge build --root contracts >/dev/null
   jq -r '.bytecode | if type == "object" then .object else . end' \
-    apps/backend/contracts/{AssetRegistry,RestrictedAtomFactory,LeaseGuard,RdCoreHook}.json \
+    apps/backend/contracts/{AssetRegistry,RestrictedAtomFactory,LeaseGuard,MandateGuard,AwardPayments,RdCoreHook,RdPolicy,RdServicing,RdObligation}.json \
     contracts/out/SettlementDeadlineGuard.sol/SettlementDeadlineGuard.json |
     sed -E 's/a2646970667358221220[0-9a-f]{64}64736f6c6343[0-9a-f]{6}0033//g' | md5sum | cut -d' ' -f1
 }
@@ -441,10 +441,10 @@ s4_up() {
       for mock in mock-rtgs mock-detp; do secret_once "$org" "$mock" --from-literal=password="$(random)" --from-literal=token="$(random)"; done
     fi
     pin_baseline "$org" "$address" "$hash"
-    # Only BI's backend renews the lease (spec §9.6).
+    # Only BI's backend renews the lease (spec §9.6) and deploys Asset Instances.
     if ! k "$org" get configmap ledger-contracts >/dev/null 2>&1; then
       lines=$contracts
-      [[ $org == bi ]] || lines=$(grep -v '^LEASE_GUARD_ADDRESS=' <<<"$contracts")
+      [[ $org == bi ]] || lines=$(grep -vE '^(LEASE_GUARD|MANDATE_GUARD|AWARD_PAYMENTS)_ADDRESS=' <<<"$contracts")
       # shellcheck disable=SC2046 # one --from-literal per NAME=address line
       k "$org" create configmap ledger-contracts $(sed 's/^/--from-literal=/' <<<"$lines") >/dev/null
       k "$org" annotate configmap ledger-contracts "rd-v2/contracts-sum=$sum" >/dev/null

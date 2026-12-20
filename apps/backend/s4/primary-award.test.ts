@@ -3,8 +3,8 @@
 // its own IPFS node (AC-02.6, AC-N02.1). One Auction for Bank BRI and Bank Mandiri: each bid is seen only by BI and its bidder
 // (AC-06.2); both Awards settle as separate DvPs, each bank verifying and delegating on its own node (AC-07.2). Bank BCA bids on
 // nothing and is no party: the settlement is checked from the five perspectives (T15 non-party part, T25-B, AC-PRIV). A second
-// Series is cancelled with only BI's leg delegated (T16-B, AC-07.3), by cutting the Business Message route from BI to Bank BRI
-// with NetworkPolicy. Finally the proceeds are swept (AC-12.2) and reconciliation finds T = S + I_p + R_p (AC-03.4).
+// Series' Award settles late (AC-07.3): the Business Message route from BI to Bank BRI is cut with NetworkPolicy while it
+// waits, then opened again. Finally the proceeds are swept (AC-12.2) and reconciliation finds T = S + I_p + R_p (AC-03.4).
 import { fetchVerified, ipfsAdapter } from '../src/ipfs.ts';
 import { validateBdt } from '../src/bdt.ts';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
@@ -35,9 +35,8 @@ describe.skipIf(!fourOrganizations)('Primary Award across the four Organizations
     await ensureRdEligible(u, [
       { organizationId: 'bri', wallet: 'bri.rd.settlement' },
       { organizationId: 'mandiri', wallet: 'mandiri.rd.settlement' },
-      { organizationId: 'bi', wallet: 'bi.rd.treasury' },
     ]);
-    // Enough RD for the Awards (and the cancelled one), issued from each bank's Giro Account.
+    // Enough RD for the Awards (and the delayed one), issued from each bank's Giro Account.
     for (const bank of ['bri', 'mandiri'] as const) {
       const need = rawOf(bids[bank].nominal) * 2n;
       const have = await rdBalance(u[bank].viewer);
@@ -90,7 +89,8 @@ describe.skipIf(!fourOrganizations)('Primary Award across the four Organizations
       expect(bi, bank).toMatchObject({ status: 'SETTLED', failure: null, attempt: { status: 'SETTLED' } });
       expect(atBank, bank).toMatchObject({ status: 'SETTLED', atom: bi!.atom });
       // AC-07.2: the bank delegated only after it verified; the atom executed once, final on Besu, read on each party's node.
-      expect(atBank!.history.map((h) => h.status)).toEqual(['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'LEDGER_SETTLED', 'SETTLED']);
+      // Once the bank has delegated, BI may execute before the bank's own node has answered it: it then records the outcome at once.
+      expect(atBank!.history.map((h) => h.status).filter((s) => s !== 'DELEGATED')).toEqual(['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'LEDGER_SETTLED', 'SETTLED']);
       const atom = await nodeOf('bi').atom(bi!.atom!);
       expect(atom).toMatchObject({ status: 'EXECUTED', guard: { kind: 'PRIMARY' } });
       expect(await nodeOf(bank).atom(bi!.atom!)).toMatchObject({ status: 'EXECUTED', commitment: atom.commitment });
@@ -115,7 +115,7 @@ describe.skipIf(!fourOrganizations)('Primary Award across the four Organizations
           parties: ['bri', 'mandiri'],
           strangers: [['bri', 'mandiri']],
           amounts: [...run.awards.flatMap((a) => [rawOf(a.nominal), BigInt(a.settlementAmount)])],
-          wallets: ['bri.dfabi.holding', 'bri.rd.settlement', 'mandiri.dfabi.holding', 'mandiri.rd.settlement', 'bi.custodian', 'bi.rd.treasury'],
+          wallets: ['bri.dfabi.holding', 'bri.rd.settlement', 'mandiri.dfabi.holding', 'mandiri.rd.settlement', 'bi.rd.treasury'],
           groups: [
             { group: groupOf(series.instance), hook: series.instance.hook },
             { group: groupOf(rd), hook: rd.hook },
@@ -129,62 +129,30 @@ describe.skipIf(!fourOrganizations)('Primary Award across the four Organizations
     };
   }, minutes(40));
 
-  test("T16-B: with only BI's leg delegated, Bank BRI's Operator cancels; the atom is cancelled, each Recovery Engine returns its own lock, and the unsold inventory is burned (AC-07.3)", async () => {
-    const cancel = await deployedSeries(u, 'SRBI S4 cancel', symbol('S4C'));
-    const run = await awarded(u, cancel, { bri: bids.bri });
+  test("a technical failure before the cut-off leaves the same Award to settle: while BI cannot reach Bank BRI nothing is paid and no unit exists; once it can, the Award settles (AC-07.3)", async () => {
+    const delayed = await deployedSeries(u, 'SRBI S4 delayed', symbol('S4L'));
+    const run = await awarded(u, delayed, { bri: bids.bri });
     const award = run.awards[0]!;
-    const rdBefore = await rdBalance(u.bri.viewer);
 
     // BI's messages to Bank BRI wait in BI's outbox from the moment Bank BRI has its notification: Bank BRI prepares its RD leg
-    // and tells BI, BI creates the atom and delegates its own leg, and Bank BRI never sees the atom. (A bank checks the
-    // Business Calendar with BI while it handles the notification, so the route from Bank BRI to BI stays open.)
-    await authorizeMint(u, cancel);
+    // and tells BI, BI creates the atom and waits for Bank BRI's delegation, and Bank BRI does not see the atom. (A bank checks
+    // the Business Calendar with BI while it handles the notification, so the route from Bank BRI to BI stays open.)
+    await authorizeMint(u, delayed);
     await until(() => awardAt(u.bri.operator, award.awardReference), (w) => !!w, minutes(10), 250);
     const reopenToBri = await cutRoute('bi', 'bri');
-    const held = await until(
-      async () => {
-        const w = await awardAt(u.bi.operator, award.awardReference);
-        if (!w?.atom || !w.dfabiLockId) return { w, delegated: false };
-        const lock = await nodeOf('bi').notoLock(cancel.instance.noto, w.dfabiLockId);
-        return { w, delegated: lock.active && lock.spender?.toLowerCase() === w.atom.toLowerCase() };
-      },
-      (s) => s.delegated,
-      minutes(10),
-    );
+    const held = { w: await until(() => awardAt(u.bi.operator, award.awardReference), (w) => !!w?.atom && !!w.dfabiLockId, minutes(10)) };
     expect((await awardAt(u.bri.operator, award.awardReference))!.status, 'Bank BRI saw the atom before the route was cut').toBe('PREPARED');
     const rdLock = await nodeOf('bri').notoLock(rd.noto, held.w!.rdLockId!);
     expect(rdLock.active && rdLock.spender?.toLowerCase() !== held.w!.atom!.toLowerCase()).toBe(true);
+    for (const org of orgs) expect(await nodeOf(org).notoSupply(delayed.instance.noto)).toEqual({ total: '0', balances: {} });
 
-    const cancelled = await u.bri.operator.post(`/v1/primary-awards/${award.awardReference}/cancel`);
-    expect(cancelled.status, JSON.stringify(cancelled.body)).toBe(202);
     await reopenToBri();
-    const { bi, bank } = await settledAward(u, award.awardReference, u.bri.operator);
-    expect(bi).toMatchObject({ status: 'CANCELLED' });
-    expect(bank).toMatchObject({ status: 'CANCELLED' });
-    expect(bi!.history.map((h) => h.status)).not.toContain('LEDGER_SETTLED');
-    expect(await nodeOf('bi').atom(held.w!.atom!)).toMatchObject({ status: 'CANCELLED' });
-    const [dfabiAfter, rdAfter] = await Promise.all([nodeOf('bi').notoLock(cancel.instance.noto, held.w!.dfabiLockId!), nodeOf('bri').notoLock(rd.noto, held.w!.rdLockId!)]);
-    expect([dfabiAfter.active, rdAfter.active]).toEqual([false, false]);
-    expect(await until(() => rdBalance(u.bri.viewer), (b) => b === rdBefore, minutes(3))).toBe(rdBefore);
-
-    // AC-07.3: the unsold inventory is burned by maker-checker; then M = N_s + N_b (nothing sold, all burned).
-    const raw = String(rawOf(award.nominal));
-    const balances = async () => ((await u.bi.operator.get('/v1/dfabi/balances')).body as { seriesCode: string; issuerInventory: string; circulatingSupply: string }[]).find((b) => b.seriesCode === cancel.instance.seriesCode);
-    expect(await balances()).toMatchObject({ issuerInventory: raw, circulatingSupply: '0' });
-    const proposed = await u.bi.operator.post(`/v1/tranches/${cancel.tranche.id}/inventory-burns`);
-    expect(proposed.status, JSON.stringify(proposed.body)).toBe(201);
-    expect((await u.bi.approver.post(`/v1/inventory-burns/${proposed.body.id}/approve`)).status).toBe(200);
-    const burn = await until(
-      async () => ((await u.bi.operator.get('/v1/inventory-burns')).body as { id: string; burned: { transactionHash: string } | null }[]).find((b) => b.id === proposed.body.id),
-      (b) => !!b?.burned,
-      minutes(5),
-    );
-    expect(await balances()).toMatchObject({ issuerInventory: '0', circulatingSupply: '0' });
-    const minted = ((await u.bi.operator.get('/v1/mint-authorizations')).body as { trancheId: string; amount: string }[]).find((m) => m.trancheId === cancel.tranche.id)!;
-    expect(BigInt(minted.amount)).toBe(0n + BigInt(award.nominal));
-    expect(await nodeOf('bi').notoSupply(cancel.instance.noto)).toEqual({ total: '0', balances: {} });
-    for (const outsider of ['mandiri', 'bca'] as const) expect(await nodeOf(outsider).notoSupply(cancel.instance.noto)).toEqual({ total: '0', balances: {} });
-    evidence.t16b = { award, held: held.w, bi, bank, burn, minted };
+    const settled = async (side: typeof u.bi.operator) => until(() => awardAt(side, award.awardReference), (w) => w?.status === 'SETTLED', minutes(10));
+    const [bi, bank] = [await settled(u.bi.operator), await settled(u.bri.operator)];
+    expect(bi).toMatchObject({ status: 'SETTLED', atom: held.w!.atom });
+    expect(bank).toMatchObject({ status: 'SETTLED', atom: held.w!.atom });
+    expect((await nodeOf('bi').notoSupply(delayed.instance.noto)).total).toBe(String(rawOf(bids.bri.nominal)));
+    evidence.delayed = { award, held: held.w, bi, bank };
   }, minutes(60));
 
   test('the proceeds of the distributed Tranche are swept: RD burned from bi.rd.treasury to finality, then credited to BI Monetary Operations once; T = S + I_p + R_p (AC-12.2, AC-03.4)', async () => {

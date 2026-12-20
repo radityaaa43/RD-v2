@@ -15,10 +15,7 @@ const organizations: Record<'bi' | 'bank', OrganizationConfig> = {
     id: 'bi',
     name: 'Bank Indonesia',
     role: 'bi',
-    wallets: [
-      { id: 'bi.rd.treasury', function: 'rd.treasury', signingIdentity: 'bi.rd.treasury' },
-      { id: 'bi.custodian', function: 'custodian', signingIdentity: 'bi.custodian' },
-    ],
+    wallets: [{ id: 'bi.rd.treasury', function: 'rd.treasury', signingIdentity: 'bi.rd.treasury' }],
   },
   bank: {
     id: 'bri',

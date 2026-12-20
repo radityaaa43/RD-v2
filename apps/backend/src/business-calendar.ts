@@ -13,6 +13,8 @@ export interface CalendarVersion {
   /** ISO weekdays that are business days unless a holiday: 1 = Monday … 7 = Sunday. */
   businessDays: number[];
   holidays: { date: string; name: string }[];
+  /** `HH:MM` WIB: when a settlement day's last warning starts, and with it the deadline of a Primary Award. */
+  cutOffWarning: string;
 }
 
 const dayMs = 86_400_000;
@@ -40,6 +42,9 @@ export function addBusinessDays(calendar: CalendarVersion, date: string, days: n
   }
   return new Date(at).toISOString().slice(0, 10);
 }
+
+/** When a Primary Award that settles on `date` is dead: the start of that day's cut-off warning. */
+export const settlementCutOff = (calendar: CalendarVersion, date: string) => new Date(`${date}T${calendar.cutOffWarning}:00+07:00`);
 
 /** The version that applies on a business date: the latest one effective on or before it. */
 export function versionInEffect(versions: readonly CalendarVersion[], date: string): CalendarVersion | undefined {

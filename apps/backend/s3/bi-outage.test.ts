@@ -10,7 +10,6 @@ import { id as keccakText, Interface, type InterfaceAbi } from 'ethers';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { atomSigningIdentity } from '../src/atoms.ts';
 import { besuAdapter } from '../src/besu.ts';
-import { rdSigningIdentities } from '../src/instances.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { mockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { paladinAdapter, type HookGroup } from '../src/paladin.ts';
@@ -19,7 +18,7 @@ import { leaseKeeper } from '../src/startup-barrier.ts';
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { credentials, peerEntry } from '../test/peer-stack.ts';
 import { startStack, type Session } from '../test/stack.ts';
-import { approvedNotoBaseline, besu, deployAssetRegistry, deployLeaseGuard, fixture, nodeOf, paladinOf, runId as run, saveEvidence, sdk, startNode, stopNode } from './devnet.ts';
+import { approvedNotoBaseline, besu, deployContracts, mintRd, nodeOf, onLedger, runId as run, saveEvidence, startNode, stopNode } from './devnet.ts';
 import { approvedRdPolicyChange } from '../test/rd-policy-change.ts';
 
 const minutes = (n: number) => n * 60_000;
@@ -69,16 +68,6 @@ async function leaseGuardCall(to: string, fn: string, args: unknown[]): Promise<
   return { error: parsed?.name ?? body.error?.message ?? 'unknown', args: parsed ? [...parsed.args].map(String) : [] };
 }
 
-/** A public contract from a BI Signing Identity, from an S3 fixture. */
-async function deployPublic(from: string, file: string, name: string, data: Record<string, unknown>) {
-  const { abi, bytecode } = fixture(file, name);
-  const bi = paladinOf('bi');
-  const id = await bi.ptx.sendTransaction({ type: sdk.TransactionType.PUBLIC, abi: abi as never, bytecode, function: '', from, data });
-  const receipt = (await bi.pollForReceipt(id, 120_000)) as { success?: boolean; contractAddress?: string; failureMessage?: string } | undefined;
-  if (!receipt?.success) throw new Error(`deploy ${name}: ${receipt?.failureMessage ?? 'no receipt'}`);
-  return receipt.contractAddress!;
-}
-
 type Stack = Awaited<ReturnType<typeof startStack>>;
 interface Barrier {
   state: string;
@@ -111,10 +100,8 @@ describe('fail-closed around a BI outage on the devnet: lease guard and startup 
   const delegated = async () => (await nodes.bi.delegatedLocks(group, hook)).map((l) => l.toLowerCase());
 
   beforeAll(async () => {
-    const registry = await deployAssetRegistry('bi', `${run}/bi-outage/asset-registry`, rdSigningIdentities.registrar);
-    leaseGuard = await deployLeaseGuard(`${run}/bi-outage/lease-guard`);
-    const settlementGuard = await deployPublic(rdSigningIdentities.deployment, 'SettlementDeadlineGuard.sol', 'SettlementDeadlineGuard', { registry_: registry });
-    factory = await deployPublic(rdSigningIdentities.deployment, 'RestrictedAtomFactory.sol', 'RestrictedAtomFactory', { guard_: settlementGuard });
+    const contracts = await deployContracts('bi-outage');
+    ({ leaseGuardAddress: leaseGuard, atomFactoryAddress: factory } = contracts);
     rtgs = await startMockRtgs();
     await rtgs.app.listen({ host: '127.0.0.1', port: 0 });
     const mockRtgs = mockRtgsAdapter(`http://127.0.0.1:${(rtgs.app.server.address() as AddressInfo).port}`, apiToken);
@@ -129,11 +116,10 @@ describe('fail-closed around a BI outage on the devnet: lease guard and startup 
         peers: createPeerDirectory(['bri', 'mandiri', 'bca'].map((id) => peerEntry(credentials(id), 'https://127.0.0.1:1'))),
       },
       {
-        assetRegistryAddress: registry,
+        ...contracts,
         registryPollMs: 2000,
         ledgerPollMs: 1000,
         notoBaseline: await approvedNotoBaseline(),
-        leaseGuardAddress: leaseGuard,
         // Renewed when the barrier reaches READY and then hourly here, so T17-A's short lease is not renewed under it.
         leaseRenewMs: minutes(60),
         leaseValidMs: minutes(60),
@@ -153,7 +139,7 @@ describe('fail-closed around a BI outage on the devnet: lease guard and startup 
     );
     expect(instance).toMatchObject({ status: 'ACTIVE' });
     ({ noto, hook, instanceId } = instance);
-    group = { id: instance.steps.find((s: { step: string }) => s.step === 'create-hook-group').verification.groupId, address: instance.group };
+    ({ group } = onLedger(instance));
 
     wallet.bri = (await nodes.bi.resolveSigningIdentity(`${briSettlement}@bri`)).toLowerCase();
     wallet.mandiri = (await nodes.bi.resolveSigningIdentity(toMandiri)).toLowerCase();
@@ -161,16 +147,8 @@ describe('fail-closed around a BI outage on the devnet: lease guard and startup 
       expect(await approvedRdPolicyChange(bi.app, admin, approver, { change: 'eligibility', organizationId: org, wallet: `${org}.rd.settlement`, eligible: true }, minutes(2))).not.toBeNull();
     }
     // RD for Bank BRI, funded on Mock RTGS like an issuance, so BI's reconciliation stays clean: T = S.
-    const key = keccakText(`${run}/bi-outage/issuance`);
     await mockRtgs.move({ reference: `${run}.bi-outage.funding`, type: 'debit', account: 'giro.bri', amount: String(MINTED) });
-    await nodes.bi.sendToHook(`${run}/bi-outage/register`, group, hook, rdSigningIdentities.conversionRegistrar, 'registerConversionReference', [
-      key,
-      0,
-      wallet.bri,
-      String(MINTED),
-      keccakText(`${run}/bi-outage/rtgs`),
-    ]);
-    await nodes.bi.mintNoto(`${run}/bi-outage/mint`, noto, rdSigningIdentities.minter, `${briSettlement}@bri`, String(MINTED), key);
+    await mintRd(nodes.bi, `${run}/bi-outage/issuance`, onLedger(instance), 'bri', MINTED);
     await until(() => nodes.bri.notoBalance(noto, briSettlement), (b) => b === String(MINTED));
     const ready = await until(barrier, (b) => b.state === 'READY' && b.lease.renewedAt !== null);
     evidence.setup = { leaseGuard, factory, noto, hook, instanceId, barrier: ready };
@@ -216,8 +194,8 @@ describe('fail-closed around a BI outage on the devnet: lease guard and startup 
     const owners = [wallet.bri, wallet.mandiri];
 
     // A fully delegated leg, prepared while BI is up: Bank BRI's RD to Bank Mandiri, through an atom only Bank BRI executes.
-    const { lockId } = await nodes.bri.lockNoto(`${ref}/lock`, noto, briSettlement, String(atomAmount));
-    const prepared = await nodes.bri.prepareUnlock(`${ref}/prepare`, noto, briSettlement, lockId, [{ to: toMandiri, amount: String(atomAmount) }]);
+    const prepared = await nodes.bri.createTransferLock(`${ref}/lock`, noto, briSettlement, [{ to: toMandiri, amount: String(atomAmount) }], '0x');
+    const { lockId } = prepared;
     const executor = atomSigningIdentity('bri', ref);
     const executorAddress = await nodes.bri.resolveSigningIdentity(executor);
     const { atom } = await nodes.bri.createAtom(

@@ -16,7 +16,7 @@ export interface AtomExpectation {
   receive: { noto: string; owner: string; amount: string }[];
   /** The legs this party prepared: the atom must spend and release each exactly as Noto prepared it. */
   give: Pick<PreparedLock, 'noto' | 'lockId' | 'spendCall' | 'cancelCall'>[];
-  /** This party's per-atom Signing Identity address, which must both execute and cancel. */
+  /** This party's per-atom Signing Identity address, which must both execute and cancel; only cancel when `executors` names who executes. */
   identity: string;
   /** The configured RestrictedAtomFactory (ATOM_FACTORY_ADDRESS), which must have deployed the atom. */
   factory: string | undefined;
@@ -93,7 +93,7 @@ export async function verifyAtom(paladin: PaladinAdapter, besu: BesuAdapter | un
     const total = states.filter((s) => same(s.owner, owner)).reduce((sum, s) => sum + BigInt(s.amount), 0n);
     if (total !== BigInt(amount)) problems.push(`the atom pays ${total} of ${noto} to ${owner}, not ${amount}`);
   }
-  if (!atom.executors.some((e) => same(e, expected.identity))) problems.push('this party cannot execute the atom');
+  if (!expected.executors && !atom.executors.some((e) => same(e, expected.identity))) problems.push('this party cannot execute the atom');
   if (!atom.cancellers.some((c) => same(c, expected.identity))) problems.push('this party cannot cancel the atom');
   const sameSet = (a: string[], b: string[]) => a.length === b.length && b.every((x) => a.some((y) => same(x, y)));
   if (expected.executors && !sameSet(atom.executors, expected.executors)) problems.push('the executors are not exactly the agreed parties');

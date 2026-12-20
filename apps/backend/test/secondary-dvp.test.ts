@@ -19,7 +19,7 @@ import { scriptedPaladin, type PaladinScript } from './scripted-paladin.ts';
 import type { Session } from './stack.ts';
 
 const minute = 60_000;
-const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [] };
+const calendar = { identifier: 'IDJA', version: 1, effectiveDate: '2026-01-01', timezone: 'Asia/Jakarta', businessDays: [1, 2, 3, 4, 5], holidays: [], cutOffWarning: '23:59' };
 const unitsPerRupiah = 10_000n;
 const NOMINAL = 1_000_000_000n; // Rp1 bn: 1,000 SBN Denominations
 // Worked from the spec formulas (test/trade-pricing.test.ts): settlement 2027-03-15 at 99.25, coupon 6.5% from 2027-01-15.
@@ -111,7 +111,8 @@ beforeAll(async () => {
   // An SBN Series through BI's saga, approved by the BI Approver and the Issuer Representative; every bank learns of it
   // from AssetRegistry and reads its terms from its own IPFS node.
   const issuer = await s.bi.stack.signIn('bi.issuer-rep');
-  const product = (await post(s.bi, '/v1/products', s.biOperator, { name: 'SBN DvP', preset: 'SBN', contractModule: 'fixed-coupon-module/1.0.0' })).json();
+  const product = (await post(s.bi, '/v1/products', s.biOperator, { name: 'SBN DvP', preset: 'SBN', contractModule: 'cashflow-module/1.0.0' })).json();
+  await post(s.bi, `/v1/products/${product.id}/approve`, s.biApprover);
   const created = (
     await post(s.bi, '/v1/series', s.biOperator, {
       productId: product.id,
@@ -215,6 +216,9 @@ describe("BI's DFABI policy, behind maker-checker: a Series' market status and a
     expect(changes.map((c) => c.change)).toContainEqual({ change: 'eligibility', organizationId: 'mandiri', eligible: true });
     expect(dfabiHook().marketOpen).toBe(true);
     expect(dfabiHook().eligible).toEqual(new Set([holding('bri'), holding('mandiri')]));
+    // Two persons also say which RD Wallet each of them is paid in, never the key that lists the payments.
+    const { payees } = s.ledger.moduleOf(dfabiHook(), 'CashflowModule')!;
+    for (const org of ['bri', 'mandiri']) expect(payees.get(holding(org))).toBe(s.ledger.addressOf(org, `${org}.rd.settlement`));
   });
 
   it('changes made at the same time both land, each under the next version', async () => {
@@ -247,14 +251,17 @@ describe("BI's DFABI policy, behind maker-checker: a Series' market status and a
     expect((await post(s.bi, '/v1/instructions', s.biOperator, { operation: 'dfabi.market-status', payload: { seriesCode: series.seriesCode, open: false } })).statusCode).toBe(403);
     const rd = await post(s.bi, '/v1/instructions', policyAdmin, { operation: 'dfabi.eligibility', payload: { seriesCode: 'RD', organizationId: 'bri', eligible: true } });
     expect(rd.json()).toMatchObject({ type: 'urn:rd-v2:problem:not-a-dfabi-series' });
+    // A bank that never had an RD Wallet cannot be paid, so it never becomes a holder.
+    const unpaid = await post(s.bi, '/v1/instructions', policyAdmin, { operation: 'dfabi.eligibility', payload: { seriesCode: series.seriesCode, organizationId: 'bca', eligible: true } });
+    expect(unpaid.json()).toMatchObject({ type: 'urn:rd-v2:problem:rd-wallet-not-eligible' });
     expect(dfabiHook().marketOpen).toBe(true);
   });
 });
 
-describe('a Series paused and a bank frozen from the app, behind maker-checker', () => {
+describe('a Series paused and a bank frozen or suspended from the app, behind maker-checker', () => {
   /** Bank BRI sends Rp1 bn of the Series to Bank Mandiri on its own node. */
   const transfer = () =>
-    scriptedPaladin(s.briScript, s.ledger).transferNoto(`test/transfer-${randomUUID()}`, series.noto, 'bri.dfabi.holding', 'mandiri.dfabi.holding@mandiri', (NOMINAL * unitsPerRupiah).toString(), '0x');
+    scriptedPaladin(s.briScript, s.ledger).transferNoto(`test/transfer-${randomUUID()}`, series.noto, 'bri.dfabi.holding', 'mandiri.dfabi.holding@mandiri', (NOMINAL * unitsPerRupiah).toString(), `0x${'ab'.repeat(32)}`);
   const pauses = async () =>
     (await s.bi.stack.app.inject({ method: 'GET', url: '/v1/dfabi/pauses', cookies: policyAdmin.cookies })).json() as { id: string; seriesCode: string; reason: string; incidentId: string | null; appliedOnLedger: boolean }[];
   const pauseHeldBy = (reason: string) => until(pauses, (ps) => ps.some((p) => p.reason === reason && p.appliedOnLedger)).then((ps) => ps.find((p) => p.reason === reason)!);
@@ -279,6 +286,30 @@ describe('a Series paused and a bank frozen from the app, behind maker-checker',
       s.ledger.balances.get(series.noto)!.set(holding(org), amount);
       dfabiHook().mirror.set(holding(org), amount);
     }
+  });
+
+  it('a suspended bank sends and locks no DFABI, still receives it, and can send again once released', async () => {
+    const suspend = (suspended: boolean) => instruct(s.bi, policyAdmin, s.biApprover, 'dfabi.suspension', { seriesCode: series.seriesCode, organizationId: 'bri', suspended });
+    const held = { bri: dfabiHeld('bri'), mandiri: dfabiHeld('mandiri') };
+    const restore = () => {
+      for (const [org, amount] of Object.entries(held)) {
+        s.ledger.balances.get(series.noto)!.set(holding(org), amount);
+        dfabiHook().mirror.set(holding(org), amount);
+      }
+    };
+    const { id } = await suspend(true);
+    await until(() => change(id), (status) => status === 'APPLIED');
+    expect(dfabiHook().suspended).toEqual(new Set([holding('bri')]));
+    await expect(transfer()).rejects.toThrow('WalletSuspended');
+    s.ledger.fund(series.noto, holding('mandiri'), NOMINAL * unitsPerRupiah);
+    await scriptedPaladin({ node: 'mandiri', blockHeight: 1 }, s.ledger).transferNoto(`test/transfer-${randomUUID()}`, series.noto, 'mandiri.dfabi.holding', 'bri.dfabi.holding@bri', (NOMINAL * unitsPerRupiah).toString(), `0x${'ab'.repeat(32)}`);
+    expect(dfabiHeld('bri')).toBe(held.bri + NOMINAL * unitsPerRupiah);
+
+    const released = await suspend(false);
+    await until(() => change(released.id), (status) => status === 'APPLIED');
+    expect(dfabiHook().suspended).toEqual(new Set());
+    await transfer();
+    restore();
   });
 
   it('a change still waiting is never applied after a later one of the same kind and bank', async () => {

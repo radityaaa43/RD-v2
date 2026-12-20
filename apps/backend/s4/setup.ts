@@ -1,6 +1,6 @@
 // What every S4 use case stands on, made through the deployed stacks the way their Users would: BI's Business Calendar, the
 // RD Asset Instance (one per AssetRegistry: the first run deploys it, later runs reuse it), the RD eligibility of the party
-// banks' and BI's Wallets, and RD issued to a bank's RD Settlement Wallet. Bank BCA is never made eligible and holds nothing:
+// banks' Wallets, and RD issued to a bank's RD Settlement Wallet. Bank BCA is never made eligible and holds nothing:
 // it is the non-party bank of every S4 scenario.
 import { expect } from 'vitest';
 import { wibDate } from '../src/business-calendar.ts';
@@ -35,7 +35,7 @@ export const groupOf = (i: Instance): HookGroup => ({ id: i.steps.find((s) => s.
 export async function ensureCalendar(u: Users) {
   const held = async (user: User) => ((await user.get('/v1/calendar-versions?limit=10')).body.items ?? []).length > 0;
   if (!(await held(u.bi.operator))) {
-    const proposed = await u.bi.operator.post('/v1/calendar-changes', { businessDays: [1, 2, 3, 4, 5], holidays: [] });
+    const proposed = await u.bi.operator.post('/v1/calendar-changes', { businessDays: [1, 2, 3, 4, 5], holidays: [], cutOffWarning: '23:59' });
     expect(proposed.status, JSON.stringify(proposed.body)).toBe(201);
     expect((await u.bi.approver.post(`/v1/calendar-changes/${proposed.body.id}/approve`)).status).toBe(200);
   }
@@ -136,8 +136,9 @@ export interface Series {
 
 /** A new SRBI Product and its Series through BI's saga, with an approved Tranche of Rp50 bn; every bank discovers it. */
 export async function deployedSeries(u: Users, name: string, tokenSymbol: string): Promise<Series> {
-  const product = await u.bi.operator.post('/v1/products', { name: `${name} ${runId}`, preset: 'SRBI', contractModule: 'discount-module/1.0.0' });
+  const product = await u.bi.operator.post('/v1/products', { name: `${name} ${runId}`, preset: 'SRBI', contractModule: 'cashflow-module/1.0.0' });
   expect(product.status, JSON.stringify(product.body)).toBe(201);
+  expect((await u.bi.approver.post(`/v1/products/${product.body.id}/approve`)).status).toBe(200);
   const made = await u.bi.operator.post('/v1/series', { productId: product.body.id, terms: { name: `${name} ${runId}`, tokenSymbol, issueDate: wibDate(new Date()), maturityDate: '2027-07-09' } });
   expect(made.status, JSON.stringify(made.body)).toBe(201);
   expect((await u.bi.operator.post(`/v1/series/${made.body.id}/submit`)).status).toBe(200);

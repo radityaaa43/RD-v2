@@ -2,6 +2,7 @@
 // S3). Both backends talk to their own real Paladin node and to each other over mTLS; BI reaches the real Mock RTGS
 // service. Bank BRI burn-locks its own RD on its node and delegates the lock to bi.rd.redemption; BI burns it on its node
 // and credits the Giro Account only on the canonical burn. Bank Mandiri's node is no party and holds nothing of it.
+import { readFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { besuAdapter } from '../src/besu.ts';
@@ -10,11 +11,12 @@ import { rdSigningIdentities } from '../src/instances.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { mockRtgsAdapter, type MockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { buildApp } from '../src/app.ts';
-import { paladinAdapter, type HookGroup, type HookMethod } from '../src/paladin.ts';
+import { paladinAdapter, type HookGroup } from '../src/paladin.ts';
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { clock, credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
+import { approvedRdPolicyChange } from '../test/rd-policy-change.ts';
 import { seedPassword, type Session } from '../test/stack.ts';
-import { approvedNotoBaseline, deployAssetRegistry, deployLeaseGuard, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
+import { type Abi, approvedNotoBaseline, deployContracts, fn, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 
 const bi = nodeOf('bi');
 const bri = nodeOf('bri');
@@ -71,11 +73,11 @@ describe('RD Redemption between BI and Bank BRI on the devnet', () => {
   const held = { burn: false };
 
   beforeAll(async () => {
-    const registry = await deployAssetRegistry('bi', `${run}/redemption/asset-registry`, rdSigningIdentities.registrar);
+    const contracts = await deployContracts('redemption');
     rtgs = await startMockRtgs();
     await rtgs.app.listen({ host: '127.0.0.1', port: 0 });
     mockRtgs = mockRtgsAdapter(`http://127.0.0.1:${(rtgs.app.server.address() as AddressInfo).port}`, apiToken);
-    const polling = { assetRegistryAddress: registry, registryPollMs: 2000, ledgerPollMs: 1000 };
+    const polling = { ...contracts, registryPollMs: 2000, ledgerPollMs: 1000 };
     [biStack, briStack] = await Promise.all([
       startPeerStack(
         'bi',
@@ -86,7 +88,7 @@ describe('RD Redemption between BI and Bank BRI on the devnet', () => {
           ipfs: ipfsAdapter(bi.ipfsUrl),
           mockRtgs,
         },
-        { ...polling, notoBaseline: await approvedNotoBaseline(), leaseGuardAddress: await deployLeaseGuard(`${run}/redemption/lease-guard`), reconciliationIntervalMs: 5000 },
+        { ...polling, notoBaseline: await approvedNotoBaseline(), reconciliationIntervalMs: 5000 },
       ),
       startPeerStack('bank', briCreds, { paladin: briPaladin }, polling),
     ]);
@@ -117,6 +119,9 @@ describe('RD Redemption between BI and Bank BRI on the devnet', () => {
       [id],
     );
     group = { id: rows[0]!.id, address: instance.group };
+    // RD is minted only to an eligible Wallet (spec §4.2).
+    const eligibility = { change: 'eligibility', organizationId: 'bri', wallet: 'bri.rd.settlement', eligible: true };
+    expect(await approvedRdPolicyChange(biStack.stack.app, await biStack.stack.signIn('bi.policy-admin'), biApprover, eligibility, minutes(2))).not.toBeNull();
     await until(
       async () => (await briStack.stack.app.inject({ method: 'GET', url: '/v1/asset-registry', cookies: briOperator.cookies })).json().items,
       (items: { status: string }[]) => items?.some((i) => i.status === 'ACTIVE'),
@@ -214,12 +219,16 @@ describe('RD Redemption between BI and Bank BRI on the devnet', () => {
     // real burn's handleDelegateUnlock finds no lock and reverts. The burn itself stays final.
     const owner = await biPaladin.resolveSigningIdentity('bri.rd.settlement@bri');
     const delegate = await biPaladin.resolveSigningIdentity(rdSigningIdentities.redemption);
-    await biPaladin.sendToHook(`${run}/t13b/forged-callback`, group, hook, notary, 'handleDelegateUnlock' as HookMethod, [
-      delegate,
-      lockId,
-      [{ to: owner, amount }],
-      '0x',
-    ]);
+    const { abi } = JSON.parse(readFileSync(new URL('../contracts/RdCoreHook.json', import.meta.url), 'utf8')) as { abi: Abi };
+    const forged = await paladinOf('bi').pgroup.sendTransaction({
+      domain: 'pente',
+      group: group.id,
+      from: notary,
+      to: hook,
+      function: fn(abi, 'handleDelegateUnlock') as never,
+      input: [delegate, lockId, [{ to: owner, amount }], '0x'],
+    });
+    expect(await paladinOf('bi').pollForReceipt(forged, minutes(2))).toMatchObject({ success: true });
     held.burn = false;
 
     const redeemed = await until(() => atBi(requestId), (c) => c?.status === 'REDEEMED', minutes(8));
@@ -248,7 +257,7 @@ describe('RD Redemption between BI and Bank BRI on the devnet', () => {
 
     // A non-recovery identity, even BI's Policy Administrator, cannot correct the mirror.
     await expect(
-      biPaladin.sendToHook(`${run}/t29/forged-correction`, group, hook, rdSigningIdentities.policyAdmin, 'correctMirror', [[], [{ wallet: owner, amount: '-1000000000' }]]),
+      biPaladin.sendToHook(`${run}/t29/forged-correction`, group, hook, rdSigningIdentities.policyAdmin, 'correctMirror', [[], [{ wallet: owner, amount: '-1000000000' }], `0x${'1'.repeat(64)}`]),
     ).rejects.toThrow(/Unauthorized|0x82b42900/);
 
     // BI's backend stops; its application database loses the Noto event projection; it restarts on the same database.
