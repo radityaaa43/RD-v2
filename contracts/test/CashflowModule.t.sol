@@ -250,6 +250,27 @@ contract CashflowModuleTest is DfabiCoreHookBase {
         _registerRefused(servicer, ev, list, _holdings(A, B), CashflowModule.InvalidAmount.selector);
         ev.price = 2 * ONE; // an index doubled the principal
         _registerAs(servicer, ev, list, _holdings(A, B));
+        _registerAs(approver, ev, list, _holdings(A, B));
+        assertEq(hook.containerOf(bri, CORPORATE_ACTION), A);
+    }
+
+    /// The servicer alone redeems at par only: at any other price the holders would get what one key says.
+    function test_aRedemptionOffParNeedsTwoKeys() public {
+        _setStatus(AssetRegistry.Status.TRADING_CLOSED);
+        (CashflowModule.CashflowEvent memory ev, EntitlementBatch.Entitlement[] memory list) =
+            _maturity(A / 100, B / 100);
+        ev.price = ONE / 100;
+        _registerRefused(approver, ev, list, _holdings(A, B), CashflowModule.NotProposed.selector);
+        _registerAs(servicer, ev, list, _holdings(A, B));
+        assertEq(hook.containerOf(bri, CORPORATE_ACTION), 0); // proposed only
+        vm.expectRevert();
+        vm.prank(address(hook));
+        module.redeem(MATURITY_EVENT, bri, A);
+        ev.price = ONE / 50; // not what was proposed
+        _registerRefused(approver, ev, list, _holdings(A, B), CashflowModule.NotProposed.selector);
+        ev.price = ONE / 100;
+        _registerAs(approver, ev, list, _holdings(A, B));
+        assertEq(hook.containerOf(bri, CORPORATE_ACTION), A);
     }
 
     function test_aRedemptionIsCorrectedInWhoIsPaidNeverInWhatIsRedeemed() public {

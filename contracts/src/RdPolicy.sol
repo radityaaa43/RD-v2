@@ -207,8 +207,10 @@ contract RdPolicy is HookModule, IRdPolicy {
         }
         // An ordinary transfer with a Wallet of BI answers to no limit on either side.
         if (m.kind == TRANSFER && (biWallet[m.from] || biWallet[m.to])) return;
-        if (r.sized) {
-            Limit memory size = limitOf(m.from == address(0) ? m.to : m.from, r.size);
+        // The limits on one operation are for the banks.
+        address sizedFor = m.from == address(0) ? m.to : m.from;
+        if (r.sized && !biWallet[sizedFor]) {
+            Limit memory size = limitOf(sizedFor, r.size);
             _requireMinimum(r.size, size.min, m.total);
             _requireMaximum(r.size, size.max, m.total);
         }

@@ -222,9 +222,9 @@ contract CashflowModule is HookModule, ISeriesModule {
     // ---- Cash-flow events ----
 
     /// @notice Registers a cash-flow event, or corrects one with the next batch version: a correction keeps everything but
-    ///         the list, and lists only what is not paid yet. A write-down and an early redemption take from the holders, so
-    ///         they need two keys: the servicer's call only proposes them, and they count once the approver makes the same
-    ///         call.
+    ///         the list, and lists only what is not paid yet. A write-down, an early redemption and a redemption that is not
+    ///         at par take from the holders or may, so they need two keys: the servicer's call only proposes them, and they
+    ///         count once the approver makes the same call.
     function registerEvent(
         CashflowEvent calldata ev,
         EntitlementBatch.Entitlement[] calldata entitlements,
@@ -236,7 +236,10 @@ contract CashflowModule is HookModule, ISeriesModule {
             status == AssetRegistry.Status.DEPLOYED || status == AssetRegistry.Status.RETIRED
                 || status == AssetRegistry.Status.COMPROMISED
         ) revert StatusForbids();
-        if (ev.kind == Kind.WRITE_DOWN || ev.kind == Kind.EARLY_REDEMPTION) {
+        if (
+            ev.kind == Kind.WRITE_DOWN || ev.kind == Kind.EARLY_REDEMPTION
+                || (ev.kind == Kind.REDEMPTION && ev.price != ONE)
+        ) {
             bytes32 proposal = keccak256(abi.encode(ev, entitlements, holdings));
             if (msg.sender != core.keyOf(core.APPROVER())) {
                 _onlyRole(core.SERVICER());

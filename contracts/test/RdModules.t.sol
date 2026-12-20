@@ -271,6 +271,46 @@ contract RdModulesTest is RdCoreHookBase {
         assertEq(hook.totalSupply(), AMOUNT);
     }
 
+    /// One held lock paid out to several: every leg at once, or nothing.
+    function test_oneHeldLockPaysSeveralAtOnce() public {
+        (, LaterObligation o) = _later();
+        INotoHooks.UnlockRecipient[] memory to = new INotoHooks.UnlockRecipient[](2);
+        to[0] = INotoHooks.UnlockRecipient(mandiri, 3 * SEN);
+        to[1] = INotoHooks.UnlockRecipient(bca, 2 * SEN);
+        _transition(
+            notary,
+            abi.encodeCall(
+                RdCoreHook.onCreateTransferLock,
+                (bri, LOCK, bri, 5 * SEN, to, abi.encode(COLLATERAL), _prepared(NOTO_CREATE_LOCK))
+            )
+        );
+        assertEq(hook.lockedBalanceOf(bri), 5 * SEN);
+        assertEq(hook.incomingOf(mandiri), 3 * SEN);
+        assertEq(hook.incomingOf(bca), 2 * SEN);
+
+        INotoHooks.UnlockRecipient[] memory other = new INotoHooks.UnlockRecipient[](1);
+        other[0] = to[0]; // a leg left out
+        vm.startPrank(operator);
+        vm.expectRevert(CoreHook.InvalidDelegate.selector);
+        o.payOut(LOCK, other, _spend(LOCK));
+        other = new INotoHooks.UnlockRecipient[](2);
+        (other[0], other[1]) = (to[1], INotoHooks.UnlockRecipient(mandiri, 4 * SEN)); // more for one
+        vm.expectRevert(CoreHook.InvalidDelegate.selector);
+        o.payOut(LOCK, other, _spend(LOCK));
+        vm.stopPrank();
+
+        _transitionOn(address(o), operator, abi.encodeCall(o.payOut, (LOCK, to, _spend(LOCK))));
+        assertEq(hook.balanceOf(mandiri), 3 * SEN);
+        assertEq(hook.balanceOf(bca), 2 * SEN);
+        assertEq(hook.balanceOf(bri), AMOUNT - 5 * SEN);
+        assertEq(hook.incomingOf(mandiri) + hook.incomingOf(bca), 0);
+        assertEq(hook.lockedBalanceOf(bri), 0);
+        assertEq(hook.totalSupply(), AMOUNT);
+        vm.prank(operator);
+        vm.expectRevert(CoreHook.InvalidDelegate.selector);
+        o.payOut(LOCK, to, _spend(LOCK)); // once
+    }
+
     function test_aLockHandedOverIsNoLongerTheModulesToSpend() public {
         (, LaterObligation o) = _later();
         _collateralLock(LOCK, SEN);

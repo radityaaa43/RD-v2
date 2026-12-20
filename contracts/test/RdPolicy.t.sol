@@ -258,6 +258,18 @@ contract RdPolicyTest is RdCoreHookBase {
         }
     }
 
+    /// What BI issues to a Wallet of its own answers to the maximum in circulation, not to the banks' limit.
+    function test_theIssuanceLimitIsForBanksOnly() public {
+        _setLimit(RdPolicy.LimitType.ISSUANCE, 0, M);
+        _setLimit(RdPolicy.LimitType.CIRCULATION, 0, 5 * M);
+        Movement memory m = Movement(ISSUANCE, address(0), treasury, 5 * M, 5 * M, 0, 5 * M, 5 * M);
+        _asked(m, "");
+        m.supplyAfter = 5 * M + SEN;
+        _asked(m, _above(RdPolicy.LimitType.CIRCULATION));
+        (m.to, m.supplyAfter) = (bri, 5 * M);
+        _asked(m, _above(RdPolicy.LimitType.ISSUANCE));
+    }
+
     function _asked(Movement memory m, bytes memory err) internal {
         if (err.length > 0) vm.expectRevert(err);
         policy.check(m);
