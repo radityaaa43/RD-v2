@@ -3,6 +3,7 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
+import { id } from 'ethers';
 import { isLedgerRevert, namedReverts, paladinAdapter } from '../src/paladin.ts';
 
 describe('named reverts', () => {
@@ -10,6 +11,18 @@ describe('named reverts', () => {
     expect(namedReverts('PD012221: No error ABI available to decode 0x33d29c8c')).toBe('PD012221: No error ABI available to decode 0x33d29c8c (TradingCutoffPassed)');
     expect(namedReverts('PD012221: No error ABI available to decode 0x41875f2a')).toContain('(InsideFreezeWindow)');
     expect(namedReverts('reverted: 0x70f65caa')).toContain('(DeadlinePassed)');
+  });
+
+  it('names an error that carries arguments, as the node gives it in full', () => {
+    const wallet = '9d23197291675293f92b31a5f1e2b22b673224bf';
+    const given = `transaction reverted: Optional[0xbfc6c337${wallet.padStart(64, '0')}]`;
+    const named = namedReverts(given);
+    expect(named.toLowerCase()).toMatch(new RegExp(`^transaction reverted: optional\\[0xbfc6c337 \\([a-z]+\\(0x${wallet}\\)\\)\\]$`));
+    expect(namedReverts(named)).toBe(named);
+    const belowHolding = `${id('BelowMinimum(uint8)').slice(0, 10)}${'3'.padStart(64, '0')}`;
+    expect(namedReverts(belowHolding)).toContain('(BelowMinimum(3))');
+    // Something else of the same length stays as it is.
+    expect(namedReverts(`0xdeadbeef${'3'.padStart(64, '0')}`)).toBe(`0xdeadbeef${'3'.padStart(64, '0')}`);
   });
 
   it('names a DFABI core hook error and leaves an unknown selector as it is', () => {

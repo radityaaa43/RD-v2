@@ -5,7 +5,7 @@ import { createRequire } from 'node:module';
 import type paladinSdk from '@lfdecentralizedtrust/paladin-sdk';
 import { Algorithms, notoConstructorABI, SignPayloads, TransactionType, Verifiers } from '@lfdecentralizedtrust/paladin-sdk';
 import type { ITransactionInput } from '@lfdecentralizedtrust/paladin-sdk';
-import { AbiCoder, dataSlice, encodeBytes32String, id as eventTopic, Interface, keccak256, type JsonFragment, Signature, ZeroAddress } from 'ethers';
+import { AbiCoder, dataSlice, encodeBytes32String, ErrorFragment, id as eventTopic, Interface, keccak256, type JsonFragment, Signature, ZeroAddress } from 'ethers';
 
 // The SDK is CommonJS exporting its client as `exports.default`. Node and Vitest disagree on what a default import of it
 // gives; require gives the same everywhere.
@@ -547,16 +547,17 @@ const fragment = (abi: JsonFragment[], name: string) => {
 
 /** SettlementDeadlineGuard's errors (spec §4.6): not in an exported artifact, the guard is deployed by the S3 fixture and CI. */
 const guardErrors = ['InstanceNotRegistered(bytes32)', 'InstanceCompromised(bytes32)', 'InstanceSuspended(bytes32)', 'NotReached()', 'DeadlinePassed()', 'TradingCutoffPassed()', 'InsideFreezeWindow()', 'NotMatured()'];
-/** Error name by selector, for every error of our contracts a settlement can revert with. */
-const errorNames = new Map(
+/** Error by selector, for every error of our contracts a settlement can revert with. */
+const errorsBySelector = new Map(
   [...guardErrors, ...[...Object.values(groupContracts), atomFactory, restrictedAtom, leaseGuard, artifact('AwardPayments'), artifact('MandateGuard')].flatMap((a) => new Interface(a.abi).fragments.filter((f) => f.type === 'error').map((f) => f.format('sighash')))].map(
-    (signature) => [eventTopic(signature).slice(0, 10), signature.slice(0, signature.indexOf('('))],
+    (signature) => [eventTopic(signature).slice(0, 10), ErrorFragment.from(`error ${signature}`)],
   ),
 );
 
 /**
  * A failure text with each raw error selector named: Paladin reports a revert it has no ABI for as
- * `PD012221: No error ABI available to decode 0x33d29c8c`, which becomes `… 0x33d29c8c (TradingCutoffPassed)`.
+ * `PD012221: No error ABI available to decode 0x33d29c8c`, which becomes `… 0x33d29c8c (TradingCutoffPassed)`. An error with
+ * arguments comes with them behind its selector, and becomes `0x… (BelowMinimum(3))`.
  */
 /**
  * Whether a write failed because the ledger refused it: the adapter's submit throws "<key>: reverted: …" for a failed
@@ -565,7 +566,12 @@ const errorNames = new Map(
  */
 export const isLedgerRevert = (err: unknown): boolean => err instanceof Error && (/(^|: )(reverted: |PD012216|PD012221)/.test(err.message) || isLedgerRevert(err.cause));
 
-export const namedReverts = (failure: string) => failure.replace(/0x[0-9a-fA-F]{8}\b(?! \()/g, (selector) => (errorNames.has(selector.toLowerCase()) ? `${selector} (${errorNames.get(selector.toLowerCase())})` : selector));
+export const namedReverts = (failure: string) =>
+  failure.replace(/(0x[0-9a-fA-F]{8})((?:[0-9a-fA-F]{64})*)\b(?! \()/g, (data: string, selector: string, args: string) => {
+    const error = errorsBySelector.get(selector.toLowerCase());
+    if (!error || (error.inputs.length > 0) !== (args !== '')) return data;
+    return `${selector} (${error.name}${args && `(${AbiCoder.defaultAbiCoder().decode(error.inputs, `0x${args}`).join(', ')})`})`;
+  });
 
 // Upstream v1.0.1-rc.2 public ABI the adapter reads: Noto's configuration.
 const notoBuildConfig = { type: 'function', name: 'buildConfig', stateMutability: 'view', inputs: [{ name: 'data', type: 'bytes' }], outputs: [{ name: '', type: 'bytes' }] };

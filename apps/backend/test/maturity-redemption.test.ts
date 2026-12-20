@@ -204,7 +204,7 @@ describe('the Redemption of an SBN Series at Maturity', () => {
     // Lowered between the check and the mint, which no check before the debit can see.
     await setCirculationLimit(s.bi.stack.app, policyAdmin, s.biApprover, '100');
     await hours(true);
-    await fundingFailure(/stopped after 5 refusals.*AboveMaximum\(CIRCULATION\)/);
+    await fundingFailure(/stopped after 5 refusals.*AboveMaximum\(0\)/);
     expect(await rtgs('government.rkun')).toBe(100_000_000_000_000_000n - held);
     expect(mints()).toBe(mintsBefore);
     // Nobody ends the funding's attempt by hand, deadline passed or not: it holds no lock or atom, and its mint may still land.

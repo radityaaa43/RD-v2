@@ -326,7 +326,9 @@ export function transfers({ pool, engine, paladin, organization, chainId, servic
       // What only the ledger tells: another transfer goes first, the RD is gone, or too little would be left of it.
       const why = /NotNext/.test(sent.failure) ? 'Behind another transfer of this bank' : /PD200005|BelowMinimum/.test(sent.failure) ? 'Not enough RD' : undefined;
       if (why) return t.settle_or_reject ? update(pool, t.id, 'REJECTED', why) : enqueue(t, noto, paladin, why);
-      return update(pool, t.id, 'FAILED', sent.failure);
+      // Refused for the payee, by its maximum balance (3) or by its Wallet: which of them, and what it holds, is not this bank's to know.
+      const payee = await addressOf(`${t.counterparty_wallet}@${t.counterparty}`, paladin);
+      return update(pool, t.id, 'FAILED', new RegExp(`AboveMaximum\\(3\\)|\\(${payee}\\)`, 'i').test(sent.failure) ? 'Its payee cannot receive RD now' : sent.failure);
     }
     const { rows } = await pool.query<{ block_number: string }>('SELECT block_number FROM ledger_event WHERE listener = $1 AND transaction_hash = $2', [
       notoTransfersListener(noto),

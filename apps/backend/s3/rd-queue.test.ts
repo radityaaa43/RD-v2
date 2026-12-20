@@ -151,6 +151,34 @@ describe('the RD payment queue on the devnet', () => {
     Object.assign(evidence, { around, paidFirst, paid });
   }, minutes(12));
 
+  test('a transfer the node refuses waits when the bank would keep too little, and fails without a word on the payee when that one may not receive it', async () => {
+    const limits = async (maximumBalance: bigint, minimumBalance: bigint) =>
+      expect(
+        await approvedRdPolicyChange(
+          bi.stack.app, admin, approver,
+          { change: 'limits', limits: { totalCirculation: '0', perIssuance: '0', perRedemption: '0', perTransfer: '0', maximumBalance: String(maximumBalance), minimumBalance: String(minimumBalance) } },
+          minutes(2),
+        ),
+      ).not.toBeNull();
+    await mintRd(nodes.bi, `${run}/rd-queue/minimum`, rd, 'bri', 2n * RP_100K);
+    await until(held, (b) => b.bri === 2n * RP_100K);
+    await limits(0n, RP_100K);
+    const ends = (t: Transfer) => !['PENDING', 'UNKNOWN', 'QUEUED'].includes(t.status);
+    const rejected = await reach(await pay(2n * RP_100K, { settleOrReject: true }), ends);
+    expect(rejected).toMatchObject({ status: 'REJECTED', failure: 'Not enough RD' });
+    const id = await pay(2n * RP_100K);
+    await waiting(id, /^Not enough RD$/);
+    await instruct(bri, briOperator, briApprover, 'rd.transfer.cancel', { transferId: id, reason: 'Paid in another way' });
+    await reach(id, (t) => t.status === 'CANCELLED');
+
+    await limits((await held()).mandiri, 0n);
+    const refused = await reach(await pay(2n * RP_100K), ends);
+    expect(refused).toMatchObject({ status: 'FAILED', failure: 'Its payee cannot receive RD now' });
+    await limits(0n, 0n);
+    await reach(await pay(2n * RP_100K), (t) => t.status === 'SETTLED');
+    evidence.refusedByTheNode = { rejected, refused };
+  }, minutes(12));
+
   test('the obligation module is replaced while a transfer waits, which is then cancelled by its bank', async () => {
     const id = await pay(3n * RP_100K);
     await waiting(id, /Not enough RD/);

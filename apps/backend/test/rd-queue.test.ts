@@ -165,6 +165,22 @@ describe('the RD payment queue', () => {
     await settled(await pay('mandiri', 5n));
   });
 
+  it('fails at once when its payee cannot receive it, and tells the payer no more than that', async () => {
+    fund(5n);
+    const refused = async () => (await reach(await pay('mandiri', 5n), (t) => t.status === 'FAILED')).failure;
+    await maximum(String((held('mandiri') + 1n) * RP));
+    expect(await refused()).toBe('Its payee cannot receive RD now');
+    await maximum('0');
+    const eligibility = (organizationId: string, eligible: boolean) => policy({ change: 'eligibility', organizationId, wallet: `${organizationId}.rd.settlement`, eligible });
+    await eligibility('mandiri', false);
+    expect(await refused()).toBe('Its payee cannot receive RD now');
+    await eligibility('mandiri', true);
+    await eligibility('bri', false);
+    expect(await refused()).toMatch(/NotEligible/);
+    await eligibility('bri', true);
+    await settled(await pay('mandiri', 5n));
+  });
+
   it('moves in the queue by two persons and a signature, and an urgent one stays urgent', async () => {
     const [a, b] = [await pay('mandiri', 5n), await pay('bca', 5n)];
     await queued(a, /Not enough RD/);
