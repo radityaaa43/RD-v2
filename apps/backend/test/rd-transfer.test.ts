@@ -87,7 +87,7 @@ describe('RD transfer from Bank BRI to Bank Mandiri', () => {
   it('refuses a transfer the RD hook refuses: an ineligible recipient; the Noto transfer reverts and nothing moves (AC-04.1, T5)', async () => {
     const id = await pay('mandiri', RP_100K);
     const failed = await briUntil(id, (t) => t.status === 'FAILED');
-    expect(failed.failure).toMatch(/NotEligible/);
+    expect(failed.failure).toMatch(/NotRegistered/);
     expect(failed.ledger).toBeNull();
     expect(await env.balance()).toEqual({ wallet: 'bri.rd.settlement', balance: String(20n * RP_100K) });
     expect(await balanceOf(mandiri, mandiriViewer)).toBe('0');

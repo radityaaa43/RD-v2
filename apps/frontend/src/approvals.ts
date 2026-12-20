@@ -128,6 +128,8 @@ const instructionKinds: Record<string, { view?: View; subject: (p: PendingInstru
   'rd.conversion-pause.lift': { view: 'reconciliation', subject: (p) => p.reason ?? '' },
   // The BI Approver cannot open Policies & limits: the subject names the whole change.
   'rd.policy.change': { view: 'approvals', subject: policyChange },
+  'rd.module.replace': { view: 'policy', subject: (p) => p.reason ?? '' },
+  'rd.module.cancel': { view: 'policy', subject: (p) => p.reason ?? '' },
   'rd.issuance.void': { view: 'conversions', subject: () => 'Compensation step' },
   'rd.issuance.reversal': { view: 'conversions', subject: () => 'Compensation step' },
   'coupon-event.retry': { view: 'asset-servicing', subject: () => 'Manual payment override' },

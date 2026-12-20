@@ -8,6 +8,7 @@ import {
     DVP_CASH,
     FEE,
     ISSUANCE,
+    NETTING,
     PRINCIPAL,
     PROCEEDS_SWEEP,
     PUAB_DISBURSE,
@@ -198,13 +199,14 @@ contract RdPolicyTest is RdCoreHookBase {
 
     /// Asks the policy directly, as the hook: one rule broken at a time.
     function test_theRulesOfEachKind() public {
-        Row[11] memory rows = [
+        Row[12] memory rows = [
             Row(ISSUANCE, true, true, true, false, true, true, false, true),
             Row(REDEMPTION, true, true, true, false, false, true, true, false),
             Row(TRANSFER, false, true, true, true, true, true, true, true),
             Row(PUAB_DISBURSE, false, true, true, true, true, true, true, true),
             Row(DVP_CASH, false, true, true, true, true, false, true, true),
             Row(AWARD_PAYMENT, false, true, true, true, true, false, true, true),
+            Row(NETTING, false, true, true, true, true, false, true, true),
             Row(PROCEEDS_SWEEP, true, false, false, false, false, false, false, false),
             Row(COUPON, false, false, false, false, true, false, false, false),
             Row(PRINCIPAL, false, false, false, false, false, false, false, false),

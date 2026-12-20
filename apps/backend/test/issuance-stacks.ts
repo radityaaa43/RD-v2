@@ -199,7 +199,7 @@ export async function distributed(pool: pg.Pool, assetInstanceId: string, instan
   );
 }
 
-type IssuanceStacks = Awaited<ReturnType<typeof startIssuanceStacks>>;
+export type IssuanceStacks = Awaited<ReturnType<typeof startIssuanceStacks>>;
 
 /**
  * Makes BI's ledger refuse the first try of every write whose key matches `writes`, and each retry due at once: the flow must

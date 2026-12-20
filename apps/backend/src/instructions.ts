@@ -187,7 +187,7 @@ export async function instructionRoutes(
             [instruction.id, decision === 'approve' ? 'approved' : 'rejected', request.user!.id, signer?.from ?? null, signer?.method ?? null],
           );
           if (!rows[0]) throw new Problem(409, 'instruction-decided', 'Instruction already decided');
-          if (decision === 'approve') await operation.approved?.(client, { ...rows[0], checker_id: request.user!.id }, organization, chainId, now(), ipfs);
+          if (decision === 'approve') await operation.approved?.(client, { ...rows[0], checker_id: request.user!.id }, organization, chainId, now(), ipfs, peers);
           await audit(client, request, action, 'allowed', target);
           await client.query('COMMIT');
           return toInstruction(rows[0]);

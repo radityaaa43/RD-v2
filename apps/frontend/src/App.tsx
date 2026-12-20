@@ -27,6 +27,7 @@ import {
   type TermsManifest,
 } from './api.ts';
 import { DfabiPolicySection } from './dfabi-policy-section.tsx';
+import { ModuleNotices, RdModulesSection } from './rd-modules-section.tsx';
 import { ApprovalsPage } from './approvals-page.tsx';
 import { pendingApprovals, type View } from './approvals.ts';
 import { operationNames } from './dfabi-actions.ts';
@@ -421,6 +422,7 @@ function RdWalletPage() {
     <>
       <PageHeader crumb="Rupiah Digital" title="RD wallet" />
       <RdBalanceCard />
+      <ModuleNotices />
       <section className="card" aria-live="polite">
         <h2>Wallets</h2>
         {wallets.problem ? (
@@ -1363,6 +1365,7 @@ function PolicyPage({ session }: { session: Session }) {
     return (
       <>
         <PageHeader crumb="Governance" title="Policies & limits" />
+        {session.user.roles.includes('bi.approver') && <RdModulesSection session={session} />}
         <DfabiPolicySection session={session} />
       </>
     );
@@ -1487,6 +1490,7 @@ function PolicyPage({ session }: { session: Session }) {
             {problem && <ProblemNotice problem={problem} />}
           </section>
           <PolicyHistory key={historyReloads} />
+          <RdModulesSection session={session} />
           <DfabiPolicySection session={session} />
         </>
       )}

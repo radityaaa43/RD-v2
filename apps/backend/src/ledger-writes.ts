@@ -41,8 +41,8 @@ export const unlessPending =
     return send(key);
   };
 
-/** A refusal that says to wait, not that the write is wrong: an asset or conversions paused, the lease, the ledger barrier. */
-const waits = (failure: string) => notYetOf(failure) !== undefined || /TokenPaused|SeriesPaused/.test(failure);
+/** A refusal that says to wait, not that the write is wrong: an asset or conversions paused, the lease, the ledger barrier, a time not reached. */
+export const waits = (failure: string) => notYetOf(failure) !== undefined || /TokenPaused|SeriesPaused|NotYetValid|3fb4e43f/i.test(failure);
 
 /**
  * Sends a write under its current key. Refused, it goes again after 1 minute, then 2, 4, up to an hour; at the fifth refusal

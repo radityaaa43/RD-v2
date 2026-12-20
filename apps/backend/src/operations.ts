@@ -7,6 +7,7 @@ import { couponEventRetry } from './coupon-payments.ts';
 import { dfabiSigningIdentities, rdSigningIdentities } from './instances.ts';
 import { approveDfabiPause, approveDfabiPolicyChange, checkDfabiPause, checkDfabiPolicyChange, eligibilityPayload, freezePayload, marketStatusPayload, pausePayload, suspensionPayload, type DfabiPolicyChange } from './dfabi-policy.ts';
 import type { PeerDirectory } from './peers.ts';
+import { approveCancellation, approveReplacement, cancelPayload, checkCancellation, checkReplacement, replacePayload } from './rd-modules.ts';
 import { approveRdPolicyChange, changeSchema, checkRdPolicyChange, type RdPolicyChange } from './rd-policy.ts';
 import { approveClearance, approveDeclaration, checkCompromiseDecision, clearancePayload, declarationPayload } from './integrity.ts';
 import { approveCorrection, checkCorrectionRequest, correctionPayload, maskedCorrection, type CorrectionRequest } from './mirror-corrections.ts';
@@ -51,6 +52,7 @@ export interface Operation {
     chainId: number,
     now: Date,
     ipfs?: IpfsAdapter,
+    peers?: PeerDirectory,
   ) => Promise<void>;
 }
 
@@ -262,6 +264,28 @@ export const operations = {
     payload: changeSchema,
     check: (db, payload, organization, _now, peers) => checkRdPolicyChange(db, payload as RdPolicyChange, organization.id, peers),
     approved: (db, instruction) => approveRdPolicyChange(db, instruction),
+  },
+  // Replacing a module of the RD hook (ADR-0025): a BI Policy Administrator names a prepared module and its time, a BI
+  // Approver checks it; `bi.policy.admin` then proposes it to the hook and `bi.approver` confirms it (src/rd-modules.ts).
+  'rd.module.replace': {
+    makers: ['bi.policy-admin'],
+    checkers: ['bi.approver'],
+    signingIdentity: rdSigningIdentities.policyAdmin,
+    method: 'replaceModule',
+    seriesCode: 'RD',
+    payload: replacePayload,
+    check: (db, payload, _organization, now) => checkReplacement(db, payload as { replacementId: string; activateAt: string; reason: string }, now),
+    approved: (db, instruction, _organization, _chainId, now, _ipfs, peers) => approveReplacement(db, instruction, now, peers),
+  },
+  // Before its time the replacement is called off, also while RD is COMPROMISED.
+  'rd.module.cancel': {
+    makers: ['bi.policy-admin'],
+    checkers: ['bi.approver'],
+    signingIdentity: rdSigningIdentities.policyAdmin,
+    method: 'proposeModule',
+    payload: cancelPayload,
+    check: (db, payload) => checkCancellation(db, payload as { replacementId: string; reason: string }),
+    approved: (db, instruction) => approveCancellation(db, instruction),
   },
   // DFABI market status and DvP eligibility (spec §6.1, decisions item 3): a BI Policy Administrator makes the change, a BI
   // Approver checks it; `bi.policy.admin` then applies it to the Series' DFABI core hook (src/dfabi-policy.ts).

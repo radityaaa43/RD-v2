@@ -66,6 +66,8 @@ export interface Config {
   /** BI only, on Besu: what a module replacement waits for, and which RD lock pays for which units. Deployment needs both. */
   mandateGuardAddress?: string;
   awardPaymentsAddress?: string;
+  /** How long before its time a module replacement of RD is approved and announced, at least; 24 hours by default. */
+  moduleNoticeMs?: number;
   /** How often BI's backend renews the lease (spec §6.2: 5 minutes). */
   leaseRenewMs?: number;
   /** How long a renewed lease holds (spec §6.2: 10 minutes). */
@@ -190,6 +192,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     leaseGuardAddress: env.LEASE_GUARD_ADDRESS || undefined,
     mandateGuardAddress: env.MANDATE_GUARD_ADDRESS || undefined,
     awardPaymentsAddress: env.AWARD_PAYMENTS_ADDRESS || undefined,
+    moduleNoticeMs: env.MODULE_NOTICE_MS ? Number(env.MODULE_NOTICE_MS) : undefined,
     leaseRenewMs: env.LEASE_RENEW_MS ? Number(env.LEASE_RENEW_MS) : undefined,
     leaseValidMs: env.LEASE_VALID_MS ? Number(env.LEASE_VALID_MS) : undefined,
     reconciliationIntervalMs: env.RECONCILIATION_INTERVAL_MS ? Number(env.RECONCILIATION_INTERVAL_MS) : undefined,

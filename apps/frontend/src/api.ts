@@ -497,6 +497,7 @@ export interface Instruction {
   payload: {
     amount?: string;
     reason?: string;
+    activateAt?: string;
     conversionId?: string;
     couponEventId?: string;
     recipient?: string;
