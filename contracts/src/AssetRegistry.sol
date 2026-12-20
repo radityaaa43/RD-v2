@@ -3,6 +3,11 @@ pragma solidity ^0.8.28;
 
 import {SeriesLifecycle} from "./SeriesLifecycle.sol";
 
+/// @notice What a settlement factory answers: whether a contract is one it made.
+interface ISettlementFactory {
+    function isAtom(address account) external view returns (bool);
+}
+
 /// @title AssetRegistry
 /// @notice The public directory of Asset Instances on Besu (spec §2.6, §4.4). It is never a source of ownership, and a
 ///         status change here alone never activates or stops an instance: the hook's private lifecycle does.
@@ -51,10 +56,13 @@ contract AssetRegistry {
     error SeriesHasLiveInstance();
     error InvalidStatus();
     error InvalidMetadata();
+    error InvalidFactory();
+    error UnknownSettlementContract(address account);
 
     event InstanceRegistered(bytes32 indexed instanceId, string seriesCode, address noto, address group, address hook);
     event StatusChanged(bytes32 indexed instanceId, Status from, Status to);
     event MetadataUpdated(bytes32 indexed instanceId, Metadata metadata);
+    event SettlementFactorySet(address indexed factory, bool admitted);
 
     /// @notice `bi.asset.registrar`; maker-checker on its writes is enforced by BI's backend.
     address public immutable registrar;
@@ -62,6 +70,10 @@ contract AssetRegistry {
     mapping(bytes32 instanceId => AssetInstance) internal _instances;
     /// @notice The latest instance registered for each Series code.
     mapping(string seriesCode => bytes32 instanceId) public latestInstance;
+
+    /// @notice The factories whose contracts may hold a lock. The factory is admitted, not the contract: each settlement
+    ///         has a contract of its own. A short list: `requireSettlementContract` asks each one.
+    address[] public settlementFactories;
 
     constructor(address registrar_) {
         registrar = registrar_;
@@ -129,5 +141,32 @@ contract AssetRegistry {
         }
         assetInstance.metadata = metadata;
         emit MetadataUpdated(instanceId, metadata);
+    }
+
+    /// @notice Admits a factory, or withdraws one. A withdrawal stops new delegations to its contracts; a lock one of
+    ///         them already holds stays with it.
+    function setSettlementFactory(address factory, bool admitted) external onlyRegistrar {
+        uint256 count = settlementFactories.length;
+        uint256 at = count;
+        for (uint256 i = 0; i < count; i++) {
+            if (settlementFactories[i] == factory) at = i;
+        }
+        if (admitted == (at < count) || (admitted && factory.code.length == 0)) revert InvalidFactory();
+        if (admitted) {
+            settlementFactories.push(factory);
+        } else {
+            settlementFactories[at] = settlementFactories[count - 1];
+            settlementFactories.pop();
+        }
+        emit SettlementFactorySet(factory, admitted);
+    }
+
+    /// @notice Reverts unless an admitted factory made `account`. A hook calls it in the transaction that hands a lock
+    ///         over. It proves the contract's code, not what the contract holds.
+    function requireSettlementContract(address account) external view {
+        for (uint256 i = 0; i < settlementFactories.length; i++) {
+            if (ISettlementFactory(settlementFactories[i]).isAtom(account)) return;
+        }
+        revert UnknownSettlementContract(account);
     }
 }

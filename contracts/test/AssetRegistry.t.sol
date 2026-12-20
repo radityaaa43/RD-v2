@@ -271,4 +271,59 @@ contract AssetRegistryTest is Test {
         vm.prank(registrar);
         registry.setStatus(RD, AssetRegistry.Status.COMPROMISED);
     }
+
+    function test_theRegistrarAdmitsAndWithdrawsASettlementFactory() public {
+        Factory first = new Factory(makeAddr("atom 1"));
+        Factory second = new Factory(makeAddr("atom 2"));
+        vm.startPrank(registrar);
+        registry.setSettlementFactory(address(first), true);
+        registry.setSettlementFactory(address(second), true);
+        vm.stopPrank();
+        registry.requireSettlementContract(makeAddr("atom 1"));
+        registry.requireSettlementContract(makeAddr("atom 2"));
+        _refusedSettlementContract(makeAddr("wallet"));
+
+        vm.prank(registrar);
+        registry.setSettlementFactory(address(first), false);
+        _refusedSettlementContract(makeAddr("atom 1"));
+        registry.requireSettlementContract(makeAddr("atom 2"));
+    }
+
+    function test_withNoFactoryAdmittedNothingIsASettlementContract() public {
+        _refusedSettlementContract(makeAddr("atom 1"));
+    }
+
+    function test_onlyTheRegistrarAdmitsAFactoryAndOnlyAContractOnce() public {
+        address factory = address(new Factory(makeAddr("atom 1")));
+        vm.expectRevert(AssetRegistry.Unauthorized.selector);
+        registry.setSettlementFactory(factory, true);
+
+        vm.startPrank(registrar);
+        vm.expectRevert(AssetRegistry.InvalidFactory.selector);
+        registry.setSettlementFactory(makeAddr("not a contract"), true);
+        vm.expectRevert(AssetRegistry.InvalidFactory.selector);
+        registry.setSettlementFactory(factory, false);
+        registry.setSettlementFactory(factory, true);
+        vm.expectRevert(AssetRegistry.InvalidFactory.selector);
+        registry.setSettlementFactory(factory, true);
+        vm.stopPrank();
+    }
+
+    function _refusedSettlementContract(address account) internal {
+        vm.expectRevert(abi.encodeWithSelector(AssetRegistry.UnknownSettlementContract.selector, account));
+        registry.requireSettlementContract(account);
+    }
+}
+
+/// Knows one atom of its own.
+contract Factory {
+    address immutable atom;
+
+    constructor(address atom_) {
+        atom = atom_;
+    }
+
+    function isAtom(address account) external view returns (bool) {
+        return account == atom;
+    }
 }

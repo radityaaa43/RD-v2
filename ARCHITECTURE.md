@@ -173,8 +173,9 @@ Contracts document their own rules in NatSpec; §4 is the specification and §4.
 
 | Contract | Role | Deployed by | Called by |
 |---|---|---|---|
-| [`AssetRegistry`](contracts/src/AssetRegistry.sol) | directory of Asset Instances: addresses, Terms Manifest CID, cutoff, Maturity, freeze window, status (§4.4) | `bi.asset.registrar` | `bi.asset.registrar` writes; a hook activates its own entry; every backend reads |
+| [`AssetRegistry`](contracts/src/AssetRegistry.sol) | directory of Asset Instances: addresses, Terms Manifest CID, cutoff, Maturity, freeze window, status (§4.4); the admitted settlement factories | `bi.asset.registrar` | `bi.asset.registrar` writes; a hook activates its own entry; every backend reads |
 | [`RestrictedAtomFactory`](contracts/src/RestrictedAtomFactory.sol) and [`RestrictedAtom`](contracts/src/RestrictedAtom.sol) | one atom per settlement: the guard check, then one `spendLock` per leg, all or nothing (§4.5) | factory: `bi.deployment`; atoms: the factory | the creating party (BI, or the seller); executors and cancellers through per-atom identities |
+| [`AwardPayments`](contracts/src/AwardPayments.sol) | which RD lock pays which Award, by fingerprint: the RD hook records it, a Series' hook asks before it hands its own lock over | not deployed yet | no hook calls it yet |
 | [`SettlementDeadlineGuard`](contracts/src/SettlementDeadlineGuard.sol) | Besu-time checks: deadline, trading cutoff, freeze window, Maturity, instance status (§4.6) | `bi.deployment` | every atom as operation 0; the DFABI hook on a mint and an FoP transfer |
 | [`LeaseGuard`](contracts/src/LeaseGuard.sol) | fail-closed lease and startup barrier around a BI outage (§9.6) | `bi.lease.keeper` | `bi.lease.keeper` renews; every core hook checks it before a new operation |
 
@@ -243,9 +244,10 @@ The split between BI's identities is an application control: all of them live on
 BI's trust boundary (§2.3, §8.3).
 
 **Per-atom identities** (§8.6). A Besu observer sees who creates, executes and cancels an atom. Each Organization therefore
-acts in an atom through an identity made for that atom and never reused; the factory refuses one it has seen. This gives
-pseudonymity per transaction, not anonymity. The mapping lives in [`atoms.ts`](apps/backend/src/atoms.ts), as does
-`verifyAtom`, the check every party runs before it delegates a lock.
+acts in an atom through an identity made for that atom and never reused. The factory takes an atom only from one of its executors and refuses a creator a second one; it does not judge
+the other identities, or anyone could use up a party's identity before the party does. This gives pseudonymity per
+transaction, not anonymity. The mapping lives in [`atoms.ts`](apps/backend/src/atoms.ts), as does `verifyAtom`, the check
+every party runs before it delegates a lock.
 
 ### 3.4 Ledger integration map
 

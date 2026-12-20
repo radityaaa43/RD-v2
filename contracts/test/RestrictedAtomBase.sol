@@ -135,6 +135,7 @@ abstract contract RestrictedAtomBase is GuardFixture {
 
     /// Secondary DvP authority (§4.5, AC-09.2): both parties and BI execute; only the two parties cancel.
     function _createDvp(address seller_, address buyer_, address bi_) internal returns (RestrictedAtom) {
+        vm.prank(seller_);
         return factory.create(
             _settlement(SettlementDeadlineGuard.Kind.SECONDARY, dTrade),
             _legs(),
