@@ -18,3 +18,4 @@ The move to `COMPROMISED` on detected tampering is automatic containment and is 
 ## Amendments
 
 - 2026-12-20, ADR-0026: what a backend does alone and at once is now to suspend the instance: the registry flag, which the settlement guard obeys, and the pause of the hook. A false positive is lifted again. `COMPROMISED` became a decision that needs the approver's key.
+- 2026-12-20: how a false positive is lifted. A BI Operator asks with a reason and a BI Approver approves, only while the instance is not declared `COMPROMISED`. BI's backend reads the contract again and refuses while it differs from the baseline; otherwise it opens the hook, except for a pause two persons approved, lifts the registry flag and tells every bank. A bank's backend also reads the contract itself before it resumes. An upgrade after the finding is a new finding.

@@ -301,52 +301,91 @@ export function PausesInForce({ pauses, proposes, onLift }: { pauses: PauseInFor
 const compromiseReasons = { upgraded: 'Noto contract upgraded', 'implementation-changed': 'Noto implementation changed', 'bytecode-changed': 'Noto bytecode changed' };
 
 /**
- * The Asset Instances whose Noto contract is not the one deployed. BI suspended each at once; COMPROMISED on the ledger is for
- * good, so a BI Operator declares it and a BI Approver approves.
+ * The Asset Instances whose Noto contract is not the one deployed. BI suspended each at once. A BI Operator then asks, and a
+ * BI Approver approves: COMPROMISED on the ledger, for good, or back to service, if the finding was wrong.
  */
-function CompromisedInstances({ instances, instructions, session, onDeclare, onDecided }: { instances: RegistryInstance[]; instructions: Instruction[]; session: Session; onDeclare: (i: RegistryInstance) => void; onDecided: (problem?: Problem) => void }) {
+function CompromisedInstances({ instances, instructions, session, onAsk, onDecided }: { instances: RegistryInstance[]; instructions: Instruction[]; session: Session; onAsk: (operation: string, payload: { instanceId: string; reason?: string }) => void; onDecided: (problem?: Problem) => void }) {
   if (instances.length === 0) return null;
+  const pendingOf = (i: RegistryInstance) =>
+    instructions.filter((x) => (x.operation === 'instance.declare-compromised' || x.operation === 'instance.clear') && x.status === 'pending' && x.payload.instanceId?.toLowerCase() === i.instanceId.toLowerCase());
+  const undecided = instances.filter((i) => i.status !== 'COMPROMISED' && !i.compromise?.declared && !i.compromise?.cleared && pendingOf(i).length === 0);
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    onAsk('instance.clear', { instanceId: String(data.get('instanceId')), reason: String(data.get('reason')).trim() });
+  };
   return (
-    <table>
-      <caption>Compromised</caption>
-      <thead>
-        <tr>
-          <th scope="col" className="num">Since</th>
-          <th scope="col">Asset</th>
-          <th scope="col">Reason</th>
-          <th scope="col">Suspension on the ledger</th>
-          <th scope="col">Declaration, for good</th>
-        </tr>
-      </thead>
-      <tbody>
-        {instances.map((i) => {
-          const pending = instructions.find((x) => x.operation === 'instance.declare-compromised' && x.status === 'pending' && x.payload.instanceId?.toLowerCase() === i.instanceId.toLowerCase());
-          return (
-            <tr key={i.instanceId}>
-              <td className="num">{i.compromisedAt && businessTime.format(new Date(i.compromisedAt))}</td>
-              <td>{i.seriesCode}</td>
-              <td>{i.compromise?.reasons.map((r) => compromiseReasons[r]).join(', ')}</td>
-              <td>{i.compromise?.hookPause === 'paused' ? 'Applied' : 'Not yet applied'}</td>
-              <td>
-                {i.status === 'COMPROMISED' ? (
-                  'On the ledger'
-                ) : i.compromise?.declared ? (
-                  'Approved, not yet on the ledger'
-                ) : pending ? (
-                  <Decision instruction={pending} session={session} awaiting="a BI Approver" onDecided={onDecided} />
-                ) : session.user.roles.includes('bi.operator') ? (
-                  <button type="button" className="quiet" onClick={() => onDeclare(i)}>
-                    Request declaration
-                  </button>
-                ) : (
-                  'Awaiting a BI Operator'
-                )}
-              </td>
-            </tr>
-          );
-        })}
-      </tbody>
-    </table>
+    <>
+      <table>
+        <caption>Compromised</caption>
+        <thead>
+          <tr>
+            <th scope="col" className="num">Since</th>
+            <th scope="col">Asset</th>
+            <th scope="col">Reason</th>
+            <th scope="col">Suspension on the ledger</th>
+            <th scope="col">Decision</th>
+          </tr>
+        </thead>
+        <tbody>
+          {instances.map((i) => {
+            const pending = pendingOf(i);
+            return (
+              <tr key={i.instanceId}>
+                <td className="num">{i.compromisedAt && businessTime.format(new Date(i.compromisedAt))}</td>
+                <td>{i.seriesCode}</td>
+                <td>{i.compromise?.reasons.map((r) => compromiseReasons[r]).join(', ')}</td>
+                <td>{i.compromise?.hookPause === 'paused' ? 'Applied' : 'Not yet applied'}</td>
+                <td className="wrap">
+                  {i.status === 'COMPROMISED' ? (
+                    'Declared on the ledger'
+                  ) : i.compromise?.declared ? (
+                    'Declaration approved, not yet on the ledger'
+                  ) : i.compromise?.cleared ? (
+                    'Return to service approved, not yet done'
+                  ) : pending.length > 0 ? (
+                    pending.map((x) => (
+                      <div key={x.id}>
+                        {x.operation === 'instance.clear' ? `Return to service: ${x.payload.reason}` : 'Declare COMPROMISED, for good'}{' '}
+                        <Decision instruction={x} session={session} awaiting="a BI Approver" onDecided={onDecided} />
+                      </div>
+                    ))
+                  ) : session.user.roles.includes('bi.operator') ? (
+                    <button type="button" className="quiet" onClick={() => onAsk('instance.declare-compromised', { instanceId: i.instanceId })}>
+                      Request declaration
+                    </button>
+                  ) : (
+                    'Awaiting a BI Operator'
+                  )}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      {undecided.length > 0 && session.user.roles.includes('bi.operator') && (
+        <form className="request-form" onSubmit={submit}>
+          <label>
+            Asset found wrongly
+            <select name="instanceId" required>
+              {undecided.map((i) => (
+                <option key={i.instanceId} value={i.instanceId}>
+                  {i.seriesCode}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Why the finding was wrong
+            <input name="reason" autoComplete="off" maxLength={500} required />
+          </label>
+          <button type="submit" className="quiet">
+            Request return to service
+          </button>
+          <p className="helper">A BI Approver must approve it. The asset stays suspended while its contract still differs from the one deployed.</p>
+        </form>
+      )}
+    </>
   );
 }
 
@@ -366,8 +405,8 @@ export function SeriesPauseCard({ session }: { session: Session }) {
     setProblem(result.problem);
     instructions.reload();
   };
-  const declare = async ({ instanceId }: RegistryInstance) => {
-    const result = await send('POST', '/v1/instructions', { operation: 'instance.declare-compromised', payload: { instanceId } }, session.csrfToken);
+  const askDecision = async (operation: string, payload: { instanceId: string; reason?: string }) => {
+    const result = await send('POST', '/v1/instructions', { operation, payload }, session.csrfToken);
     setProblem(result.problem);
     instructions.reload();
   };
@@ -383,7 +422,7 @@ export function SeriesPauseCard({ session }: { session: Session }) {
         instances={compromised}
         instructions={instructions.data?.items ?? []}
         session={session}
-        onDeclare={declare}
+        onAsk={askDecision}
         onDecided={(next) => {
           setProblem(next);
           instructions.reload();

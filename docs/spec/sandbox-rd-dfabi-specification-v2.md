@@ -1245,7 +1245,7 @@ The receiver verifies the signature, applies replay protection and idempotency, 
 | Primary Award | `award.notification`; prepared settlement reference; atom reference for verification | BI ↔ winning bank |
 | Secondary Settlement | `trade.proposal`; `trade.acceptance`; `trade.rejection`; prepared settlement and atom references | seller ↔ buyer only |
 | Coupon and Redemption | `entitlement.notification` (own Entitlement's calculation details and checkpoint); `entitlement.payment` (payment confirmation, once final and reconciled) | BI → each bank |
-| Incident | `instance.compromised` | BI → every bank |
+| Incident | `instance.compromised`; `instance.cleared` (that finding was wrong) | BI → every bank |
 | Business Calendar | `calendar.version`; `calendar.acknowledgement` | BI → every bank; acknowledgement bank → BI |
 
 Names of the settlement and atom reference messages are fixed in their implementation tickets under the same convention. The schemas of every type above live in `packages/business-messages/message-types.json` (decisions of 2026-12-18).

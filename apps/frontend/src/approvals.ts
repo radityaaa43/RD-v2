@@ -127,6 +127,7 @@ const instructionKinds: Record<string, { view?: View; subject: (p: PendingInstru
   'mirror.correction': { view: 'reconciliation', subject: (p) => `${p.seriesCode} · ${p.reason}` },
   'dfabi.pause.lift': { view: 'reconciliation', subject: (p) => `${p.seriesCode} · ${p.reason}` },
   'instance.declare-compromised': { view: 'reconciliation', subject: (p) => `Asset Instance ${p.instanceId}, for good` },
+  'instance.clear': { view: 'reconciliation', subject: (p) => `Asset Instance ${p.instanceId} · ${p.reason}` },
   'settlement-attempt.recover': { view: 'recovery', subject: (_, { attempt }) => (attempt ? `${flowName(attempt.operationType)} · ${attempt.businessReference}` : 'Settlement Attempt') },
   'incident.update': { view: 'recovery', subject: (p) => `${p.status === 'RESOLVED' ? 'Resolve' : 'Investigate'} · ${p.note}` },
 };

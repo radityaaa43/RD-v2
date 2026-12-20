@@ -8,7 +8,7 @@ import { dfabiSigningIdentities, rdSigningIdentities } from './instances.ts';
 import { approveDfabiPause, approveDfabiPolicyChange, checkDfabiPause, checkDfabiPolicyChange, eligibilityPayload, freezePayload, marketStatusPayload, pausePayload, type DfabiPolicyChange } from './dfabi-policy.ts';
 import type { PeerDirectory } from './peers.ts';
 import { approveRdPolicyChange, changeSchema, checkRdPolicyChange, type RdPolicyChange } from './rd-policy.ts';
-import { approveDeclaration, checkDeclaration, declarationPayload } from './integrity.ts';
+import { approveClearance, approveDeclaration, checkCompromiseDecision, clearancePayload, declarationPayload } from './integrity.ts';
 import { approveCorrection, checkCorrectionRequest, correctionPayload, maskedCorrection, type CorrectionRequest } from './mirror-corrections.ts';
 import { checkDfabiPauseLift, checkPauseLift, liftConversionPause, liftDfabiPause, type DfabiPauseLift, type PauseLift } from './pauses.ts';
 import { requestRedemption } from './redemptions.ts';
@@ -237,8 +237,19 @@ export const operations = {
     signingIdentity: rdSigningIdentities.approver,
     method: 'setStatus',
     payload: declarationPayload,
-    check: (db, payload) => checkDeclaration(db, payload as { instanceId: string }),
+    check: (db, payload) => checkCompromiseDecision(db, payload as { instanceId: string }),
     approved: (db, instruction) => approveDeclaration(db, instruction),
+  },
+  // The other decision: the finding was wrong. `bi.asset.registrar` lifts the suspension and the hook opens again, unless
+  // the contract still differs or the instance is declared COMPROMISED (src/integrity.ts).
+  'instance.clear': {
+    makers: ['bi.operator'],
+    checkers: ['bi.approver'],
+    signingIdentity: rdSigningIdentities.registrar,
+    method: 'updateMetadata',
+    payload: clearancePayload,
+    check: (db, payload) => checkCompromiseDecision(db, payload as { instanceId: string }),
+    approved: (db, instruction) => approveClearance(db, instruction),
   },
   // RD policy (spec §6.2 to §6.4, FR-13): a BI Policy Administrator makes the change, a BI Approver checks it; once approved
   // `bi.policy.admin` sends it to the RD core hook as the next policyVersion (src/rd-policy.ts).

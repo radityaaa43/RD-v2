@@ -232,6 +232,11 @@ td {
   white-space: nowrap;
 }
 
+td.wrap {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 tbody tr:hover {
   background: rgb(237 236 251 / 60%);
 }

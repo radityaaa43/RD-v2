@@ -820,9 +820,11 @@ Cancellation, callbacks and recovery stay open under every pause, freeze, lease 
 ### 8.5 Compromised
 
 Every backend compares each Noto's implementation address and bytecode with the pinned baseline. v2 has no upgrade path, so
-any change makes the Asset Instance **Compromised** for good (§8.7, §5.11, ADR-0021). BI mirrors the status in
-`AssetRegistry` at once, without maker-checker, where the public guard refuses the instance's pending atoms, tells the banks, and tries a hook pause. Every
-backend refuses new business on it. Returning locked assets stays possible. Resolution is a manual process outside v2.
+any change makes the Asset Instance **Compromised** (§8.7, §5.11, ADR-0021). BI suspends it in `AssetRegistry` at once,
+without maker-checker, where the public guard refuses the instance's pending atoms, tells the banks, and tries a hook pause. Every
+backend refuses new business on it. Returning locked assets stays possible. Two persons at BI then decide: they declare it
+Compromised on the ledger, for good, or, if the finding was wrong, return it to service. Each backend reads the contract
+again before it does.
 
 ### 8.6 Privacy and read sets
 

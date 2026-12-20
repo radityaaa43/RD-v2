@@ -211,6 +211,102 @@ describe('implementation integrity monitoring (§8.7)', () => {
     expect((await declare()).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:already-declared' });
   });
 
+  describe('a finding that was wrong', () => {
+    const decide = async (operation: string, payload: object = {}) => {
+      const made = await w.bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...w.operator, payload: { operation, payload: { instanceId: w.active.instanceId, ...payload } } });
+      return made.statusCode === 201 ? w.bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${made.json().id}/approve`, ...w.approver }) : made;
+    };
+    const clear = () => decide('instance.clear', { reason: 'The node answered from a fork' });
+    const rdPaused = () => w.ledger.hooks.get(w.active.hook)!.paused;
+    /** Found on both sides, suspended, paused and told to Bank BRI; then the contract reads as deployed again. */
+    const found = async () => {
+      w.proxy.implementation = rogue;
+      await until(w.atBi, (r) => r.integrityStatus === 'COMPROMISED' && r.compromise.suspended && r.compromise.hookPause === 'paused');
+      await until(w.atBri, (r) => r.integrityStatus === 'COMPROMISED');
+      await w.bi.deliver();
+      await w.bri.process();
+      w.proxy.implementation = w.ledger.implementation;
+    };
+
+    it('is cleared by two persons: the registry, the hook, the record and every bank go on, and the next finding stops them again', async () => {
+      expect((await clear()).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:instance-not-compromised' });
+      await found();
+      expect((await decide('instance.clear')).statusCode).toBe(400); // no reason
+
+      expect((await clear()).statusCode).toBe(200);
+      await until(w.atBi, (r) => r.integrityStatus === 'CLEAN');
+      expect(await w.paladin.registryEntry(w.registry, w.active.instanceId)).toMatchObject({ status: 'ACTIVE', metadata: { suspended: false } });
+      expect(rdPaused()).toBe(false);
+      expect((await w.instance()).status).toBe('ACTIVE');
+      expect((await w.atBri()).integrityStatus).toBe('COMPROMISED'); // until BI's notice
+      await w.bi.deliver();
+      await w.bri.process();
+      const { compromise } = await until(w.atBri, (r) => r.integrityStatus === 'CLEAN');
+      // The notice of the cleared finding, delivered late, stops nothing.
+      const biCreds = credentials('bi');
+      await w.bri.reloadPeers([peerEntry(biCreds, w.bi.url)]);
+      const late = { instanceId: w.active.instanceId, seriesCode: 'RD', reasons: ['upgraded'], implementation: rogue, codeHash: '0x' + 'ab'.repeat(32), blockNumber: compromise.cleared.blockNumber };
+      await call(w.bri.url, biCreds, 'POST', '/v1/messages', signed(biCreds, 'bri', { messageType: 'instance.compromised', payload: late }));
+      await w.bri.process();
+      expect((await w.atBri()).integrityStatus).toBe('CLEAN');
+
+      w.proxy.implementation = rogue;
+      await until(w.atBi, (r) => r.integrityStatus === 'COMPROMISED' && r.compromise.suspended && r.compromise.hookPause === 'paused');
+      expect((await w.paladin.registryEntry(w.registry, w.active.instanceId)).metadata.suspended).toBe(true);
+      expect(rdPaused()).toBe(true);
+    });
+
+    it('is not cleared while the contract differs, on BI or on a bank, whatever BI approved', async () => {
+      await found();
+      w.proxy.implementation = rogue;
+      expect((await clear()).statusCode).toBe(200);
+      await until(w.atBi, (r) => !r.compromise.cleared); // taken back: BI can still declare it
+      expect((await w.atBi()).integrityStatus).toBe('COMPROMISED');
+      expect((await w.paladin.registryEntry(w.registry, w.active.instanceId)).metadata.suspended).toBe(true);
+
+      // Bank BRI reads for itself what BI's notice says.
+      const biCreds = credentials('bi');
+      await w.bri.reloadPeers([peerEntry(biCreds, w.bi.url)]);
+      await call(w.bri.url, biCreds, 'POST', '/v1/messages', signed(biCreds, 'bri', { messageType: 'instance.cleared', payload: { instanceId: w.active.instanceId, seriesCode: 'RD', blockNumber: 1e6 } }));
+      await w.bri.process();
+      await new Promise((r) => setTimeout(r, 100));
+      expect((await w.atBri()).integrityStatus).toBe('COMPROMISED');
+    });
+
+    it('does not cover an upgrade after it: that one needs a decision of its own', async () => {
+      await found();
+      w.proxy.upgrades.push({ implementation: rogue, blockNumber: ++w.ledger.block }, { implementation: w.ledger.implementation, blockNumber: ++w.ledger.block });
+      expect((await clear()).statusCode).toBe(200);
+      await until(w.atBi, (r) => !r.compromise.cleared);
+      expect((await w.atBi()).integrityStatus).toBe('COMPROMISED');
+
+      expect((await clear()).statusCode).toBe(200);
+      await until(w.atBi, (r) => r.integrityStatus === 'CLEAN');
+    });
+
+    it('is either cleared or declared, never both', async () => {
+      await found();
+      const url = '/v1/instructions';
+      const ids: string[] = [];
+      for (const [operation, reason] of [['instance.clear', { reason: 'Wrong baseline' }], ['instance.declare-compromised', {}]] as const) {
+        ids.push((await w.bi.stack.app.inject({ method: 'POST', url, ...w.operator, payload: { operation, payload: { instanceId: w.active.instanceId, ...reason } } })).json().id);
+      }
+      const answers = await Promise.all(ids.map((id) => w.bi.stack.app.inject({ method: 'POST', url: `${url}/${id}/approve`, ...w.approver })));
+      expect(answers.map((a) => a.statusCode).sort()).toEqual([200, 409]);
+    });
+
+    it('leaves a pause two persons approved', async () => {
+      const policyAdmin = await w.bi.stack.signIn('bi.policy-admin');
+      const pause = (await w.bi.stack.app.inject({ method: 'POST', url: '/v1/instructions', ...policyAdmin, payload: { operation: 'rd.policy.change', payload: { change: 'pause', paused: true } } })).json();
+      await w.bi.stack.app.inject({ method: 'POST', url: `/v1/instructions/${pause.id}/approve`, ...w.approver });
+      await until(async () => rdPaused(), (paused) => paused);
+      await found();
+      expect((await clear()).statusCode).toBe(200);
+      await until(w.atBi, (r) => r.integrityStatus === 'CLEAN');
+      expect(rdPaused()).toBe(true);
+    });
+  });
+
   it('refuses an instance.compromised that does not come from BI', async () => {
     const mandiri = credentials('mandiri');
     await w.bri.reloadPeers([peerEntry(credentials('bi'), w.bi.url), peerEntry(mandiri, 'https://127.0.0.1:1')]);
@@ -286,7 +382,7 @@ describe('the compromise response pauses a DFABI Series on its own hook (§5.11,
       );
 
       expect(pause).toBe('paused');
-      expect((await s.bi.stack.pool.query(`SELECT attempt FROM ledger_write WHERE write_key = $1`, [`integrity-pause/${active.instanceId}`])).rows).toEqual([{ attempt: 7 }]);
+      expect((await s.bi.stack.pool.query(`SELECT attempt FROM ledger_write WHERE write_key LIKE $1`, [`integrity-pause/${active.instanceId}/%`])).rows).toEqual([{ attempt: 7 }]);
       // Nothing lifts a pause of a COMPROMISED instance.
       const policyAdmin = await s.bi.stack.signIn('bi.policy-admin');
       const { rows: held } = await s.bi.stack.pool.query<{ id: string }>(
@@ -298,6 +394,14 @@ describe('the compromise response pauses a DFABI Series on its own hook (§5.11,
       expect(lift).toMatchObject({ type: 'urn:rd-v2:problem:instance-compromised' });
       expect(s.ledger.hooks.get(active.hook)!.paused).toBe(true);
       expect((await s.bi.stack.pool.query('SELECT count(*)::int AS n FROM rd_policy_version')).rows[0].n).toBe(rdPolicy.rows[0].n);
+
+      // A finding that was wrong: the Series goes on, and the hook stays paused only for the pause still in force.
+      s.ledger.proxies.get(active.noto)!.implementation = s.ledger.implementation;
+      const clearing = await post('/v1/instructions', s.biOperator, { operation: 'instance.clear', payload: { instanceId: active.instanceId, reason: 'Wrong baseline' } });
+      await post(`/v1/instructions/${clearing.id}/approve`, s.biApprover);
+      await until(read, (i) => i.status === 'ACTIVE');
+      expect(s.ledger.hooks.get(active.hook)!.paused).toBe(true);
+      expect(await post('/v1/instructions', policyAdmin, { operation: 'dfabi.pause.lift', payload: { seriesCode: active.seriesCode, reason: 'Checked', pauseId: held[0]!.id } })).toMatchObject({ status: 'pending' });
     } finally {
       await s.stop();
     }

@@ -122,6 +122,7 @@ export const instructionCheckers: Record<string, string | string[]> = {
   'mirror.correction': 'bi.approver',
   'dfabi.pause.lift': 'bi.approver',
   'instance.declare-compromised': 'bi.approver',
+  'instance.clear': 'bi.approver',
   // Recovery Console actions: each Organization's own Approver.
   'settlement-attempt.recover': ['bi.approver', 'bank.approver'],
   'incident.update': ['bi.approver', 'bank.approver'],
@@ -148,6 +149,7 @@ export const operationNames: Record<string, string> = {
   'mirror.correction': 'Mirror correction',
   'dfabi.pause.lift': 'Lift of a Series pause',
   'instance.declare-compromised': 'Declaration that an asset is COMPROMISED',
+  'instance.clear': 'Return of a suspended asset to service',
   'settlement-attempt.recover': 'Recovery of a Settlement Attempt',
   'incident.update': 'Incident step',
 };

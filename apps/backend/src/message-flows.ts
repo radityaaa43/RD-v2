@@ -7,7 +7,7 @@ import { biOrganizationId } from './config.ts';
 import { receiveConversionRequest, receiveConversionResult, receiveConversionStatus } from './conversions.ts';
 import { receiveEntitlementNotification } from './coupon-events.ts';
 import { receiveEntitlementPayment } from './coupon-payments.ts';
-import { receiveInstanceCompromised } from './integrity.ts';
+import { receiveInstanceCleared, receiveInstanceCompromised } from './integrity.ts';
 import { receiveRedemptionNotification, receiveRedemptionPaid } from './maturity-redemptions.ts';
 import { enqueueMessage, type MessageHandlers, type Messaging } from './messaging.ts';
 import { receiveAwardAtom, receiveAwardNotification, receiveAwardPrepared, receiveAwardRefused } from './primary-awards.ts';
@@ -34,6 +34,7 @@ export const messageHandlers: MessageHandlers = {
   'conversion.lock': receiveConversionLock,
   'conversion.cancel': receiveConversionCancel,
   'instance.compromised': receiveInstanceCompromised,
+  'instance.cleared': receiveInstanceCleared,
   'auction.announcement': receiveAuctionAnnouncement,
   'auction.bid': receiveAuctionBid,
   'auction.bid.result': receiveBidResult,

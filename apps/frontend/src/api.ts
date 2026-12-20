@@ -443,7 +443,7 @@ export interface RegistryInstance {
   maturityDate: string | null;
   integrityStatus: 'UNVERIFIED' | 'CLEAN' | 'COMPROMISED';
   /** BI only: `hookPause` is what the hook answered to the suspension BI sends; `declared` once two persons declared it. */
-  compromise: { reasons: ('upgraded' | 'implementation-changed' | 'bytecode-changed')[]; hookPause?: 'paused' | 'failed'; declared?: string } | null;
+  compromise: { reasons: ('upgraded' | 'implementation-changed' | 'bytecode-changed')[]; hookPause?: 'paused' | 'failed'; declared?: string; cleared?: object } | null;
   compromisedAt: string | null;
   discoveredAt: string;
 }

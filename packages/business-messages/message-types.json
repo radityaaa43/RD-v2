@@ -71,6 +71,20 @@
       }
     }
   },
+  "instance.cleared": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "instance.cleared v1: two persons at BI found an instance.compromised wrong and BI lifted its suspension (spec §8.7), BI to every bank",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["instanceId", "seriesCode", "blockNumber"],
+      "properties": {
+        "instanceId": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The Asset Instance id on AssetRegistry" },
+        "seriesCode": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "blockNumber": { "type": "integer", "minimum": 0, "description": "The Besu block of the finding: it and any earlier one are cleared" }
+      }
+    }
+  },
   "calendar.acknowledgement": {
     "1": {
       "$schema": "http://json-schema.org/draft-07/schema#",
