@@ -81,13 +81,20 @@ abstract contract RestrictedAtomBase is GuardFixture {
 
     function setUp() public virtual override {
         super.setUp();
-        dfabiNoto = new LockLedger();
-        rdNoto = new LockLedger();
+        // The tokens the registry names: a leg on any other is refused.
+        bytes memory code = address(new LockLedger()).code;
+        (dfabiNoto, rdNoto) = (LockLedger(_notoOf(SERIES)), LockLedger(_notoOf(RD)));
+        vm.etch(address(dfabiNoto), code);
+        vm.etch(address(rdNoto), code);
         factory = new RestrictedAtomFactory(guard);
         created = FREEZE_END + 1;
         dTrade = created + 1 hours;
         vm.warp(created);
         atom = _createDvp(seller, buyer, bi);
+    }
+
+    function _notoOf(bytes32 instanceId) internal view returns (address) {
+        return registry.instance(instanceId).registration.noto;
     }
 
     function _settlement(SettlementDeadlineGuard.Kind kind, uint64 deadline)

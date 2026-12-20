@@ -107,6 +107,7 @@ beforeAll(async () => {
     ]);
   s.ledger.hooks.get(instance.hook)!.mirror = head();
   s.ledger.balances.set(instance.noto, head());
+  for (const bank of ['bri', 'mandiri']) s.ledger.payable(s.hook, instance.hook, bank);
   await distributed(s.bi.stack.pool, created.id, instance.instanceId, 5_000_000);
   checkpointBlock = base + 5;
   s.ledger.block = base + 10;

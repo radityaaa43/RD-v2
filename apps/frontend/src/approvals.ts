@@ -58,6 +58,7 @@ interface PendingInstruction {
     open?: boolean;
     wallet?: string;
     frozen?: boolean;
+    suspended?: boolean;
     organizationId?: string;
     eligible?: boolean;
     attemptId?: string;
@@ -92,6 +93,8 @@ function policyChange(p: PendingInstruction['payload'], context: Context) {
       return p.open ? 'Open the market' : 'Close the market';
     case 'freeze':
       return `${p.frozen ? 'Freeze' : 'Unfreeze'} ${wallet(p, context)}`;
+    case 'suspension':
+      return `${p.suspended ? 'Suspend' : 'End the suspension of'} ${wallet(p, context)}`;
     default:
       return `${p.eligible ? 'Make' : 'Stop'} ${wallet(p, context)} ${p.eligible ? 'eligible' : 'being eligible'} for RD transfers`;
   }
@@ -116,6 +119,10 @@ const instructionKinds: Record<string, { view?: View; subject: (p: PendingInstru
   'dfabi.freeze': {
     view: 'policy',
     subject: (p, { names }) => `${p.seriesCode} · ${p.frozen ? 'freeze' : 'release'} ${organizationName(names, p.organizationId ?? '')} DFABI Holding Wallet`,
+  },
+  'dfabi.suspension': {
+    view: 'policy',
+    subject: (p, { names }) => `${p.seriesCode} · ${p.suspended ? 'suspend' : 'end the suspension of'} ${organizationName(names, p.organizationId ?? '')} DFABI Holding Wallet`,
   },
   'dfabi.pause': { view: 'policy', subject: (p) => `${p.seriesCode} · ${p.reason}` },
   'rd.conversion-pause.lift': { view: 'reconciliation', subject: (p) => p.reason ?? '' },

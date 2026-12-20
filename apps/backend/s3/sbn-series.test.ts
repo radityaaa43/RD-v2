@@ -12,6 +12,7 @@ import { entitlementBatchCommitment } from '../src/commitments.ts';
 import { dfabiSigningIdentities } from '../src/instances.ts';
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { cashflowKinds, paladinAdapter, par } from '../src/paladin.ts';
+import { setPayee } from '../src/series-policy.ts';
 import { startStack, type Session } from '../test/stack.ts';
 import { type Abi, approvedNotoBaseline, deployContracts, fn, type LedgerContracts, leaseForTheRun, nodeOf, paladinOf, runId as run, saveEvidence } from './devnet.ts';
 import { calendar, deployInstance, rdTerms } from './settlement-fixture.ts';
@@ -92,9 +93,12 @@ describe('SBN Series with the Cashflow Module on the devnet', () => {
   test('registers a Coupon Event in the Series group as bi.coupon.servicer; refuses bi.policy.admin, an invalid commitment and a duplicate payment registration (T31)', async () => {
     const eventId = keccakText(`${run}/C1`);
     const salt = keccakText(`${run}/salt`);
+    // Only an RD Wallet that bi.policy.admin registered for a holder may be paid.
+    for (const bank of ['bri', 'bca']) await setPayee(biPaladin, `${run}/payee/${bank}`, { group: group(), hook: active.hook }, bank);
+    const paidTo = (bank: string) => biPaladin.resolveSigningIdentity(`${bank}.rd.settlement@${bank}`);
     const entitlements = [
-      { entitlementId: keccakText(`${run}/C1/bri`), beneficiary: '0x00000000000000000000000000000000000000b1', amount: '3750000000' },
-      { entitlementId: keccakText(`${run}/C1/bca`), beneficiary: '0x00000000000000000000000000000000000000b3', amount: '1250000000' },
+      { entitlementId: keccakText(`${run}/C1/bri`), beneficiary: await paidTo('bri'), amount: '3750000000' },
+      { entitlementId: keccakText(`${run}/C1/bca`), beneficiary: await paidTo('bca'), amount: '1250000000' },
     ].sort((a, b) => (BigInt(a.entitlementId) < BigInt(b.entitlementId) ? -1 : 1));
     const commitment = entitlementBatchCommitment(1337, { eventId, entitlements, salt });
     const couponEvent = { eventId, kind: cashflowKinds.INTEREST, batchVersion: 1, checkpoint: '4242', due: '0', termsReference: keccakText(active.termsManifestCid), factorAfter: par, price: '0', commitment, salt };
@@ -106,6 +110,9 @@ describe('SBN Series with the Cashflow Module on the devnet', () => {
       biPaladin.sendToHook(`${run}/register-as-policy-admin`, group(), active.hook, dfabiSigningIdentities.policyAdmin, 'registerEvent', [couponEvent, entitlements, [], couponEvent.termsReference]),
     ).rejects.toThrow();
     const tampered = entitlements.map((e, i) => (i === 0 ? { ...e, amount: '3750010000' } : e));
+    const elsewhere = entitlements.map((e, i) => (i === 0 ? { ...e, beneficiary: '0x00000000000000000000000000000000000000b1' } : e));
+    const toElsewhere = { ...couponEvent, commitment: entitlementBatchCommitment(1337, { eventId, entitlements: elsewhere, salt }) };
+    await expect(send('register-elsewhere', 'registerEvent', [toElsewhere, elsewhere, [], couponEvent.termsReference])).rejects.toThrow(/InvalidEntitlements|9d8e3fc5/);
     await expect(send('register-tampered', 'registerEvent', [couponEvent, tampered, [], couponEvent.termsReference])).rejects.toThrow();
     await send('register', 'registerEvent', [couponEvent, entitlements, [], couponEvent.termsReference]);
     await send('pay', 'recordEntitlementPayment', [eventId, entitlements[0]!.entitlementId]);

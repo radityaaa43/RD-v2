@@ -327,9 +327,10 @@ describe('Primary Award DvP between BI and Bank BRI on the devnet', () => {
     for (const lock of [dfabiHeld, rdHeld]) expect(lock.active && !same(lock.spender, held!.atom)).toBe(true);
 
     expect(Date.now()).toBeLessThan(cutOff.getTime());
+    // BI's message reaches Bank BRI only once the cut-off has passed: until then both sides keep trying, and neither gives up.
+    await until(() => Promise.all([biStack.process(), briStack.process()]), () => Date.now() > cutOff.getTime() + 2000, minutes(6));
     const { bi: atBi, bri: atBri } = await settled(award.awardReference);
 
-    expect(Date.now()).toBeGreaterThan(cutOff.getTime());
     expect(atBi).toMatchObject({ status: 'CANCELLED' });
     expect(atBri).toMatchObject({ status: 'CANCELLED' });
     for (const w of [atBi!, atBri!]) expect(w.history.map((h) => h.status)).not.toContain('LEDGER_SETTLED');

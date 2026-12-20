@@ -94,7 +94,7 @@ contract AssetRegistryTest is RegistryFixture {
         registry.setStatus(RD, AssetRegistry.Status.COMPROMISED);
         vm.prank(approver);
         registry.setStatus(RD, AssetRegistry.Status.COMPROMISED);
-        vm.prank(approver);
+        vm.prank(registrar);
         vm.expectRevert(KeyRing.Unauthorized.selector);
         registry.setStatus(RD, AssetRegistry.Status.RETIRED);
     }
@@ -105,9 +105,40 @@ contract AssetRegistryTest is RegistryFixture {
         vm.prank(group);
         registry.activate(RD);
         for (uint8 s = uint8(AssetRegistry.Status.TRADING_CLOSED); s <= uint8(to); s++) {
+            if (AssetRegistry.Status(s) == AssetRegistry.Status.RETIRED) {
+                vm.prank(group);
+                registry.retire(RD);
+                continue;
+            }
             vm.prank(registrar);
             registry.setStatus(RD, AssetRegistry.Status(s));
         }
+    }
+
+    /// Retiring an instance ends every redemption, so no key of BI does it: only the hook that found no unit left.
+    function test_onlyTheInstancesOwnGroupRetiresIt() public {
+        _walkTo(AssetRegistry.Status.TRADING_CLOSED);
+        vm.prank(group);
+        vm.expectRevert(AssetRegistry.InvalidStatus.selector);
+        registry.retire(RD);
+        vm.prank(registrar);
+        registry.setStatus(RD, AssetRegistry.Status.MATURED);
+
+        vm.prank(registrar);
+        vm.expectRevert(KeyRing.Unauthorized.selector);
+        registry.setStatus(RD, AssetRegistry.Status.RETIRED);
+        vm.prank(approver);
+        vm.expectRevert(AssetRegistry.InvalidStatus.selector);
+        registry.setStatus(RD, AssetRegistry.Status.RETIRED);
+        address[2] memory keys = [registrar, approver];
+        for (uint256 i; i < 2; i++) {
+            vm.prank(keys[i]);
+            vm.expectRevert(KeyRing.Unauthorized.selector);
+            registry.retire(RD);
+        }
+        vm.prank(group);
+        registry.retire(RD);
+        assertEq(uint8(registry.instance(RD).status), uint8(AssetRegistry.Status.RETIRED));
     }
 
     function test_aSeriesMayGetANewInstanceOnceTheLastIsRetired() public {
@@ -150,7 +181,7 @@ contract AssetRegistryTest is RegistryFixture {
             registry.setStatus(RD, revival[i]);
         }
 
-        vm.prank(registrar);
+        vm.prank(approver);
         registry.setStatus(RD, AssetRegistry.Status.RETIRED);
         assertEq(uint8(registry.instance(RD).status), uint8(AssetRegistry.Status.RETIRED));
     }
@@ -194,8 +225,7 @@ contract AssetRegistryTest is RegistryFixture {
 
     function test_theRegistrarMakesAuthorizedStatusChanges() public {
         _walkTo(AssetRegistry.Status.ACTIVE);
-        AssetRegistry.Status[3] memory allowed =
-            [AssetRegistry.Status.TRADING_CLOSED, AssetRegistry.Status.MATURED, AssetRegistry.Status.RETIRED];
+        AssetRegistry.Status[2] memory allowed = [AssetRegistry.Status.TRADING_CLOSED, AssetRegistry.Status.MATURED];
         for (uint256 i; i < allowed.length; i++) {
             vm.prank(registrar);
             registry.setStatus(RD, allowed[i]);
@@ -322,6 +352,16 @@ contract AssetRegistryTest is RegistryFixture {
         registry.confirmSettlementFactory(address(second));
         _admit(registry, address(second));
         registry.requireSettlementContract(makeAddr("atom 2"));
+    }
+
+    function test_aTradeContractSettlesTradesOfThatVerySeries() public {
+        address atom = makeAddr("atom");
+        _admit(registry, address(new Factory(atom)));
+        registry.requireTradeContract(atom, keccak256("series"));
+        vm.expectRevert(abi.encodeWithSelector(AssetRegistry.NotATradeContract.selector, atom));
+        registry.requireTradeContract(atom, "another series");
+        vm.expectRevert(abi.encodeWithSelector(AssetRegistry.NotATradeContract.selector, makeAddr("wallet")));
+        registry.requireTradeContract(makeAddr("wallet"), keccak256("series"));
     }
 
     function test_withNoFactoryAdmittedNothingIsASettlementContract() public {
@@ -506,7 +546,7 @@ contract AssetRegistryTest is RegistryFixture {
     }
 }
 
-/// Knows one atom of its own.
+/// Knows one atom of its own, for trades of one Series.
 contract Factory {
     address immutable atom;
 
@@ -516,5 +556,9 @@ contract Factory {
 
     function isAtom(address account) external view returns (bool) {
         return account == atom;
+    }
+
+    function tradeOf(address account) external view returns (bytes32) {
+        return account == atom ? keccak256("series") : bytes32(0);
     }
 }

@@ -25,6 +25,7 @@ import { ipfsAdapter } from '../src/ipfs.ts';
 import { mockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { lockPurposes, paladinAdapter, rdKinds } from '../src/paladin.ts';
 import { recordSnapshot } from '../src/record-snapshot.ts';
+import { setPayee } from '../src/series-policy.ts';
 import { apiToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { clock, credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
 import type { Session } from '../test/stack.ts';
@@ -166,6 +167,7 @@ describe('a Coupon Event of an SBN Series held by two banks, run from its approv
     expect(tranche).toMatchObject({ status: 'APPROVED' });
 
     // Ledger set-up straight through the nodes: both banks' DFABI Holding Wallets eligible, the market open.
+    for (const bank of ['bri', 'mandiri']) await setPayee(biPaladin, `${run}/coupon/payee/${bank}`, series, bank);
     const toHook = (key: string, method: 'setEligible' | 'setMarketOpen', args: unknown[]) =>
       biPaladin.dfabiPolicyChange(`${run}/coupon/${key}`, series.group, series.hook, dfabiSigningIdentities.policyAdmin, method, args);
     const nodes = { bi: biPaladin, bri: briPaladin, mandiri: mandiriPaladin };

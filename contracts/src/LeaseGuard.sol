@@ -12,11 +12,11 @@ import {AssetRegistry} from "./AssetRegistry.sol";
 ///         reverts the whole transition. Two controls, both required:
 ///         - the **lease**: BI's backend renews it only while BI's Paladin node is healthy and reconciliation is clean;
 ///           once it lapses, new operations stop;
-///         - the **startup barrier**: the hook passes every lock its mirror still holds as delegated. A delegated lock
-///           is the only Noto state that can change without BI's notary, so one already spent or cancelled on Besu
-///           means a `handleDelegateUnlock` callback the mirror has not applied yet. The barrier is therefore set by the
-///           outage itself, on Besu, while BI is down, and holds after a restart even while the lease is still valid,
-///           until the callback backlog is applied. A failed callback, which is final, keeps it closed until mirror
+///         - the **startup barrier**: the hook passes the locks its mirror still holds as delegated for the Wallet that
+///           moves something. A delegated lock is the only Noto state that can change without BI's notary, so one
+///           already spent or cancelled on Besu means a `handleDelegateUnlock` callback the mirror has not applied yet.
+///           The barrier is therefore set by the outage itself, on Besu, while BI is down, and holds for that Wallet
+///           after a restart even while the lease is still valid, until its callback is applied. A failed callback, which is final, keeps it closed until mirror
 ///           correction (§9.7).
 ///         Nothing on the callback, cancellation or recovery path ever calls this contract.
 contract LeaseGuard {
@@ -53,9 +53,8 @@ contract LeaseGuard {
         barrier(noto, delegatedLocks);
     }
 
-    /// @notice Reverts while one of the locks a hook's mirror holds as delegated is no longer active on Noto.
+    /// @notice Reverts while one of `delegatedLocks`, which a hook's mirror holds as delegated, is no longer active on Noto.
     function barrier(address noto, bytes32[] calldata delegatedLocks) public view {
-        // ponytail: one Noto read per delegated lock of the instance; index the locks by Wallet if many are open at once.
         for (uint256 i; i < delegatedLocks.length; i++) {
             if (!ILockableCapability(noto).isLockActive(delegatedLocks[i])) {
                 revert UnprocessedUnlock(delegatedLocks[i]);

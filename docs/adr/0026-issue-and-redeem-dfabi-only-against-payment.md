@@ -8,6 +8,8 @@ An Award has one deadline, which its atom shares and Besu checks: at the lock, a
 
 **Redemption.** The bank does nothing. Once trading is closed, the module takes the list of holders and the hook sets their units aside. `bi.dfabi.redemption` then burns one holder's units, exactly as listed and once. In the same Besu transaction the hook runs the atom that pays that holder. The factory makes a redemption atom that only the group of the Series can run, so there is no payment without the burn and no burn without the payment. A call or a put is such an event with a date of its own. It needs two keys, because it ends a holding before the date the bank bought.
 
+**Who is paid.** The key that lists coupons and redemptions does not choose the payee. `bi.policy.admin` registers, for each holder, the RD Wallet it is paid in, and the module refuses a list with any other. The RD module independently refuses a Wallet that policy never made eligible. A key per payment would also have worked, but coupons must stay automatic.
+
 **Rules that change** are in one module per Series, `CashflowModule`, replaceable by two keys like the RD modules (ADR-0025): Tranche caps, what a lock may be for, where BI may set units aside, and cash-flow events. It knows no product. Interest, instalments, capitalised interest, write-downs and redemptions are events with amounts, and a factor says how much of the Nominal is still owed. A second Tranche reopens a Series.
 
 **Stopping a Series.** A pause in the hook, and the suspended flag in the registry, stop everything new and can be lifted. Redemption and payments go on, because what is owed does not wait for an incident. `COMPROMISED` is for good and takes a second key: the approver can declare it only for an instance that another key has already stopped.
@@ -23,6 +25,7 @@ An Award has one deadline, which its atom shares and Besu checks: at the lock, a
 
 - BI can end a bank's holding without the bank. It is bounded by the contract to redemption: the listed units, the event's date, and the payment to the listed beneficiary in the same transaction. BI still never moves units to anyone else.
 - Two officers acting together can still record an Award that no auction produced. Daily comparison of auction results, units issued and RD received has to find it.
+- One bank without a registered RD Wallet would stop a whole list. The backend therefore registers the Wallet with the bank's eligibility, and refuses a bank that has no eligible RD Wallet.
 - Besu does not check that an atom issues anything, so an atom with only the payment would harm the bank. Each bank checks its atom before it hands RD over, and must hand over first.
 - Units in an open lock cannot be set aside. They hold up nobody else: a later event redeems them. A Series does not retire before its last unit is burned, so a holder left off the list is noticed.
 - The core keeps about 1 KB under the contract size limit. New rules go into the module.

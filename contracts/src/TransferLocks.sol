@@ -26,6 +26,9 @@ library TransferLocks {
         /// lease guard's startup barrier checks each is still active on Besu.
         bytes32[] delegated;
         mapping(bytes32 lockId => uint256) delegatedSlot; // index in `delegated` plus one; zero when not there
+        /// The same locks by owner: the barrier asks only about the Wallet that moves something.
+        mapping(address owner => bytes32[]) delegatedBy;
+        mapping(bytes32 lockId => uint256) delegatedBySlot;
     }
 
     /// @notice A mirror correction (spec §9.7): `amount` added to (or, negative, taken from) a Wallet's mirrored
@@ -73,12 +76,14 @@ library TransferLocks {
 
     /// @notice Ends a mint-lock, spent or cancelled.
     function closeMint(Book storage book, bytes32 lockId) internal {
+        address minter = book.locks[lockId].owner;
         delete book.locks[lockId];
-        _undelegated(book, lockId);
+        _undelegated(book, lockId, minter);
     }
 
     /// @notice Records the prepared spend: only the owner prepares, for exactly the locked amount.
-    /// @return toOwner whether every recipient is the owner itself, i.e. a recovery, not a new settlement.
+    /// @return toOwner whether it goes back to the owner, whole and in one part, as a return settles: a recovery, not a new
+    ///         settlement.
     function prepare(
         Book storage book,
         bytes32 lockId,
@@ -87,12 +92,11 @@ library TransferLocks {
     ) internal returns (bool toOwner) {
         Lock storage lock = _owned(book, lockId, sender);
         uint256 total;
-        toOwner = true;
         for (uint256 i; i < recipients.length; i++) {
             total += recipients[i].amount;
-            if (recipients[i].to != lock.owner) toOwner = false;
         }
         if (total != lock.amount) revert AmountMismatch();
+        toOwner = recipients.length == 1 && recipients[0].to == lock.owner;
         lock.spend = keccak256(abi.encode(recipients));
     }
 
@@ -113,8 +117,8 @@ library TransferLocks {
             if (lock.spend != keccak256(abi.encode(back))) revert NotRecovery();
         }
         if (book.delegatedSlot[lockId] == 0) {
-            book.delegated.push(lockId);
-            book.delegatedSlot[lockId] = book.delegated.length;
+            _add(book.delegated, book.delegatedSlot, lockId);
+            _add(book.delegatedBy[lock.owner], book.delegatedBySlot, lockId);
         }
         lock.delegate = delegate_;
     }
@@ -135,7 +139,7 @@ library TransferLocks {
         if (!returned && keccak256(abi.encode(recipients)) != lock.spend) revert UnexpectedUnlock();
 
         delete book.locks[lockId];
-        _undelegated(book, lockId);
+        _undelegated(book, lockId, lock.owner);
         book.lockedBalanceOf[lock.owner] -= lock.amount;
         for (uint256 i; i < recipients.length; i++) {
             balances[recipients[i].to] += recipients[i].amount;
@@ -150,7 +154,7 @@ library TransferLocks {
         if (book.delegatedSlot[lockId] == 0) revert NotDelegated();
         Lock memory lock = book.locks[lockId];
         delete book.locks[lockId];
-        _undelegated(book, lockId);
+        _undelegated(book, lockId, lock.owner);
         book.lockedBalanceOf[lock.owner] -= lock.amount;
         return lock.amount;
     }
@@ -177,16 +181,26 @@ library TransferLocks {
         return supply;
     }
 
-    /// @dev Drops a settled lock from `delegated`, moving the last entry into its place. A lock the hook's own group spent
-    ///      was never there.
-    function _undelegated(Book storage book, bytes32 lockId) private {
-        uint256 slot = book.delegatedSlot[lockId];
-        if (slot == 0) return;
-        bytes32 last = book.delegated[book.delegated.length - 1];
-        book.delegated[slot - 1] = last;
-        book.delegatedSlot[last] = slot;
-        book.delegated.pop();
-        delete book.delegatedSlot[lockId];
+    /// @dev A lock the hook's own group spent was never delegated.
+    function _undelegated(Book storage book, bytes32 lockId, address owner) private {
+        if (book.delegatedSlot[lockId] == 0) return;
+        _remove(book.delegated, book.delegatedSlot, lockId);
+        _remove(book.delegatedBy[owner], book.delegatedBySlot, lockId);
+    }
+
+    function _add(bytes32[] storage list, mapping(bytes32 => uint256) storage slots, bytes32 lockId) private {
+        list.push(lockId);
+        slots[lockId] = list.length;
+    }
+
+    /// @dev Moves the last entry into the place of the one that goes.
+    function _remove(bytes32[] storage list, mapping(bytes32 => uint256) storage slots, bytes32 lockId) private {
+        uint256 slot = slots[lockId];
+        bytes32 last = list[list.length - 1];
+        list[slot - 1] = last;
+        slots[last] = slot;
+        list.pop();
+        delete slots[lockId];
     }
 
     function _owned(Book storage book, bytes32 lockId, address sender) private view returns (Lock storage lock) {

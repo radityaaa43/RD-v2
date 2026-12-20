@@ -119,6 +119,7 @@ async function series(preset: 'SBN' | 'SRBI', n: number, held: bigint) {
   s.ledger.timestampOf = (b) => cutoff + (b - checkpointBlock - 1);
   // The live ledger: what each Wallet holds now.
   s.ledger.fund(instance.noto, bri, held);
+  s.ledger.payable(s.hook, instance.hook, 'bri');
   await distributed(s.bi.stack.pool, instance.id, instance.instanceId, Number(held / 10_000n));
   return instance as { id: string; instanceId: string; noto: string; hook: string; seriesCode: string };
 }

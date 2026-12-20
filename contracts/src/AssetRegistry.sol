@@ -4,9 +4,11 @@ pragma solidity ^0.8.28;
 import {KeyRing} from "./KeyRing.sol";
 import {SeriesLifecycle} from "./SeriesLifecycle.sol";
 
-/// @notice What a settlement factory answers: whether a contract is one it made.
+/// @notice What a settlement factory answers about a contract: whether it made it, and what it settles.
 interface ISettlementFactory {
     function isAtom(address account) external view returns (bool);
+    /// @notice The Series whose trade `account` settles under the rules for trades; zero for any other contract.
+    function tradeOf(address account) external view returns (bytes32 seriesInstance);
 }
 
 /// @title AssetRegistry
@@ -62,6 +64,7 @@ contract AssetRegistry is KeyRing {
     error InvalidMetadata();
     error InvalidFactory();
     error UnknownSettlementContract(address account);
+    error NotATradeContract(address account);
 
     event InstanceRegistered(bytes32 indexed instanceId, string seriesCode, address noto, address group, address hook);
     event StatusChanged(bytes32 indexed instanceId, Status from, Status to);
@@ -117,25 +120,37 @@ contract AssetRegistry is KeyRing {
 
     /// @notice `DEPLOYED → ACTIVE`, only by the instance's own Pente group, from the transition that activates its hook.
     function activate(bytes32 instanceId) external {
+        _fromGroup(instanceId, Status.DEPLOYED, Status.ACTIVE);
+    }
+
+    /// @notice `MATURED → RETIRED`, only by the instance's own Pente group, from the transition in which its hook found no
+    ///         unit left. No key retires it here, because that would end the redemption of whoever still holds.
+    function retire(bytes32 instanceId) external {
+        _fromGroup(instanceId, Status.MATURED, Status.RETIRED);
+    }
+
+    function _fromGroup(bytes32 instanceId, Status from, Status to) internal {
         AssetInstance storage assetInstance = _instances[instanceId];
         address group = assetInstance.registration.group;
         if (msg.sender != group || group == address(0)) revert Unauthorized();
-        if (assetInstance.status != Status.DEPLOYED) revert InvalidStatus();
-        assetInstance.status = Status.ACTIVE;
-        emit StatusChanged(instanceId, Status.DEPLOYED, Status.ACTIVE);
+        if (assetInstance.status != from) revert InvalidStatus();
+        assetInstance.status = to;
+        emit StatusChanged(instanceId, from, to);
     }
 
     /// @notice Status changes: the hook's lifecycle mirrored (`SeriesLifecycle`), so it can never make an
     ///         instance `DEPLOYED` or `ACTIVE`, skip a status or take one back; `RETIRED` is final and a `COMPROMISED`
     ///         instance only retires, so a replaced instance never comes back. `COMPROMISED` is for good, so it needs two
     ///         keys: the registrar suspends the instance, which takes effect at once, and the approver then declares it.
+    ///         The approver also retires it; any other instance retires only through its hook (`retire`).
     function setStatus(bytes32 instanceId, Status to) external {
-        _onlyRole(to == Status.COMPROMISED ? APPROVER : REGISTRAR);
+        _onlyRole(to == Status.COMPROMISED || to == Status.RETIRED ? APPROVER : REGISTRAR);
         AssetInstance storage assetInstance = _instances[instanceId];
         Status from = assetInstance.status;
         if (from == Status.NONE) revert NotRegistered();
         if (!SeriesLifecycle.allows(from, to)) revert InvalidStatus();
         if (to == Status.COMPROMISED && !assetInstance.metadata.suspended) revert InvalidStatus();
+        if (to == Status.RETIRED && from != Status.COMPROMISED) revert InvalidStatus();
         assetInstance.status = to;
         emit StatusChanged(instanceId, from, to);
     }
@@ -195,5 +210,14 @@ contract AssetRegistry is KeyRing {
             if (ISettlementFactory(settlementFactories[i]).isAtom(account)) return;
         }
         revert UnknownSettlementContract(account);
+    }
+
+    /// @notice Reverts unless an admitted factory made `account` to settle a trade of this very Series. A Series' hook calls
+    ///         it as a bank hands a lock over: an atom made as an issuance would escape the freeze window and the cutoff.
+    function requireTradeContract(address account, bytes32 seriesInstance) external view {
+        for (uint256 i = 0; i < settlementFactories.length; i++) {
+            if (ISettlementFactory(settlementFactories[i]).tradeOf(account) == seriesInstance) return;
+        }
+        revert NotATradeContract(account);
     }
 }

@@ -117,6 +117,7 @@ const hookMethods = {
   setMarketOpen: 'RdPolicy',
   setFrozen: 'RdPolicy',
   setEligible: 'RdPolicy',
+  setSuspended: 'RdPolicy',
   authorize: 'RdServicing',
   installModule: 'DfabiCoreHook',
   initializeSeriesPolicy: 'DfabiCoreHook',
@@ -125,10 +126,14 @@ const hookMethods = {
   approveAward: 'DfabiCoreHook',
   expireAward: 'DfabiCoreHook',
   approveTranche: 'CashflowModule',
+  setPayee: 'CashflowModule',
+  setSeriesSuspended: 'CashflowModule',
   registerEvent: 'CashflowModule',
   recordEntitlementPayment: 'CashflowModule',
 } as const;
 export type HookMethod = keyof typeof hookMethods;
+/** Methods of a Series that share their name with one of RD. */
+const named: Partial<Record<HookMethod, string>> = { initializeSeriesPolicy: 'initializePolicy', setSeriesSuspended: 'setSuspended' };
 
 /** An event's funding in the RD hook (RdServicing.Funding): raw units; `commitment` zero until authorized. */
 export interface EventFunding {
@@ -372,7 +377,7 @@ export interface PaladinAdapter {
   transaction(key: string): Promise<TransactionState | null>;
   registerInstance(key: string, registry: string, registrar: string, instanceId: string, registration: Registration): Promise<LedgerReceipt>;
   updateRegistryMetadata(key: string, registry: string, registrar: string, instanceId: string, metadata: RegistryMetadata): Promise<LedgerReceipt>;
-  /** An authorized status change: the registrar's `TRADING_CLOSED`, `MATURED` or `RETIRED`, the approver's `COMPROMISED`. */
+  /** An authorized status change: the registrar's `TRADING_CLOSED` or `MATURED`, the approver's `COMPROMISED` and, from it, `RETIRED`. */
   setRegistryStatus(key: string, registry: string, registrar: string, instanceId: string, to: RegistryStatus): Promise<LedgerReceipt>;
   registryEntry(registry: string, instanceId: string): Promise<RegistryEntry>;
   /**
@@ -761,7 +766,7 @@ export function paladinAdapter(url: string): PaladinAdapter {
 
     async sendToHook(key, group, hook, from, method, args) {
       const contract = hookMethods[method];
-      const fn = fragment(groupContracts[contract].abi, method === 'initializeSeriesPolicy' ? 'initializePolicy' : method);
+      const fn = fragment(groupContracts[contract].abi, named[method] ?? method);
       const { id, receipt } = await submit(key, async () => {
         const to = contract in modules ? await moduleAddress(group, hook, contract as HookModule) : hook;
         return client.pgroup.sendTransaction({ idempotencyKey: key, domain: 'pente', group: group.id, from, to, function: fn, input: args });

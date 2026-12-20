@@ -554,6 +554,8 @@ export interface RdPolicyState {
   paused: boolean;
   marketOpen: boolean;
   frozenWallets: { organizationId: string; wallet: string }[];
+  /** They start nothing new, but are paid and pay what they owe. */
+  suspendedWallets: { organizationId: string; wallet: string }[];
   eligibleWallets: { organizationId: string; wallet: string }[];
 }
 
@@ -566,7 +568,7 @@ export interface RdPolicy extends RdPolicyState {
 /** One applied policy version: the private audit trail. */
 export interface RdPolicyVersion {
   version: number;
-  change: { change: string; paused?: boolean; open?: boolean; frozen?: boolean; eligible?: boolean; organizationId?: string; wallet?: string };
+  change: { change: string; paused?: boolean; open?: boolean; frozen?: boolean; suspended?: boolean; eligible?: boolean; organizationId?: string; wallet?: string };
   policy: RdPolicyState;
   changedByName: string | null;
   createdAt: string;

@@ -165,7 +165,7 @@ describe('RD policy administration on the devnet', () => {
     saveEvidence('83-rd-policy', { runId: run, hook, noto, history, mint: minted });
   }, minutes(10));
 
-  test('a Wallet freeze blocks a new mint to Bank BRI only; Bank Mandiri still receives RD on its own node, Bank BCA sees none of it', async () => {
+  test('a Wallet freeze, like a suspension, blocks a new mint to Bank BRI only; Bank Mandiri still receives RD on its own node, Bank BCA sees none of it', async () => {
     const mint = async (bank: string, label: string) => {
       const owner = `${bank}.rd.settlement@${bank}`;
       const key = keccakText(`${run}/rd-policy/${label}`);
@@ -194,6 +194,11 @@ describe('RD policy administration on the devnet', () => {
     expect(await paladinAdapter(nodeOf('bca').paladinUrl).notoStates(noto, states)).toEqual([]);
 
     expect(await change({ change: 'freeze', organizationId: 'bri', wallet: 'bri.rd.settlement', frozen: false })).toMatchObject({ version: 8 });
+
+    // Suspended, the same Wallet starts no RD Issuance either.
+    expect(await change({ change: 'suspension', organizationId: 'bri', wallet: 'bri.rd.settlement', suspended: true })).toMatchObject({ version: 9 });
+    await expect(mint('bri', 'suspended-bri')).rejects.toThrow(reverted('WalletSuspended', 'address'));
+    expect(await change({ change: 'suspension', organizationId: 'bri', wallet: 'bri.rd.settlement', suspended: false })).toMatchObject({ version: 10 });
   }, minutes(10));
 
   test('a public write refused at its gas estimate leaves its idempotency key unused', async () => {

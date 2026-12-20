@@ -45,6 +45,8 @@ contract CashflowModule is HookModule, ISeriesModule {
     error InvalidTranche();
     error CapExceeded();
     error UnknownPurpose();
+    error WalletSuspended(address wallet);
+    error InvalidPayee();
     error InvalidMovement();
     error ForbiddenContainers();
     error StatusForbids();
@@ -115,6 +117,8 @@ contract CashflowModule is HookModule, ISeriesModule {
     }
 
     event TrancheApproved(bytes32 indexed trancheReference, uint256 cap, bytes32 instructionCommitment);
+    event PayeeSet(address indexed holder, address indexed rdWallet, bytes32 instructionCommitment);
+    event SuspensionSet(address indexed wallet, bool suspended, bytes32 instructionCommitment);
     event EventProposed(bytes32 indexed eventId, bytes32 proposal, bytes32 instructionCommitment);
     event EventRegistered(
         bytes32 indexed eventId, Kind kind, uint32 batchVersion, bytes32 commitment, bytes32 instructionCommitment
@@ -132,6 +136,12 @@ contract CashflowModule is HookModule, ISeriesModule {
     /// @notice The part of the nominal still owed. Instalments and write-downs lower it, capitalised interest raises it.
     ///         It never reaches zero here: what is left is redeemed, so that no unit stays behind.
     uint256 public factor = ONE;
+    /// @notice The RD Wallet that is paid what a holder is owed. The servicer lists payments, and has no say in this.
+    mapping(address holder => address rdWallet) public payeeOf;
+    /// @dev For how many holders an RD Wallet is the payee.
+    mapping(address rdWallet => uint256) internal _payees;
+    /// @notice Starts nothing new with its units, but receives units and is paid. The hook's freeze stops both.
+    mapping(address wallet => bool) public suspended;
     mapping(bytes32 trancheReference => Tranche) internal _tranches;
     mapping(bytes32 eventId => EventRecord) internal _events;
     mapping(bytes32 eventId => mapping(bytes32 entitlementId => EntitlementRecord)) internal _entitlements;
@@ -194,20 +204,46 @@ contract CashflowModule is HookModule, ISeriesModule {
         else t.used -= amount;
     }
 
+    // ---- Holders ----
+
+    /// @notice Says which RD Wallet belongs to a holder; the zero address takes it away. A list already registered stays.
+    function setPayee(address holder, address rdWallet, bytes32 instructionCommitment)
+        external
+        onlyRole(hook.POLICY_ADMIN())
+    {
+        if (holder == address(0) || rdWallet == treasury || core.roleOf(rdWallet) != bytes32(0)) {
+            revert InvalidPayee();
+        }
+        address before = payeeOf[holder];
+        if (before != address(0)) _payees[before]--;
+        if (rdWallet != address(0)) _payees[rdWallet]++;
+        payeeOf[holder] = rdWallet;
+        emit PayeeSet(holder, rdWallet, instructionCommitment);
+    }
+
+    function setSuspended(address wallet, bool suspended_, bytes32 instructionCommitment)
+        external
+        onlyRole(hook.POLICY_ADMIN())
+    {
+        suspended[wallet] = suspended_;
+        emit SuspensionSet(wallet, suspended_, instructionCommitment);
+    }
+
     // ---- Movements ----
 
     /// @notice Delivery versus payment and free of payment, to one recipient. A lock for anything else, such as collateral,
     ///         comes with a later module.
     function checkMovement(
         bytes32 purpose,
-        address,
+        address from,
         uint256,
         INotoHooks.UnlockRecipient[] calldata recipients,
         bytes calldata
-    ) external pure {
+    ) external view {
         if (purpose != LOCK_DVP && purpose != LOCK_FOP) {
             revert UnknownPurpose();
         }
+        if (suspended[from]) revert WalletSuspended(from);
         if (recipients.length != 1) revert InvalidMovement();
     }
 
@@ -306,7 +342,7 @@ contract CashflowModule is HookModule, ISeriesModule {
         for (uint256 i; i < entitlements.length; i++) {
             EntitlementBatch.Entitlement calldata e = entitlements[i];
             if (i > 0 && e.entitlementId <= entitlements[i - 1].entitlementId) revert InvalidEntitlements();
-            if (e.beneficiary == address(0) || e.amount == 0) revert InvalidEntitlements();
+            if (_payees[e.beneficiary] == 0 || e.amount == 0) revert InvalidEntitlements();
             if (_entitlements[ev.eventId][e.entitlementId].paid) revert EntitlementAlreadyPaid();
             _entitlements[ev.eventId][e.entitlementId] =
                 EntitlementRecord(e.beneficiary, e.amount, ev.batchVersion, false);
@@ -322,9 +358,9 @@ contract CashflowModule is HookModule, ISeriesModule {
         }
     }
 
-    /// @dev Who is redeemed for how much: each holder once, for its outstanding principal at the event's price. At maturity
-    ///      trading is closed. The list need not hold every unit: one stuck in a bank's lock must not hold up the other
-    ///      banks, so it waits for an event of its own. The hook sets the units aside.
+    /// @dev Who is redeemed for how much: each holder once, for its outstanding principal at the event's price, paid to
+    ///      its own RD Wallet. At maturity trading is closed. The list need not hold every unit: one stuck in a bank's lock
+    ///      must not hold up the other banks, so it waits for an event of its own. The hook sets the units aside.
     function _redeemable(
         CashflowEvent calldata ev,
         EntitlementBatch.Entitlement[] calldata entitlements,
@@ -339,9 +375,10 @@ contract CashflowModule is HookModule, ISeriesModule {
             (address holder, uint256 nominal) = (holdings[i].holder, holdings[i].nominal);
             Redemption storage r = _redemptions[ev.eventId][holder];
             if (nominal == 0 || nominal % core.denomination() != 0) revert InvalidHoldings();
+            if (entitlements[i].beneficiary != payeeOf[holder]) revert InvalidPayee();
             if (ev.batchVersion == 1) {
                 if (r.nominal != 0) revert InvalidHoldings();
-                core.setAside(holder, nominal, maturity);
+                _setAside(holder, nominal, maturity);
                 r.nominal = nominal;
             } else if (r.nominal != nominal || _entitlements[ev.eventId][r.entitlementId].paid) {
                 revert InvalidHoldings();
@@ -349,6 +386,18 @@ contract CashflowModule is HookModule, ISeriesModule {
             r.entitlementId = entitlements[i].entitlementId;
             _near(entitlements[i].amount, nominal * ev.factorAfter / ONE * ev.price / ONE, RUPIAH);
         }
+    }
+
+    /// @dev From what is available and, once the Series ends, from wherever the units are, but for those in an open lock.
+    function _setAside(address holder, uint256 nominal, bool everywhere) internal {
+        bytes32[4] memory containers = [AVAILABLE, HOLD_TO_MATURITY, RESTRICTED, BLOCKED];
+        for (uint256 i; i < (everywhere ? 4 : 1) && nominal != 0; i++) {
+            uint256 held = i == 0 ? core.balanceOf(holder) : core.containerOf(holder, containers[i]);
+            uint256 part = held < nominal ? held : nominal;
+            if (part != 0) core.setAside(holder, containers[i], part);
+            nominal -= part;
+        }
+        if (nominal != 0) revert InvalidHoldings();
     }
 
     function _near(uint256 amount, uint256 owed, uint256 slack) internal pure {

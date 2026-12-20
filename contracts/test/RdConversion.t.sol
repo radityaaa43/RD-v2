@@ -5,7 +5,7 @@ import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
 import {KeyRing} from "../src/KeyRing.sol";
 import {CoreHook} from "../src/CoreHook.sol";
 import {RdCoreHook} from "../src/RdCoreHook.sol";
-import {COUPON, ISSUANCE, PRINCIPAL, PROCEEDS_SWEEP} from "../src/RdKinds.sol";
+import {COUPON, ISSUANCE, PRINCIPAL, PROCEEDS_SWEEP, REDEMPTION} from "../src/RdKinds.sol";
 import {RdPolicy} from "../src/RdPolicy.sol";
 import {RdServicing} from "../src/RdServicing.sol";
 import {TransferLocks} from "../src/TransferLocks.sol";
@@ -127,7 +127,64 @@ contract RdConversionTest is RdCoreHookBase {
         );
     }
 
+    /// One debit of a Giro Account is one mint: a second reference takes the confirmation over only from a voided one.
+    function test_aConfirmationFundsOneMint() public {
+        bytes32 debit = "debit";
+        vm.startPrank(conversionRegistrar);
+        hook.registerConversionReference("first", ISSUANCE, bri, AMOUNT, debit, 0);
+        vm.expectRevert(RdCoreHook.AlreadyRegistered.selector);
+        hook.registerConversionReference("second", ISSUANCE, bri, AMOUNT, debit, 0);
+        vm.expectRevert(RdCoreHook.InvalidReference.selector);
+        hook.registerConversionReference(0, ISSUANCE, bri, AMOUNT, "another debit", 0);
+        hook.voidConversionReference("first");
+        hook.registerConversionReference("second", ISSUANCE, bri, AMOUNT, debit, 0);
+        vm.stopPrank();
+        _transition(notary, _mintCall(minter, bri, AMOUNT, "second"));
+        vm.prank(conversionRegistrar);
+        vm.expectRevert(RdCoreHook.AlreadyRegistered.selector);
+        hook.registerConversionReference("third", ISSUANCE, bri, AMOUNT, debit, 0);
+        assertEq(hook.totalSupply(), AMOUNT);
+    }
+
+    /// What an event is named never lifts the cap.
+    function test_aFundingOfAnyKindRespectsTheCirculationCap() public {
+        _setLimit(RdPolicy.LimitType.CIRCULATION, 0, AMOUNT);
+        _register("funding", REDEMPTION, treasury, 2 * AMOUNT, "event");
+        _refused(
+            notary,
+            _mintCall(minter, treasury, 2 * AMOUNT, "funding"),
+            abi.encodeWithSelector(RdPolicy.AboveMaximum.selector, RdPolicy.LimitType.CIRCULATION)
+        );
+    }
+
     // ---- RD Redemption ----
+
+    /// The RD in an open burn-lock is as good as gone for the minimum, and back once the lock is.
+    function test_burnLocksTogetherRespectTheCirculationMinimum() public {
+        _fund(bri, 5 * AMOUNT);
+        _fund(mandiri, 5 * AMOUNT);
+        _setLimit(RdPolicy.LimitType.CIRCULATION, 5 * AMOUNT, 0);
+        bytes memory second = _burnLockCall("second", mandiri, 4 * AMOUNT);
+        bytes memory below = abi.encodeWithSelector(RdPolicy.BelowMinimum.selector, RdPolicy.LimitType.CIRCULATION);
+
+        _burnLock(4 * AMOUNT);
+        assertEq(hook.pendingBurn(), 4 * AMOUNT);
+        _refused(notary, second, below);
+        _transition(notary, _settledCall(LOCK, _to(bri, 4 * AMOUNT))); // cancelled
+        assertEq(hook.pendingBurn(), 0);
+
+        _transition(notary, _burnLockCall("taken back", bri, 4 * AMOUNT));
+        _refused(notary, second, below);
+        _transition(notary, _backCall(bri, "taken back", bri, 4 * AMOUNT));
+        assertEq(hook.pendingBurn(), 0);
+
+        _transition(notary, _burnLockCall("first", bri, AMOUNT));
+        _transition(notary, second);
+        _transition(notary, _settledCall("first", new INotoHooks.UnlockRecipient[](0)));
+        _transition(notary, _settledCall("second", new INotoHooks.UnlockRecipient[](0)));
+        assertEq(hook.totalSupply(), 5 * AMOUNT);
+        assertEq(hook.pendingBurn(), 0);
+    }
 
     function _burnLock(uint256 amount) internal {
         _transition(notary, _burnLockCall(LOCK, bri, amount));

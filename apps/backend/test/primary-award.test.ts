@@ -181,6 +181,9 @@ describe('a Primary Award settles as one atomic DvP between BI and Bank BRI', ()
     expect([...s.ledger.balances.get(seriesNoto)!]).toEqual([[s.ledger.addressOf('bri', 'bri.dfabi.holding'), BigInt(award.nominal) * unitsPerRupiah]]);
     const atom = s.ledger.atoms.get(settled.bi.atom!)!;
     expect(s.ledger.locks.get(atom.legs[0]!.lockId)).toMatchObject({ owner: s.ledger.addressOf('bi', 'bi.dfabi.minter') });
+    // The winner is paid what the Series will owe it in its own RD Settlement Wallet, as BI's policy key said, once.
+    const { payees } = s.ledger.moduleOf([...s.ledger.hooks.values()].find((h) => h.noto === seriesNoto)!, 'CashflowModule')!;
+    expect(payees.get(s.ledger.addressOf('bri', 'bri.dfabi.holding'))).toBe(s.ledger.addressOf('bri', 'bri.rd.settlement'));
   });
 
   it('writes an audit event for the automatic eligibility grant of the winning Holding Wallet', async () => {
@@ -199,7 +202,8 @@ describe('a Primary Award settles as one atomic DvP between BI and Bank BRI', ()
   it('both sides follow AWARDED → … → SETTLED, the status coming from their own node', async () => {
     expect(settled.bi.history.map((h) => h.status)).toEqual(forward);
     // Bank BRI first hears of the Award in the notification; it never executes, BI does.
-    expect(settled.bri.history.map((h) => h.status)).toEqual(['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'DELEGATED', 'LEDGER_SETTLED', 'SETTLED']);
+    // It misses DELEGATED when BI executes before the bank looks again.
+    expect(settled.bri.history.map((h) => h.status).filter((status) => status !== 'DELEGATED')).toEqual(['NOTIFIED', 'PREPARING', 'PREPARED', 'DELEGATING', 'LEDGER_SETTLED', 'SETTLED']);
     expect(settled.bi.attempt).toMatchObject({ status: 'SETTLED' });
     expect(settled.bri.attempt).toMatchObject({ status: 'SETTLED' });
     expect(settled.bi.atom).toBe(settled.bri.atom);

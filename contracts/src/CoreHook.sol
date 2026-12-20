@@ -158,7 +158,7 @@ abstract contract CoreHook is INotoHooks, KeyRing {
         if (noto == address(0) || !_ready()) revert NotReady();
         active = true;
         emit Activated();
-        emit PenteExternalCall(registry, abi.encodeCall(AssetRegistry.activate, (instanceId)));
+        _onBesu(registry, abi.encodeCall(AssetRegistry.activate, (instanceId)));
     }
 
     /// @dev Whether the modules are installed and policy is initialized.
@@ -191,7 +191,7 @@ abstract contract CoreHook is INotoHooks, KeyRing {
         if (!p.confirmed) revert InvalidModule();
         delete moduleProposals[slot];
         _install(slot, p.module);
-        emit PenteExternalCall(mandateGuard, abi.encodeCall(MandateGuard.requireReached, (p.notBefore)));
+        _onBesu(mandateGuard, abi.encodeCall(MandateGuard.requireReached, (p.notBefore)));
     }
 
     function _install(bytes32 slot, address module) internal {
@@ -217,7 +217,7 @@ abstract contract CoreHook is INotoHooks, KeyRing {
         return _locks.locks[lockId];
     }
 
-    /// @notice The locks the mirror holds as delegated: BI's backend checks them during post-restart event catch-up.
+    /// @notice Every lock the mirror holds as delegated: BI's backend checks them all during post-restart event catch-up.
     function delegatedLocks() external view returns (bytes32[] memory) {
         return _locks.delegated;
     }
@@ -288,7 +288,8 @@ abstract contract CoreHook is INotoHooks, KeyRing {
     ///         identity, under BI's maker-checker, brings the mirror back to canonical Noto. It drops delegated locks Noto
     ///         has already ended (the lease guard checks each on Besu), then moves mirrored balances by the differences BI
     ///         read from Noto. It never calls Noto: canonical ownership and supply stay as they are. Only while the instance
-    ///         is in reconciliation (a dropped lock is an unapplied unlock, so the startup barrier is closed) or stopped.
+    ///         is in reconciliation (a dropped lock is an unapplied unlock, whose owner starts nothing) or stopped. The
+    ///         adjustments are differences, so what other Wallets move meanwhile stays.
     ///         BI's backend reruns reconciliation afterwards.
     function correctMirror(
         bytes32[] calldata settledLocks,
@@ -307,7 +308,7 @@ abstract contract CoreHook is INotoHooks, KeyRing {
         }
         totalSupply = TransferLocks.adjust(balanceOf, totalSupply, adjustments);
         if (settledLocks.length > 0) {
-            emit PenteExternalCall(leaseGuard, abi.encodeCall(LeaseGuard.requireUnlocked, (noto, settledLocks)));
+            _onBesu(leaseGuard, abi.encodeCall(LeaseGuard.requireUnlocked, (noto, settledLocks)));
         }
         emit MirrorCorrected(settledLocks, adjustments, instructionCommitment);
     }
@@ -344,15 +345,20 @@ abstract contract CoreHook is INotoHooks, KeyRing {
         return roleOf[account] != bytes32(0);
     }
 
+    /// @dev A call Pente makes on Besu in the transaction of this transition: if it reverts, so does all of it.
+    function _onBesu(address target, bytes memory encodedCall) internal {
+        emit PenteExternalCall(target, encodedCall);
+    }
+
     /// @dev Passes the prepared Noto call on, only if it is the call this hook path expects.
     function _submit(PreparedTransaction calldata prepared, bytes4 selector) internal {
         if (prepared.encodedCall.length < 4 || bytes4(prepared.encodedCall[:4]) != selector) revert WrongNotoCall();
-        emit PenteExternalCall(prepared.contractAddress, prepared.encodedCall);
+        _onBesu(prepared.contractAddress, prepared.encodedCall);
     }
 
-    /// @dev A new operation: the lease guard first, then the Noto call, in one transition.
-    function _submitNew(PreparedTransaction calldata prepared, bytes4 selector) internal {
-        _checkLease();
+    /// @dev A new operation of `wallet`: the lease guard first, then the Noto call, in one transition.
+    function _submitNew(address wallet, PreparedTransaction calldata prepared, bytes4 selector) internal {
+        _checkLease(wallet);
         _submit(prepared, selector);
     }
 
@@ -361,11 +367,15 @@ abstract contract CoreHook is INotoHooks, KeyRing {
         if (encodedCall.length < 36 || bytes4(encodedCall[:4]) != selector || bytes32(encodedCall[4:36]) != lockId) {
             revert WrongNotoCall();
         }
-        emit PenteExternalCall(noto, encodedCall);
+        _onBesu(noto, encodedCall);
     }
 
-    /// @dev The lease and the startup barrier (spec §9.6): reverts the whole transition on Besu while either is closed.
-    function _checkLease() internal {
-        emit PenteExternalCall(leaseGuard, abi.encodeCall(LeaseGuard.check, (noto, _locks.delegated)));
+    /// @dev The lease and the startup barrier (spec §9.6): reverts the whole transition on Besu while either is closed. The
+    ///      barrier asks about the locks of `wallet`, whose units move, and no other: any bank ends its own lock on Besu
+    ///      when it likes, and that must not stop the rest. Until its callback arrives the mirror shows every other Wallet
+    ///      no more than it has, still counts what is on its way to it, and keeps the room and the supply the lock took.
+    ///      Zero, for what comes into being, asks for the lease alone.
+    function _checkLease(address wallet) internal {
+        _onBesu(leaseGuard, abi.encodeCall(LeaseGuard.check, (noto, _locks.delegatedBy[wallet])));
     }
 }

@@ -4,7 +4,7 @@ RD never matures, so unlike a Series it has no later instance that could carry a
 
 A module is replaced without touching RD in circulation. `bi.policy.admin` proposes, `bi.approver` confirms the same module and time, and Besu refuses the replacement before that time, because Pente has no trustworthy clock. The new module must accept the take-over in the same transition, or the old one stays. The core's keys are replaceable too, by two of three governing keys, the new key accepting the role itself.
 
-What an operation is for is a name in `bytes32`, not a list in the contract. Policy decides per name which rules apply, and an unknown name moves nothing. Limits meant for banks' trading do not stop a coupon, principal or the issuer's proceeds; a pause or a frozen Wallet stops every new operation, and cancellation and recovery stay open under all of them.
+What an operation is for is a name in `bytes32`, not a list in the contract. Policy decides per name which rules apply, and an unknown name moves nothing. Limits meant for banks' trading do not stop a coupon, principal or the issuer's proceeds; a suspended Wallet starts nothing of its own but is still paid and still pays what it owes; a pause or a frozen Wallet stops every new operation, and cancellation and recovery stay open under all of them.
 
 BI debits a bank only under terms the bank signed: amount, payee, period, priority. The obligation module checks the terms and the order. The period and the single use are recorded on Besu by `MandateGuard`, outside the module, so a replacement cannot bring a used permission back. A lock is handed only to an atom of an admitted factory, or to the redemption delegate for a burn-lock.
 

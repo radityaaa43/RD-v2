@@ -2,9 +2,9 @@
 //
 // A BI Operator requests it for a MATURED (or COMPROMISED) Series once every ledger and application condition holds; a
 // different BI Approver approves, and for SBN the Issuer Representative gives the Issuer's approval. BI's backend then runs
-// a reconciliation, checks every condition again, moves the DFABI hook to RETIRED (`bi.policy.admin`; the hook refuses while
-// its mirror holds any supply) and mirrors it in the registry (`bi.asset.registrar`), where every Organization's backend
-// discovers it. Retirement changes status only: the Asset Instance, its BDT and Terms Manifest, its transaction history and
+// a reconciliation, checks every condition again and moves the DFABI hook to RETIRED (`bi.policy.admin`; the hook refuses
+// while its mirror holds any supply), which retires it in the registry in the same transaction, where every Organization's
+// backend discovers it. A COMPROMISED Series is retired by the approver, on the hook and then in the registry. Retirement changes status only: the Asset Instance, its BDT and Terms Manifest, its transaction history and
 // its registry entry all remain for audit. A RETIRED Series never comes back and takes no business operation anywhere.
 import { id as keccakText } from 'ethers';
 import type { FastifyBaseLogger, FastifyInstance, FastifyRequest } from 'fastify';
@@ -153,7 +153,7 @@ async function check(pool: pg.Pool, paladin: PaladinAdapter, s: SeriesRow, run?:
 
 const unmet = (conditions: Condition[]) => conditions.filter((c) => !c.met);
 
-/** Each approved Retirement: a fresh reconciliation run, every condition again, then the hook and the registry, in order. */
+/** Each approved Retirement: a fresh reconciliation run, every condition again, then the hook, and the registry with it. */
 export function retirements({
   pool,
   paladin,
@@ -172,6 +172,7 @@ export function retirements({
   async function step(r: RetirementRow, paladin: PaladinAdapter, registry: string) {
     const s = await seriesOf(pool, r.asset_instance_id);
     if (!s) return wait(r.id, 'The Series has no active Asset Instance');
+    const compromised = (await paladin.registryEntry(registry, s.instance_id)).status === 'COMPROMISED';
     if (!r.hook_receipt) {
       // Fail closed: nothing changes unless every condition holds again, after a reconciliation run of its own.
       const before = unmet(await check(pool, paladin, s));
@@ -181,17 +182,15 @@ export function retirements({
       const after = unmet(await check(pool, paladin, s, runId));
       if (after.length) return wait(r.id, after.map((c) => c.detail).join('; '));
       const receipt = await ledgerWrite(pool, keyOf(r.id, 'hook'), (key) =>
-        paladin.sendToHook(key, { id: s.group_id, address: s.group_address }, s.hook_address, dfabiSigningIdentities.policyAdmin, 'setStatus', [retired, keccakText(`retirement/${r.id}`)]),
+        paladin.sendToHook(key, { id: s.group_id, address: s.group_address }, s.hook_address, compromised ? dfabiSigningIdentities.approver : dfabiSigningIdentities.policyAdmin, 'setStatus', [retired, keccakText(`retirement/${r.id}`)]),
       );
       r.hook_receipt = { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber };
       await pool.query('UPDATE retirement SET hook_receipt = $2, reconciliation_run_id = $3 WHERE id = $1', [r.id, r.hook_receipt, runId]);
     }
-    // The registry mirrors the hook (spec §5.11); retried until it does.
-    const receipt = await ledgerWrite(pool, keyOf(r.id, 'registry'), (key) => paladin.setRegistryStatus(key, registry, dfabiSigningIdentities.registrar, s.instance_id, 'RETIRED'));
-    await pool.query(`UPDATE retirement SET status = 'RETIRED', registry_receipt = $2, failure = NULL, retired_at = now() WHERE id = $1`, [
-      r.id,
-      { transactionHash: receipt.transactionHash, blockNumber: receipt.blockNumber },
-    ]);
+    const { transactionHash, blockNumber } = compromised
+      ? await ledgerWrite(pool, keyOf(r.id, 'registry'), (key) => paladin.setRegistryStatus(key, registry, dfabiSigningIdentities.approver, s.instance_id, 'RETIRED'))
+      : r.hook_receipt;
+    await pool.query(`UPDATE retirement SET status = 'RETIRED', registry_receipt = $2, failure = NULL, retired_at = now() WHERE id = $1`, [r.id, { transactionHash, blockNumber }]);
     await auditSystem(pool, 'retire-series', 'allowed', `retirement ${r.id}`);
   }
 

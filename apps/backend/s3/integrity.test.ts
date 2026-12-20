@@ -128,7 +128,8 @@ describe('implementation integrity monitoring on the devnet', () => {
       function: 'create',
       data: {
         settlement: { kind: 0, seriesInstance: deployed.instanceId, rdInstance: deployed.instanceId, deadline: Math.floor(Date.now() / 1000) + 3600, tradeCommitment: keccakText(run) },
-        legs: [{ contractAddress: atom.lockLedger, callData: ledger.encodeFunctionData('spendLock', [atom.lockId, '0x', '0x']) }],
+        // The factory takes legs on the instances' own Noto only; the guard refuses this atom before it would spend.
+        legs: [{ contractAddress: deployed.noto, callData: ledger.encodeFunctionData('spendLock', [atom.lockId, '0x', '0x']) }],
         releases: [{ contractAddress: atom.lockLedger, lockId: atom.lockId, callData: ledger.encodeFunctionData('cancelLock', [atom.lockId, '0x', '0x']) }],
         executors: [executor, canceller],
         cancellers: [canceller],

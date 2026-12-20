@@ -128,6 +128,14 @@ contract RdPaymentTest is RdCoreHookBase {
         _refused(notary, _backCall(bri, LOCK, bca, HALF), _err(CoreHook.Unsupported.selector));
         _refused(notary, _backCall(bri, LOCK, bri, HALF - SEN), _err(TransferLocks.AmountMismatch.selector));
         _refused(notary, _backCall(mandiri, LOCK, bri, HALF), _err(TransferLocks.NotLockOwner.selector));
+        // In two parts it would not settle as a return.
+        INotoHooks.UnlockRecipient[] memory parts = new INotoHooks.UnlockRecipient[](2);
+        (parts[0], parts[1]) = (INotoHooks.UnlockRecipient(bri, HALF - SEN), INotoHooks.UnlockRecipient(bri, SEN));
+        _refused(
+            notary,
+            abi.encodeCall(CoreHook.onPrepareUnlock, (bri, LOCK, parts, "", _prepared(NOTO_UPDATE_LOCK))),
+            _err(CoreHook.Unsupported.selector)
+        );
         _refused(notary, _delegateCall(mandiri, LOCK, atom), _err(TransferLocks.NotLockOwner.selector));
     }
 
@@ -292,6 +300,31 @@ contract RdPaymentTest is RdCoreHookBase {
         _refused(notary, transfer, abi.encodeWithSelector(LeaseGuard.UnprocessedUnlock.selector, LOCK));
         _transition(notary, _settledCall(LOCK, _to(mandiri, HALF)));
         _transition(notary, transfer);
+    }
+
+    /// Any bank ends its own lock on Besu when it likes: until BI hears of it that bank waits, and nobody else does.
+    function test_oneBanksUnlockStopsNoOtherBankAndNoMint() public {
+        _fund(bca, AMOUNT);
+        _lockAndDelegate(LOCK, bri, mandiri, HALF, "");
+        _lockAndDelegate("bca 1", bca, mandiri, SEN, "");
+        bytes32 second = "bca 2";
+        _lockAndDelegate(second, bca, mandiri, SEN, "");
+        _onNoto(LOCK, false);
+        _transition(notary, _transferCall(bca, bca, mandiri, SEN, ""));
+        _transition(notary, _lockCall("bca 3", bca, mandiri, SEN, ""));
+        _fund(mandiri, SEN);
+        assertEq(hook.delegatedLocks().length, 3); // BI's own check after a restart still sees every one
+        // Each owner's list keeps the rest as one of them ends.
+        _onNoto(second, false);
+        _settle("bca 1", mandiri, SEN);
+        _refused(
+            notary,
+            _transferCall(bca, bca, mandiri, SEN, ""),
+            abi.encodeWithSelector(LeaseGuard.UnprocessedUnlock.selector, second)
+        );
+        _settle(second, mandiri, SEN);
+        _transition(notary, _transferCall(bca, bca, mandiri, SEN, ""));
+        assertEq(hook.delegatedLocks().length, 1);
     }
 
     // ---- Mirror correction ----

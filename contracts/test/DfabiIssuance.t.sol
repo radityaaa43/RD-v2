@@ -288,6 +288,22 @@ contract DfabiIssuanceTest is DfabiCoreHookBase {
         _transition(notary, _mintLockCall("second", AWARD, bri, NOMINAL));
     }
 
+    /// Prepared back to the minter, the lock would issue units nobody paid for.
+    function test_theMinterNeverTakesAMintLockBack() public {
+        _locked();
+        _refused(notary, _backCall(minter, LOCK, minter, NOMINAL), _err(CoreHook.Unsupported.selector));
+        _refused(notary, _delegateCall(minter, LOCK, minter), _err(TransferLocks.NotRecovery.selector));
+    }
+
+    /// The atom of one bank, run or cancelled on Besu before BI hears of it, holds up no other bank's Award.
+    function test_oneBanksAtomStopsNoOtherAward() public {
+        _locked();
+        _transition(notary, _delegateCall(minter, LOCK, _paidAtom(terms.cash, briRd, treasury, AWARD)));
+        _onNoto(LOCK, false);
+        _issue(OTHER_AWARD, mandiri, mandiriRd, NOMINAL);
+        assertEq(hook.balanceOf(mandiri), NOMINAL);
+    }
+
     function test_onlyThePreparedIssueIsAccepted() public {
         _locked();
         _transition(notary, _delegateCall(minter, LOCK, _paidAtom(terms.cash, briRd, treasury, AWARD)));

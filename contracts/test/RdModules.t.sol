@@ -9,7 +9,7 @@ import {KeyRing} from "../src/KeyRing.sol";
 import {MandateGuard} from "../src/MandateGuard.sol";
 import {CoreHook} from "../src/CoreHook.sol";
 import {RdCoreHook} from "../src/RdCoreHook.sol";
-import {ISSUANCE} from "../src/RdKinds.sol";
+import {ISSUANCE, REDEMPTION} from "../src/RdKinds.sol";
 import {HookModule} from "../src/HookModule.sol";
 import {RdObligation} from "../src/RdObligation.sol";
 import {RdPolicy} from "../src/RdPolicy.sol";
@@ -37,6 +37,10 @@ contract LaterPolicy is IRdPolicy {
     function checkDelegation(bytes32 kind, address) external pure {
         require(kind == COLLATERAL, "unknown kind");
     }
+
+    function registered(address) external pure returns (bool) {
+        return true;
+    }
 }
 
 /// A later obligation module: a lock purpose of its own, a burn by BI that the bank agreed to, and payouts of locks the
@@ -44,6 +48,7 @@ contract LaterPolicy is IRdPolicy {
 contract LaterObligation is IRdObligation {
     RdCoreHook immutable core;
     address public replaced;
+    bytes32 public burnKind = RETAIL_LOAD;
 
     constructor(RdCoreHook core_) {
         core = core_;
@@ -53,7 +58,11 @@ contract LaterObligation is IRdObligation {
         replaced = previous;
     }
 
-    function authorizeDebit(Debit calldata d) external pure returns (DebitApproval memory a) {
+    function setBurnKind(bytes32 kind) external {
+        burnKind = kind;
+    }
+
+    function authorizeDebit(Debit calldata d) external view returns (DebitApproval memory a) {
         if (d.sender == d.from) {
             require(d.lockId != 0 && bytes32(d.data) == COLLATERAL, "unknown purpose");
             a.kind = COLLATERAL;
@@ -61,7 +70,7 @@ contract LaterObligation is IRdObligation {
         }
         require(d.to.length == 0 && d.lockId == 0, "only burns");
         (a.batchId, a.expiry) = abi.decode(d.data, (bytes32, uint64));
-        a.kind = RETAIL_LOAD;
+        a.kind = burnKind;
     }
 
     function payOut(bytes32 lockId, INotoHooks.UnlockRecipient[] calldata to, bytes calldata call) external {
@@ -241,6 +250,23 @@ contract RdModulesTest is RdCoreHookBase {
             _burnCall(minter, bri, SEN, abi.encode(bytes32(uint256(8)), uint64(block.timestamp + 1))),
             _err(KeyRing.Unauthorized.selector)
         );
+    }
+
+    /// The supply after a burn is counted once, whatever the module names it.
+    function test_aBurnByBiNamedARedemptionCountsItsRdOnce() public {
+        LaterObligation o = new LaterObligation(hook);
+        o.setBurnKind(REDEMPTION);
+        _replace(obligationSlot, address(o));
+        _setLimit(RdPolicy.LimitType.CIRCULATION, AMOUNT / 4, 0);
+        uint256 most = AMOUNT / 4 * 3;
+        uint64 expiry = uint64(block.timestamp + 1);
+        _refused(
+            notary,
+            _burnCall(operator, bri, most + SEN, abi.encode(bytes32(uint256(7)), expiry)),
+            abi.encodeWithSelector(RdPolicy.BelowMinimum.selector, RdPolicy.LimitType.CIRCULATION)
+        );
+        _transition(notary, _burnCall(operator, bri, most, abi.encode(bytes32(uint256(7)), expiry)));
+        assertEq(hook.totalSupply(), AMOUNT / 4);
     }
 
     function _spend(bytes32 id) internal pure returns (bytes memory) {

@@ -707,8 +707,8 @@ The canonical directory of Asset Instances, on Besu, listened to by every backen
 
 | Writer | May write |
 |---|---|
-| `bi.asset.registrar` | registration, metadata (trading cutoff, maturity date, freeze window, pause) and authorized status changes (`TRADING_CLOSED`, `MATURED`, `RETIRED`, `COMPROMISED`), under maker-checker |
-| the instance's bound Pente group address | only `DEPLOYED → ACTIVE` for its own instance, in the transaction that activates the hook |
+| `bi.asset.registrar` | registration, metadata (trading cutoff, maturity date, freeze window, pause) and authorized status changes (`TRADING_CLOSED`, `MATURED`, `RETIRED`, `COMPROMISED`), under maker-checker; `RETIRED` only from `COMPROMISED`, and that one takes `bi.approver` |
+| the instance's bound Pente group address | only its own instance: `DEPLOYED → ACTIVE` in the transaction that activates the hook, `MATURED → RETIRED` in the transaction that retires it |
 | `bi.policy.admin` | nothing here; it administers policy in the private hook |
 
 Rules: one active Asset Instance per Series, so a Series gets a new instance only once its latest one is `RETIRED` or `COMPROMISED`; `RETIRED` is final and a `COMPROMISED` instance only moves to `RETIRED`, so a replaced instance never comes back; the registry is never a source of ownership truth; a Series freeze window may be public, a per-Wallet freeze stays private.
@@ -1017,6 +1017,7 @@ ADR-0010, [Coupon, record date and entitlement](https://github.com/radityaaa43/R
 **Rules.**
 
 - Treasury funds are allocated per event and pay nothing else. Primary Award proceeds never fund coupons. There is no extra mint per holder and no re-mint for the same Entitlement.
+- A bank is paid in its RD Settlement Wallet. `bi.policy.admin` registers that Wallet on the Series, with the bank's eligibility, and it must once have been eligible for RD. Both the Series' module and the RD module refuse a list that names any other Wallet, so `bi.coupon.servicer`, which makes the list, cannot choose who is paid.
 - On freeze or loss of eligibility, that holder's payment is held, other valid holders are paid, and the allocated funds stay reserved. A Coupon Event closes only when every obligation is paid or settled through an approved procedure.
 - A paid Entitlement cannot be re-registered under a new batch version; corrections never erase payment history.
 - A Record Date freeze window is configurable per Product, default off.
@@ -1111,7 +1112,7 @@ No application authorization decision may override a ledger-enforced asset invar
 | 4 | BI's RD limits (§6.3) | RD hook, reading the reconciled mirror |
 | 5 | bank self-limits, counterparty list, daily limit | that bank's backend |
 | 6 | operating hours and holidays | calendar in BI's backend; BI-toggled market status flag in the hook |
-| 7 | freeze per Wallet, pause per token or Series | hook |
+| 7 | suspension and freeze per Wallet, pause per token or Series | hook, through its policy module |
 | 8 | sen precision and Denomination multiples | hook |
 | 9 | minimum bid, bid increment, non-competitive quota | Mock D-ETP |
 | 10 | supply cap, per Tranche and cumulative | hook |
@@ -1160,6 +1161,7 @@ The six BI limits apply to RD, not automatically to DFABI: total circulation, pe
 - A fully prepared and delegated atom stays executable until its deadline, because `execute()` runs no hook. The deadline guard bounds that exposure.
 - Cancellation, lock recovery and the return of a lock to its owner stay available after the deadline and regardless of freeze, eligibility or pause.
 - A Wallet freeze does not cancel a fully delegated atom.
+- A **suspended** Wallet starts nothing new: no RD Issuance, Redemption, transfer, DvP or Award payment, and no transfer or lock of DFABI. It still receives transfers, coupons and principal, its DFABI is still redeemed, and what it already owes can still be debited. A **frozen** Wallet does neither.
 
 ### 6.5 Business Roles and maker-checker
 
@@ -1588,6 +1590,8 @@ Mirror-dependent operations MUST NOT run on a stale mirror. Paladin has no admis
 A lease guard alone does not guarantee fail-closed on restart. Neither control is stated to guarantee fail-closed until T26-A and T17-A prove it; T26-A must demonstrate a feasible barrier mechanism, set while BI is down, not a flag raised after restart. If the barrier cannot be enforced with existing capabilities, ADR-0013 reopens, the design is corrected and both tests are rerun; RR-15 must be `PASSED` before Implementation Validated.
 
 `handleDelegateUnlock`, cancellation and recovery never depend on either control.
+
+The barrier looks at the delegated locks of the Wallet that pays, and no others: one bank's settled lock never holds up another bank's operation. That is safe because, until the callback arrives, the mirror shows every other Wallet no more than it has, still counts RD on its way in, and keeps the supply and Tranche room the lock took.
 
 **Startup sequence after BI's node returns:**
 

@@ -71,7 +71,7 @@ beforeAll(async () => {
 }, 60_000);
 
 afterAll(async () => {
-  expect(await retriedWrites(s)).toEqual(expect.arrayContaining(['retirement/hook', 'retirement/registry']));
+  expect(await retriedWrites(s)).toEqual(expect.arrayContaining(['retirement/hook']));
   await s.stop();
 });
 
@@ -194,7 +194,8 @@ describe('Retirement under maker-checker (AC-12.1)', () => {
     expect((await post(`/v1/retirements/${r.id}/approve`, s.biApprover)).json().status).toBe('APPROVED');
     const done = await until(() => retirementOf(srbi), (x) => x.status === 'RETIRED');
 
-    expect(done).toMatchObject({ hook: expect.objectContaining({ transactionHash: expect.any(String) }), registry: expect.objectContaining({ transactionHash: expect.any(String) }), failure: null });
+    expect(done).toMatchObject({ hook: expect.objectContaining({ transactionHash: expect.any(String) }), failure: null });
+    expect(done.registry).toEqual(done.hook); // one transaction: the hook retires the Series in the registry
     expect((await sql('SELECT trigger FROM reconciliation_run WHERE id = $1', [done.reconciliationRunId])).rows[0].trigger).toBe('RETIREMENT');
     expect(s.ledger.hooks.get(srbi.hook)!.status).toBe('RETIRED');
     expect(registryEntry(srbi).status).toBe('RETIRED');

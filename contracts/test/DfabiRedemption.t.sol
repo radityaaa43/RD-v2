@@ -159,7 +159,7 @@ contract DfabiRedemptionTest is DfabiCoreHookBase {
         ev.price = ONE;
         CashflowModule.Holding[] memory holdings = _holdings(A, B);
         vm.prank(servicer);
-        vm.expectRevert(DfabiCoreHook.InsufficientBalance.selector);
+        vm.expectRevert(CashflowModule.InvalidHoldings.selector);
         module.registerEvent(ev, list, holdings, INSTRUCTION);
 
         list = _list(briRd, A - DENOMINATION, mandiriRd, B);
@@ -191,7 +191,7 @@ contract DfabiRedemptionTest is DfabiCoreHookBase {
         _registerAs(servicer, ev, list, holdings);
         _moveUnits(bri, AVAILABLE, BLOCKED, A);
         vm.prank(approver);
-        vm.expectRevert(DfabiCoreHook.InsufficientBalance.selector);
+        vm.expectRevert(CashflowModule.InvalidHoldings.selector);
         module.registerEvent(ev, list, holdings, INSTRUCTION);
         _moveUnits(bri, BLOCKED, AVAILABLE, A);
         _registerAs(approver, ev, list, holdings);

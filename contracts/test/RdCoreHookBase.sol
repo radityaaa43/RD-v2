@@ -301,6 +301,12 @@ abstract contract RdCoreHookBase is RegistryFixture {
         policy.setFrozen(version, INSTRUCTION, wallet, frozen);
     }
 
+    function _setSuspended(address wallet, bool suspended) internal {
+        uint256 version = _next();
+        vm.prank(policyAdmin);
+        policy.setSuspended(version, INSTRUCTION, wallet, suspended);
+    }
+
     function _setPaused(bool paused) internal {
         uint256 version = _next();
         vm.prank(policyAdmin);

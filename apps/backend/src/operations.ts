@@ -5,7 +5,7 @@ import type { IpfsAdapter } from './ipfs.ts';
 import { requestIssuance, startCompensation } from './conversions.ts';
 import { couponEventRetry } from './coupon-payments.ts';
 import { dfabiSigningIdentities, rdSigningIdentities } from './instances.ts';
-import { approveDfabiPause, approveDfabiPolicyChange, checkDfabiPause, checkDfabiPolicyChange, eligibilityPayload, freezePayload, marketStatusPayload, pausePayload, type DfabiPolicyChange } from './dfabi-policy.ts';
+import { approveDfabiPause, approveDfabiPolicyChange, checkDfabiPause, checkDfabiPolicyChange, eligibilityPayload, freezePayload, marketStatusPayload, pausePayload, suspensionPayload, type DfabiPolicyChange } from './dfabi-policy.ts';
 import type { PeerDirectory } from './peers.ts';
 import { approveRdPolicyChange, changeSchema, checkRdPolicyChange, type RdPolicyChange } from './rd-policy.ts';
 import { approveClearance, approveDeclaration, checkCompromiseDecision, clearancePayload, declarationPayload } from './integrity.ts';
@@ -292,6 +292,16 @@ export const operations = {
     payload: freezePayload,
     check: (db, payload) => checkDfabiPolicyChange(db, { ...payload, change: 'freeze' } as DfabiPolicyChange),
     approved: (db, instruction) => approveDfabiPolicyChange(db, instruction, 'freeze'),
+  },
+  // A bank that may start no new transfer or lock of a Series, but still receives, is paid and is redeemed.
+  'dfabi.suspension': {
+    makers: ['bi.policy-admin'],
+    checkers: ['bi.approver'],
+    signingIdentity: dfabiSigningIdentities.policyAdmin,
+    method: 'setSuspended',
+    payload: suspensionPayload,
+    check: (db, payload) => checkDfabiPolicyChange(db, { ...payload, change: 'suspension' } as DfabiPolicyChange),
+    approved: (db, instruction) => approveDfabiPolicyChange(db, instruction, 'suspension'),
   },
   // Releasing a held coupon (spec §5.9, control by exception): an anomaly holds a Coupon Event's snapshot, funding or a
   // payment and never pays it; a BI Operator makes the override, a BI Approver checks it. It signs nothing itself: the

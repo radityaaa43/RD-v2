@@ -48,6 +48,8 @@ contract RdPolicy is HookModule, IRdPolicy {
     /// @dev Which rules a kind of movement answers to. `HOLDING` has a side each: the payer's minimum, the payee's maximum.
     struct Rules {
         bool market;
+        /// Started by the bank whose RD it is, which a suspended one may not.
+        bool ownStart;
         bool payerEligible;
         bool payeeEligible;
         bool payerMinimum;
@@ -66,6 +68,7 @@ contract RdPolicy is HookModule, IRdPolicy {
     error ConversionPaused();
     error MarketClosed();
     error WalletFrozen(address wallet);
+    error WalletSuspended(address wallet);
     error NotEligible(address wallet);
     error BelowMinimum(LimitType limitType);
     error AboveMaximum(LimitType limitType);
@@ -81,7 +84,11 @@ contract RdPolicy is HookModule, IRdPolicy {
     /// @notice The market status flag BI toggles (spec §6.1 rule 6); open from policy initialization.
     bool public marketOpen;
     mapping(address wallet => bool) public frozen;
+    /// @notice Starts nothing new, but is paid and pays what it owes. `frozen` stops both.
+    mapping(address wallet => bool) public suspended;
     mapping(address wallet => bool) public eligible;
+    /// @notice Every Wallet that was ever eligible: the only ones an event may pay.
+    mapping(address wallet => bool) public registered;
     /// @notice BI's own Wallets: no holding or transfer limit stops them.
     mapping(address wallet => bool) public biWallet;
 
@@ -121,7 +128,7 @@ contract RdPolicy is HookModule, IRdPolicy {
             _limits[LimitType(i)] = limits[i];
         }
         for (uint256 i; i < biWallets.length; i++) {
-            (biWallet[biWallets[i]], eligible[biWallets[i]]) = (true, true);
+            (biWallet[biWallets[i]], eligible[biWallets[i]], registered[biWallets[i]]) = (true, true, true);
         }
         marketOpen = true;
         policyVersion = version;
@@ -185,6 +192,14 @@ contract RdPolicy is HookModule, IRdPolicy {
         policyChange(version, instructionCommitment)
     {
         eligible[wallet] = eligible_;
+        if (eligible_) registered[wallet] = true;
+    }
+
+    function setSuspended(uint256 version, bytes32 instructionCommitment, address wallet, bool suspended_)
+        external
+        policyChange(version, instructionCommitment)
+    {
+        suspended[wallet] = suspended_;
     }
 
     /// @notice The limit in force for `wallet`: its own, or the common one. The zero address reads the common one.
@@ -224,7 +239,7 @@ contract RdPolicy is HookModule, IRdPolicy {
 
     function checkDelegation(bytes32 kind, address from) external view {
         Rules memory r = _rulesOf(kind);
-        (r.payerEligible, r.payeeEligible) = (false, false); // asked when the lock was made
+        (r.ownStart, r.payerEligible, r.payeeEligible) = (false, false, false); // asked when the lock was made
         _requireOpen(r, from, address(0));
     }
 
@@ -235,6 +250,8 @@ contract RdPolicy is HookModule, IRdPolicy {
         if (r.market && !marketOpen) revert MarketClosed();
         if (frozen[from]) revert WalletFrozen(from);
         if (frozen[to]) revert WalletFrozen(to);
+        address owner = from == address(0) ? to : from;
+        if (r.ownStart && suspended[owner]) revert WalletSuspended(owner);
         if (r.payerEligible && !eligible[from]) revert NotEligible(from);
         if (r.payeeEligible && !eligible[to]) revert NotEligible(to);
     }
@@ -242,19 +259,19 @@ contract RdPolicy is HookModule, IRdPolicy {
     /// @dev The rules of each kind. An unknown kind moves nothing.
     function _rulesOf(bytes32 kind) internal pure returns (Rules memory r) {
         if (kind == ISSUANCE) {
-            (r.market, r.payeeEligible, r.payeeMaximum) = (true, true, true);
+            (r.market, r.ownStart, r.payeeEligible, r.payeeMaximum) = (true, true, true, true);
             (r.sized, r.size) = (true, LimitType.ISSUANCE);
         } else if (kind == REDEMPTION) {
             // A bank that lost its eligibility may still turn its RD back into giro.
-            (r.market, r.payerMinimum) = (true, true);
+            (r.market, r.ownStart, r.payerMinimum) = (true, true, true);
             (r.sized, r.size) = (true, LimitType.REDEMPTION);
         } else if (kind == TRANSFER || kind == PUAB_DISBURSE) {
-            (r.market, r.payerEligible, r.payeeEligible, r.payerMinimum, r.payeeMaximum) =
-            (true, true, true, true, true);
+            (r.market, r.ownStart, r.payerEligible, r.payeeEligible, r.payerMinimum, r.payeeMaximum) =
+            (true, true, true, true, true, true);
             (r.sized, r.size) = (true, LimitType.TRANSFER);
         } else if (kind == DVP_CASH || kind == AWARD_PAYMENT) {
-            (r.market, r.payerEligible, r.payeeEligible, r.payerMinimum, r.payeeMaximum) =
-            (true, true, true, true, true);
+            (r.market, r.ownStart, r.payerEligible, r.payeeEligible, r.payerMinimum, r.payeeMaximum) =
+            (true, true, true, true, true, true);
         } else if (kind == COUPON) {
             r.payeeEligible = true;
         } else {

@@ -87,17 +87,21 @@ contract RdCoreHookInvariantTest is RdCoreHookBase {
         if (_try(_burnCall(operator, from, _sen(amount, balance), entry))) forged = true;
     }
 
-    function redeem(uint256 seed, uint256 amount, bool cancel) external {
+    /// A redemption, left open now and then.
+    function redeem(uint256 seed, uint256 amount, uint8 outcome) external {
         address wallet = _wallet(seed);
         uint256 balance = hook.balanceOf(wallet);
         if (balance == 0) return;
         amount = _sen(amount, balance);
         bytes32 id = keccak256(abi.encode("burn", nextId++));
         if (!_try(_burnLockCall(id, wallet, amount))) return;
+        if (outcome % 3 == 0) return;
         _onNoto(id, true);
         _transition(notary, _delegateCall(wallet, id, redemptionDelegate));
         _onNoto(id, false);
-        _transition(notary, _settledCall(id, cancel ? _to(wallet, amount) : new INotoHooks.UnlockRecipient[](0)));
+        _transition(
+            notary, _settledCall(id, outcome % 3 == 1 ? _to(wallet, amount) : new INotoHooks.UnlockRecipient[](0))
+        );
     }
 
     /// A leg of a DvP, left open now and then.
@@ -122,14 +126,14 @@ contract RdCoreHookInvariantTest is RdCoreHookBase {
         assertEq(hook.totalSupply(), sum);
     }
 
-    function invariant_whatIsIncomingIsLocked() public view {
+    function invariant_whatIsIncomingOrToBeBurnedIsLocked() public view {
         uint256 incoming;
         uint256 locked;
         for (uint256 i; i < wallets.length; i++) {
             incoming += hook.incomingOf(wallets[i]);
             locked += hook.lockedBalanceOf(wallets[i]);
         }
-        assertEq(incoming, locked);
+        assertEq(incoming + hook.pendingBurn(), locked);
     }
 
     function invariant_theSupplyNeverExceedsWhatWasFundedNorTheCap() public view {

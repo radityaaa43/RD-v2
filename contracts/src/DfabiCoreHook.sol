@@ -5,16 +5,7 @@ import {ILockableCapability} from "paladin/domains/interfaces/ILockableCapabilit
 import {AssetRegistry} from "./AssetRegistry.sol";
 import {AwardPayments, awardFingerprint} from "./AwardPayments.sol";
 import {CoreHook} from "./CoreHook.sol";
-import {
-    AVAILABLE,
-    BLOCKED,
-    CORPORATE_ACTION,
-    HOLD_TO_MATURITY,
-    ISeriesModule,
-    LOCK_FOP,
-    Payoff,
-    RESTRICTED
-} from "./ISeriesModule.sol";
+import {AVAILABLE, CORPORATE_ACTION, ISeriesModule, LOCK_FOP, Payoff} from "./ISeriesModule.sol";
 import {MandateGuard} from "./MandateGuard.sol";
 import {RestrictedAtom} from "./RestrictedAtom.sol";
 import {SeriesLifecycle} from "./SeriesLifecycle.sol";
@@ -126,6 +117,8 @@ contract DfabiCoreHook is CoreHook {
 
     /// @notice A Wallet's units that are neither available nor locked, by container.
     mapping(address wallet => mapping(bytes32 container => uint256)) public containerOf;
+    /// @dev The sum of them, whatever containers a later module adds.
+    mapping(address wallet => uint256) internal _contained;
     /// @notice What each open transfer-lock is for.
     mapping(bytes32 lockId => bytes32) public purposeOf;
     mapping(bytes32 awardId => Award) internal _awards;
@@ -163,8 +156,7 @@ contract DfabiCoreHook is CoreHook {
     }
 
     function holdingOf(address wallet) public view override returns (uint256) {
-        return super.holdingOf(wallet) + containerOf[wallet][CORPORATE_ACTION] + containerOf[wallet][HOLD_TO_MATURITY]
-            + containerOf[wallet][RESTRICTED] + containerOf[wallet][BLOCKED];
+        return super.holdingOf(wallet) + _contained[wallet];
     }
 
     function award(bytes32 awardId) external view returns (Award memory) {
@@ -226,38 +218,43 @@ contract DfabiCoreHook is CoreHook {
         _checkDenomination(amount);
         if (from == CORPORATE_ACTION || to == CORPORATE_ACTION || from == to) revert ForbiddenContainer();
         _module().checkContainers(from, to);
-        if (from == AVAILABLE) _take(wallet, amount);
-        else containerOf[wallet][from] -= amount;
-        if (to == AVAILABLE) balanceOf[wallet] += amount;
-        else containerOf[wallet][to] += amount;
+        _move(wallet, from, to, amount);
     }
 
-    /// @notice Sets the units of a redemption aside: from what is available and, once the Series ends, from wherever they
-    ///         are. Units in an open lock are not found, so the lock is settled or cancelled first.
-    function setAside(address wallet, uint256 amount, bool everywhere) external {
+    /// @notice Sets units of a redemption aside, from the container the module names. Units in an open lock are in none, so
+    ///         the lock is settled or cancelled first.
+    function setAside(address wallet, bytes32 from, uint256 amount) external {
         if (msg.sender != moduleOf[MODULE]) revert Unauthorized();
-        uint256 left = amount;
-        bytes32[4] memory containers = [AVAILABLE, HOLD_TO_MATURITY, RESTRICTED, BLOCKED];
-        for (uint256 i; i < (everywhere ? 4 : 1) && left != 0; i++) {
-            uint256 held = i == 0 ? balanceOf[wallet] : containerOf[wallet][containers[i]];
-            uint256 part = held < left ? held : left;
-            if (i == 0) balanceOf[wallet] -= part;
-            else containerOf[wallet][containers[i]] -= part;
-            left -= part;
+        _move(wallet, from, CORPORATE_ACTION, amount);
+    }
+
+    function _move(address wallet, bytes32 from, bytes32 to, uint256 amount) internal {
+        if (from == AVAILABLE) {
+            _take(wallet, amount);
+            _contained[wallet] += amount;
+        } else {
+            containerOf[wallet][from] -= amount;
         }
-        if (left != 0) revert InsufficientBalance();
-        containerOf[wallet][CORPORATE_ACTION] += amount;
+        if (to == AVAILABLE) {
+            balanceOf[wallet] += amount;
+            _contained[wallet] -= amount;
+        } else {
+            containerOf[wallet][to] += amount;
+        }
     }
 
     /// @notice BI's lifecycle status changes (spec §5.11), by the rule the registry mirrors (`SeriesLifecycle`). Only a
-    ///         Series without a unit left retires, or one that is `COMPROMISED`, whose holders a new instance serves.
-    ///         `COMPROMISED` is for good, so it needs two keys: one paused the Series, the approver declares it.
+    ///         Series without a unit left retires, and the registry learns it from this transition alone. `COMPROMISED` is
+    ///         for good, so it needs two keys: one paused the Series, the approver declares it. The approver also retires a
+    ///         `COMPROMISED` Series, whose holders a new instance serves, here and in the registry.
     function setStatus(AssetRegistry.Status to, bytes32 instructionCommitment) external onlyActive {
         bool compromised = to == AssetRegistry.Status.COMPROMISED;
-        _onlyRole(compromised ? APPROVER : POLICY_ADMIN);
+        bool wasCompromised = _status == AssetRegistry.Status.COMPROMISED;
+        _onlyRole(compromised || wasCompromised ? APPROVER : POLICY_ADMIN);
         if (!SeriesLifecycle.allows(_status, to) || (compromised && !paused)) revert InvalidStatus();
-        if (to == AssetRegistry.Status.RETIRED && _status != AssetRegistry.Status.COMPROMISED && totalSupply != 0) {
-            revert SupplyOutstanding();
+        if (to == AssetRegistry.Status.RETIRED && !wasCompromised) {
+            if (totalSupply != 0) revert SupplyOutstanding();
+            _onBesu(registry, abi.encodeCall(AssetRegistry.retire, (instanceId)));
         }
         emit StatusChanged(_status, to, instructionCommitment);
         _status = to;
@@ -321,8 +318,8 @@ contract DfabiCoreHook is CoreHook {
         a.state = AwardState.LOCKED;
         awardOf[lockId] = awardId;
         _locks.openMint(lockId, sender, t.nominal, recipients);
-        emit PenteExternalCall(guard, abi.encodeCall(SettlementDeadlineGuard.checkMint, (instanceId, t.deadline)));
-        _submitNew(prepared, ILockableCapability.createLock.selector);
+        _onBesu(guard, abi.encodeCall(SettlementDeadlineGuard.checkMint, (instanceId, t.deadline)));
+        _submitNew(address(0), prepared, ILockableCapability.createLock.selector);
     }
 
     /// @notice After its deadline an Award that nobody settled is dead: its mint-lock, still in BI's hands, is cancelled. One
@@ -333,9 +330,7 @@ contract DfabiCoreHook is CoreHook {
         _settleMint(lockId, false);
         _awards[awardId].state = AwardState.DEAD;
         emit AwardExpired(awardId);
-        emit PenteExternalCall(
-            mandateGuard, abi.encodeCall(MandateGuard.requireReached, (_awards[awardId].terms.deadline))
-        );
+        _onBesu(mandateGuard, abi.encodeCall(MandateGuard.requireReached, (_awards[awardId].terms.deadline)));
         _submitOwn(lockId, encodedCall, ILockableCapability.cancelLock.selector);
     }
 
@@ -365,8 +360,8 @@ contract DfabiCoreHook is CoreHook {
         _checkTrade(sender, from, amount, LOCK_FOP, recipients, data);
         _take(from, amount);
         balanceOf[to] += amount;
-        emit PenteExternalCall(guard, abi.encodeCall(SettlementDeadlineGuard.checkTransfer, (instanceId)));
-        _submitNew(prepared, NOTO_TRANSFER);
+        _onBesu(guard, abi.encodeCall(SettlementDeadlineGuard.checkTransfer, (instanceId)));
+        _submitNew(from, prepared, NOTO_TRANSFER);
     }
 
     /// @notice A Wallet locks its own available units, with the spend prepared. `data` starts with what the lock is for, and
@@ -386,7 +381,7 @@ contract DfabiCoreHook is CoreHook {
         _locks.open(balanceOf, lockId, from, amount);
         _locks.prepare(lockId, from, recipients);
         purposeOf[lockId] = purpose;
-        _submitNew(prepared, ILockableCapability.createLock.selector);
+        _submitNew(from, prepared, ILockableCapability.createLock.selector);
     }
 
     /// @dev What every new movement needs; never applied to a return (§6.4).
@@ -411,12 +406,15 @@ contract DfabiCoreHook is CoreHook {
         _module().checkMovement(purpose, from, amount, recipients, data);
     }
 
+    /// @dev A mint-lock is never the minter's to take back: its units exist only for the Award.
     function _takenBack(bytes32 lockId) internal override {
+        if (awardOf[lockId] != bytes32(0)) revert Unsupported();
         delete purposeOf[lockId];
     }
 
-    /// @notice A lock goes only to a contract of an admitted settlement factory, which Besu checks in this transaction, or,
-    ///         once prepared back, to its owner. A mint-lock goes only to the atom that already holds, and will spend, the
+    /// @notice A Wallet's lock goes only to an atom that settles a trade of this very Series under the rules for trades, from
+    ///         an admitted settlement factory, which Besu checks in this transaction, or, once prepared back, to its owner.
+    ///         A mint-lock goes only to the atom that already holds, and will spend, the
     ///         payment of its Award, before the deadline; never to the minter.
     function onDelegateLock(address sender, bytes32 lockId, address delegate, PreparedTransaction calldata prepared)
         external
@@ -424,16 +422,15 @@ contract DfabiCoreHook is CoreHook {
     {
         if (!_locks.delegate(lockId, sender, delegate)) {
             _requireInService();
-            _checkLease();
             bytes32 awardId = awardOf[lockId];
             if (awardId == bytes32(0)) {
+                _checkLease(sender);
                 _requireWallet(sender);
-                emit PenteExternalCall(registry, abi.encodeCall(AssetRegistry.requireSettlementContract, (delegate)));
+                _onBesu(registry, abi.encodeCall(AssetRegistry.requireTradeContract, (delegate, instanceId)));
             } else {
+                _checkLease(address(0));
                 AwardTerms storage t = _awards[awardId].terms;
-                emit PenteExternalCall(
-                    guard, abi.encodeCall(SettlementDeadlineGuard.checkMint, (instanceId, t.deadline))
-                );
+                _onBesu(guard, abi.encodeCall(SettlementDeadlineGuard.checkMint, (instanceId, t.deadline)));
                 _requirePaid(delegate, t.payer, _module().treasury(), t.cash, awardId, t.salt);
             }
         }
@@ -445,9 +442,7 @@ contract DfabiCoreHook is CoreHook {
         internal
     {
         bytes32 fingerprint = awardFingerprint(payer, payee, amount, noto, id, salt);
-        emit PenteExternalCall(
-            awardPayments, abi.encodeCall(AwardPayments.requirePaid, (rdInstance, atom, fingerprint))
-        );
+        _onBesu(awardPayments, abi.encodeCall(AwardPayments.requirePaid, (rdInstance, atom, fingerprint)));
     }
 
     function _settle(bytes32 lockId, UnlockRecipient[] calldata recipients) internal override {
@@ -487,11 +482,12 @@ contract DfabiCoreHook is CoreHook {
         (bytes32 eventId, address atom, bytes32 salt) = abi.decode(data, (bytes32, address, bytes32));
         Payoff memory p = _module().redeem(eventId, from, amount);
         containerOf[from][CORPORATE_ACTION] -= amount;
+        _contained[from] -= amount;
         totalSupply -= amount;
-        emit PenteExternalCall(guard, abi.encodeCall(SettlementDeadlineGuard.checkRedemption, (instanceId, p.due)));
+        _onBesu(guard, abi.encodeCall(SettlementDeadlineGuard.checkRedemption, (instanceId, p.due)));
         _requirePaid(atom, _module().treasury(), p.beneficiary, p.amount, p.entitlementId, salt);
-        _submitNew(prepared, NOTO_TRANSFER);
-        emit PenteExternalCall(atom, abi.encodeCall(RestrictedAtom.execute, ()));
+        _submitNew(from, prepared, NOTO_TRANSFER);
+        _onBesu(atom, abi.encodeCall(RestrictedAtom.execute, ()));
     }
 
     // Paths of Noto this hook never uses: no unit without an Award, and no holder burns its own.

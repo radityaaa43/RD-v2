@@ -212,7 +212,7 @@ contract RdServicingTest is RdCoreHookBase {
         list = _list();
         list[1].entitlementId = list[0].entitlementId;
         _refusedList(list, err);
-        address[3] memory unpayable = [address(0), treasury, minter];
+        address[4] memory unpayable = [address(0), treasury, minter, makeAddr("a wallet of the servicer")];
         for (uint256 i; i < unpayable.length; i++) {
             list = _list();
             list[0].beneficiary = unpayable[i];
@@ -223,6 +223,14 @@ contract RdServicingTest is RdCoreHookBase {
         _refusedList(list, err);
         (list[0].amount, list[1].amount) = (TOTAL, 0);
         _refusedList(list, err);
+    }
+
+    /// What BI owes a bank does not end with its eligibility.
+    function test_aWalletThatLostItsEligibilityIsStillListed() public {
+        _setEligible(BRI_PAID, false);
+        _ready(PRINCIPAL);
+        _transition(notary, _pay(BRI_PAID, BRI_AMOUNT, BRI_ENTITLEMENT));
+        assertEq(hook.balanceOf(BRI_PAID), BRI_AMOUNT);
     }
 
     function test_anEntitlementIsPaidUnderOneEventOnly() public {

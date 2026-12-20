@@ -83,7 +83,8 @@ contract SeriesLifecycleTest is DfabiCoreHookBase {
         _statusRefused(policyAdmin, MATURED, DfabiCoreHook.InvalidStatus.selector);
         AssetRegistry.Status[3] memory walk = [TRADING_CLOSED, MATURED, RETIRED];
         for (uint256 i; i < 3; i++) {
-            _setStatus(walk[i]);
+            if (i == 2) _mirrorUntilMatured();
+            _transition(policyAdmin, abi.encodeCall(DfabiCoreHook.setStatus, (walk[i], INSTRUCTION)));
             assertEq(uint8(hook.status()), uint8(walk[i]));
             _statusRefused(policyAdmin, walk[i], DfabiCoreHook.InvalidStatus.selector);
             _statusRefused(policyAdmin, ACTIVE, DfabiCoreHook.InvalidStatus.selector);
@@ -110,8 +111,41 @@ contract SeriesLifecycleTest is DfabiCoreHookBase {
             _pay(atom, id, treasury, wallets[i], nominals[i], id);
             _transition(notary, _redeemCall(holders[i], nominals[i], MATURITY_EVENT, atom));
         }
-        _setStatus(RETIRED);
+        // The registry has not followed yet: the Series is not retired here either.
+        _refused(
+            policyAdmin,
+            abi.encodeCall(DfabiCoreHook.setStatus, (RETIRED, INSTRUCTION)),
+            _err(AssetRegistry.InvalidStatus.selector)
+        );
+        _mirrorUntilMatured();
+        _transition(policyAdmin, abi.encodeCall(DfabiCoreHook.setStatus, (RETIRED, INSTRUCTION)));
         assertEq(hook.totalSupply(), 0);
+        assertEq(uint8(registry.instance(SERIES).status), uint8(RETIRED));
+    }
+
+    function _mirrorUntilMatured() internal {
+        vm.startPrank(registrar);
+        registry.setStatus(SERIES, TRADING_CLOSED);
+        registry.setStatus(SERIES, MATURED);
+        vm.stopPrank();
+    }
+
+    /// The registrar's key alone does not end what a Series owes: whoever still holds is redeemed.
+    function test_theRegistrarCannotEndARedemption() public {
+        _deployTradable();
+        _issue("award 1", bri, briRd, 6 * DENOMINATION);
+        _issue("award 2", mandiri, mandiriRd, 4 * DENOMINATION);
+        _closeAndList(6 * DENOMINATION, 4 * DENOMINATION);
+        _mirrorUntilMatured();
+        vm.prank(registrar);
+        vm.expectRevert(KeyRing.Unauthorized.selector);
+        registry.setStatus(SERIES, RETIRED);
+        vm.warp(MATURITY);
+        _renew();
+        address atom = _atom(SettlementDeadlineGuard.Kind.REDEMPTION, "principal", MATURITY + 1);
+        _pay(atom, "principal", treasury, briRd, 6 * DENOMINATION, bytes32(uint256(1)));
+        _transition(notary, _redeemCall(bri, 6 * DENOMINATION, MATURITY_EVENT, atom));
+        assertEq(hook.holdingOf(bri), 0);
     }
 
     /// Two keys end a Series for good: one stops it, the other declares it. It then retires with its units, whose holders a
@@ -129,8 +163,10 @@ contract SeriesLifecycleTest is DfabiCoreHookBase {
         hook.correctMirror(new bytes32[](1), new TransferLocks.Adjustment[](0), INSTRUCTION);
         _setPaused(false);
         _refused(notary, _transferCall(bri, mandiri, DENOMINATION), _err(DfabiCoreHook.StatusForbids.selector));
-        _statusRefused(policyAdmin, TRADING_CLOSED, DfabiCoreHook.InvalidStatus.selector);
-        _setStatus(RETIRED);
+        _statusRefused(approver, TRADING_CLOSED, DfabiCoreHook.InvalidStatus.selector);
+        _statusRefused(policyAdmin, RETIRED, KeyRing.Unauthorized.selector);
+        vm.prank(approver);
+        hook.setStatus(RETIRED, INSTRUCTION);
         assertEq(hook.totalSupply(), DENOMINATION);
     }
 

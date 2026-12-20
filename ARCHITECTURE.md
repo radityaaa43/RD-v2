@@ -180,7 +180,7 @@ Contracts document their own rules in NatSpec; §4 is the specification and §4.
 
 | Contract | Role | Deployed by | Called by |
 |---|---|---|---|
-| [`AssetRegistry`](contracts/src/AssetRegistry.sol) | directory of Asset Instances: addresses, Terms Manifest CID, cutoff, Maturity, freeze window, status and suspension (§4.4); the admitted settlement factories | `bi.asset.registrar` | `bi.asset.registrar` writes, and `bi.approver` confirms a factory; a hook activates its own entry; every backend reads |
+| [`AssetRegistry`](contracts/src/AssetRegistry.sol) | directory of Asset Instances: addresses, Terms Manifest CID, cutoff, Maturity, freeze window, status and suspension (§4.4); the admitted settlement factories | `bi.asset.registrar` | `bi.asset.registrar` writes, and `bi.approver` confirms a factory; a hook activates and retires its own entry; every backend reads |
 | [`RestrictedAtomFactory`](contracts/src/RestrictedAtomFactory.sol) and [`RestrictedAtom`](contracts/src/RestrictedAtom.sol) | one atom per settlement: the guard check, then one `spendLock` per leg, all or nothing (§4.5) | factory: `bi.deployment`; atoms: the factory | the creating party (BI, or the seller); executors and cancellers through per-atom identities; the group of the Series for a redemption |
 | [`AwardPayments`](contracts/src/AwardPayments.sol) | which RD lock pays which Award, by fingerprint: the RD hook records it, a Series' hook asks before it hands its own lock over | not deployed yet | `RdCoreHook` records; `DfabiCoreHook` asks before it issues or burns (ADR-0026) |
 | [`MandateGuard`](contracts/src/MandateGuard.sol) | Besu's part of a debit under a bank's permission: its period, and one use per identifier (ADR-0025); the time a replacement module or an expired Award waits for | not deployed yet | `RdCoreHook`, `DfabiCoreHook` |
@@ -199,11 +199,11 @@ per chain. S3 files deploy their own.
 | Contract | Role | Instances |
 |---|---|---|
 | [`RdCoreHook`](contracts/src/RdCoreHook.sol) | RD's only entry point: supply, mirror, locks, **Conversion References**, keys (§4.3). It asks its three modules before every operation (ADR-0025) | 1 |
-| [`RdPolicy`](contracts/src/RdPolicy.sol) | RD's rules: limits for all and for one **Wallet**, eligibility, pauses, market, frozen **Wallets** | 1, replaceable |
+| [`RdPolicy`](contracts/src/RdPolicy.sol) | RD's rules: limits for all and for one **Wallet**, eligibility, pauses, market, suspended and frozen **Wallets** | 1, replaceable |
 | [`RdObligation`](contracts/src/RdObligation.sol) | who may debit a **Wallet** and for what; the entries a bank signed for BI to debit, in order | 1, replaceable |
 | [`RdServicing`](contracts/src/RdServicing.sol) | RD set aside per **Coupon Event** or **Redemption Event**, and its **Payment Authorizations** | 1, replaceable |
 | [`DfabiCoreHook`](contracts/src/DfabiCoreHook.sol) | a Series' only entry point: Awards, supply, where each unit is, locks, eligibility, **Denomination**, lifecycle status (§4.3). Units are issued and redeemed only against payment (ADR-0026) | 1 per Series |
-| [`CashflowModule`](contracts/src/CashflowModule.sol) | the rules of every product: Tranche caps, what a lock may be for, cash-flow events and redemption lists | 1 per Series, replaceable |
+| [`CashflowModule`](contracts/src/CashflowModule.sol) | the rules of every product: Tranche caps, what a lock may be for, suspended **Wallets**, cash-flow events and redemption lists, and the RD **Wallet** each holder is paid in | 1 per Series, replaceable |
 
 BI's deployment saga ([`deployments.ts`](apps/backend/src/deployments.ts)) deploys these as `bi.deployment` (§5.1).
 
@@ -283,9 +283,10 @@ call starts on the bank's node and needs BI's node to finish. A Besu-public call
 | deploy module and hook; bind; activate | Pente, hook group | BI | `bi.deployment` | `deployments.ts` |
 | deploy the token | Noto, new instance | BI | `bi.deployment` | `deployments.ts` |
 | register an instance, set its metadata | Besu, `AssetRegistry` | BI | `bi.asset.registrar` | `deployments.ts`, `coupon-events.ts` (freeze window) |
-| mirror a status in the registry | Besu, `AssetRegistry` | BI | `bi.asset.registrar` | `maturity-redemptions.ts`, `retirements.ts`, `integrity.ts` |
+| mirror a status in the registry | Besu, `AssetRegistry` | BI | `bi.asset.registrar` | `maturity-redemptions.ts`, `integrity.ts`; the hook itself mirrors `RETIRED` |
 | change RD policy or the conversion pause | Pente, `RdPolicy` | BI | `bi.policy.admin` | `rd-policy.ts` |
 | change DFABI eligibility, market status, freeze, pause | Pente, `DfabiCoreHook` | BI | `bi.policy.admin` | `dfabi-policy.ts`, `primary-awards.ts`, `reconciliation.ts`, `integrity.ts` |
+| suspend a bank's holding; register the RD **Wallet** it is paid in | Pente, `CashflowModule` | BI | `bi.policy.admin` | `dfabi-policy.ts`, `primary-awards.ts` |
 | approve a Tranche | Pente, `DfabiCoreHook` → module | BI | `bi.policy.admin` | `tranches.ts` |
 | record an Award, then approve it | Pente, `DfabiCoreHook` | BI | `bi.policy.admin`, then `bi.approver` | `primary-awards.ts` |
 | move a Series' status | Pente, `DfabiCoreHook` | BI | `bi.policy.admin` | `maturity-redemptions.ts`, `retirements.ts` |
@@ -418,7 +419,7 @@ a `…Routes` function. The header comment of each file is its detailed descript
 | `conversions.ts` | RD Issuance, and void-before-compensate (§5.2) | both |
 | `transfers.ts` | RD transfer and a bank's own limits (§5.3) | bank |
 | `redemptions.ts` | RD Redemption (§5.4) | both |
-| `rd-policy.ts` | the six RD limits, pause, market status, freeze, eligibility (§6.2, §6.3) | BI |
+| `rd-policy.ts` | the six RD limits, pause, market status, suspension, freeze, eligibility (§6.2, §6.3) | BI |
 
 **DFABI issuance and trading**
 
@@ -434,7 +435,7 @@ a `…Routes` function. The header comment of each file is its detailed descript
 | `tranche-distribution.ts` | what became of a Tranche's Awards, asked by the sweep and Retirement | BI |
 | `proceeds-sweeps.ts` | Proceeds Sweep (§5.11) | BI |
 | `secondary-trades.ts`, `trade-pricing.ts` | Trade Proposals, FoP and DvP, exact pricing (§5.7, §5.8) | bank |
-| `dfabi-policy.ts` | market status, eligibility, freezes and requested pauses of a Series | BI |
+| `dfabi-policy.ts` | market status, eligibility, suspensions, freezes and requested pauses of a Series | BI |
 
 **Servicing**
 
@@ -753,7 +754,7 @@ sequenceDiagram
     BI-->>Bank: redemption.paid, which the bank checks on its own node
   end
   Note over BI: later, every condition of Retirement holds
-  BI->>H: Series to RETIRED after approval, registry mirrors it
+  BI->>H: Series to RETIRED after approval, and in the registry in the same transaction
 ```
 
 A holding burns only in the transaction that pays its holder, so the bank has nothing to do and nothing to lose by not acting.

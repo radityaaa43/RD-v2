@@ -28,7 +28,8 @@ struct DebitApproval {
 }
 
 /// @notice One recipient's part of an operation, as the policy sees it. `from` is zero for a mint and `to` for a burn.
-///         `total` is the whole debit. The balances are those after the operation: `fromAfter` is what the payer may
+///         `total` is the whole debit. `supplyAfter` is the supply after the operation; for a burn also without what other
+///         burn-locks will take. The balances are those after the operation: `fromAfter` is what the payer may
 ///         still spend, `toAfter` counts locked and incoming RD too.
 struct Movement {
     bytes32 kind;
@@ -51,6 +52,8 @@ interface IRdPolicy is IHookModule {
     function check(Movement calldata movement) external;
     /// @notice Reverts unless `from` may still hand over a lock of this kind, whose amounts were checked when it was made.
     function checkDelegation(bytes32 kind, address from) external view;
+    /// @notice Whether BI ever let this Wallet hold RD. It stays so once its eligibility is withdrawn.
+    function registered(address wallet) external view returns (bool);
 }
 
 /// @notice What a Wallet owes, and BI's permission to debit it.

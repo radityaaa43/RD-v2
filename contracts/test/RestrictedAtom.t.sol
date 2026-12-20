@@ -141,6 +141,36 @@ contract RestrictedAtomTest is RestrictedAtomBase {
         _createDvp(address(0), makeAddr("b2"), makeAddr("bi2"));
     }
 
+    /// A leg on another token would move it under the rules of this Series.
+    function test_aLegIsOnTheTokensOfTheTwoInstancesOnly() public {
+        for (uint256 i; i < 2; i++) {
+            RestrictedAtom.Operation[] memory legs = _legs();
+            legs[i].contractAddress = address(new LockLedger());
+            vm.expectRevert(abi.encodeWithSelector(RestrictedAtomFactory.InvalidOperation.selector, i));
+            factory.create(
+                _settlement(SettlementDeadlineGuard.Kind.SECONDARY, dTrade),
+                legs,
+                _releases(),
+                _pair(address(this), makeAddr("b2")),
+                _pair(address(this), makeAddr("b2"))
+            );
+        }
+    }
+
+    function test_theFactorySaysWhichSeriesAnAtomTradesIn() public {
+        assertEq(factory.tradeOf(address(atom)), SERIES);
+        assertEq(factory.tradeOf(outsider), 0);
+        RestrictedAtom issuance = factory.create(
+            _settlement(SettlementDeadlineGuard.Kind.PRIMARY, dTrade),
+            _legs(),
+            _releases(),
+            _pair(address(this), makeAddr("b2")),
+            _pair(address(this), makeAddr("b2"))
+        );
+        assertTrue(factory.isAtom(address(issuance)));
+        assertEq(factory.tradeOf(address(issuance)), 0);
+    }
+
     function test_aLegIsOnlyASpendLockAndAReleaseOnlyACancelLock() public {
         RestrictedAtom.Operation[] memory legs = _legs();
         legs[1].callData = abi.encodeCall(LockLedger.delegateLock, (RD_LOCK, hex"", outsider, hex""));
@@ -186,12 +216,11 @@ contract RestrictedAtomTest is RestrictedAtomBase {
     }
 
     function test_aLegOnAnAddressWithoutCodeRevertsTheExecution() public {
-        RestrictedAtom.Operation[] memory legs = _legs();
-        legs[1].contractAddress = makeAddr("no code");
+        vm.etch(address(rdNoto), "");
         vm.prank(makeAddr("s2"));
         RestrictedAtom codeless = factory.create(
             _settlement(SettlementDeadlineGuard.Kind.SECONDARY, dTrade),
-            legs,
+            _legs(),
             _releases(),
             _pair(makeAddr("s2"), makeAddr("b2")),
             _pair(makeAddr("s2"), makeAddr("b2"))
@@ -366,14 +395,13 @@ contract RestrictedAtomTest is RestrictedAtomBase {
     }
 
     function test_aLegCannotCancelTheAtomFromInsideItsExecution() public {
-        ReentrantLedger reentrant = new ReentrantLedger();
-        RestrictedAtom.Operation[] memory legs = _legs();
-        legs[1].contractAddress = address(reentrant);
+        vm.etch(address(rdNoto), address(new ReentrantLedger()).code);
+        ReentrantLedger reentrant = ReentrantLedger(address(rdNoto));
         address reentrantCanceller = address(reentrant);
         vm.prank(makeAddr("s2"));
         RestrictedAtom target = factory.create(
             _settlement(SettlementDeadlineGuard.Kind.SECONDARY, dTrade),
-            legs,
+            _legs(),
             _releases(),
             _pair(makeAddr("s2"), reentrantCanceller),
             _pair(makeAddr("s2"), reentrantCanceller)

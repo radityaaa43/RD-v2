@@ -123,6 +123,8 @@ abstract contract DfabiCoreHookBase is GuardFixture {
         module.approveTranche(TRANCHE, CAP, INSTRUCTION);
         _setEligible(bri, true);
         _setEligible(mandiri, true);
+        _setPayee(bri, briRd);
+        _setPayee(mandiri, mandiriRd);
         _policy(abi.encodeCall(DfabiCoreHook.setMarketOpen, (_next(), INSTRUCTION, true)));
     }
 
@@ -307,6 +309,16 @@ abstract contract DfabiCoreHookBase is GuardFixture {
 
     function _setPaused(bool paused) internal {
         _policy(abi.encodeCall(DfabiCoreHook.setPaused, (_next(), INSTRUCTION, paused)));
+    }
+
+    function _setPayee(address holder, address rdWallet) internal {
+        vm.prank(policyAdmin);
+        module.setPayee(holder, rdWallet, INSTRUCTION);
+    }
+
+    function _setSuspended(address wallet, bool suspended) internal {
+        vm.prank(policyAdmin);
+        module.setSuspended(wallet, suspended, INSTRUCTION);
     }
 
     function _moveUnits(address wallet, bytes32 from, bytes32 to, uint256 amount) internal {

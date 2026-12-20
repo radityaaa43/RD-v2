@@ -202,7 +202,7 @@ contract SettlementDeadlineGuardTest is GuardFixture {
     /// Final review (open-gaps): a RETIRED Series is at its business end of life (spec §5.11): no atom and no FoP.
     function test_aRetiredSeriesRefusesEveryAtomAndEveryTransfer() public {
         _compromise(SERIES);
-        vm.prank(registrar);
+        vm.prank(approver);
         registry.setStatus(SERIES, AssetRegistry.Status.RETIRED);
         vm.expectRevert(abi.encodeWithSelector(SettlementDeadlineGuard.InstanceRetired.selector, SERIES));
         guard.checkAtom(SettlementDeadlineGuard.Kind.PRIMARY, SERIES, RD, 10, 1);

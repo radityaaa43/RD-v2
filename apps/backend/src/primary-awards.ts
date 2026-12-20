@@ -37,7 +37,7 @@ import { biOrganizationId, ledgerUnitsPerRupiah, type OrganizationConfig } from 
 import { transaction } from './db.ts';
 import { biSeriesInstance, dfabiSigningIdentities, rdInstance } from './instances.ts';
 import { ledgerWrite } from './ledger-writes.ts';
-import { seriesPolicyChange } from './series-policy.ts';
+import { seriesPolicyChange, setPayee } from './series-policy.ts';
 import { enqueueMessage, markSettlementFinalized, type Messaging } from './messaging.ts';
 import { percentUnits, priceFromYield, settlementAmount } from '@rd-v2/convention';
 import type { Convention, MockDetpAdapter, PricingMethod } from './mock-detp.ts';
@@ -358,9 +358,9 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
       businessReference: w.award_reference,
       parties: [w.organization_id, biOrganizationId],
       signingIdentities: bi ? [minter, atomSigningIdentity(biOrganizationId, `${w.award_reference}-1`)] : [rdSigner!, atomSigningIdentity(organization.id, `${w.award_reference}-1`)],
-      // Several Awards to one bank share its eligibility: the same write.
+      // Several Awards to one bank share its eligibility and its payee: the same writes.
       idempotencyKeys: bi
-        ? { eligibility: `dfabi-eligibility/${w.series_instance}/${w.organization_id}` }
+        ? { eligibility: `dfabi-eligibility/${w.series_instance}/${w.organization_id}`, payee: `dfabi-payee/${w.series_instance}/${w.organization_id}` }
         : // Named by the bank: a key never collides with BI's for the same Award.
           Object.fromEntries(['lock', 'delegate'].map((step) => [step, `${operationType}/${organization.id}/${w.award_reference}/${step}`])),
       deadline: w.deadline,
@@ -506,6 +506,7 @@ export function primaryAwards({ pool, engine, organization, chainId, paladin, be
       }
       const holdingName = `${w.organization_id}.dfabi.holding@${w.organization_id}`;
       try {
+        await ledgerWrite(pool, keyOf(attempt, 'payee'), (key) => setPayee(paladin, key, series, w.organization_id));
         await ledgerWrite(pool, keyOf(attempt, 'eligibility'), async (key) =>
           seriesPolicyChange(pool, paladin, key, series, 'setEligible', [await paladin.resolveSigningIdentity(holdingName), true]),
         );

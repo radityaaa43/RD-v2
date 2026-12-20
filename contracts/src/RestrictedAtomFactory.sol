@@ -7,7 +7,8 @@ import {SettlementDeadlineGuard} from "./SettlementDeadlineGuard.sol";
 
 /// @title RestrictedAtomFactory
 /// @notice Creates one `RestrictedAtom` per settlement (spec §4.5). It writes the guard call as the atom's first
-///         operation, with the atom's creation time, so no atom skips the guard, and it derives the atom's commitment
+///         operation, with the atom's creation time, so no atom skips the guard; it takes legs on the tokens of the two
+///         instances that guard call names and no other, so no leg escapes the guard's rules; and it derives the atom's commitment
 ///         from the private trade commitment and the actual settlement operations (§6.1 row 14). Executors and
 ///         cancellers are per-atom Signing Identities (`<org>.atom.<atomRef>`, §8.6). The creator is an executor, and
 ///         the factory refuses it a second atom. It does not judge the other parties' identities: anyone could then use
@@ -41,12 +42,15 @@ contract RestrictedAtomFactory {
     mapping(address identity => bool) public identityUsed;
     /// @notice The atoms this factory made, as `AssetRegistry.requireSettlementContract` asks.
     mapping(address account => bool) public isAtom;
+    /// @notice The Series whose trade an atom settles, as `AssetRegistry.requireTradeContract` asks; zero for an issuance, a
+    ///         redemption or any other contract.
+    mapping(address account => bytes32 seriesInstance) public tradeOf;
 
     constructor(SettlementDeadlineGuard guard_) {
         guard = guard_;
     }
 
-    /// @param legs one `spendLock` per leg.
+    /// @param legs one `spendLock` per leg, on the Series' token or on RD's.
     /// @param releases the `cancelLock` of each lock that may be delegated to the atom.
     /// @param executors every settlement party and BI. A redemption pays a holder only as its units are burned, so there it
     ///        is the privacy group of the Series alone, which runs the atom from the transaction of the burn.
@@ -76,8 +80,14 @@ contract RestrictedAtomFactory {
                 )
             )
         );
+        address group = guard.registry().instance(settlement.seriesInstance).registration.group;
+        address seriesNoto = guard.registry().instance(settlement.seriesInstance).registration.noto;
+        address rdNoto = guard.registry().instance(settlement.rdInstance).registration.noto;
         for (uint256 i = 0; i < legs.length; i++) {
-            if (bytes4(legs[i].callData) != ILockableCapability.spendLock.selector) revert InvalidOperation(i);
+            if (
+                bytes4(legs[i].callData) != ILockableCapability.spendLock.selector
+                    || (legs[i].contractAddress != seriesNoto && legs[i].contractAddress != rdNoto)
+            ) revert InvalidOperation(i);
             operations[i + 1] = legs[i];
         }
         for (uint256 i = 0; i < releases.length; i++) {
@@ -91,7 +101,6 @@ contract RestrictedAtomFactory {
         }
         bool redemption = settlement.kind == SettlementDeadlineGuard.Kind.REDEMPTION;
         if (redemption) {
-            address group = guard.registry().instance(settlement.seriesInstance).registration.group;
             if (executors.length != 1 || executors[0] != group) revert InvalidAtom();
         } else if (!_contains(executors, msg.sender)) {
             revert CreatorNotExecutor(msg.sender);
@@ -110,6 +119,9 @@ contract RestrictedAtomFactory {
             cancellers
         );
         isAtom[address(atom)] = true;
+        if (settlement.kind == SettlementDeadlineGuard.Kind.SECONDARY) {
+            tradeOf[address(atom)] = settlement.seriesInstance;
+        }
         emit AtomDeployed(address(atom));
     }
 

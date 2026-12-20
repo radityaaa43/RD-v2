@@ -161,7 +161,7 @@ contract DfabiMovementsTest is DfabiCoreHookBase {
         _refused(
             notary,
             _delegateCall(bri, LOCK, mandiri),
-            abi.encodeWithSelector(AssetRegistry.UnknownSettlementContract.selector, mandiri)
+            abi.encodeWithSelector(AssetRegistry.NotATradeContract.selector, mandiri)
         );
         // To itself the owner would run the prepared spend outside the atom.
         _refused(notary, _delegateCall(bri, LOCK, bri), _err(TransferLocks.NotRecovery.selector));
@@ -170,6 +170,57 @@ contract DfabiMovementsTest is DfabiCoreHookBase {
         assertEq(hook.balanceOf(mandiri), DENOMINATION);
         assertEq(hook.lockedBalanceOf(bri), 0);
         assertEq(hook.purposeOf(LOCK), 0);
+    }
+
+    /// Two banks that agree cannot call their trade an issuance, whose atom knows no freeze window and no cutoff.
+    function test_aBanksLockGoesOnlyToAnAtomForTrades() public {
+        _transition(notary, _lockCall(LOCK, bri, mandiri, DENOMINATION, LOCK_DVP));
+        _onNoto(LOCK, true);
+        SettlementDeadlineGuard.Kind[2] memory others =
+            [SettlementDeadlineGuard.Kind.PRIMARY, SettlementDeadlineGuard.Kind.REDEMPTION];
+        for (uint256 i; i < 2; i++) {
+            address other = _atom(others[i], "rd trade", DEADLINE);
+            registry.requireSettlementContract(other);
+            _refused(
+                notary,
+                _delegateCall(bri, LOCK, other),
+                abi.encodeWithSelector(AssetRegistry.NotATradeContract.selector, other)
+            );
+        }
+    }
+
+    /// A suspended bank starts nothing new with its units. It still receives some, and a lock it made before settles.
+    function test_aSuspendedWalletStartsNothingButReceives() public {
+        _transition(notary, _lockCall(LOCK, bri, mandiri, DENOMINATION, LOCK_DVP));
+        _onNoto(LOCK, true);
+        _setSuspended(bri, true);
+        bytes memory err = abi.encodeWithSelector(CashflowModule.WalletSuspended.selector, bri);
+        _refused(notary, _transferCall(bri, mandiri, DENOMINATION), err);
+        _refused(notary, _lockCall("second", bri, mandiri, DENOMINATION, LOCK_FOP), err);
+        _transition(notary, _delegateCall(bri, LOCK, atom));
+        _onNoto(LOCK, false);
+        _transition(notary, _settledCall(LOCK, _to(mandiri, DENOMINATION)));
+        uint256 before = hook.balanceOf(bri);
+        _transition(notary, _transferCall(mandiri, bri, DENOMINATION));
+        assertEq(hook.balanceOf(bri), before + DENOMINATION);
+        _setSuspended(bri, false);
+        _transition(notary, _transferCall(bri, mandiri, DENOMINATION));
+    }
+
+    /// One bank's lock that ended on Besu holds up that bank, until BI hears of it, and no other.
+    function test_oneBanksUnlockStopsNoOtherBank() public {
+        _issue("award of mandiri", mandiri, mandiriRd, DENOMINATION);
+        _transition(notary, _lockCall(LOCK, bri, mandiri, DENOMINATION, LOCK_DVP));
+        _onNoto(LOCK, true);
+        _transition(notary, _delegateCall(bri, LOCK, atom));
+        _onNoto(LOCK, false);
+        _transition(notary, _transferCall(mandiri, bri, DENOMINATION));
+        _issue("another award", mandiri, mandiriRd, DENOMINATION);
+        _refused(
+            notary,
+            _transferCall(bri, mandiri, DENOMINATION),
+            abi.encodeWithSelector(LeaseGuard.UnprocessedUnlock.selector, LOCK)
+        );
     }
 
     function test_handingALockOverIsANewOperation() public {
@@ -259,6 +310,7 @@ contract DfabiMovementsTest is DfabiCoreHookBase {
         _moveUnits(bri, BLOCKED, AVAILABLE, 2 * DENOMINATION);
         assertEq(hook.containerOf(bri, BLOCKED), DENOMINATION);
         assertEq(_held(bri), HELD);
+        assertEq(hook.holdingOf(bri), HELD);
         _transition(notary, _transferCall(bri, mandiri, 3 * DENOMINATION));
         assertEq(hook.totalSupply(), HELD);
     }
@@ -291,7 +343,7 @@ contract DfabiMovementsTest is DfabiCoreHookBase {
         );
         vm.expectRevert(KeyRing.Unauthorized.selector);
         vm.prank(policyAdmin);
-        hook.setAside(bri, DENOMINATION, true);
+        hook.setAside(bri, AVAILABLE, DENOMINATION);
     }
 
     // ---- Mirror correction ----

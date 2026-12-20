@@ -2,7 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {EntitlementBatch} from "./EntitlementBatch.sol";
-import {Debit, IRdServicing} from "./IRdModules.sol";
+import {Debit, IRdPolicy, IRdServicing} from "./IRdModules.sol";
 import {RdCoreHook} from "./RdCoreHook.sol";
 import {HookModule} from "./HookModule.sol";
 
@@ -102,6 +102,7 @@ contract RdServicing is HookModule, IRdServicing {
         bytes32 commitment,
         EntitlementBatch.Entitlement[] calldata entitlements
     ) external onlyRole(core.SERVICER()) {
+        IRdPolicy policy = IRdPolicy(core.moduleOf(core.POLICY()));
         Funding storage f = _fundings[eventId];
         if (f.amount == 0) revert NotFunded();
         if (f.commitment != bytes32(0)) revert AlreadyAuthorized();
@@ -112,11 +113,11 @@ contract RdServicing is HookModule, IRdServicing {
         for (uint256 i; i < entitlements.length; i++) {
             EntitlementBatch.Entitlement calldata e = entitlements[i];
             if (i > 0 && e.entitlementId <= entitlements[i - 1].entitlementId) revert InvalidEntitlements();
-            // The hook refuses a payment to a Signing Identity, to its own payer or not in whole sen: refused here, before
-            // the list is final.
+            // Another key than the servicer's says which Wallets hold RD. The hook refuses a payment to a Signing Identity,
+            // to its own payer or not in whole sen: refused here, before the list is final.
             if (
-                e.beneficiary == address(0) || e.beneficiary == f.wallet || core.roleOf(e.beneficiary) != bytes32(0)
-                    || e.amount == 0 || e.amount % 100 != 0
+                !policy.registered(e.beneficiary) || e.beneficiary == f.wallet
+                    || core.roleOf(e.beneficiary) != bytes32(0) || e.amount == 0 || e.amount % 100 != 0
             ) revert InvalidEntitlements();
             if (_authorizations[e.entitlementId].status != AuthorizationStatus.NONE) revert AlreadyAuthorized();
             _authorizations[e.entitlementId] =

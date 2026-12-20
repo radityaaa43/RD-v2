@@ -1,5 +1,5 @@
-// RD policy administration (spec §6.2 to §6.4, FR-13): the six Garuda limits, the pause, market status and Wallet
-// freeze flags, and the Wallets eligible to send and receive an RD transfer (spec §6.1 rule 3) live in the RD hook's private state and change only through `bi.policy.admin`, without redeploy. Every
+// RD policy administration (spec §6.2 to §6.4, FR-13): the six Garuda limits, the pause, market status, Wallet freeze and
+// suspension flags, and the Wallets eligible to send and receive an RD transfer (spec §6.1 rule 3) live in the RD hook's private state and change only through `bi.policy.admin`, without redeploy. Every
 // change is the hook's next `policyVersion`, recorded here as the private audit trail (AC-13.1). A business change is an
 // `rd.policy.change` Instruction: a BI Policy Administrator makes it, a BI Approver checks it, then it reaches the hook.
 import { id as keccakText } from 'ethers';
@@ -34,6 +34,8 @@ export interface RdPolicy {
   paused: boolean;
   marketOpen: boolean;
   frozenWallets: FrozenWallet[];
+  /** They start nothing new, but are paid and pay what they owe. */
+  suspendedWallets: FrozenWallet[];
   /** The Wallets the hook lets send and receive an RD transfer (#82); none at deployment. */
   eligibleWallets: FrozenWallet[];
 }
@@ -43,6 +45,7 @@ export type RdPolicyChange =
   | { change: 'pause'; paused: boolean }
   | { change: 'market'; open: boolean }
   | ({ change: 'freeze'; frozen: boolean } & FrozenWallet)
+  | ({ change: 'suspension'; suspended: boolean } & FrozenWallet)
   | ({ change: 'eligibility'; eligible: boolean } & FrozenWallet)
   /** The conversion pause (spec §4.3): set by reconciliation, lifted by an approved Instruction; never this route's body. */
   | { change: 'conversion-pause'; paused: boolean };
@@ -80,6 +83,7 @@ export const defaultRdPolicy: RdPolicy = {
   paused: false,
   marketOpen: true,
   frozenWallets: [],
+  suspendedWallets: [],
   eligibleWallets: [],
 };
 
@@ -97,12 +101,13 @@ const walletFields = {
 const frozenWalletSchema = { type: 'object', required: ['organizationId', 'wallet'], additionalProperties: false, properties: walletFields } as const;
 const policySchema = {
   type: 'object',
-  required: ['limits', 'paused', 'marketOpen', 'frozenWallets', 'eligibleWallets'],
+  required: ['limits', 'paused', 'marketOpen', 'frozenWallets', 'suspendedWallets', 'eligibleWallets'],
   properties: {
     limits: limitsSchema,
     paused: { type: 'boolean' },
     marketOpen: { type: 'boolean' },
     frozenWallets: { type: 'array', items: frozenWalletSchema },
+    suspendedWallets: { type: 'array', items: frozenWalletSchema },
     eligibleWallets: { type: 'array', items: frozenWalletSchema },
   },
 } as const;
@@ -118,6 +123,12 @@ export const changeSchema = {
       required: ['change', 'organizationId', 'wallet', 'frozen'],
       additionalProperties: false,
       properties: { change: { const: 'freeze' }, ...walletFields, frozen: { type: 'boolean' } },
+    },
+    {
+      type: 'object',
+      required: ['change', 'organizationId', 'wallet', 'suspended'],
+      additionalProperties: false,
+      properties: { change: { const: 'suspension' }, ...walletFields, suspended: { type: 'boolean' } },
     },
     {
       type: 'object',
@@ -188,6 +199,10 @@ function applyChange(policy: RdPolicy, c: RdPolicyChange): RdPolicy {
       const others = policy.frozenWallets.filter((w) => !sameWallet(w)(c));
       return { ...policy, frozenWallets: c.frozen ? [...others, { organizationId: c.organizationId, wallet: c.wallet }] : others };
     }
+    case 'suspension': {
+      const others = policy.suspendedWallets.filter((w) => !sameWallet(w)(c));
+      return { ...policy, suspendedWallets: c.suspended ? [...others, { organizationId: c.organizationId, wallet: c.wallet }] : others };
+    }
     case 'eligibility': {
       const others = policy.eligibleWallets.filter((w) => !sameWallet(w)(c));
       return { ...policy, eligibleWallets: c.eligible ? [...others, { organizationId: c.organizationId, wallet: c.wallet }] : others };
@@ -211,6 +226,8 @@ async function hookCall(paladin: PaladinAdapter, before: RdPolicy, { version, le
       return ['setMarketOpen', [...head, c.open]];
     case 'freeze':
       return ['setFrozen', [...head, await paladin.resolveSigningIdentity(`${c.wallet}@${c.organizationId}`), c.frozen]];
+    case 'suspension':
+      return ['setSuspended', [...head, await paladin.resolveSigningIdentity(`${c.wallet}@${c.organizationId}`), c.suspended]];
     case 'eligibility':
       return ['setEligible', [...head, await paladin.resolveSigningIdentity(`${c.wallet}@${c.organizationId}`), c.eligible]];
     case 'conversion-pause':
@@ -240,6 +257,16 @@ export async function currentRdPolicy(db: pg.Pool | pg.PoolClient, instanceId: s
   return r && { instanceId: r.instance_id, policyVersion: r.version, pending: r.pending, policy: r.policy };
 }
 
+/** Whether BI ever made a bank's RD Settlement Wallet eligible: the RD module pays an event to no other Wallet. */
+export async function everEligible(db: pg.Pool | pg.PoolClient, organizationId: string) {
+  const { rowCount } = await db.query(
+    `SELECT 1 FROM rd_policy_version v JOIN asset_instance a ON a.instance_id = v.instance_id
+      WHERE a.series_code = 'RD' AND a.status = 'ACTIVE' AND v.status = 'APPLIED' AND v.policy->'eligibleWallets' @> $1 LIMIT 1`,
+    [JSON.stringify([{ organizationId, wallet: `${organizationId}.rd.settlement` }])],
+  );
+  return !!rowCount;
+}
+
 /**
  * BI's pre-check of an RD mint against the policy in force (spec §5.2 step 3). The circulation cap and the maximum balance
  * need what the hook holds: `reserveMint` checks them.
@@ -263,11 +290,13 @@ function conversionRefusal(
   limit: 'perIssuance' | 'perRedemption' | null,
 ) {
   if (!current) return 'RD has no recorded policy';
-  const { limits, paused, marketOpen, frozenWallets } = current.policy;
+  const { limits, paused, marketOpen, frozenWallets, suspendedWallets } = current.policy;
   if (paused) return 'RD is paused';
   // What funds a Coupon Event or a Redemption Event (no limit given) waits for no market.
   if (limit && !marketOpen) return 'The RD market is closed';
-  if (frozenWallets.some(sameWallet({ organizationId: c.organization_id, wallet: c.wallet }))) return 'The wallet is frozen';
+  const wallet = sameWallet({ organizationId: c.organization_id, wallet: c.wallet });
+  if (frozenWallets.some(wallet)) return 'The wallet is frozen';
+  if (limit && suspendedWallets.some(wallet)) return 'The wallet is suspended';
   if (limit && limits[limit] !== '0' && BigInt(c.amount) > BigInt(limits[limit])) return `The amount is above the ${limit === 'perIssuance' ? 'per-issuance' : 'per-redemption'} limit`;
   return null;
 }
@@ -302,14 +331,16 @@ const policyLocked = <T>(pool: pg.Pool, rd: RdHook, work: (client: pg.PoolClient
 
 /**
  * Sends a PENDING version to the hook under its own idempotency key, so a lost reply is found, not sent twice: APPLIED once
- * it lands. A change the hook refused is dropped; any other failure keeps it PENDING. An approved pause or freeze is never
- * dropped: it goes again until it lands.
+ * it lands. A change the hook refused is dropped; any other failure keeps it PENDING. An approved pause, freeze or suspension
+ * is never dropped: it goes again until it lands.
  */
-// ponytail: that refused pause or freeze holds back every later RD policy change; queue changes if a hook ever refuses one alone.
+// ponytail: that refused pause, freeze or suspension holds back every later RD policy change; queue changes if a hook ever refuses one alone.
 async function send(pool: pg.Pool, client: pg.PoolClient, paladin: PaladinAdapter, rd: RdHook, row: VersionRow) {
   const change = row.change as RdPolicyChange;
   const [method, args] = await hookCall(paladin, (await currentRdPolicy(client, rd.instanceId))!.policy, row, change);
-  const safety = row.instruction_id !== null && ((change.change === 'pause' && change.paused) || (change.change === 'freeze' && change.frozen));
+  const safety =
+    row.instruction_id !== null &&
+    ((change.change === 'pause' && change.paused) || (change.change === 'freeze' && change.frozen) || (change.change === 'suspension' && change.suspended));
   const write = (key: string) => paladin.sendToHook(key, rd.group, rd.hook, rdSigningIdentities.policyAdmin, method, args);
   try {
     const receipt = await (safety ? ledgerWrite(pool, row.ledger_key, write, { safety }) : write(row.ledger_key));
@@ -406,7 +437,7 @@ export async function rdPolicyRoutes(app: FastifyInstance, { pool }: { pool: pg.
     {
       config,
       schema: {
-        summary: 'The RD policy in force: Garuda limits, pause, market status, frozen and eligible Wallets',
+        summary: 'The RD policy in force: Garuda limits, pause, market status, frozen, suspended and eligible Wallets',
         response: {
           200: {
             type: 'object',

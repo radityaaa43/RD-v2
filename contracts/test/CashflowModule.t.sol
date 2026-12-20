@@ -5,6 +5,7 @@ import {AssetRegistry} from "../src/AssetRegistry.sol";
 import {CashflowModule} from "../src/CashflowModule.sol";
 import {EntitlementBatch} from "../src/EntitlementBatch.sol";
 import {CORPORATE_ACTION} from "../src/ISeriesModule.sol";
+import {HookModule} from "../src/HookModule.sol";
 import {KeyRing} from "../src/KeyRing.sol";
 import {DfabiCoreHookBase} from "./DfabiCoreHookBase.sol";
 
@@ -100,6 +101,67 @@ contract CashflowModuleTest is DfabiCoreHookBase {
         (ev, list) = _interest(EVENT, RP, RP);
         list[0].beneficiary = address(0);
         _registerRefused(servicer, ev, list, none, CashflowModule.InvalidEntitlements.selector);
+    }
+
+    /// The servicer decides when and how much, another key to whom.
+    function test_onlyTheRegisteredWalletOfAHolderIsPaid() public {
+        address stranger = makeAddr("a wallet of the servicer");
+        EntitlementBatch.Entitlement[] memory list = _list(briRd, 4 * RP, stranger, 5 * RP);
+        CashflowModule.CashflowEvent memory ev = _event(EVENT, CashflowModule.Kind.INTEREST, module.factor(), list);
+        _registerRefused(servicer, ev, list, none, CashflowModule.InvalidEntitlements.selector);
+
+        // A redemption pays each holder's own Wallet, not another registered one.
+        _setStatus(AssetRegistry.Status.TRADING_CLOSED);
+        list = _list(mandiriRd, A, briRd, B);
+        ev = _event(EVENT, CashflowModule.Kind.REDEMPTION, ONE, list);
+        ev.price = ONE;
+        _registerRefused(servicer, ev, list, _holdings(A, B), CashflowModule.InvalidPayee.selector);
+    }
+
+    function test_aReplacedWalletIsPaidNoMore() public {
+        address replacement = makeAddr("mandiri.rd.new");
+        _setPayee(mandiri, replacement);
+        (CashflowModule.CashflowEvent memory ev, EntitlementBatch.Entitlement[] memory list) =
+            _interest(EVENT, 4 * RP, 5 * RP);
+        _registerRefused(servicer, ev, list, none, CashflowModule.InvalidEntitlements.selector);
+        // A Wallet that is paid for two holders stays while one of them has it.
+        _setPayee(bri, replacement);
+        _setPayee(bri, address(0));
+        list = _list(replacement, 4 * RP, replacement, 5 * RP);
+        ev = _event(EVENT, CashflowModule.Kind.INTEREST, module.factor(), list);
+        _registerAs(servicer, ev, list, none);
+    }
+
+    function test_onlyThePolicyAdminSaysWhoIsPaidOrSuspended() public {
+        address[4] memory others = [servicer, approver, minter, bri];
+        for (uint256 i; i < others.length; i++) {
+            vm.startPrank(others[i]);
+            vm.expectRevert(HookModule.Unauthorized.selector);
+            module.setPayee(bri, others[i], INSTRUCTION);
+            vm.expectRevert(HookModule.Unauthorized.selector);
+            module.setSuspended(bri, false, INSTRUCTION);
+            vm.stopPrank();
+        }
+        address[2] memory refused = [treasury, servicer];
+        vm.startPrank(policyAdmin);
+        for (uint256 i; i < refused.length; i++) {
+            vm.expectRevert(CashflowModule.InvalidPayee.selector);
+            module.setPayee(bri, refused[i], INSTRUCTION);
+        }
+        vm.expectRevert(CashflowModule.InvalidPayee.selector);
+        module.setPayee(address(0), briRd, INSTRUCTION);
+        vm.stopPrank();
+    }
+
+    /// A suspended bank starts nothing, and loses nothing it is owed.
+    function test_aSuspendedHolderIsStillPaidAndRedeemed() public {
+        _setSuspended(bri, true);
+        (CashflowModule.CashflowEvent memory ev, EntitlementBatch.Entitlement[] memory list) =
+            _interest(EVENT, 4 * RP, 5 * RP);
+        _registerAs(servicer, ev, list, none);
+        _record(EVENT, 1);
+        _closeAndList(A, B);
+        assertEq(hook.containerOf(bri, CORPORATE_ACTION), A);
     }
 
     function test_interestChangesNoPrincipalAndHasNoDateOfItsOwn() public {
@@ -234,7 +296,10 @@ contract CashflowModuleTest is DfabiCoreHookBase {
         _registerRefused(servicer, ev, list, _holdings(A, 0), CashflowModule.InvalidHoldings.selector);
         CashflowModule.Holding[] memory twice = _holdings(A, B);
         twice[1].holder = bri;
-        _registerRefused(servicer, ev, list, twice, CashflowModule.InvalidHoldings.selector);
+        (CashflowModule.CashflowEvent memory same, EntitlementBatch.Entitlement[] memory paidTwice) = _maturity(A, B);
+        paidTwice[1].beneficiary = briRd;
+        same.commitment = this.commitmentOf(MATURITY_EVENT, paidTwice);
+        _registerRefused(servicer, same, paidTwice, twice, CashflowModule.InvalidHoldings.selector);
         _registerAs(servicer, ev, list, _holdings(A, B));
         assertEq(hook.containerOf(bri, CORPORATE_ACTION), A);
         assertEq(hook.balanceOf(bri), 0);
@@ -280,6 +345,8 @@ contract CashflowModuleTest is DfabiCoreHookBase {
         CashflowModule.CashflowEvent memory ev = _event(MATURITY_EVENT, CashflowModule.Kind.REDEMPTION, ONE, list);
         ev.price = ONE;
         ev.batchVersion = 2;
+        _registerRefused(servicer, ev, list, _holdings(A, B), CashflowModule.InvalidEntitlements.selector);
+        _setPayee(mandiri, other);
         _registerRefused(servicer, ev, list, _holdings(B, A), CashflowModule.InvalidHoldings.selector);
         _registerAs(servicer, ev, list, _holdings(A, B));
         assertEq(hook.containerOf(mandiri, CORPORATE_ACTION), B); // set aside once
@@ -347,7 +414,8 @@ contract CashflowModuleTest is DfabiCoreHookBase {
         (ev, list) = _interest("event 3", RP, RP);
         _registerRefused(servicer, ev, list, none, CashflowModule.StatusForbids.selector);
         _record(EVENT, 1); // a payment that settled is never lost
-        _setStatus(AssetRegistry.Status.RETIRED);
+        vm.prank(approver);
+        hook.setStatus(AssetRegistry.Status.RETIRED, INSTRUCTION);
         vm.expectRevert(CashflowModule.StatusForbids.selector);
         vm.prank(servicer);
         module.recordEntitlementPayment(EVENT, bytes32(uint256(2)));

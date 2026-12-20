@@ -216,6 +216,9 @@ describe("BI's DFABI policy, behind maker-checker: a Series' market status and a
     expect(changes.map((c) => c.change)).toContainEqual({ change: 'eligibility', organizationId: 'mandiri', eligible: true });
     expect(dfabiHook().marketOpen).toBe(true);
     expect(dfabiHook().eligible).toEqual(new Set([holding('bri'), holding('mandiri')]));
+    // Two persons also say which RD Wallet each of them is paid in, never the key that lists the payments.
+    const { payees } = s.ledger.moduleOf(dfabiHook(), 'CashflowModule')!;
+    for (const org of ['bri', 'mandiri']) expect(payees.get(holding(org))).toBe(s.ledger.addressOf(org, `${org}.rd.settlement`));
   });
 
   it('changes made at the same time both land, each under the next version', async () => {
@@ -248,11 +251,14 @@ describe("BI's DFABI policy, behind maker-checker: a Series' market status and a
     expect((await post(s.bi, '/v1/instructions', s.biOperator, { operation: 'dfabi.market-status', payload: { seriesCode: series.seriesCode, open: false } })).statusCode).toBe(403);
     const rd = await post(s.bi, '/v1/instructions', policyAdmin, { operation: 'dfabi.eligibility', payload: { seriesCode: 'RD', organizationId: 'bri', eligible: true } });
     expect(rd.json()).toMatchObject({ type: 'urn:rd-v2:problem:not-a-dfabi-series' });
+    // A bank that never had an RD Wallet cannot be paid, so it never becomes a holder.
+    const unpaid = await post(s.bi, '/v1/instructions', policyAdmin, { operation: 'dfabi.eligibility', payload: { seriesCode: series.seriesCode, organizationId: 'bca', eligible: true } });
+    expect(unpaid.json()).toMatchObject({ type: 'urn:rd-v2:problem:rd-wallet-not-eligible' });
     expect(dfabiHook().marketOpen).toBe(true);
   });
 });
 
-describe('a Series paused and a bank frozen from the app, behind maker-checker', () => {
+describe('a Series paused and a bank frozen or suspended from the app, behind maker-checker', () => {
   /** Bank BRI sends Rp1 bn of the Series to Bank Mandiri on its own node. */
   const transfer = () =>
     scriptedPaladin(s.briScript, s.ledger).transferNoto(`test/transfer-${randomUUID()}`, series.noto, 'bri.dfabi.holding', 'mandiri.dfabi.holding@mandiri', (NOMINAL * unitsPerRupiah).toString(), `0x${'ab'.repeat(32)}`);
@@ -280,6 +286,30 @@ describe('a Series paused and a bank frozen from the app, behind maker-checker',
       s.ledger.balances.get(series.noto)!.set(holding(org), amount);
       dfabiHook().mirror.set(holding(org), amount);
     }
+  });
+
+  it('a suspended bank sends and locks no DFABI, still receives it, and can send again once released', async () => {
+    const suspend = (suspended: boolean) => instruct(s.bi, policyAdmin, s.biApprover, 'dfabi.suspension', { seriesCode: series.seriesCode, organizationId: 'bri', suspended });
+    const held = { bri: dfabiHeld('bri'), mandiri: dfabiHeld('mandiri') };
+    const restore = () => {
+      for (const [org, amount] of Object.entries(held)) {
+        s.ledger.balances.get(series.noto)!.set(holding(org), amount);
+        dfabiHook().mirror.set(holding(org), amount);
+      }
+    };
+    const { id } = await suspend(true);
+    await until(() => change(id), (status) => status === 'APPLIED');
+    expect(dfabiHook().suspended).toEqual(new Set([holding('bri')]));
+    await expect(transfer()).rejects.toThrow('WalletSuspended');
+    s.ledger.fund(series.noto, holding('mandiri'), NOMINAL * unitsPerRupiah);
+    await scriptedPaladin({ node: 'mandiri', blockHeight: 1 }, s.ledger).transferNoto(`test/transfer-${randomUUID()}`, series.noto, 'mandiri.dfabi.holding', 'bri.dfabi.holding@bri', (NOMINAL * unitsPerRupiah).toString(), `0x${'ab'.repeat(32)}`);
+    expect(dfabiHeld('bri')).toBe(held.bri + NOMINAL * unitsPerRupiah);
+
+    const released = await suspend(false);
+    await until(() => change(released.id), (status) => status === 'APPLIED');
+    expect(dfabiHook().suspended).toEqual(new Set());
+    await transfer();
+    restore();
   });
 
   it('a change still waiting is never applied after a later one of the same kind and bank', async () => {

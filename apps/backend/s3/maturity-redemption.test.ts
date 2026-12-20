@@ -16,6 +16,7 @@ import { dfabiSigningIdentities, rdSigningIdentities } from '../src/instances.ts
 import { ipfsAdapter } from '../src/ipfs.ts';
 import { mockRtgsAdapter } from '../src/mock-rtgs.ts';
 import { paladinAdapter, redemptionData } from '../src/paladin.ts';
+import { setPayee } from '../src/series-policy.ts';
 import { apiToken as rtgsToken, startMockRtgs } from '../../../services/mock-rtgs/test/stack.ts';
 import { credentials, peerEntry, startPeerStack } from '../test/peer-stack.ts';
 import type { Session } from '../test/stack.ts';
@@ -185,6 +186,7 @@ describe('Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank
     nodes = { bi: biPaladin, bri: briPaladin, mandiri: mandiriPaladin };
     for (const [bank, stack, nominal] of [['bri', briStack, BRI_HELD], ['mandiri', mandiriStack, MANDIRI_HELD]] as const) {
       const holding = await biPaladin.resolveSigningIdentity(`${bank}.dfabi.holding@${bank}`);
+      await setPayee(biPaladin, `${run}/redemption/payee/${bank}`, sbn, bank);
       await biPaladin.dfabiPolicyChange(`${run}/redemption/eligible/${bank}`, sbn.group, sbn.hook, dfabiSigningIdentities.policyAdmin, 'setEligible', [holding, true]);
       await requestRd(stack, exchange, AWARD_CASH);
       await issueOnRecord(biStack, tranche.trancheReference, sbn.instanceId, bank, nominal, () => issue(nodes, `${run}/redemption/${bank}`, contracts, rd, sbn, bank, nominal));
@@ -301,9 +303,9 @@ describe('Maturity and Redemption of an SBN Series between BI, Bank BRI and Bank
     expect(refused.statusCode, refused.body).toBe(409);
     expect(refused.json().type).toBe('urn:rd-v2:problem:retirement-conditions-unmet');
 
-    // The ledger half of a Retirement, the calls BI's Retirement makes once approved: the hook, then its registry mirror.
+    // The ledger half of a Retirement, the call BI's Retirement makes once approved: the hook retires the Series in the registry too.
     await biPaladin.sendToHook(`${run}/redemption/retired`, sbn.group, sbn.hook, dfabiSigningIdentities.policyAdmin, 'setStatus', [5, keccakText(`${run}/retired`)]);
-    await biPaladin.setRegistryStatus(`${run}/redemption/registry-retired`, registry, dfabiSigningIdentities.registrar, sbn.instanceId, 'RETIRED');
+    expect((await biPaladin.registryEntry(registry, sbn.instanceId)).status).toBe('RETIRED');
     await reflects('RETIRED');
     // Irreversible, and no business operation: the registry refuses ACTIVE, the hook refuses ACTIVE and any new issuance.
     await expect(biPaladin.setRegistryStatus(`${run}/redemption/registry-reactivate`, registry, dfabiSigningIdentities.registrar, sbn.instanceId, 'ACTIVE')).rejects.toThrow(reverted('InvalidStatus'));

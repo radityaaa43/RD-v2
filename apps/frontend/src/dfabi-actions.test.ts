@@ -182,7 +182,7 @@ test('either bank cancels a DvP until it settles; a FoP trade has nothing to can
 
 test('a BI Approver decides every DFABI policy change and what becomes of a suspended asset, never its own', () => {
   const biApprover = { id: 'bi-approver', roles: ['bi.approver'] };
-  for (const operation of ['dfabi.market-status', 'dfabi.eligibility', 'dfabi.freeze', 'dfabi.pause', 'instance.declare-compromised', 'instance.clear']) {
+  for (const operation of ['dfabi.market-status', 'dfabi.eligibility', 'dfabi.freeze', 'dfabi.suspension', 'dfabi.pause', 'instance.declare-compromised', 'instance.clear']) {
     assert.equal(decidesInstruction({ operation, status: 'pending', makerId: 'policy-admin' }, biApprover), true);
     assert.equal(decidesInstruction({ operation, status: 'pending', makerId: biApprover.id }, biApprover), false);
   }

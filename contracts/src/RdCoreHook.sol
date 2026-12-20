@@ -92,6 +92,10 @@ contract RdCoreHook is CoreHook {
     /// @notice A Wallet's committed incoming settlements: the prepared spends of locks addressed to it, not yet settled.
     mapping(address wallet => uint256) public incomingOf;
     mapping(bytes32 lockId => LockTerms) internal _terms;
+    /// @notice The RD in burn-locks: supply until it is burned, but no longer there for the circulation minimum.
+    uint256 public pendingBurn;
+    /// @dev The Conversion Reference each confirmation was last registered for.
+    mapping(bytes32 rtgsConfirmation => bytes32 key) internal _referenceOf;
 
     constructor(Configuration memory c) CoreHook(c.common) {
         _setKey(MINTER, c.minter);
@@ -132,7 +136,8 @@ contract RdCoreHook is CoreHook {
     // ---- Conversion References ----
 
     /// @notice Records a Conversion Reference; a key is registered only once. Every mint needs the confirmation that its
-    ///         funding arrived. An issuance and a sweep name no event; every other kind funds exactly one.
+    ///         funding arrived, and one confirmation funds one mint: another reference takes it over only once the first
+    ///         is voided, for a new attempt on the same debit. An issuance and a sweep name no event; every other kind funds exactly one.
     function registerConversionReference(
         bytes32 key,
         bytes32 kind,
@@ -144,12 +149,17 @@ contract RdCoreHook is CoreHook {
         // The hook pause is BI's containment of a COMPROMISED RD (spec §5.11, ADR-0021): no new conversion starts.
         if (_policy().paused()) revert TokenPaused();
         if (
-            kind == bytes32(0) || wallet == address(0) || _isSigningIdentity(wallet) || amount == 0
+            key == bytes32(0) || kind == bytes32(0) || wallet == address(0) || _isSigningIdentity(wallet) || amount == 0
                 || (rtgsConfirmation == bytes32(0)) != (kind == PROCEEDS_SWEEP)
                 || (eventId == bytes32(0)) != (kind == ISSUANCE || kind == PROCEEDS_SWEEP)
         ) revert InvalidReference();
         if (amount % SEN != 0) revert NotWholeSen();
         if (_references[key].status != ReferenceStatus.NONE) revert AlreadyRegistered();
+        if (rtgsConfirmation != bytes32(0)) {
+            ReferenceStatus earlier = _references[_referenceOf[rtgsConfirmation]].status;
+            if (earlier == ReferenceStatus.REGISTERED || earlier == ReferenceStatus.USED) revert AlreadyRegistered();
+            _referenceOf[rtgsConfirmation] = key;
+        }
         _references[key] =
             ConversionReference(kind, wallet, amount, rtgsConfirmation, eventId, ReferenceStatus.REGISTERED);
     }
@@ -194,7 +204,7 @@ contract RdCoreHook is CoreHook {
         balanceOf[to] += amount;
         if (ref.eventId != bytes32(0)) _servicing().reserve(ref.eventId, ref.kind, to, amount);
         _check(ref.kind, address(0), to, amount, amount, 0);
-        _submitNew(prepared, NOTO_MINT);
+        _submitNew(address(0), prepared, NOTO_MINT);
     }
 
     /// @notice Moves RD for its owner, or for BI as the owner agreed. Any refusal reverts the whole Noto transfer (T5).
@@ -213,7 +223,7 @@ contract RdCoreHook is CoreHook {
         balanceOf[from] -= amount;
         balanceOf[to] += amount;
         _check(kind, from, to, amount, amount, _spendable(from));
-        _submitNew(prepared, NOTO_TRANSFER);
+        _submitNew(from, prepared, NOTO_TRANSFER);
     }
 
     /// @notice The proceeds sweep (spec §5.11): a Wallet burns its own RD under a sweep's reference. A bank ends its RD only
@@ -231,7 +241,7 @@ contract RdCoreHook is CoreHook {
         balanceOf[from] -= amount;
         totalSupply -= amount;
         _check(kind, from, address(0), amount, amount, _spendable(from));
-        _submitNew(prepared, NOTO_TRANSFER);
+        _submitNew(from, prepared, NOTO_TRANSFER);
     }
 
     /// @notice A Wallet locks its own RD for a settlement, with the spend prepared: the RD leg of a DvP (spec §5.0).
@@ -252,7 +262,7 @@ contract RdCoreHook is CoreHook {
         _locks.open(balanceOf, lockId, from, amount);
         _locks.prepare(lockId, from, recipients);
         _commit(lockId, from, amount, recipients, data);
-        _submitNew(prepared, ILockableCapability.createLock.selector);
+        _submitNew(from, prepared, ILockableCapability.createLock.selector);
     }
 
     /// @dev What a new lock is for, and its recipients' committed incoming settlements.
@@ -295,16 +305,15 @@ contract RdCoreHook is CoreHook {
         _locks.locks[lockId].spend = keccak256(abi.encode(new UnlockRecipient[](0)));
         _terms[lockId].kind = REDEMPTION;
         _terms[lockId].burn = true;
+        pendingBurn += amount;
         _check(REDEMPTION, from, address(0), amount, amount, _spendable(from));
-        _submitNew(prepared, ILockableCapability.createLock.selector);
+        _submitNew(from, prepared, ILockableCapability.createLock.selector);
     }
 
     /// @dev The lock then pays no Award and is no redemption.
     function _takenBack(bytes32 lockId) internal override {
-        _releaseIncoming(lockId);
-        LockTerms storage t = _terms[lockId];
-        t.burn = false;
-        t.fingerprint = 0;
+        _endTerms(lockId, _locks.locks[lockId].amount);
+        _terms[lockId].fingerprint = 0;
     }
 
     /// @notice The owner hands its lock over. A burn-lock goes to `bi.rd.redemption` only, and nothing else ever does
@@ -318,14 +327,14 @@ contract RdCoreHook is CoreHook {
             LockTerms storage t = _terms[lockId];
             if (t.burn != (delegate == keyOf[REDEMPTION_DELEGATE])) revert InvalidDelegate();
             _policy().checkDelegation(t.kind, sender);
-            _checkLease();
+            _checkLease(sender);
             if (t.fingerprint != bytes32(0)) {
-                emit PenteExternalCall(
+                _onBesu(
                     awardPayments,
                     abi.encodeCall(AwardPayments.recordPayment, (instanceId, delegate, lockId, t.fingerprint))
                 );
             } else if (!t.burn) {
-                emit PenteExternalCall(registry, abi.encodeCall(AssetRegistry.requireSettlementContract, (delegate)));
+                _onBesu(registry, abi.encodeCall(AssetRegistry.requireSettlementContract, (delegate)));
             }
         }
         _submit(prepared, ILockableCapability.delegateLock.selector);
@@ -341,8 +350,9 @@ contract RdCoreHook is CoreHook {
         if (msg.sender != moduleOf[OBLIGATION]) revert Unauthorized();
         TransferLocks.Lock storage lock = _locks.locks[lockId];
         if (lock.delegate != address(0) || keccak256(abi.encode(recipients)) != lock.spend) revert InvalidDelegate();
+        address owner = lock.owner;
         _settle(lockId, recipients);
-        _checkLease();
+        _checkLease(owner);
         _submitOwn(lockId, encodedCall, ILockableCapability.spendLock.selector);
     }
 
@@ -373,7 +383,7 @@ contract RdCoreHook is CoreHook {
                     && _take(credits, adjustments, owner, amount, true));
             _servicing().settlePayment(lockId, !back);
         }
-        _releaseIncoming(lockId);
+        _endTerms(lockId, amount);
         delete _terms[lockId];
     }
 
@@ -391,17 +401,15 @@ contract RdCoreHook is CoreHook {
         }
         if (d.sender != d.from) {
             if (d.sender != keyOf[OPERATOR] || a.batchId == bytes32(0)) revert Unauthorized();
-            emit PenteExternalCall(
-                mandateGuard, abi.encodeCall(MandateGuard.consume, (a.batchId, a.notBefore, a.expiry))
-            );
+            _onBesu(mandateGuard, abi.encodeCall(MandateGuard.consume, (a.batchId, a.notBefore, a.expiry)));
         }
     }
 
     /// @dev Asks the policy about one recipient's part, on the balances as they are after it.
     function _check(bytes32 kind, address from, address to, uint256 amount, uint256 total, uint256 fromAfter) internal {
         uint256 toAfter = to == address(0) ? 0 : balanceOf[to] + _locks.lockedBalanceOf[to] + incomingOf[to];
-        // The RD of a burn-lock is still supply until it is burned.
-        uint256 supplyAfter = kind == REDEMPTION ? totalSupply - amount : totalSupply;
+        // A burn leaves the supply without what other burn-locks will take; anything else counts all there is.
+        uint256 supplyAfter = to == address(0) ? totalSupply - pendingBurn : totalSupply;
         _policy().check(Movement(kind, from, to, amount, total, supplyAfter, fromAfter, toAfter));
     }
 
@@ -434,16 +442,18 @@ contract RdCoreHook is CoreHook {
         if (_terms[lockId].servicing) {
             _servicing().settlePayment(lockId, recipients.length != 1 || recipients[0].to != lock.owner);
         }
-        _releaseIncoming(lockId);
+        _endTerms(lockId, lock.amount);
         delete _terms[lockId];
     }
 
-    /// @dev Drops a lock's prepared spend from its recipients' committed incoming settlements.
-    function _releaseIncoming(bytes32 lockId) internal {
-        UnlockRecipient[] storage pending = _terms[lockId].incoming;
-        for (uint256 i; i < pending.length; i++) {
-            incomingOf[pending[i].to] -= pending[i].amount;
+    /// @dev Ends what a lock was to do: its recipients' committed incoming settlements, or its burn.
+    function _endTerms(bytes32 lockId, uint256 amount) internal {
+        LockTerms storage t = _terms[lockId];
+        for (uint256 i; i < t.incoming.length; i++) {
+            incomingOf[t.incoming[i].to] -= t.incoming[i].amount;
         }
-        delete _terms[lockId].incoming;
+        delete t.incoming;
+        if (t.burn) pendingBurn -= amount;
+        t.burn = false;
     }
 }

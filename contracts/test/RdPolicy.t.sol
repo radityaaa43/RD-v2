@@ -188,6 +188,7 @@ contract RdPolicyTest is RdCoreHookBase {
         bytes32 kind;
         bool conversion;
         bool market;
+        bool ownStart;
         bool payerEligible;
         bool payeeEligible;
         bool sized;
@@ -198,17 +199,17 @@ contract RdPolicyTest is RdCoreHookBase {
     /// Asks the policy directly, as the hook: one rule broken at a time.
     function test_theRulesOfEachKind() public {
         Row[11] memory rows = [
-            Row(ISSUANCE, true, true, false, true, true, false, true),
-            Row(REDEMPTION, true, true, false, false, true, true, false),
-            Row(TRANSFER, false, true, true, true, true, true, true),
-            Row(PUAB_DISBURSE, false, true, true, true, true, true, true),
-            Row(DVP_CASH, false, true, true, true, false, true, true),
-            Row(AWARD_PAYMENT, false, true, true, true, false, true, true),
-            Row(PROCEEDS_SWEEP, true, false, false, false, false, false, false),
-            Row(COUPON, false, false, false, true, false, false, false),
-            Row(PRINCIPAL, false, false, false, false, false, false, false),
-            Row(PUAB_REPAY, false, false, false, false, false, false, false),
-            Row(FEE, false, false, false, false, false, false, false)
+            Row(ISSUANCE, true, true, true, false, true, true, false, true),
+            Row(REDEMPTION, true, true, true, false, false, true, true, false),
+            Row(TRANSFER, false, true, true, true, true, true, true, true),
+            Row(PUAB_DISBURSE, false, true, true, true, true, true, true, true),
+            Row(DVP_CASH, false, true, true, true, true, false, true, true),
+            Row(AWARD_PAYMENT, false, true, true, true, true, false, true, true),
+            Row(PROCEEDS_SWEEP, true, false, false, false, false, false, false, false),
+            Row(COUPON, false, false, false, false, true, false, false, false),
+            Row(PRINCIPAL, false, false, false, false, false, false, false, false),
+            Row(PUAB_REPAY, false, false, false, false, false, false, false, false),
+            Row(FEE, false, false, false, false, false, false, false, false)
         ];
         _setLimit(RdPolicy.LimitType.HOLDING, M, 10 * M);
         _setLimit(RdPolicy.LimitType.TRANSFER, 0, 2 * M);
@@ -246,6 +247,15 @@ contract RdPolicyTest is RdCoreHookBase {
                 _asked(m, r.payeeEligible ? abi.encodeWithSelector(RdPolicy.NotEligible.selector, mandiri) : bytes(""));
                 _setEligible(mandiri, true);
             }
+            // A suspended bank starts nothing. It is paid, also by a trade another bank started, and pays what it owes.
+            (address starts, address other) = m.from == address(0) ? (mandiri, bri) : (bri, mandiri);
+            _setSuspended(other, true);
+            _asked(m, "");
+            _setSuspended(starts, true);
+            _asked(m, r.ownStart ? abi.encodeWithSelector(RdPolicy.WalletSuspended.selector, starts) : bytes(""));
+            if (m.from != address(0) && r.kind != REDEMPTION) policy.checkDelegation(r.kind, starts); // asked already
+            _setSuspended(starts, false);
+            _setSuspended(other, false);
             m.total = 2 * M + SEN;
             RdPolicy.LimitType size = r.kind == ISSUANCE
                 ? RdPolicy.LimitType.ISSUANCE
@@ -306,13 +316,14 @@ contract RdPolicyTest is RdCoreHookBase {
         RdPolicy.Limit memory l;
         uint256 v = _next();
         for (uint256 i; i < others.length; i++) {
-            bytes[7] memory calls = [
+            bytes[8] memory calls = [
                 abi.encodeCall(RdPolicy.setLimit, (v, INSTRUCTION, RdPolicy.LimitType.TRANSFER, l)),
                 abi.encodeCall(RdPolicy.setWalletLimit, (v, INSTRUCTION, bri, RdPolicy.LimitType.TRANSFER, true, l)),
                 abi.encodeCall(RdPolicy.setPaused, (v, INSTRUCTION, true)),
                 abi.encodeCall(RdPolicy.setConversionPaused, (v, INSTRUCTION, true)),
                 abi.encodeCall(RdPolicy.setMarketOpen, (v, INSTRUCTION, false)),
                 abi.encodeCall(RdPolicy.setFrozen, (v, INSTRUCTION, bri, true)),
+                abi.encodeCall(RdPolicy.setSuspended, (v, INSTRUCTION, bri, false)),
                 abi.encodeCall(RdPolicy.setEligible, (v, INSTRUCTION, bri, false))
             ];
             for (uint256 j; j < calls.length; j++) {
