@@ -2,7 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {IPenteExternalCall} from "paladin/domains/interfaces/IPenteExternalCall.sol";
-import {Debit, DebitApproval, IRdObligation, IRdPolicy} from "./IRdModules.sol";
+import {Debit, DebitApproval, IRdObligation} from "./IRdModules.sol";
 import {AWARD_PAYMENT, DVP_CASH, TRANSFER} from "./RdKinds.sol";
 import {IHookModule} from "./CoreHook.sol";
 import {INotoHooks} from "paladin/domains/interfaces/INotoHooks.sol";
@@ -31,6 +31,7 @@ contract RdObligation is HookModule, IRdObligation, IAcceptances {
     error NotAsAgreed();
     error NotEnded();
     error NotAccepted();
+    error OutsideTransferLimit();
     error OpenEntries(address payer);
 
     enum State {
@@ -74,9 +75,16 @@ contract RdObligation is HookModule, IRdObligation, IAcceptances {
         bytes32 nonce;
     }
 
+    /// @notice An acceptance and the lock made under it.
+    struct Accepted {
+        Acceptance terms;
+        bytes32 lockId;
+        bool withdrawn;
+    }
+
     /// @dev Not for a debit, which the hook runs: read `obligation` back (ADR-0020).
     event ObligationChanged(bytes32 indexed id, State state, bytes32 instructionCommitment);
-    event AcceptanceWithdrawn(bytes32 indexed lockId);
+    event AcceptanceWithdrawn(bytes32 indexed acceptance);
 
     bytes32 internal constant TERMS_TYPEHASH = keccak256(
         "RdDebit(bytes32 kind,bool urgent,uint8 priority,address payer,address payee,uint256 amount,uint64 notBefore,uint64 expiry,bytes4 purposeCode,bytes32 contractRef,bytes32 nonce)"
@@ -86,7 +94,7 @@ contract RdObligation is HookModule, IRdObligation, IAcceptances {
         keccak256("RdDebitOrder(bytes32 id,bool urgent,uint8 priority,uint256 number)");
     bytes32 internal constant ACCEPTANCE_TYPEHASH =
         keccak256("RdAcceptance(address payer,address payee,uint256 amount,uint64 deadline,bytes32 nonce)");
-    bytes32 internal constant WITHDRAWAL_TYPEHASH = keccak256("RdAcceptanceWithdrawal(bytes32 lockId)");
+    bytes32 internal constant WITHDRAWAL_TYPEHASH = keccak256("RdAcceptanceWithdrawal(bytes32 acceptance)");
     /// @dev Behind every urgent entry, whose rank is its priority.
     uint256 internal constant NOT_URGENT = 256;
     uint256 internal constant LAST = NOT_URGENT + type(uint8).max;
@@ -102,8 +110,9 @@ contract RdObligation is HookModule, IRdObligation, IAcceptances {
     /// @notice How often the payer changed an entry's order: each signature counts once.
     mapping(bytes32 id => uint256) public orderChanges;
     mapping(address payer => bytes32[]) internal _waiting;
-    mapping(bytes32 lockId => Acceptance) internal _acceptances;
-    mapping(bytes32 lockId => bool) internal _withdrawn;
+    /// @dev By the digest the payee signed: it knows that one, whatever its payer tells it of the lock.
+    mapping(bytes32 acceptance => Accepted) internal _accepted;
+    mapping(bytes32 acceptance => bool) internal _withdrawn;
     mapping(address payee => bytes32[]) internal _withdrawnFor;
     mapping(address payer => bytes32[]) internal _withdrawnBy;
 
@@ -123,7 +132,7 @@ contract RdObligation is HookModule, IRdObligation, IAcceptances {
     function takeOver(address previous_) external override(HookModule, IHookModule) onlyHook {
         if (previous_ == address(0)) return;
         previous = previous_;
-        address[] memory payers = RdPolicy(core.moduleOf(core.POLICY())).wallets();
+        address[] memory payers = _policy().wallets();
         if (!_knowsAcceptances(previous_)) {
             for (uint256 i; i < payers.length; i++) {
                 if (IFirstObligation(previous_).next(payers[i]) != bytes32(0)) revert OpenEntries(payers[i]);
@@ -171,16 +180,38 @@ contract RdObligation is HookModule, IRdObligation, IAcceptances {
         return _waiting[payer];
     }
 
-    /// @notice The payer's next entry at `time`, or zero: one that has not started or that ended waits for no turn.
+    /// @notice The payer's next entry at `time`, or zero: one that has not started, that ended or whose payee may not
+    ///         receive it now waits for no turn.
     function next(address payer, uint64 time) external view returns (bytes32 first) {
         bytes32[] storage waiting = _waiting[payer];
         for (uint256 i; i < waiting.length; i++) {
             Obligation storage o = _obligations[waiting[i]];
-            if (time < o.terms.notBefore || time >= o.terms.expiry) continue;
+            if (time < o.terms.notBefore || time >= o.terms.expiry || !payeeTakes(waiting[i])) continue;
             if (first == bytes32(0) || _before(o, _rank(_obligations[first].terms), _obligations[first].sequence)) {
                 first = waiting[i];
             }
         }
+    }
+
+    /// @notice Whether policy lets the payee receive this entry as things stand. One it does not keeps its place and holds
+    ///         nobody else up: what one bank may hold is no reason to stop the payments to another. That the payer is short
+    ///         of RD does hold them up.
+    function payeeTakes(bytes32 id) public view returns (bool) {
+        Terms memory t = _obligations[id].terms;
+        RdPolicy policy = _policy();
+        if (policy.frozen(t.payee) || !policy.eligible(t.payee)) return false;
+        uint256 max = policy.limitOf(t.payee, RdPolicy.LimitType.HOLDING).max;
+        if (max == 0 || _ofBi(policy, t)) return true;
+        return core.holdingOf(t.payee) + core.incomingOf(t.payee) + t.amount - withdrawnOf(t.payee) <= max;
+    }
+
+    /// @dev A transfer with a Wallet of BI answers to no limit.
+    function _ofBi(RdPolicy policy, Terms memory t) internal view returns (bool) {
+        return policy.biWallet(t.payer) || policy.biWallet(t.payee);
+    }
+
+    function _policy() internal view returns (RdPolicy) {
+        return RdPolicy(core.moduleOf(core.POLICY()));
     }
 
     /// @notice The EIP-712 digest the payer signs, which is also the entry's id.
@@ -201,8 +232,8 @@ contract RdObligation is HookModule, IRdObligation, IAcceptances {
         return _digest(keccak256(abi.encode(ACCEPTANCE_TYPEHASH, a)));
     }
 
-    function withdrawalDigest(bytes32 lockId) public view returns (bytes32) {
-        return _digest(keccak256(abi.encode(WITHDRAWAL_TYPEHASH, lockId)));
+    function withdrawalDigest(bytes32 acceptance) public view returns (bytes32) {
+        return _digest(keccak256(abi.encode(WITHDRAWAL_TYPEHASH, acceptance)));
     }
 
     function _digest(bytes32 structHash) internal view returns (bytes32) {
@@ -227,7 +258,7 @@ contract RdObligation is HookModule, IRdObligation, IAcceptances {
         returns (bytes32 id)
     {
         if (t.kind != TRANSFER) revert UnknownPurpose();
-        IRdPolicy policy = IRdPolicy(core.moduleOf(core.POLICY()));
+        RdPolicy policy = _policy();
         if (
             t.amount == 0 || t.payer == t.payee || t.notBefore >= t.expiry || !policy.registered(t.payer)
                 || !policy.registered(t.payee)
@@ -235,6 +266,11 @@ contract RdObligation is HookModule, IRdObligation, IAcceptances {
         id = idOf(t);
         _requireSigner(id, signature, t.payer);
         if (obligation(id).state != State.NONE) revert AlreadySubmitted();
+        // One outside the limit could never be paid, and would hold up the rest until it ended.
+        if (!_ofBi(policy, t)) {
+            RdPolicy.Limit memory limit = policy.limitOf(t.payer, RdPolicy.LimitType.TRANSFER);
+            if (t.amount < limit.min || (limit.max != 0 && t.amount > limit.max)) revert OutsideTransferLimit();
+        }
         _obligations[id] = Obligation(t, State.WAITING, ++_sequence);
         _waiting[t.payer].push(id);
         emit ObligationChanged(id, State.WAITING, 0);
@@ -300,13 +336,15 @@ contract RdObligation is HookModule, IRdObligation, IAcceptances {
         emit IPenteExternalCall.PenteExternalCall(core.mandateGuard(), encodedCall);
     }
 
-    /// @dev Reverts while another entry of `payer` goes first. One that ended holds nothing up, nor does one that has not
-    ///      started: Besu confirms that, so leaving one out needs no trust in who started the payment.
+    /// @dev Reverts while another entry of `payer` goes first. One that ended holds nothing up, nor does one whose payee may
+    ///      not receive it, nor one that has not started: Besu confirms that, so leaving one out needs no trust in who
+    ///      started the payment.
     function _requireFirst(address payer, bytes32 id, uint256 rank, uint64 sequence) internal {
         bytes32[] storage waiting = _waiting[payer];
         for (uint256 i; i < waiting.length; i++) {
             Obligation storage o = _obligations[waiting[i]];
             if (waiting[i] == id || !_before(o, rank, sequence) || o.terms.expiry <= reached) continue;
+            if (!payeeTakes(waiting[i])) continue;
             if (o.terms.notBefore <= reached) revert NotNext();
             _requireAhead(o.terms.notBefore);
         }
@@ -354,48 +392,55 @@ contract RdObligation is HookModule, IRdObligation, IAcceptances {
     ///      words of `data` are the acceptance's deadline and nonce and the payee's signature (r, s, v). Besu checks that it
     ///      is used once, before its deadline.
     function _lock(Debit calldata d) internal returns (bytes32) {
-        if (d.data.length == 128 && bytes32(d.data[:32]) == AWARD_PAYMENT) return AWARD_PAYMENT;
+        if (d.data.length == 128 && bytes32(d.data[:32]) == AWARD_PAYMENT) {
+            // An Award is paid to BI. To any other payee this would be a lock it never agreed to.
+            for (uint256 i; i < d.to.length; i++) {
+                if (!_policy().biWallet(d.to[i].to)) revert NotAccepted();
+            }
+            return AWARD_PAYMENT;
+        }
         if (d.data.length == 0) revert NotAccepted();
         if (d.data.length != 160 || d.to.length != 1) revert UnknownPurpose();
         (uint64 deadline, bytes32 nonce, bytes32 r, bytes32 s, uint8 v) =
             abi.decode(d.data, (uint64, bytes32, bytes32, bytes32, uint8));
-        Acceptance memory accepted = Acceptance(d.from, d.to[0].to, d.amount, deadline, nonce);
-        bytes32 digest = acceptanceDigest(accepted);
-        _requireRecovered(ecrecover(digest, v, r, s), accepted.payee);
-        _acceptances[d.lockId] = accepted;
+        Acceptance memory terms = Acceptance(d.from, d.to[0].to, d.amount, deadline, nonce);
+        bytes32 digest = acceptanceDigest(terms);
+        _requireRecovered(ecrecover(digest, v, r, s), terms.payee);
+        _accepted[digest] = Accepted(terms, d.lockId, false);
         _onMandateGuard(abi.encodeCall(MandateGuard.consume, (digest, 0, deadline)));
         return DVP_CASH;
     }
 
-    function acceptanceOf(bytes32 lockId) public view returns (Acceptance memory a) {
-        a = _acceptances[lockId];
-        if (a.payee == address(0) && _knowsAcceptances(previous)) a = RdObligation(previous).acceptanceOf(lockId);
+    /// @notice An acceptance a lock was made under, also one of an earlier module.
+    function acceptanceOf(bytes32 acceptance) public view returns (Accepted memory a) {
+        a = _accepted[acceptance];
+        if (a.lockId == bytes32(0) && _knowsAcceptances(previous)) a = RdObligation(previous).acceptanceOf(acceptance);
+        a.withdrawn = a.withdrawn || _withdrawn[acceptance];
     }
 
-    function withdrawn(bytes32 lockId) public view returns (bool) {
-        return _withdrawn[lockId] || (_knowsAcceptances(previous) && RdObligation(previous).withdrawn(lockId));
+    /// @notice What a lock made under this acceptance still keeps on its way to the payee, or zero.
+    function openAmount(bytes32 acceptance) public view returns (uint256) {
+        return _openAmount(acceptanceOf(acceptance));
     }
 
     /// @notice The payee, by its signature, no longer expects the RD of a lock whose deadline passed while its payer still
     ///         held it. The lock then counts for nothing, and its payer hands over no other before it took it back.
-    function withdrawAcceptance(bytes32 lockId, bytes calldata signature) external onlyRole(core.OPERATOR()) {
-        Acceptance memory a = acceptanceOf(lockId);
-        _requireSigner(withdrawalDigest(lockId), signature, a.payee);
-        if (_openAmount(lockId, a) == 0 || core.lockOf(lockId).delegate != address(0) || withdrawn(lockId)) {
-            revert NotWaiting();
-        }
-        _withdrawn[lockId] = true;
-        _reach(a.deadline);
-        _add(_withdrawnFor[a.payee], lockId);
-        _add(_withdrawnBy[a.payer], lockId);
-        emit AcceptanceWithdrawn(lockId);
+    function withdrawAcceptance(bytes32 acceptance, bytes calldata signature) external onlyRole(core.OPERATOR()) {
+        Accepted memory a = acceptanceOf(acceptance);
+        _requireSigner(withdrawalDigest(acceptance), signature, a.terms.payee);
+        if (a.withdrawn || _openAmount(a) == 0 || core.lockOf(a.lockId).delegate != address(0)) revert NotWaiting();
+        _withdrawn[acceptance] = true;
+        _reach(a.terms.deadline);
+        _add(_withdrawnFor[a.terms.payee], acceptance);
+        _add(_withdrawnBy[a.terms.payer], acceptance);
+        emit AcceptanceWithdrawn(acceptance);
     }
 
     /// @inheritdoc IAcceptances
-    function withdrawnOf(address payee) external view returns (uint256 amount) {
+    function withdrawnOf(address payee) public view returns (uint256 amount) {
         bytes32[] storage ids = _withdrawnFor[payee];
         for (uint256 i; i < ids.length; i++) {
-            amount += _openAmount(ids[i], acceptanceOf(ids[i]));
+            amount += openAmount(ids[i]);
         }
         if (_knowsAcceptances(previous)) amount += IAcceptances(previous).withdrawnOf(payee);
     }
@@ -404,29 +449,29 @@ contract RdObligation is HookModule, IRdObligation, IAcceptances {
     function heldBack(address payer) external view returns (bool) {
         bytes32[] storage ids = _withdrawnBy[payer];
         for (uint256 i; i < ids.length; i++) {
-            if (_openAmount(ids[i], acceptanceOf(ids[i])) != 0) return true;
+            if (openAmount(ids[i]) != 0) return true;
         }
         return _knowsAcceptances(previous) && IAcceptances(previous).heldBack(payer);
     }
 
-    /// @dev What a lock still keeps on its way to its payee. The hook tells no module that a lock was taken back, so this is
-    ///      read from the lock each time. The delegate says nothing here: the hook has set it already when it asks whether
-    ///      the payer is held back, and a withdrawn lock is never handed over.
-    function _openAmount(bytes32 lockId, Acceptance memory a) internal view returns (uint256) {
-        TransferLocks.Lock memory lock = core.lockOf(lockId);
+    /// @dev The hook tells no module that a lock was taken back, so this is read from the lock each time. The delegate says
+    ///      nothing here: the hook has set it already when it asks whether the payer is held back, and a withdrawn lock is
+    ///      never handed over.
+    function _openAmount(Accepted memory a) internal view returns (uint256) {
+        TransferLocks.Lock memory lock = core.lockOf(a.lockId);
         INotoHooks.UnlockRecipient[] memory to = new INotoHooks.UnlockRecipient[](1);
-        to[0] = INotoHooks.UnlockRecipient(a.payee, a.amount);
-        return lock.owner != address(0) && lock.spend == keccak256(abi.encode(to)) ? a.amount : 0;
+        to[0] = INotoHooks.UnlockRecipient(a.terms.payee, a.terms.amount);
+        return lock.owner != address(0) && lock.spend == keccak256(abi.encode(to)) ? a.terms.amount : 0;
     }
 
     /// @dev In the place of one whose lock is gone, if there is any.
-    function _add(bytes32[] storage ids, bytes32 lockId) internal {
+    function _add(bytes32[] storage ids, bytes32 acceptance) internal {
         for (uint256 i; i < ids.length; i++) {
-            if (_openAmount(ids[i], acceptanceOf(ids[i])) != 0) continue;
-            ids[i] = lockId;
+            if (openAmount(ids[i]) != 0) continue;
+            ids[i] = acceptance;
             return;
         }
-        ids.push(lockId);
+        ids.push(acceptance);
     }
 
     // ---- Internals ----

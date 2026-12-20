@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {MandateGuard} from "../src/MandateGuard.sol";
+import {AWARD_PAYMENT} from "../src/RdKinds.sol";
 import {RdObligation} from "../src/RdObligation.sol";
 import {RdPolicy} from "../src/RdPolicy.sol";
 import {RdCoreHookBase} from "./RdCoreHookBase.sol";
@@ -9,6 +10,7 @@ import {RdCoreHookBase} from "./RdCoreHookBase.sol";
 /// Nobody fills what a bank may hold with RD it did not agree to receive, or with RD that never comes.
 contract RdAcceptanceTest is RdCoreHookBase {
     uint256 constant M = 1_000_000 * RP;
+    mapping(bytes32 lockId => bytes32) acceptances;
 
     function setUp() public override {
         super.setUp();
@@ -25,11 +27,12 @@ contract RdAcceptanceTest is RdCoreHookBase {
     function _lock(bytes32 id, address from, uint256 amount) internal {
         _transition(notary, _lockCall(id, from, mandiri, amount, _accepted(from, mandiri, amount)));
         _onNoto(id, true);
+        acceptances[id] = lastAccepted;
     }
 
     function _withdrawCall(bytes32 id, address signer) internal view returns (bytes memory) {
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(walletKeys[signer], obligations.withdrawalDigest(id));
-        return abi.encodeCall(RdObligation.withdrawAcceptance, (id, abi.encodePacked(r, s, v)));
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(walletKeys[signer], obligations.withdrawalDigest(acceptances[id]));
+        return abi.encodeCall(RdObligation.withdrawAcceptance, (acceptances[id], abi.encodePacked(r, s, v)));
     }
 
     function _withdraw(bytes32 id) internal {
@@ -82,6 +85,13 @@ contract RdAcceptanceTest is RdCoreHookBase {
         _refused(notary, _lockCall(LOCK, bri, mandiri, M, longer), err);
         _transition(notary, _lockCall(LOCK, bri, mandiri, M, data));
         assertEq(hook.incomingOf(mandiri), M);
+    }
+
+    /// Calling it the payment of an Award needs no acceptance only where it can be one.
+    function test_onlyBiIsPaidForAnAwardWithoutItsAcceptance() public {
+        bytes memory data = abi.encode(AWARD_PAYMENT, makeAddr("series"), keccak256("award"), keccak256("salt"));
+        _refused(notary, _lockCall(LOCK, bri, mandiri, M, data), _err(RdObligation.NotAccepted.selector));
+        _transition(notary, _lockCall(LOCK, bri, treasury, M, data));
     }
 
     function test_besuTakesAnAcceptanceOnceAndBeforeItsDeadline() public {

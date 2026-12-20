@@ -73,6 +73,8 @@ abstract contract RdCoreHookBase is RegistryFixture {
     uint256 chainId = 1337;
     uint256 references;
     uint256 nonces;
+    /// The digest the payee signed last.
+    bytes32 lastAccepted;
     mapping(address wallet => uint256) walletKeys;
 
     function setUp() public virtual {
@@ -259,8 +261,9 @@ abstract contract RdCoreHookBase is RegistryFixture {
         );
     }
 
-    function _accepted(RdObligation.Acceptance memory a) internal view returns (bytes memory) {
-        (uint8 v, bytes32 r, bytes32 s) = vm.sign(walletKeys[a.payee], obligations.acceptanceDigest(a));
+    function _accepted(RdObligation.Acceptance memory a) internal returns (bytes memory) {
+        lastAccepted = obligations.acceptanceDigest(a);
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(walletKeys[a.payee], lastAccepted);
         return abi.encode(a.deadline, a.nonce, r, s, v);
     }
 

@@ -10,6 +10,7 @@ import {RdCoreHookBase} from "./RdCoreHookBase.sol";
 /// An obligation module takes over while entries wait and locks are open.
 contract RdObligationReplacementTest is RdCoreHookBase {
     uint256 constant M = 1_000_000 * RP;
+    mapping(bytes32 lockId => bytes32) acceptances;
 
     function _install(bytes32 slot, address module) internal {
         vm.prank(policyAdmin);
@@ -108,7 +109,9 @@ contract RdObligationReplacementTest is RdCoreHookBase {
         _fund(bri, 10 * M);
         _setLimit(RdPolicy.LimitType.HOLDING, 0, 10 * M);
         _transition(notary, _lockCall(LOCK, bri, mandiri, M, _accepted(bri, mandiri, M)));
+        acceptances[LOCK] = lastAccepted;
         _transition(notary, _lockCall("lock 2", bri, mandiri, 2 * M, _accepted(bri, mandiri, 2 * M)));
+        acceptances["lock 2"] = lastAccepted;
         vm.warp(block.timestamp + 300);
         _withdraw(LOCK);
         _replace();
@@ -124,8 +127,10 @@ contract RdObligationReplacementTest is RdCoreHookBase {
     }
 
     function _withdrawCall(bytes32 id) internal view returns (bytes memory) {
-        return
-            abi.encodeCall(RdObligation.withdrawAcceptance, (id, _signature(mandiri, obligations.withdrawalDigest(id))));
+        return abi.encodeCall(
+            RdObligation.withdrawAcceptance,
+            (acceptances[id], _signature(mandiri, obligations.withdrawalDigest(acceptances[id])))
+        );
     }
 
     function _withdrawRefused(bytes32 id, bytes4 err) internal {

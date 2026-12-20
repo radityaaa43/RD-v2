@@ -279,7 +279,7 @@ contract RdPaymentTest is RdCoreHookBase {
 
     function test_anAwardIsPaidToOnePayee() public {
         INotoHooks.UnlockRecipient[] memory to = new INotoHooks.UnlockRecipient[](2);
-        (to[0], to[1]) = (INotoHooks.UnlockRecipient(treasury, SEN), INotoHooks.UnlockRecipient(mandiri, SEN));
+        (to[0], to[1]) = (INotoHooks.UnlockRecipient(treasury, SEN), INotoHooks.UnlockRecipient(treasury, SEN));
         _refused(
             notary,
             abi.encodeCall(

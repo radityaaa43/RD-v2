@@ -369,6 +369,84 @@ contract RdObligationTest is RdCoreHookBase {
         _transition(notary, _lockCall(LOCK, bri, mandiri, SEN, _accepted(bri, mandiri, SEN)));
     }
 
+    /// The entry keeps its place, and the contract decides: an operator that tries it earlier changes nothing.
+    function test_aPayeeThatMayNotReceiveHoldsNobodyElseUp() public {
+        _fund(mandiri, 5 * SEN);
+        bytes32 first = _submit(_terms(3 * SEN, "to mandiri"));
+        RdObligation.Terms memory t = _terms(SEN, "to bca");
+        t.payee = bca;
+        bytes32 behind = _submit(t);
+        bytes memory pay = _transferCall(operator, bri, bca, SEN, abi.encode(behind));
+        bytes memory direct = _transferCall(bri, bri, bca, SEN, "");
+
+        _refused(notary, pay, _err(RdObligation.NotNext.selector));
+        _setFrozen(mandiri, true);
+        _passes(behind, direct);
+        _setFrozen(mandiri, false);
+        _setEligible(mandiri, false);
+        _passes(behind, direct);
+        _setEligible(mandiri, true);
+        _setLimit(RdPolicy.LimitType.HOLDING, 0, 8 * SEN); // room for exactly the entry
+        _refused(notary, direct, _err(RdObligation.NotNext.selector));
+        _setLimit(RdPolicy.LimitType.HOLDING, 0, 8 * SEN - 1);
+        _passes(behind, direct);
+        _transition(notary, pay);
+
+        _setLimit(RdPolicy.LimitType.HOLDING, 0, 0);
+        assertEq(obligations.next(bri, _now()), first);
+        _refused(notary, direct, _err(RdObligation.NotNext.selector));
+        _transition(notary, _debit(first, mandiri, 3 * SEN));
+    }
+
+    function _passes(bytes32 behind, bytes memory direct) internal {
+        assertEq(obligations.next(bri, _now()), behind);
+        // Its own entry to the other payee now goes first.
+        _refused(notary, direct, _err(RdObligation.NotNext.selector));
+        uint256 state = vm.snapshotState();
+        _transition(notary, _transferCall(operator, bri, bca, SEN, abi.encode(behind)));
+        _transition(notary, direct);
+        vm.revertToState(state);
+    }
+
+    /// RD on its way and RD no longer expected count as the policy counts them.
+    function test_whatAPayeeExpectsTakesItsRoom() public {
+        _fund(bca, 4 * SEN);
+        _setLimit(RdPolicy.LimitType.HOLDING, 0, 4 * SEN);
+        RdObligation.Terms memory t = _terms(2 * SEN, "two");
+        bytes32 id = _submit(t);
+        _transition(notary, _lockCall(LOCK, bca, mandiri, 3 * SEN, _accepted(bca, mandiri, 3 * SEN)));
+        assertFalse(obligations.payeeTakes(id));
+        vm.warp(t.expiry - 1);
+        assertEq(obligations.next(bri, _now()), 0);
+        vm.warp(t.expiry); // the acceptance ends with it
+        (uint8 v, bytes32 r, bytes32 s) = vm.sign(walletKeys[mandiri], obligations.withdrawalDigest(lastAccepted));
+        _transitionOn(
+            address(obligations),
+            operator,
+            abi.encodeCall(RdObligation.withdrawAcceptance, (lastAccepted, abi.encodePacked(r, s, v)))
+        );
+        assertTrue(obligations.payeeTakes(id));
+    }
+
+    function test_thePayerShortOfRdHoldsItsQueueUp() public {
+        _submit(_terms(AMOUNT + SEN, "too much for now"));
+        bytes32 small = _submit(_terms(SEN, "small"));
+        _refused(notary, _debit(small, mandiri, SEN), _err(RdObligation.NotNext.selector));
+    }
+
+    function test_anEntryMeetsTheTransferLimitAsItEnters() public {
+        _setLimit(RdPolicy.LimitType.TRANSFER, 2 * SEN, 3 * SEN);
+        _submitRefused(_terms(SEN, "n"), RdObligation.OutsideTransferLimit.selector);
+        _submitRefused(_terms(4 * SEN, "n"), RdObligation.OutsideTransferLimit.selector);
+        _submit(_terms(2 * SEN, "least"));
+        _submit(_terms(3 * SEN, "most"));
+        RdObligation.Terms memory t = _terms(4 * SEN, "to BI");
+        t.payee = treasury;
+        bytes32 id = _submit(t);
+        _setLimit(RdPolicy.LimitType.HOLDING, 0, SEN);
+        assertTrue(obligations.payeeTakes(id)); // nor has BI a maximum
+    }
+
     function test_anotherBanksQueueHoldsNobodyUp() public {
         _fund(mandiri, AMOUNT);
         _submit(_terms(SEN, "bri's"));
