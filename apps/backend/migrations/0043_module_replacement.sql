@@ -4,7 +4,7 @@ CREATE TABLE module_replacement (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   instance_id text NOT NULL,
   module text NOT NULL,
-  status text NOT NULL DEFAULT 'PREPARING' CHECK (status IN ('PREPARING', 'READY', 'APPROVED', 'ANNOUNCED', 'INSTALLED', 'CANCELLING', 'CANCELLED')),
+  status text NOT NULL DEFAULT 'PREPARING' CHECK (status IN ('PREPARING', 'READY', 'APPROVED', 'CONFIRMED', 'DIFFERS', 'INSTALLED', 'CANCELLING', 'CANCELLED')),
   from_version text NOT NULL,
   to_version text NOT NULL,
   previous_address text, -- read from the hook

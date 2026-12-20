@@ -119,10 +119,10 @@ describe('RD transfer on the devnet: Bank BRI pays Bank Mandiri, Bank BCA is not
     await Promise.all([bi?.stop(), bri?.stop(), mandiri?.stop(), bca?.stop()]);
   }, minutes(1));
 
-  test('the RD hook refuses a transfer to an ineligible Wallet: the Noto transfer reverts and nothing moves (AC-04.1, T5)', async () => {
+  test('the RD hook refuses a transfer to a Wallet BI never made eligible: the Noto transfer reverts and nothing moves (AC-04.1, T5)', async () => {
     const failed = await outcome(await pay('bca', RP_100K));
     expect(failed).toMatchObject({ status: 'FAILED', ledger: null });
-    expect(failed.failure).toMatch(reverted('NotEligible', 'address'));
+    expect(failed.failure).toMatch(reverted('NotRegistered', 'address'));
     // A whole-sen check the backend's schema keeps from the API, straight on the node: refused by the hook.
     await expect(nodes.bri.transferNoto(`${run}/rd-transfer/not-whole-sen`, noto, 'bri.rd.settlement', 'mandiri.rd.settlement@mandiri', '150', keccakText('salted'))).rejects.toThrow(
       reverted('NotWholeSen'),

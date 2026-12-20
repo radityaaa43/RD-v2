@@ -3,10 +3,12 @@
 //
 // - A BI Policy Administrator prepares it: this backend deploys the module of this build and compares the policy on the
 //   ledger with its own record, so that the new module is deployed with every Wallet the old one knows (READY).
-// - `rd.module.replace`, an Instruction, sets the time, at least the notice from now. Approved by a BI Approver (APPROVED),
-//   `bi.policy.admin` proposes the module to the hook and `bi.approver` confirms it; then every bank is told (ANNOUNCED).
+// - `rd.module.replace`, an Instruction, sets the time, at least the notice from now. Approved by a BI Approver, every bank
+//   is told in the same transaction (APPROVED); then `bi.policy.admin` proposes the module to the hook and `bi.approver`
+//   confirms it (CONFIRMED).
 // - From its time on, which Besu checks, the hook installs it. The module reads every value from the old one in that same
-//   transition, or refuses, and then the old one stays. This backend reads both again and compares (INSTALLED).
+//   transition, or refuses, and then the old one stays. This backend reads both again and compares (INSTALLED). When they
+//   differ it pauses RD first (DIFFERS → INSTALLED); two persons lift that pause, as any other.
 // - `rd.module.cancel`, also by two persons, or a refusal of the hook, ends it: the proposal on the hook is withdrawn
 //   first, so that no key can still install it (CANCELLING → CANCELLED).
 import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
@@ -24,7 +26,7 @@ import { isLedgerRevert, moduleSlot, type PaladinAdapter, type RdPolicyState } f
 import type { PeerDirectory } from './peers.ts';
 import { pollLoop } from './poll.ts';
 import { errorResponses, Problem } from './problem.ts';
-import { currentRdPolicy, type FrozenWallet } from './rd-policy.ts';
+import { changeRdPolicy, currentRdPolicy, type FrozenWallet } from './rd-policy.ts';
 
 /** The RD modules, each with the deployment step that installed the first one. */
 const rdModules = { RdPolicy: 'deploy-policy-module', RdObligation: 'deploy-obligation-module', RdServicing: 'deploy-servicing-module' } as const;
@@ -35,7 +37,7 @@ const replaceable = ['RdPolicy'] as const satisfies RdModule[];
 /** 24 hours: the banks hear of a new rule at least a day before it holds. */
 const defaultNoticeMs = 24 * 60 * 60_000;
 
-const statuses = ['PREPARING', 'READY', 'APPROVED', 'ANNOUNCED', 'INSTALLED', 'CANCELLING', 'CANCELLED'] as const;
+const statuses = ['PREPARING', 'READY', 'APPROVED', 'CONFIRMED', 'DIFFERS', 'INSTALLED', 'CANCELLING', 'CANCELLED'] as const;
 
 type CarriedWallet = FrozenWallet & { address: string };
 
@@ -149,8 +151,17 @@ export async function checkReplacement(db: pg.Pool | pg.PoolClient, { replacemen
   return r;
 }
 
-/** On approval of `rd.module.replace`, in its transaction. From here on no Wallet is added to the policy until it ended. */
-export async function approveReplacement(db: pg.PoolClient, instruction: { id: string; payload: object }, now: Date) {
+async function tellBanks(db: pg.PoolClient, peers: PeerDirectory | undefined, replacementId: string, messageType: string, payload: Record<string, unknown> = {}) {
+  for (const bank of (peers?.organizationIds() ?? []).filter((o) => o !== biOrganizationId)) {
+    await enqueueMessage(db, { messageType, recipientOrganizationId: bank, correlationId: replacementId, schemaVersion: 1, payload: { replacementId, ...payload } });
+  }
+}
+
+/**
+ * On approval of `rd.module.replace`, in its transaction. From here on no Wallet is added to the policy until it ended. The
+ * banks are told now, not once the hook agreed: a ledger that is slow to confirm shortens nobody's notice.
+ */
+export async function approveReplacement(db: pg.PoolClient, instruction: { id: string; payload: object }, now: Date, peers?: PeerDirectory) {
   const payload = instruction.payload as Replace;
   const { instance_id } = await find(db, payload.replacementId);
   await db.query('SELECT pg_advisory_xact_lock(hashtext($1))', [policyLock(instance_id)]);
@@ -161,11 +172,12 @@ export async function approveReplacement(db: pg.PoolClient, instruction: { id: s
     throw new Problem(409, 'wallets-changed', 'The RD policy names a Wallet the prepared module does not carry over: prepare it again');
   }
   await db.query(`UPDATE module_replacement SET status = 'APPROVED', activate_at = $2, instruction_id = $3, failure = NULL, updated_at = now() WHERE id = $1`, [r.id, payload.activateAt, instruction.id]);
+  await tellBanks(db, peers, r.id, 'rd.module.announced', { module: r.module, version: r.to_version, activateAt: new Date(payload.activateAt).toISOString() });
 }
 
 export async function checkCancellation(db: pg.Pool | pg.PoolClient, { replacementId }: Cancel) {
   const r = await find(db, replacementId);
-  if (r.status !== 'APPROVED' && r.status !== 'ANNOUNCED') throw new Problem(409, 'replacement-not-cancellable', 'Only an approved module replacement that has not happened is cancelled');
+  if (r.status !== 'APPROVED' && r.status !== 'CONFIRMED') throw new Problem(409, 'replacement-not-cancellable', 'Only an approved module replacement that has not happened is cancelled');
   return r;
 }
 
@@ -201,11 +213,6 @@ export function rdModuleReplacements({ pool, paladin, peers, chainId, treasury, 
     );
     return rowCount === 1;
   };
-  const tellBanks = async (db: pg.PoolClient, r: Row, messageType: string, payload: Record<string, unknown>) => {
-    for (const bank of (peers?.organizationIds() ?? []).filter((o) => o !== biOrganizationId)) {
-      await enqueueMessage(db, { messageType, recipientOrganizationId: bank, correlationId: r.id, schemaVersion: 1, payload: { replacementId: r.id, ...payload } });
-    }
-  };
   const write = (r: Row, step: string, rd: Rd, from: string, method: 'proposeModule' | 'confirmModule' | 'replaceModule', args: unknown[]) =>
     ledgerWrite(pool, `module-replacement/${r.id}/${step}`, (key) => paladin.sendToHook(key, rd.group, rd.hook, from, method, args));
 
@@ -236,14 +243,12 @@ export function rdModuleReplacements({ pool, paladin, peers, chainId, treasury, 
     await advance(pool, r, 'READY', { previous_address: previous, address: receipt.contractAddress!.toLowerCase(), carried: JSON.stringify(carried), policy_version: ledger.policyVersion, failure: null });
   }
 
-  /** Two keys agree on the hook, then every bank is told. */
-  async function announce(r: Row, rd: Rd) {
+  /** Two keys agree on the hook. */
+  async function agree(r: Row, rd: Rd) {
     const proposal = [moduleSlot(r.module), r.address!, Math.floor(r.activate_at!.getTime() / 1000)];
     await write(r, 'propose', rd, rdSigningIdentities.policyAdmin, 'proposeModule', [...proposal, keccakText(r.instruction_id!)]);
     await write(r, 'confirm', rd, rdSigningIdentities.approver, 'confirmModule', proposal);
-    await transaction(pool, async (db) => {
-      if (await advance(db, r, 'ANNOUNCED', { failure: null })) await tellBanks(db, r, 'rd.module.announced', { module: r.module, version: r.to_version, activateAt: r.activate_at!.toISOString() });
-    });
+    await advance(pool, r, 'CONFIRMED', { failure: null });
   }
 
   const same = (a: RdPolicyState, b: RdPolicyState) => JSON.stringify(a) === JSON.stringify(b);
@@ -260,7 +265,11 @@ export function rdModuleReplacements({ pool, paladin, peers, chainId, treasury, 
       await advance(pool, r, 'CANCELLING', { failure: `The hook refused the new module: ${failure.slice(0, 400)}` });
       return;
     }
-    // The old module stays readable, and takes no change any more.
+    await installed(r, rd, { transaction_hash: transactionHash, failure: null });
+  }
+
+  /** What is wrong with the module in use. The old module stays readable, and takes no change any more. */
+  async function difference(r: Row, rd: Rd) {
     const wallets = r.carried.map((w) => w.address);
     const [held, before, after] = await Promise.all([
       paladin.installedModule(rd.group, rd.hook, r.module),
@@ -268,11 +277,43 @@ export function rdModuleReplacements({ pool, paladin, peers, chainId, treasury, 
       paladin.rdPolicyState(rd.group, r.address!, wallets),
     ]);
     const failure = held !== r.address ? 'The hook holds another module than the one installed' : same(before, after) ? null : 'The new module says something else than the one it replaced';
-    await advance(pool, r, 'INSTALLED', { transaction_hash: transactionHash, failure });
-    if (failure) {
-      await pool.query(`INSERT INTO incident (kind, key, detail) VALUES ('module-replacement-differs', $1, $2) ON CONFLICT (kind, key) WHERE status <> 'RESOLVED' DO NOTHING`, [r.id, { failure, before, after }]);
-      log.error({ alert: 'incident', replacementId: r.id }, failure);
+    return failure && { failure, held, before, after };
+  }
+
+  async function installed(r: Row, rd: Rd, columns: { transaction_hash?: string; failure: string | null }) {
+    // Read a second time before RD is paused: one wrong read is no difference.
+    const differs = (await difference(r, rd)) && (await difference(r, rd));
+    if (!differs) {
+      await advance(pool, r, 'INSTALLED', columns);
+      return;
     }
+    await transaction(pool, async (db) => {
+      if (!(await advance(db, r, 'DIFFERS', { ...columns, failure: differs.failure }))) return;
+      await db.query(`INSERT INTO incident (kind, key, detail) VALUES ('module-replacement-differs', $1, $2) ON CONFLICT (kind, key) WHERE status <> 'RESOLVED' DO NOTHING`, [r.id, differs]);
+    });
+    log.error({ alert: 'incident', replacementId: r.id }, differs.failure);
+  }
+
+  /**
+   * A module that differs from the one before it may hold wrong limits for all RD: RD is paused until two persons lift it.
+   * Repeated until the hook says so. Outside the policy lock, which a policy change takes itself.
+   */
+  async function pauseRd(r: Row, rd: Rd) {
+    const { paused, policyVersion } = await paladin.rdPolicyState(rd.group, await paladin.installedModule(rd.group, rd.hook, r.module), []);
+    if (!paused) {
+      const recorded = (await currentRdPolicy(pool, rd.instanceId))?.policyVersion === policyVersion;
+      await ledgerWrite(
+        pool,
+        `module-replacement/${r.id}/pause`,
+        async (key) => {
+          if (recorded) await changeRdPolicy(pool, paladin, { change: 'pause', paused: true }, null, rd);
+          // The version itself is what differs: the pause goes by the ledger's, which this record cannot hold.
+          else await paladin.sendToHook(key, rd.group, rd.hook, rdSigningIdentities.policyAdmin, 'setPaused', [policyVersion + 1, keccakText(key), true]);
+        },
+        { safety: true },
+      );
+    }
+    await advance(pool, r, 'INSTALLED', { failure: `${r.failure}: RD is paused` });
   }
 
   /** The hook keeps one proposal per module: proposing the one in use, never confirmed, takes the place of the confirmed one. */
@@ -282,12 +323,11 @@ export function rdModuleReplacements({ pool, paladin, peers, chainId, treasury, 
     await write(r, 'withdraw', rd, rdSigningIdentities.policyAdmin, 'proposeModule', [moduleSlot(r.module), await inUse(), never, keccakText(`module-replacement/${r.id}/withdrawn`)]);
     if ((await inUse()) === r.address) {
       // An earlier try whose reply was lost had landed.
-      await advance(pool, r, 'INSTALLED', { failure: 'It was in use before the cancellation reached the hook' });
+      await installed(r, rd, { failure: 'It was in use before the cancellation reached the hook' });
       return;
     }
     await transaction(pool, async (db) => {
-      const announced = await db.query(`SELECT 1 FROM outbox_message WHERE message_type = 'rd.module.announced' AND correlation_id = $1 LIMIT 1`, [r.id]);
-      if ((await advance(db, r, 'CANCELLED')) && announced.rowCount) await tellBanks(db, r, 'rd.module.cancelled', {});
+      if (await advance(db, r, 'CANCELLED')) await tellBanks(db, peers, r.id, 'rd.module.cancelled');
     });
   }
 
@@ -296,19 +336,20 @@ export function rdModuleReplacements({ pool, paladin, peers, chainId, treasury, 
    * outcome of a step under way. Looked for without it, so an idle poll holds no connection.
    */
   async function step() {
-    const { rows } = await pool.query<{ id: string }>(`SELECT id FROM module_replacement WHERE status NOT IN ('READY', 'INSTALLED', 'CANCELLED')`);
+    const { rows } = await pool.query<Row>(`SELECT * FROM module_replacement WHERE status NOT IN ('READY', 'INSTALLED', 'CANCELLED')`);
     if (!rows[0]) return;
     const rd = await rdInstance(pool, { orCompromised: true });
     if (!rd) return;
+    if (rows[0].status === 'DIFFERS') return pauseRd(rows[0], rd);
     await locked(pool, policyLock(rd.instanceId), async (db) => {
       const r = await find(db, rows[0]!.id);
       // COMPROMISED, RD gets no new module; a cancellation still goes through.
       if (rd.compromised && r.status !== 'CANCELLING') return;
       try {
         if (r.status === 'PREPARING') await prepare(db, r, rd);
-        else if (r.status === 'APPROVED') await announce(r, rd);
+        else if (r.status === 'APPROVED') await agree(r, rd);
         else if (r.status === 'CANCELLING') await withdraw(r, rd);
-        else if (r.status === 'ANNOUNCED' && now() >= r.activate_at!) await install(db, r, rd);
+        else if (r.status === 'CONFIRMED' && now() >= r.activate_at!) await install(db, r, rd);
       } catch (err) {
         // What ended it stays written; what holds it up is shown until it goes on.
         if (r.status !== 'CANCELLING') await db.query('UPDATE module_replacement SET failure = $2, updated_at = now() WHERE id = $1 AND status = $3', [r.id, (err as Error).message.slice(0, 500), r.status]);
@@ -334,7 +375,7 @@ export async function rdModuleRoutes(app: FastifyInstance, { pool, noticeMs = de
   const inUse = async (instanceId: string) => {
     const { rows } = await pool.query<{ module: RdModule; version: string }>(
       `SELECT m.module, coalesce(
-                (SELECT to_version FROM module_replacement r WHERE r.instance_id = a.instance_id AND r.module = m.module AND r.status = 'INSTALLED' ORDER BY r.updated_at DESC LIMIT 1),
+                (SELECT to_version FROM module_replacement r WHERE r.instance_id = a.instance_id AND r.module = m.module AND r.status IN ('DIFFERS', 'INSTALLED') ORDER BY r.updated_at DESC LIMIT 1),
                 (SELECT verification->>'moduleVersion' FROM deployment_step s WHERE s.asset_instance_id = a.id AND s.step = m.step)) AS version
          FROM asset_instance a, jsonb_each_text($2::jsonb) AS m(module, step) WHERE a.instance_id = $1`,
       [instanceId, rdModules],

@@ -211,6 +211,10 @@ export class ScriptedLedger {
   burnsRevert = false;
   /** Modules that refuse to take over from the one in use. */
   readonly refusedModules = new Set<string>();
+  /** Modules that take over with another policy version than the one in use has. */
+  readonly misversionedModules = new Set<string>();
+  /** The next this many reads of a policy module's state are wrong. */
+  misreads = 0;
   /** While set, the lease guard reverts an RD mint (spec §9.6): BI's backend did not renew the lease. */
   leaseLapsed = false;
   /** Nodes a transfer's output states reach late: held back until `distributeLateStates`, after the block is confirmed. */
@@ -484,6 +488,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
     const redemption = kind === 'REDEMPTION';
     if (hook.paused) refuse('TokenPaused');
     if ((issuance || redemption || transfer || dvp) && !hook.marketOpen) refuse('MarketClosed');
+    for (const wallet of [m.from, m.to]) if (wallet && !hook.registered.has(wallet)) refuse('NotRegistered');
     for (const wallet of [m.from, m.to]) if (wallet && hook.frozen.has(wallet)) refuse('WalletFrozen');
     if ((transfer || dvp) && !hook.eligible.has(m.from!)) refuse('NotEligible');
     if ((issuance || transfer || dvp || coupon) && !hook.eligible.has(m.to!)) refuse('NotEligible');
@@ -684,7 +689,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
       const said = module.replaced ?? hookAt(module.hook);
       const limits = limitTypes.map((t) => t.limit(said.limits!));
       return {
-        policyVersion: said.policyVersion ?? 0,
+        policyVersion: (said.policyVersion ?? 0) + (ledger.misreads > 0 && ledger.misreads-- ? 1 : 0),
         paused: said.paused,
         conversionPaused: said.conversionPaused,
         marketOpen: said.marketOpen,
@@ -775,6 +780,7 @@ export function scriptedPaladin(script: PaladinScript, ledger = new ScriptedLedg
           moduleOf(hook, module.name).replaced = structuredClone(Object.fromEntries(policyState.map((k) => [k, hook[k]]))) as PolicyState;
           // It knows only the Wallets it was deployed with.
           for (const list of [hook.frozen, hook.suspended, hook.eligible, hook.registered, hook.biWallets]) for (const w of list) if (!module.wallets.includes(w)) list.delete(w);
+          if (ledger.misversionedModules.has(proposal!.module)) hook.policyVersion! += 1;
           hook.installed.set(module.name, proposal!.module);
           hook.proposals.delete(args[0] as string);
         } else if (method === 'initializePolicy' || method === 'initializeSeriesPolicy') {

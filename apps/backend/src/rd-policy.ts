@@ -408,7 +408,7 @@ export async function checkRdPolicyChange(db: pg.Pool | pg.PoolClient, change: R
 async function requireCarriedOver(db: pg.Pool | pg.PoolClient, instanceId: string, change: RdPolicyChange) {
   if (!('wallet' in change)) return;
   const { rowCount } = await db.query(
-    `SELECT 1 FROM module_replacement WHERE instance_id = $1 AND module = 'RdPolicy' AND status IN ('APPROVED', 'ANNOUNCED', 'CANCELLING') AND NOT carried @> $2`,
+    `SELECT 1 FROM module_replacement WHERE instance_id = $1 AND module = 'RdPolicy' AND status IN ('APPROVED', 'CONFIRMED', 'DIFFERS', 'CANCELLING') AND NOT carried @> $2`,
     [instanceId, JSON.stringify([{ organizationId: change.organizationId, wallet: change.wallet }])],
   );
   if (rowCount) throw new Problem(409, 'module-replacement-waiting', 'A module replacement of RD waits for its time: a Wallet new to the RD policy is added after it');

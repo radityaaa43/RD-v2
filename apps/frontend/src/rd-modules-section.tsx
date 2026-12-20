@@ -9,7 +9,7 @@ import { businessTime, Decision, ProblemNotice, StatusPill } from './ui.tsx';
 interface Replacement {
   id: string;
   module: string;
-  status: 'PREPARING' | 'READY' | 'APPROVED' | 'ANNOUNCED' | 'INSTALLED' | 'CANCELLING' | 'CANCELLED';
+  status: 'PREPARING' | 'READY' | 'APPROVED' | 'CONFIRMED' | 'DIFFERS' | 'INSTALLED' | 'CANCELLING' | 'CANCELLED';
   toVersion: string;
   carried: { organizationId: string; wallet: string }[];
   noticeMs: number;
@@ -25,7 +25,7 @@ const shortVersion = (version: string) => version.split('@')[1]?.slice(0, 10) ??
 
 const duration = (ms: number) => (ms >= 3_600_000 ? `${ms / 3_600_000} hours` : `${ms / 60_000} minutes`);
 
-const tones = { PREPARING: 'pending', READY: 'neutral', APPROVED: 'pending', ANNOUNCED: 'pending', INSTALLED: 'success', CANCELLING: 'pending', CANCELLED: 'neutral' } as const;
+const tones = { PREPARING: 'pending', READY: 'neutral', APPROVED: 'pending', CONFIRMED: 'pending', DIFFERS: 'danger', INSTALLED: 'success', CANCELLING: 'pending', CANCELLED: 'neutral' } as const;
 
 export function RdModulesSection({ session }: { session: Session }) {
   const proposes = session.user.roles.includes('bi.policy-admin');
@@ -151,7 +151,7 @@ export function RdModulesSection({ session }: { session: Session }) {
           </button>
         </form>
       )}
-      {proposes && (open?.status === 'APPROVED' || open?.status === 'ANNOUNCED') && !asked('rd.module.cancel') && (
+      {proposes && (open?.status === 'APPROVED' || open?.status === 'CONFIRMED') && !asked('rd.module.cancel') && (
         <form className="request-form freeze-form" onSubmit={propose('rd.module.cancel', open.id)}>
           <label>
             Reason to call the replacement off

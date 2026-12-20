@@ -118,7 +118,7 @@ describe('replacing the RD policy module on the devnet', () => {
     const ready = await prepared();
     expect(ready.carried).toHaveLength(3);
     await instruct('rd.module.replace', { replacementId: ready.id, activateAt: new Date(Date.now() + 90_000).toISOString(), reason: 'Newer rules' });
-    await until(replacement, (r) => r.status === 'ANNOUNCED');
+    await until(replacement, (r) => r.status === 'CONFIRMED');
     // Before its time Besu refuses it, whoever sends it and whatever this backend's clock says.
     const early = await node.sendToHook(`${run}/module-replacement/early`, group, hook, rdSigningIdentities.policyAdmin, 'replaceModule', [moduleSlot('RdPolicy')]).then(
       () => null,
@@ -128,7 +128,7 @@ describe('replacing the RD policy module on the devnet', () => {
     expect(await node.installedModule(group, hook, 'RdPolicy')).toBe(first);
     await mint('meanwhile');
 
-    const installed = await until(replacement, (r) => r.status !== 'ANNOUNCED');
+    const installed = await until(replacement, (r) => r.status !== 'CONFIRMED');
     expect(installed).toMatchObject({ status: 'INSTALLED', failure: null });
     expect(await node.installedModule(group, hook, 'RdPolicy')).toBe(installed.address);
     expect(installed.address).not.toBe(first);
@@ -151,7 +151,7 @@ describe('replacing the RD policy module on the devnet', () => {
     await stack.pool.query(`UPDATE module_replacement SET to_version = 'RdPolicy@second' WHERE status = 'INSTALLED'`);
     const ready = await prepared(); // now from a module that lists its Wallets
     await instruct('rd.module.replace', { replacementId: ready.id, activateAt: new Date(Date.now() + 45_000).toISOString(), reason: 'Newer rules' });
-    await until(replacement, (r) => r.status === 'ANNOUNCED');
+    await until(replacement, (r) => r.status === 'CONFIRMED');
     await instruct('rd.module.cancel', { replacementId: ready.id, reason: 'Not yet' });
     expect(await until(replacement, (r) => ['CANCELLED', 'INSTALLED'].includes(r.status))).toMatchObject({ status: 'CANCELLED', failure: 'Not yet' });
 

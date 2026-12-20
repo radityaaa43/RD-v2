@@ -52,6 +52,7 @@ export interface Operation {
     chainId: number,
     now: Date,
     ipfs?: IpfsAdapter,
+    peers?: PeerDirectory,
   ) => Promise<void>;
 }
 
@@ -274,7 +275,7 @@ export const operations = {
     seriesCode: 'RD',
     payload: replacePayload,
     check: (db, payload, _organization, now) => checkReplacement(db, payload as { replacementId: string; activateAt: string; reason: string }, now),
-    approved: (db, instruction, _organization, _chainId, now) => approveReplacement(db, instruction, now),
+    approved: (db, instruction, _organization, _chainId, now, _ipfs, peers) => approveReplacement(db, instruction, now, peers),
   },
   // Before its time the replacement is called off, also while RD is COMPROMISED.
   'rd.module.cancel': {

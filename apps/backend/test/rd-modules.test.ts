@@ -48,12 +48,12 @@ describe('replacing a module of the RD hook', () => {
   const instruct = (operation: string, payload: object) => app().inject({ method: 'POST', url: '/v1/instructions', ...admin, payload: { operation, payload } });
   const approve = (id: string, session = s.biApprover) => app().inject({ method: 'POST', url: `/v1/instructions/${id}/approve`, ...session });
   const inMinutes = (n: number) => new Date(clock.now().getTime() + n * minute).toISOString();
-  const schedule = async (replacementId: string) => {
+  const schedule = async (replacementId: string, status = 'CONFIRMED') => {
     const made = await instruct('rd.module.replace', { replacementId, activateAt: inMinutes(20), reason: 'Newer rules' });
     expect(made.statusCode, made.body).toBe(201);
     const approved = await approve(made.json().id);
     expect(approved.statusCode, approved.body).toBe(200);
-    return latest((r) => r.status === 'ANNOUNCED');
+    return latest((r) => r.status === status);
   };
   const hook = () => s.ledger.hooks.get(s.hook)!;
   const eligible = (organizationId: string, value = true) => ({ change: 'eligibility', organizationId, wallet: `${organizationId}.rd.settlement`, eligible: value });
@@ -92,9 +92,14 @@ describe('replacing a module of the RD hook', () => {
   });
 
   it('called off by two persons, it can no longer be installed, and the banks hear so', async () => {
-    const { id, address } = await schedule((await prepared()).id);
-    expect(hook().proposals.get(slot)).toMatchObject({ module: address, confirmed: true });
+    // The banks have their notice from the approval, though the ledger is down and the hook knows nothing yet.
+    const ready = await prepared();
+    s.biScript.down = true;
+    const { id, address } = await schedule(ready.id, 'APPROVED');
     expect((await notices()).map((n) => n.id)).toEqual([id]);
+    s.biScript.down = false;
+    await latest((r) => r.status === 'CONFIRMED');
+    expect(hook().proposals.get(slot)).toMatchObject({ module: address, confirmed: true });
     expect((await prepare()).json()).toMatchObject({ status: 409, type: 'urn:rd-v2:problem:replacement-open' });
 
     const cancel = await instruct('rd.module.cancel', { replacementId: id, reason: 'Not yet' });
@@ -130,9 +135,11 @@ describe('replacing a module of the RD hook', () => {
     clock.offsetMs = 21 * minute;
     expect((await latest((r) => r.failure !== null)).failure).toMatch(/NotYetValid/);
     expect(hook().installed.get('RdPolicy')).not.toBe(address);
+    s.ledger.misreads = 1; // one wrong read is no difference
     s.ledger.now = () => clock.now().getTime();
 
     expect(await latest((r) => r.status === 'INSTALLED')).toMatchObject({ id, failure: null });
+    expect(hook().paused).toBe(false);
     expect(hook().installed.get('RdPolicy')).toBe(address);
     expect([...hook().suspended]).toEqual([s.ledger.addressOf('mandiri', 'mandiri.rd.settlement')]);
     expect((await modules()).modules.find((m) => m.module === 'RdPolicy')).toEqual({ module: 'RdPolicy', version: toVersion, replaceable: false });
@@ -140,14 +147,29 @@ describe('replacing a module of the RD hook', () => {
     expect(await approvedRdPolicyChange(app(), admin, s.biApprover, eligible('bca'))).not.toBeNull();
   });
 
-  it('raises an incident when the module in use says something else than the one it replaced', async () => {
+  /** Replaces the module by one that `spoil` made wrong: RD is paused, an incident raised. */
+  const differing = async (spoil: (address: string) => unknown) => {
     await s.bi.stack.pool.query(`UPDATE module_replacement SET to_version = $1 WHERE status = 'INSTALLED'`, [first]);
     const { id, address } = await schedule((await prepared()).id);
-    s.ledger.modules.get(address!)!.wallets.pop(); // deployed without a Wallet it should know
+    spoil(address!);
     clock.offsetMs = 21 * minute;
 
-    expect((await latest((r) => r.status === 'INSTALLED')).failure).toBe('The new module says something else than the one it replaced');
-    const { rows } = await s.bi.stack.pool.query(`SELECT key FROM incident WHERE kind = 'module-replacement-differs'`);
-    expect(rows).toEqual([{ key: id }]);
+    expect((await latest((r) => r.status === 'INSTALLED')).failure).toBe('The new module says something else than the one it replaced: RD is paused');
+    expect(hook().paused).toBe(true);
+    const { rows } = await s.bi.stack.pool.query(`SELECT 1 FROM incident WHERE kind = 'module-replacement-differs' AND key = $1`, [id]);
+    expect(rows).toHaveLength(1);
+  };
+
+  it('pauses RD when the module in use counts another policy version, which the record cannot follow', async () => {
+    const version = hook().policyVersion!;
+    await differing((address) => s.ledger.misversionedModules.add(address));
+    expect(hook().policyVersion).toBe(version + 2);
+    Object.assign(hook(), { policyVersion: version, paused: false });
+  });
+
+  it('pauses RD when the module in use lacks a Wallet, until two persons lift the pause', async () => {
+    await differing((address) => s.ledger.modules.get(address)!.wallets.pop());
+    expect(await approvedRdPolicyChange(app(), admin, s.biApprover, { change: 'pause', paused: false })).not.toBeNull();
+    expect(hook().paused).toBe(false);
   });
 });
