@@ -346,10 +346,37 @@ contract RdPolicyReplacementTest is RdCoreHookBase {
         _asked(m, abi.encodeWithSelector(RdPolicy.AboveMaximum.selector, RdPolicy.LimitType.HOLDING));
 
         policy.checkDelegation(DVP_CASH, bca);
+        vm.mockCall(address(obligations), abi.encodeCall(IAcceptances.knowsAcceptances, ()), abi.encode(true));
         vm.mockCall(address(obligations), abi.encodeCall(IAcceptances.heldBack, (bca)), abi.encode(true));
+        vm.mockCall(address(obligations), abi.encodeCall(IAcceptances.heldBack, (mandiri)), abi.encode(false));
         vm.expectRevert(abi.encodeWithSelector(RdPolicy.AcceptanceWithdrawn.selector, bca));
         policy.checkDelegation(DVP_CASH, bca);
         policy.checkDelegation(AWARD_PAYMENT, bca);
         policy.checkDelegation(DVP_CASH, mandiri);
+        // One that knows acceptances and does not say whether this payer is held back.
+        vm.mockCallRevert(address(obligations), abi.encodeCall(IAcceptances.heldBack, (mandiri)), "no answer");
+        vm.expectRevert("no answer");
+        policy.checkDelegation(DVP_CASH, mandiri);
+    }
+
+    function test_theCommonLimitIsNoWalletsOwn() public {
+        _deployActive();
+        uint256 version = _next();
+        vm.prank(policyAdmin);
+        vm.expectRevert(RdPolicy.InvalidConfiguration.selector);
+        policy.setWalletLimit(
+            version, INSTRUCTION, address(0), RdPolicy.LimitType.HOLDING, true, RdPolicy.Limit(0, 9 * M)
+        );
+    }
+
+    /// RD in an open burn-lock stays with its bank and is burned under the new rules.
+    function test_anOpenRedemptionGoesOn() public {
+        _deployActiveWithTheFirstPolicy();
+        _fund(bri, 10 * M);
+        _transition(notary, _burnLockCall(LOCK, bri, M));
+        _replace(new RdPolicy(hook, _carried()));
+        assertEq(hook.pendingBurn(), M);
+        _transition(notary, _transferCall(bri, bri, mandiri, M, ""));
+        assertEq(hook.balanceOf(bri), 8 * M);
     }
 }

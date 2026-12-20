@@ -23,9 +23,11 @@ import {
 import {HookModule} from "./HookModule.sol";
 import {IHookModule} from "./CoreHook.sol";
 
-/// @notice What a Wallet agreed to receive and, after the payer let the time pass, no longer expects. An obligation module
-///         without it knows no such agreement, so its locks count in full and none is held back.
+/// @notice What a Wallet agreed to receive and, after the payer let the time pass, no longer expects.
 interface IAcceptances {
+    /// @notice True. An obligation module without this function knows no such agreement, so its locks count in full and none
+    ///         is held back.
+    function knowsAcceptances() external view returns (bool);
     /// @notice The RD in open locks to `payee` whose acceptance it withdrew.
     function withdrawnOf(address payee) external view returns (uint256);
     /// @notice Whether `payer` still holds such a lock: it takes that back before it hands over another.
@@ -246,7 +248,8 @@ contract RdPolicy is HookModule, IRdPolicy {
         bool own,
         Limit calldata limit
     ) external policyChange(version, instructionCommitment) {
-        if (limitType == LimitType.CIRCULATION) revert InvalidConfiguration();
+        // The zero address reads the common limit.
+        if (wallet == address(0) || limitType == LimitType.CIRCULATION) revert InvalidConfiguration();
         _requireOrdered(limit);
         _know(wallet);
         _own[wallet][limitType] = OwnLimit(own, limit);
@@ -374,20 +377,26 @@ contract RdPolicy is HookModule, IRdPolicy {
         }
     }
 
+    /// @dev Counted in full when the module does not answer: the stricter reading.
     function _withdrawnOf(address payee) internal view returns (uint256) {
-        try IAcceptances(core.moduleOf(core.OBLIGATION())).withdrawnOf(payee) returns (uint256 amount) {
+        try _acceptances().withdrawnOf(payee) returns (uint256 amount) {
             return amount;
         } catch {
             return 0;
         }
     }
 
+    /// @dev Only a module without acceptances holds nobody back. One that has them and does not answer stops the delegation.
     function _heldBack(address payer) internal view returns (bool) {
-        try IAcceptances(core.moduleOf(core.OBLIGATION())).heldBack(payer) returns (bool held) {
-            return held;
+        try _acceptances().knowsAcceptances() returns (bool known) {
+            return known && _acceptances().heldBack(payer);
         } catch {
             return false;
         }
+    }
+
+    function _acceptances() internal view returns (IAcceptances) {
+        return IAcceptances(core.moduleOf(core.OBLIGATION()));
     }
 
     function checkDelegation(bytes32 kind, address from) external view {
