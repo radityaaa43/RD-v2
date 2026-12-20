@@ -18,5 +18,9 @@ BI debits a bank only under terms the bank signed: amount, payee, period, priori
 
 - The core and the interfaces in `IRdModules.sol` are permanent. A later module brings new rules, never new signatures.
 - A module is still code that BI trusts: a wrong one can refuse valid payments or allow a debit. It cannot mint without a reference, change a balance outside a Noto call, or let BI debit twice under one permission.
-- A module that replaces one with open entries must bring them over. The first versions take over from none, so this is designed with the first replacement.
+- A module that replaces one with open entries must bring them over.
+- A module cannot list what is in another one's mapping, so a new `RdPolicy` is deployed with the list of Wallets it takes over, and reads every value of each from the module in use, in the transition that installs it. Nobody types a value in. From the second version on the module lists its Wallets and the next one refuses a list that lacks one. The first version cannot, so the backend builds the list from the policy versions: each change is one version, and a record that holds every version up to the ledger's holds every Wallet. A record that differs from the ledger prepares nothing.
+- While an approved replacement waits for its time, the policy takes no Wallet that is not on that list. Every other change goes on.
+- The banks are told at least the notice period before a module takes over (`MODULE_NOTICE_MS`, 24 hours by default). A replacement is called off by two persons; the hook then holds a proposal of the module in use, so that the key that installs modules has nothing left to install.
+- The backend reads both modules after the replacement and opens an incident when they differ. It does not pause RD by itself: that stays with two persons.
 - RD locks are created together with their spend, in one step. A lock can afterwards only be prepared back to its owner.

@@ -199,7 +199,7 @@ per chain. S3 files deploy their own.
 | Contract | Role | Instances |
 |---|---|---|
 | [`RdCoreHook`](contracts/src/RdCoreHook.sol) | RD's only entry point: supply, mirror, locks, **Conversion References**, keys (§4.3). It asks its three modules before every operation (ADR-0025) | 1 |
-| [`RdPolicy`](contracts/src/RdPolicy.sol) | RD's rules: limits for all and for one **Wallet**, eligibility, pauses, market, suspended and frozen **Wallets** | 1, replaceable |
+| [`RdPolicy`](contracts/src/RdPolicy.sol) | RD's rules: limits for all and for one **Wallet**, eligibility, pauses, market, suspended and frozen **Wallets** | 1, replaceable; it takes every value over from the one before it |
 | [`RdObligation`](contracts/src/RdObligation.sol) | who may debit a **Wallet** and for what; the entries a bank signed for BI to debit, in order | 1, replaceable |
 | [`RdServicing`](contracts/src/RdServicing.sol) | RD set aside per **Coupon Event** or **Redemption Event**, and its **Payment Authorizations** | 1, replaceable |
 | [`DfabiCoreHook`](contracts/src/DfabiCoreHook.sol) | a Series' only entry point: Awards, supply, where each unit is, locks, eligibility, **Denomination**, lifecycle status (§4.3). Units are issued and redeemed only against payment (ADR-0026) | 1 per Series |
@@ -285,6 +285,7 @@ call starts on the bank's node and needs BI's node to finish. A Besu-public call
 | register an instance, set its metadata | Besu, `AssetRegistry` | BI | `bi.asset.registrar` | `deployments.ts`, `coupon-events.ts` (freeze window) |
 | mirror a status in the registry | Besu, `AssetRegistry` | BI | `bi.asset.registrar` | `maturity-redemptions.ts`, `integrity.ts`; the hook itself mirrors `RETIRED` |
 | change RD policy or the conversion pause | Pente, `RdPolicy` | BI | `bi.policy.admin` | `rd-policy.ts` |
+| replace an RD module: deploy it, propose, confirm, install | Pente, hook group, `RdCoreHook`; the time on Besu, `MandateGuard` | BI | `bi.deployment`, `bi.policy.admin`, `bi.approver`, `bi.policy.admin` | `rd-modules.ts` |
 | change DFABI eligibility, market status, freeze, pause | Pente, `DfabiCoreHook` | BI | `bi.policy.admin` | `dfabi-policy.ts`, `primary-awards.ts`, `reconciliation.ts`, `integrity.ts` |
 | suspend a bank's holding; register the RD **Wallet** it is paid in | Pente, `CashflowModule` | BI | `bi.policy.admin` | `dfabi-policy.ts`, `primary-awards.ts` |
 | approve a Tranche | Pente, `DfabiCoreHook` → module | BI | `bi.policy.admin` | `tranches.ts` |
@@ -420,6 +421,7 @@ a `…Routes` function. The header comment of each file is its detailed descript
 | `transfers.ts` | RD transfer and a bank's own limits (§5.3) | bank |
 | `redemptions.ts` | RD Redemption (§5.4) | both |
 | `rd-policy.ts` | the six RD limits, pause, market status, suspension, freeze, eligibility (§6.2, §6.3) | BI |
+| `rd-modules.ts` | replacing a module of the RD hook while RD circulates: comparison with the ledger, two persons, notice to every bank, the check afterwards (ADR-0025) | BI; a bank stores the notice |
 
 **DFABI issuance and trading**
 
@@ -874,7 +876,7 @@ Write a test at the highest seam that can prove the point (§11.2).
 | add a route | the flow's `…Routes`; declare `access`; API rules in §7.8 |
 | change a Business Role | [`roles.ts`](apps/backend/src/roles.ts), [`navigation.ts`](apps/frontend/src/navigation.ts), §6.5 |
 | add or change a ledger call | [`paladin.ts`](apps/backend/src/paladin.ts) and [`scripted-paladin.ts`](apps/backend/test/scripted-paladin.ts) |
-| change a contract | [`contracts/src/`](contracts/src/), its test, then `contracts/export-artifacts.sh`; a deployed instance keeps its old code |
+| change a contract | [`contracts/src/`](contracts/src/), its test, then `contracts/export-artifacts.sh`; a deployed instance keeps its old code, but for an RD module that [`rd-modules.ts`](apps/backend/src/rd-modules.ts) replaces |
 | add a bond behaviour | a new Contract Module version: [`IContractModule.sol`](contracts/src/IContractModule.sol), [`products.ts`](apps/backend/src/products.ts), ADR-0001 |
 | add a Business Message type | [`message-types.json`](packages/business-messages/message-types.json), `messageHandlers` in [`message-flows.ts`](apps/backend/src/message-flows.ts) |
 | add a multi-step flow | a `RecoveryHandler` in [`recovery.ts`](apps/backend/src/recovery.ts); copy the shape of [`transfers.ts`](apps/backend/src/transfers.ts) |
