@@ -137,6 +137,39 @@ describe.skipIf(!fourOrganizations)('RD use cases on the four-Organization deplo
     };
   }, minutes(15));
 
+  test("a transfer above Bank BRI's balance waits in the queue, seen by BI and by no other bank, and is paid once Bank BRI has the RD (ADR-0025, AC-PRIV)", async () => {
+    const fromBlock = await head();
+    const short = BigInt(raw(1_111));
+    const before = { bri: await rdBalance(u.bri.viewer), mandiri: await rdBalance(u.mandiri.viewer) };
+    const amount = before.bri + short;
+    const { id } = await instructed(u.bri.operator, u.bri.approver, 'rd.transfer', { recipient: 'mandiri', amount: String(amount) });
+    const own = async () => ((await u.bri.viewer.get('/v1/rd/transfers?status=QUEUED&limit=100')).body.items as { id: string; failure: string }[]).find((t) => t.id === id);
+    const atBi = async () => ((await u.bi.operator.get('/v1/rd/queue')).body as { transferId: string; payer: string; status: string; reason: string | null; transactionHash: string | null }[]).find((t) => t.transferId === id);
+    const waiting = await until(atBi, (t) => t?.status === 'WAITING' && t.reason !== null, minutes(5));
+    expect(waiting).toMatchObject({ payer: 'bri', reason: 'Not enough RD' });
+    expect(await own()).toMatchObject({ failure: 'Not enough RD' });
+    expect((await u.mandiri.viewer.get('/v1/rd/queue')).status).toBe(404);
+
+    // Cancelled by its own bank, it never moves RD; a new one waits until the RD is there.
+    await instructed(u.bri.operator, u.bri.approver, 'rd.transfer.cancel', { transferId: id, reason: 'Once more' });
+    await until(atBi, (t) => t?.status === 'CANCELLED', minutes(5));
+    const again = await instructed(u.bri.operator, u.bri.approver, 'rd.transfer', { recipient: 'mandiri', amount: String(amount), urgent: true });
+    const queued = async () => ((await u.bi.operator.get('/v1/rd/queue')).body as { transferId: string; status: string; transactionHash: string | null }[]).find((t) => t.transferId === again.id);
+    await until(queued, (t) => t?.status === 'WAITING', minutes(5));
+    await instructed(u.bri.operator, u.bri.approver, 'rd.issuance', { amount: String(short) });
+    const paidAt = await until(queued, (t) => t?.status === 'SETTLED', minutes(10));
+    expect(await until(() => rdBalance(u.mandiri.viewer), (b) => b === before.mandiri + amount, minutes(2))).toBe(before.mandiri + amount);
+    expect(await rdBalance(u.bri.viewer)).toBe(0n);
+    evidence.queue = {
+      waiting,
+      paidAt,
+      perspectives: await checkFivePerspectives(
+        { name: 'RD transfer from the queue', notos: [rd.noto], fromBlock, toBlock: await head(), parties: ['bri', 'mandiri'], amounts: [amount], wallets: rdWallets, groups: group(), references: [again.id, paidAt!.transactionHash!], nonPartyReads: bankReads },
+        u.bca.viewer,
+      ),
+    };
+  }, minutes(30));
+
   test('Bank Mandiri redeems RD: its own burn-lock delegated to bi.rd.redemption, burned by BI, one Giro credit; Bank BCA sees none of it (AC-05.1, AC-PRIV)', async () => {
     const fromBlock = await head();
     const [giroBefore, balanceBefore] = [await giro('mandiri'), await rdBalance(u.mandiri.viewer)];

@@ -294,6 +294,8 @@ call starts on the bank's node and needs BI's node to finish. A Besu-public call
 | register or void a Conversion Reference | Pente, `RdCoreHook` | BI | `bi.rd.conversion.registrar` | `conversions.ts`, `coupon-payments.ts`, `maturity-redemptions.ts` |
 | mint RD | Noto RD + its hook | BI | `bi.rd.minter` | `conversions.ts`, `coupon-payments.ts`, `maturity-redemptions.ts` |
 | transfer RD between banks | Noto RD + its hook | paying bank | `<bank>.rd.settlement` | `transfers.ts` |
+| queue, move, cancel or reject a waiting transfer; withdraw an acceptance | Pente, `RdObligation`, with the bank's signature | BI | `bi.rd.operator`; signed by `<bank>.rd.settlement` | `rd-debits.ts` |
+| pay a waiting transfer (`transferFrom`) | Noto RD + its hook | BI | `bi.rd.operator` | `rd-debits.ts` |
 | burn-lock RD and delegate it | Noto RD + its hook | redeeming bank | `<bank>.rd.settlement` | `redemptions.ts` |
 | spend that burn-lock | Besu, Noto RD `spendLock` | BI | `bi.rd.redemption` | `redemptions.ts` |
 | prepare the issuance of an Award (mint-lock) | Noto Series + its hook | BI | `bi.dfabi.minter` | `primary-awards.ts` |
@@ -418,7 +420,9 @@ a `…Routes` function. The header comment of each file is its detailed descript
 |---|---|---|
 | `conversion-record.ts` | the record of one conversion, its moves and its lock, shared by the two flows below | both |
 | `conversions.ts` | RD Issuance, and void-before-compensate (§5.2) | both |
-| `transfers.ts` | RD transfer and a bank's own limits (§5.3) | bank |
+| `transfers.ts` | RD transfer, a bank's own limits (§5.3), and a transfer handed to the payment queue | bank |
+| `rd-debits.ts` | the payment queue: what each bank signed and cannot pay yet, debited when its turn comes; acceptances a payee withdraws (ADR-0025) | BI |
+| `rd-terms.ts` | what a bank signs for `RdObligation`, and the place of a transfer; imports no flow | both |
 | `redemptions.ts` | RD Redemption (§5.4) | both |
 | `rd-policy.ts` | the six RD limits, pause, market status, suspension, freeze, eligibility (§6.2, §6.3) | BI |
 | `rd-modules.ts` | replacing a module of the RD hook while RD circulates: comparison with the ledger, two persons, notice to every bank, the check afterwards (ADR-0025) | BI; a bank stores the notice |
@@ -593,7 +597,7 @@ is the mirror image: the bank burn-locks and delegates to `bi.rd.redemption`, BI
 
 ### 7.2 RD transfer between banks (§5.3)
 
-One Noto transfer, no atom, no BI backend. Module: [`transfers.ts`](apps/backend/src/transfers.ts).
+One Noto transfer, no atom; BI's backend takes part only when the transfer has to wait. Module: [`transfers.ts`](apps/backend/src/transfers.ts).
 
 ```mermaid
 sequenceDiagram
@@ -610,6 +614,31 @@ sequenceDiagram
   Besu-->>A: Transfer event in a confirmed block: SETTLED
   Besu-->>M: own node holds the new state: receipt recorded
 ```
+
+A transfer the bank is short of RD for, or that stands behind another it has waiting, goes to the payment queue (ADR-0025,
+[`rd-debits.ts`](apps/backend/src/rd-debits.ts)); one to "settle or reject" never does. The hook refuses a direct transfer that
+would pass a waiting one, also from the bank's own node.
+
+```mermaid
+sequenceDiagram
+  participant A as Bank BRI backend
+  participant BI as BI backend
+  participant O as RdObligation
+  participant R as Noto RD
+  A->>A: sign the transfer (bri.rd.settlement)
+  A-->>BI: rd.debit.submitted
+  BI->>O: submit, with the signature (bi.rd.operator)
+  loop every poll
+    BI->>O: whose turn is it?
+    BI-->>A: rd.debit.status: why it waits
+  end
+  BI->>R: transferFrom, naming the entry
+  R->>O: the hook asks: its turn, exactly as signed?
+  BI-->>A: rd.debit.status: SETTLED, confirmed on the bank's own node
+```
+
+Two persons at the bank move a waiting transfer (`rd.debit.reordered`) or cancel it (`rd.debit.cancelled`), each with a new
+signature. At the end of the RD service hours BI rejects what still waits, and Besu proves that the time has come.
 
 ### 7.3 Primary Award DvP (§5.6, ADR-0008, ADR-0026)
 
@@ -667,8 +696,8 @@ sequenceDiagram
   B->>B: recompute amounts from the terms on own IPFS node
   B-->>S: trade.acceptance (that version)
   S->>D: lock and prepare Nominal to the buyer
-  S-->>B: trade.prepared
-  B->>R: lock and prepare RD to the seller
+  S-->>B: trade.prepared, with the signed acceptance of the RD until D_trade
+  B->>R: lock and prepare RD to the seller, with that acceptance
   B-->>S: trade.prepared
   S->>F: create through the factory (seller.atom.*)
   S-->>B: trade.atom

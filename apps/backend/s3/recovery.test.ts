@@ -7,7 +7,7 @@ import { atomSigningIdentity } from '../src/atoms.ts';
 import { lockPurposes, paladinAdapter, type PaladinAdapter } from '../src/paladin.ts';
 import { recoveryEngine } from '../src/recovery.ts';
 import { startStack } from '../test/stack.ts';
-import { besu, nodeOf, runId, saveEvidence } from './devnet.ts';
+import { acceptedBy, besu, nodeOf, runId, saveEvidence } from './devnet.ts';
 import { DENOMINATION, deploySettlementFixture, RD_MINTED, SRBI_ISSUED } from './settlement-fixture.ts';
 
 const minutes = (n: number) => n * 60_000;
@@ -55,7 +55,7 @@ describe('Recovery Engine on the devnet: Bank Mandiri and Bank BRI, Bank BCA as 
   test('one leg delegated: Bank Mandiri cancels the atom, Bank BRI recovers its prepared, undelegated lock through §9.4; no hung lock', async () => {
     const ref = `${runId}-recovery`;
     const srbi = await mandiri.createTransferLock(`${ref}/srbi/lock`, f.srbi.noto, mandiriHolding, [{ to: 'bri.dfabi.holding@bri', amount: NOMINAL.toString() }], lockPurposes.DVP);
-    const rd = await bri.createTransferLock(`${ref}/rd/lock`, f.rd.noto, briSettlement, [{ to: 'mandiri.rd.settlement@mandiri', amount: PRICE.toString() }], '0x');
+    const rd = await bri.createTransferLock(`${ref}/rd/lock`, f.rd.noto, briSettlement, [{ to: 'mandiri.rd.settlement@mandiri', amount: PRICE.toString() }], (await acceptedBy(mandiri, f.rd.noto, PRICE.toString())).data);
     const names = { mandiri: atomSigningIdentity('mandiri', ref), bri: atomSigningIdentity('bri', ref) };
     const ids = [await mandiri.resolveSigningIdentity(names.mandiri), await bri.resolveSigningIdentity(names.bri)];
     const now = Number((await besu<{ timestamp: string }>('eth_getBlockByNumber', ['latest', false])).timestamp);

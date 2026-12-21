@@ -35,6 +35,8 @@ const stacks: Record<'bi' | 'bank', { label: string; items: Item[] }[]> = {
       label: 'Rupiah Digital',
       items: [
         { view: 'conversions', label: 'Conversions', roles: biReaders },
+        // Every bank's payment queue.
+        { view: 'transfers', label: 'Transfers', roles: biReaders },
         { view: 'supply', label: 'Supply & backing', roles: biReaders, modules: ['product-series', 'mock-rtgs'] },
       ],
     },

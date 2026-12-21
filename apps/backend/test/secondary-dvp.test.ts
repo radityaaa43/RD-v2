@@ -571,6 +571,15 @@ describe('cancellation and recovery return every lock to its owner', () => {
       const ended = await both(refused.tradeId, (a, b) => a?.status === 'CANCELLED' && b?.status === 'CANCELLED');
       for (const t of [ended.bri, ended.mandiri]) expect(t.history.map((h) => h.status)).toContain('RECOVERY_PENDING');
       expect(dfabiHeld('bri')).toBe(dfabi);
+      // The seller no longer expects the RD, and says so once. The buyer's lock is returned: BI has nothing to write.
+      clock.offsetMs = 41 * minute;
+      const withdrawals = async () => {
+        await s.bri.deliver();
+        await s.bi.process();
+        const { rows } = await s.bri.stack.pool.query('SELECT rd_acceptance FROM secondary_trade WHERE trade_id = $1', [refused.tradeId]);
+        return (await s.bi.stack.pool.query('SELECT payer, done_at FROM rd_acceptance_withdrawal WHERE nonce = $1', [rows[0].rd_acceptance.nonce])).rows;
+      };
+      expect(await until(withdrawals, ([w]) => !!w?.done_at)).toMatchObject([{ payer: 'mandiri' }]);
     } finally {
       entry.metadata = { ...entry.metadata, freezeWindowStart: 0, freezeWindowEnd: 0 };
     }

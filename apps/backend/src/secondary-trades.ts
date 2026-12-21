@@ -19,7 +19,8 @@
 //   ends the trade FAILED. PROPOSED → ACCEPTED → TRANSFER_PENDING → LEDGER_SETTLED (receipt) → SETTLED (confirmed block).
 //   The seller then sends trade.transfer; the buyer checks the outputs it holds on its own node before it records SETTLED.
 // - DvP settlement, one Settlement Attempt per side (Recovery Engine handler `dfabi.secondary-dvp`): the seller locks the
-//   Nominal and prepares it to the buyer, then sends its leg and per-atom identity (trade.prepared). The buyer checks the
+//   Nominal and prepares it to the buyer, then sends its leg, its per-atom identity and its signed acceptance of the RD
+//   until D_trade, without which the RD hook refuses the buyer's lock (trade.prepared). The buyer checks the
 //   prepared DFABI outputs addressed to it on its own node (T15), locks the Settlement Amount and prepares it to the
 //   seller (trade.prepared back). The seller checks the RD leg on its own node, creates the atom (settlement guard
 //   SECONDARY with D_trade, DFABI spendLock, RD spendLock; executors seller, buyer and BI; cancellers seller and buyer
@@ -47,7 +48,8 @@ import type { IpfsAdapter } from './ipfs.ts';
 import { enqueueMessage, type Messaging } from './messaging.ts';
 import { lockPurposes, type PaladinAdapter, type PreparedLock } from './paladin.ts';
 import { errorResponses as errors, Problem } from './problem.ts';
-import type { Attempt, RecoveryEngine } from './recovery.ts';
+import { acceptanceData, rdDigests } from './rd-terms.ts';
+import { defaultRecoveryGracePeriodMs, type Attempt, type RecoveryEngine } from './recovery.ts';
 import { cumCouponBound, seriesTerms, tradeAmounts } from './trade-pricing.ts';
 
 export const tradeStatuses = [
@@ -111,6 +113,8 @@ interface TradeRow {
   settlement_amount: string | null;
   dfabi_lock: Leg | null;
   rd_lock: Leg | null;
+  /** The seller's acceptance of the RD on its way to it, until D_trade (ADR-0025). */
+  rd_acceptance: { nonce: string; signature: string } | null;
   seller_executor: string | null;
   buyer_executor: string | null;
   atom: string | null;
@@ -461,7 +465,7 @@ export async function receiveTradeProposal(db: pg.PoolClient, e: Envelope, m: Me
      ON CONFLICT (trade_id) DO UPDATE SET version = excluded.version, settlement_mode = excluded.settlement_mode, nominal = excluded.nominal, settlement_date = excluded.settlement_date,
        calendar_version = excluded.calendar_version, deadline = excluded.deadline, salt = excluded.salt, commitment = excluded.commitment, status = excluded.status,
        rd_instance = excluded.rd_instance, clean_price = excluded.clean_price, accrued_interest = excluded.accrued_interest, settlement_amount = excluded.settlement_amount,
-       dfabi_lock = NULL, seller_executor = NULL, acceptance = NULL, failure = excluded.failure, history = secondary_trade.history || excluded.history, updated_at = now()`,
+       dfabi_lock = NULL, seller_executor = NULL, rd_acceptance = NULL, acceptance = NULL, failure = excluded.failure, history = secondary_trade.history || excluded.history, updated_at = now()`,
     [
       t.trade_id,
       t.seller,
@@ -534,13 +538,13 @@ export async function receiveTradeTransfer(db: pg.PoolClient, e: Envelope, m: Me
  */
 export async function receiveTradePrepared(db: pg.PoolClient, e: Envelope, m: Messaging) {
   if (notForBi(m, e)) return;
-  const p = e.payload as { tradeId: string; version: number; lockId: string; spendCall: string; cancelCall: string; spendOutputs: string[]; executor: string };
+  const p = e.payload as { tradeId: string; version: number; lockId: string; spendCall: string; cancelCall: string; spendOutputs: string[]; executor: string; rdAcceptance?: { nonce: string; signature: string } };
   const leg = { lockId: p.lockId.toLowerCase(), spendCall: p.spendCall, cancelCall: p.cancelCall, spendOutputs: p.spendOutputs };
   const values = [p.tradeId, e.senderOrganizationId, p.version, leg, p.executor.toLowerCase()];
   const fromSeller = await db.query(
-    `UPDATE secondary_trade SET dfabi_lock = $4, seller_executor = $5, updated_at = now()
+    `UPDATE secondary_trade SET dfabi_lock = $4, seller_executor = $5, rd_acceptance = $6, updated_at = now()
       WHERE trade_id = $1 AND side = 'BUY' AND seller = $2 AND version = $3 AND settlement_mode = 'DVP' AND status = 'ACCEPTED' AND dfabi_lock IS NULL`,
-    values,
+    [...values, p.rdAcceptance ?? null],
   );
   const fromBuyer = await db.query(
     `UPDATE secondary_trade SET rd_lock = $4, buyer_executor = $5, updated_at = now()
@@ -590,12 +594,13 @@ export interface SecondaryTradesOptions {
   guard?: string;
   /** This bank's Besu node, where it reads the atom's code before it delegates. */
   besu?: BesuAdapter;
+  recoveryGracePeriodMs?: number;
   now?: () => Date;
   log: FastifyBaseLogger;
 }
 
 /** A bank's secondary trade handlers: `dfabi.secondary-fop` (the seller's transfer, the buyer's check) and `dfabi.secondary-dvp`. */
-export function secondaryTrades({ pool, engine, organization, chainId, paladin, besu, factory, guard, now = () => new Date(), log }: SecondaryTradesOptions) {
+export function secondaryTrades({ pool, engine, organization, chainId, paladin, besu, factory, guard, recoveryGracePeriodMs = defaultRecoveryGracePeriodMs, now = () => new Date(), log }: SecondaryTradesOptions) {
   const holding = organization.wallets.find((w) => w.function === 'dfabi.holding')!.signingIdentity;
   const rdSigner = organization.wallets.find((w) => w.function === 'rd.settlement')!.signingIdentity;
 
@@ -729,8 +734,8 @@ export function secondaryTrades({ pool, engine, organization, chainId, paladin, 
   /** Locks `amount` in this bank's Wallet with its spend prepared to the counterparty; records the leg for recovery. */
   async function prepareLeg(t: TradeRow, attempt: Attempt, noto: string, from: string, amount: string, to: string): Promise<Leg | string> {
     let leg: PreparedLock | undefined;
-    // A Series' hook asks what the lock is for; on RD it is a transfer like any other.
-    const data = sellerSide(t) ? lockPurposes.DVP : '0x';
+    // A Series' hook asks what the lock is for; RD's for the payee's acceptance.
+    const data = sellerSide(t) ? lockPurposes.DVP : acceptanceData(seconds(t.deadline), t.rd_acceptance!.nonce, t.rd_acceptance!.signature);
     const make = async (key: string) => (leg = await paladin!.createTransferLock(key, noto, from, [{ to, amount }], data)).receipt;
     const lock = await engine.submit(attempt, 'lock', make);
     if (lock.status === 'pending') return `the lock's outcome is unknown: ${lock.reason ?? 'submitted, not confirmed'}`;
@@ -783,6 +788,47 @@ export function secondaryTrades({ pool, engine, organization, chainId, paladin, 
     return undefined;
   }
 
+  /** The RD this bank agrees to have on its way to it, by the payer's lock. Two persons approved the trade. */
+  const acceptanceOf = async (t: TradeRow, nonce: string, paladin: PaladinAdapter) => ({
+    payer: await paladin.resolveSigningIdentity(`${settlementWallet(t.buyer)}@${t.buyer}`),
+    payee: await paladin.resolveSigningIdentity(rdSigner),
+    amount: t.settlement_amount!,
+    deadline: seconds(t.deadline),
+    nonce,
+  });
+  async function acceptRd(t: TradeRow, rdNoto: string, paladin: PaladinAdapter) {
+    const nonce = hexlify(randomBytes(32));
+    return { nonce, signature: await paladin.signDigest(rdSigner, rdDigests(rdNoto, chainId).acceptance(await acceptanceOf(t, nonce, paladin))) };
+  }
+
+  /**
+   * The buyer's engine returns its lock a grace period after D_trade. One more, and this bank no longer expects that RD:
+   * were the lock still there, it would take from what this bank may hold. BI looks whether it is, and only then writes.
+   */
+  async function withdrawAcceptances(paladin: PaladinAdapter) {
+    const { rows } = await pool.query<TradeRow>(
+      `SELECT ${columns} FROM secondary_trade WHERE side = 'SELL' AND rd_acceptance IS NOT NULL AND NOT rd_acceptance_withdrawn AND deadline < $1 AND status NOT IN ('LEDGER_SETTLED', 'SETTLED')`,
+      [new Date(now().getTime() - 2 * recoveryGracePeriodMs)],
+    );
+    const rd = rows.length ? await registered(pool, 'RD') : undefined;
+    if (!rd) return;
+    for (const t of rows) {
+      const { nonce } = t.rd_acceptance!;
+      const digests = rdDigests(rd.noto, chainId);
+      const signature = await paladin.signDigest(rdSigner, digests.withdrawal(digests.acceptance(await acceptanceOf(t, nonce, paladin))));
+      await transaction(pool, async (db) => {
+        await db.query('UPDATE secondary_trade SET rd_acceptance_withdrawn = true, updated_at = now() WHERE trade_id = $1', [t.trade_id]);
+        await enqueueMessage(db, {
+          messageType: 'rd.acceptance.withdrawn',
+          recipientOrganizationId: biOrganizationId,
+          correlationId: t.trade_id,
+          schemaVersion: 1,
+          payload: { payer: t.buyer, amount: t.settlement_amount!, deadline: seconds(t.deadline), nonce, signature },
+        });
+      });
+    }
+  }
+
   async function dvpSellerStep(t: TradeRow, paladin: PaladinAdapter): Promise<boolean> {
     const [series, rd] = [await registered(pool, t.series_code), await registered(pool, 'RD')];
     if (!series || series.instanceId !== t.series_instance || !rd || rd.instanceId !== t.rd_instance) return wait(t, 'the Series or RD is not the active Asset Instance in AssetRegistry');
@@ -803,9 +849,10 @@ export function secondaryTrades({ pool, engine, organization, chainId, paladin, 
       const leg = await prepareLeg(t, attempt, series.noto, holding, nominalRaw(t.nominal), `${holdingWallet(t.buyer)}@${t.buyer}`);
       if (typeof leg === 'string') return leg === 'ended' ? false : wait(t, leg);
       const executor = (await paladin.resolveSigningIdentity(sellerAtom)).toLowerCase();
+      const rdAcceptance = await acceptRd(t, rd.noto, paladin);
       await transaction(pool, async (db) => {
-        await db.query('UPDATE secondary_trade SET dfabi_lock = $2, seller_executor = $3, failure = NULL, updated_at = now() WHERE trade_id = $1', [t.trade_id, leg, executor]);
-        await enqueueMessage(db, { messageType: 'trade.prepared', recipientOrganizationId: t.buyer, correlationId: t.trade_id, schemaVersion: 1, payload: { tradeId: t.trade_id, version: t.version, ...leg, executor } });
+        await db.query('UPDATE secondary_trade SET dfabi_lock = $2, seller_executor = $3, rd_acceptance = $4, failure = NULL, updated_at = now() WHERE trade_id = $1', [t.trade_id, leg, executor, rdAcceptance]);
+        await enqueueMessage(db, { messageType: 'trade.prepared', recipientOrganizationId: t.buyer, correlationId: t.trade_id, schemaVersion: 1, payload: { tradeId: t.trade_id, version: t.version, ...leg, executor, rdAcceptance } });
       });
       return false;
     }
@@ -898,6 +945,7 @@ export function secondaryTrades({ pool, engine, organization, chainId, paladin, 
     if (t.status === 'ACCEPTED') {
       if (now() >= t.deadline) return end(t, 'EXPIRED', 'Past D_trade before this bank locked anything');
       if (!t.dfabi_lock) return false; // waits for the seller's leg
+      if (!t.rd_acceptance) return end(t, 'FAILED', "The seller's leg came without its acceptance of the RD: nothing locked", undefined, "The seller's acceptance of the RD is missing");
       const problems = await validate(t, paladin, series);
       if (problems.length) return end(t, 'FAILED', `This bank refused the seller's leg before locking anything: ${problems.join('; ')}`, undefined, `The buyer refused the seller's leg: ${problems.join('; ')}`);
       return startSettlement(t, 'PREPARING');
@@ -980,7 +1028,9 @@ export function secondaryTrades({ pool, engine, organization, chainId, paladin, 
       engine.register({
         operationType: dvpOperation,
         async run() {
-          if (paladin) await run(paladin, 'DVP');
+          if (!paladin) return;
+          await run(paladin, 'DVP');
+          await withdrawAcceptances(paladin);
         },
         /** Recovery returned every lock without a settlement: the trade ends CANCELLED. */
         async ended(attempt) {

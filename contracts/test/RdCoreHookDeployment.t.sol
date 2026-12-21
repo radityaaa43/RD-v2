@@ -112,7 +112,7 @@ contract RdCoreHookDeploymentTest is RdCoreHookBase {
             _mintCall(minter, bri, SEN, "key"),
             _transferCall(bri, bri, mandiri, SEN, ""),
             _burnCall(bri, bri, SEN, ""),
-            _lockCall(LOCK, bri, mandiri, SEN, ""),
+            _lockCall(LOCK, bri, mandiri, SEN, _accepted(bri, mandiri, SEN)),
             _burnLockCall(LOCK, bri, SEN),
             _backCall(bri, LOCK, bri, SEN),
             _delegateCall(bri, LOCK, atom)
@@ -147,13 +147,14 @@ contract RdCoreHookDeploymentTest is RdCoreHookBase {
         INotoHooks.PreparedTransaction memory wrong = _prepared(0xdeadbeef);
         bytes memory err = _err(CoreHook.WrongNotoCall.selector);
         _refused(notary, abi.encodeCall(RdCoreHook.onTransfer, (bri, bri, mandiri, SEN, "", wrong)), err);
+        bytes memory accepted = _accepted(bri, mandiri, SEN);
         _refused(
             notary,
-            abi.encodeCall(RdCoreHook.onCreateTransferLock, (bri, LOCK, bri, SEN, _to(mandiri, SEN), "", wrong)),
+            abi.encodeCall(RdCoreHook.onCreateTransferLock, (bri, LOCK, bri, SEN, _to(mandiri, SEN), accepted, wrong)),
             err
         );
         _refused(notary, abi.encodeCall(RdCoreHook.onCreateBurnLock, (bri, LOCK, bri, SEN, "", wrong)), err);
-        _transition(notary, _lockCall(LOCK, bri, mandiri, SEN, ""));
+        _transition(notary, _lockCall(LOCK, bri, mandiri, SEN, _accepted(bri, mandiri, SEN)));
         _refused(notary, abi.encodeCall(CoreHook.onPrepareUnlock, (bri, LOCK, _to(bri, SEN), "", wrong)), err);
         _refused(notary, abi.encodeCall(RdCoreHook.onDelegateLock, (bri, LOCK, atom, wrong)), err);
     }

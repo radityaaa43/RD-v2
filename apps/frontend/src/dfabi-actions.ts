@@ -104,6 +104,8 @@ export function bidWindow(auction: { windowStart: string; windowEnd: string }, n
 /** The checker roles of each Instruction operation (apps/backend/src/operations.ts). */
 export const instructionCheckers: Record<string, string | string[]> = {
   'rd.transfer': 'bank.approver',
+  'rd.transfer.reorder': 'bank.approver',
+  'rd.transfer.cancel': 'bank.approver',
   'rd.issuance': 'bank.approver',
   'rd.redemption': 'bank.approver',
   'auction.bid': 'bank.approver',
@@ -134,6 +136,8 @@ export const instructionCheckers: Record<string, string | string[]> = {
 /** Each Instruction operation as people name it (GLOSSARY.md). */
 export const operationNames: Record<string, string> = {
   'rd.transfer': 'RD transfer',
+  'rd.transfer.reorder': 'New place of a waiting RD transfer',
+  'rd.transfer.cancel': 'Cancellation of a waiting RD transfer',
   'rd.issuance': 'RD Issuance',
   'rd.redemption': 'RD Redemption',
   'auction.bid': 'Auction bid',

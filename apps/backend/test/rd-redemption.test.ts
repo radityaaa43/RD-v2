@@ -297,8 +297,8 @@ describe('RD Redemption between Bank BRI and BI', { timeout: 60_000 }, () => {
     await setLimits({ minimumBalance: String(held - 100n) });
     const requestId = await requestRedemption('200');
     const rejected = await atBriUntil(requestId, (c) => c.status === 'REJECTED');
-    expect(rejected.failure).toMatch(/BelowMinimum\(HOLDING\)/);
-    expect(await atBiUntil(requestId, (c) => c.status === 'REJECTED')).toMatchObject({ failure: expect.stringMatching(/BelowMinimum\(HOLDING\)/) });
+    expect(rejected.failure).toMatch(/BelowMinimum\(3\)/);
+    expect(await atBiUntil(requestId, (c) => c.status === 'REJECTED')).toMatchObject({ failure: expect.stringMatching(/BelowMinimum\(3\)/) });
     expect(await rdBalance()).toBe(held);
     await setLimits({});
   });

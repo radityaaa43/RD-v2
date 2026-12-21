@@ -69,12 +69,16 @@ Identities (`apps/backend/s4/ledger-contracts.ts`) and keeps their addresses in 
 Organization namespace: `ASSET_REGISTRY_ADDRESS`, `SETTLEMENT_GUARD_ADDRESS` and `ATOM_FACTORY_ADDRESS` for every backend, and
 `LEASE_GUARD_ADDRESS`, `MANDATE_GUARD_ADDRESS` and `AWARD_PAYMENTS_ADDRESS` for BI's only (it renews the lease, spec §9.6, and
 deploys the hooks that use the other two). Deployed code never changes, and the RD Asset Instance is reused too. So `s4:up`
-records a hash of these contracts, `RdCoreHook` and its modules but `RdPolicy` on BI's ConfigMap, and refuses when the checkout's differ: the tests would pass against the old code. Then run
+records a hash of these contracts, `RdCoreHook` and `RdServicing` on BI's ConfigMap, and refuses when the checkout's differ: the tests would pass against the old code. Then run
 `pnpm s4:reset`. It empties every application database (Mock RTGS and Mock D-ETP too), drops ConfigMap `ledger-contracts` and
 runs `s4:up`; the first S4 test that needs RD deploys it again. The nodes, Secrets and Noto baseline pin stay. If it is
 interrupted, run it again. A changed `DfabiCoreHook` or `CashflowModule` needs no reset, only `s4:up`: each run deploys its own
-Series. Nor does a changed `RdPolicy`: the first S4 test that needs RD replaces the module in use, as two persons at BI would
-(ADR-0025), after the 30 seconds of notice this deployment asks for.
+Series. Nor does a changed `RdPolicy` or `RdObligation`: the first S4 test that needs RD replaces the module in use, as two
+persons at BI would (ADR-0025), after the 30 seconds of notice this deployment asks for.
+
+Between `s4:up` with a build that brings a new module and that replacement, the backends run with the earlier module, and what
+only the new one knows is refused. That is acceptable here, because nobody uses this RD. Once an RD is in real use, every build
+has to work with the module in use and with the next one (ADR-0025).
 
 A later `s4:up` on a chain without them (a new devnet) refuses until `ledger-contracts` and `noto-baseline` are deleted in every
 Organization namespace.

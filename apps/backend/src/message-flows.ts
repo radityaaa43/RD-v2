@@ -1,7 +1,9 @@
 // What each flow takes from other Organizations: its Business Message handlers and its routes on the mTLS listener. Only
 // this module and the wiring (`server.ts`) know both messaging and the flows; `messaging.ts` never imports a flow.
 import type { FastifyInstance } from 'fastify';
+import type pg from 'pg';
 import { receiveAuctionAnnouncement, receiveAuctionBid, receiveBidResult } from './auctions.ts';
+import type { Envelope } from './business-message.ts';
 import { calendarPeerRoutes, receiveCalendarAcknowledgement, receiveCalendarVersion } from './calendar.ts';
 import { biOrganizationId } from './config.ts';
 import { receiveConversionRequest, receiveConversionResult, receiveConversionStatus } from './conversions.ts';
@@ -11,9 +13,19 @@ import { receiveInstanceCleared, receiveInstanceCompromised } from './integrity.
 import { receiveRedemptionNotification, receiveRedemptionPaid } from './maturity-redemptions.ts';
 import { enqueueMessage, type MessageHandlers, type Messaging } from './messaging.ts';
 import { receiveAwardAtom, receiveAwardNotification, receiveAwardPrepared, receiveAwardRefused } from './primary-awards.ts';
+import { receiveAcceptanceWithdrawn, receiveDebitCancelled, receiveDebitReordered, receiveDebitSubmitted } from './rd-debits.ts';
 import { receiveModuleAnnounced, receiveModuleCancelled } from './rd-modules.ts';
 import { receiveConversionCancel, receiveConversionLock, receiveRedemptionResult, receiveRedemptionStatus } from './redemptions.ts';
 import { receiveTradeAcceptance, receiveTradeAtom, receiveTradeCancellation, receiveTradePrepared, receiveTradeProposal, receiveTradeRejection, receiveTradeTransfer } from './secondary-trades.ts';
+import { receiveDebitStatus } from './transfers.ts';
+
+/** Only BI keeps the payment queue: a bank that gets another bank's entry records nothing of it. */
+const atBi =
+  (receive: (db: pg.PoolClient, e: Envelope) => Promise<void>): MessageHandlers[string] =>
+  async (db, e, m) => {
+    if (m.organizationId === biOrganizationId) return receive(db, e);
+    console.error(JSON.stringify({ alert: 'message-for-bi', messageType: e.messageType, senderOrganizationId: e.senderOrganizationId }));
+  };
 
 export const messageHandlers: MessageHandlers = {
   'test.ping': async (db, e) => {
@@ -38,6 +50,11 @@ export const messageHandlers: MessageHandlers = {
   'instance.cleared': receiveInstanceCleared,
   'rd.module.announced': receiveModuleAnnounced,
   'rd.module.cancelled': receiveModuleCancelled,
+  'rd.debit.submitted': atBi(receiveDebitSubmitted),
+  'rd.debit.reordered': atBi(receiveDebitReordered),
+  'rd.debit.cancelled': atBi(receiveDebitCancelled),
+  'rd.acceptance.withdrawn': atBi(receiveAcceptanceWithdrawn),
+  'rd.debit.status': receiveDebitStatus,
   'auction.announcement': receiveAuctionAnnouncement,
   'auction.bid': receiveAuctionBid,
   'auction.bid.result': receiveBidResult,

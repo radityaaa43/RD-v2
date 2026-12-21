@@ -11,6 +11,7 @@ import {CoreHook} from "../src/CoreHook.sol";
 import {RdCoreHook} from "../src/RdCoreHook.sol";
 import {ISSUANCE, REDEMPTION} from "../src/RdKinds.sol";
 import {HookModule} from "../src/HookModule.sol";
+import {RdServicing} from "../src/RdServicing.sol";
 import {RdObligation} from "../src/RdObligation.sol";
 import {RdPolicy} from "../src/RdPolicy.sol";
 import {AtomList, RdCoreHookBase} from "./RdCoreHookBase.sol";
@@ -179,9 +180,10 @@ contract RdModulesTest is RdCoreHookBase {
         vm.expectRevert("entries still wait");
         this.transitionThroughPente(address(hook), policyAdmin, _replaceCall(obligationSlot));
         assertEq(hook.moduleOf(obligationSlot), address(obligations));
-        // This version's own modules take over from none.
-        _agree(obligationSlot, address(new RdObligation(hook, chainId)), 0);
-        _refused(policyAdmin, _replaceCall(obligationSlot), _err(HookModule.Unsupported.selector));
+        // This version of the servicing module takes over from none.
+        bytes32 servicingSlot = hook.SERVICING();
+        _agree(servicingSlot, address(new RdServicing(hook, treasury, chainId)), 0);
+        _refused(policyAdmin, _replaceCall(servicingSlot), _err(HookModule.Unsupported.selector));
     }
 
     function test_aModuleIsAContractInAKnownSlot() public {
@@ -202,7 +204,7 @@ contract RdModulesTest is RdCoreHookBase {
         policy.setPaused(version, INSTRUCTION, true);
         vm.prank(operator);
         vm.expectRevert(HookModule.NotInstalled.selector);
-        obligations.reject(new bytes32[](0), INSTRUCTION);
+        obligations.reject(0, new bytes32[](0), INSTRUCTION);
     }
 
     // ---- What later modules find ready ----

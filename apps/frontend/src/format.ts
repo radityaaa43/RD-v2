@@ -41,3 +41,6 @@ export function formatNominal(rupiah: string): string {
 export function formatDate(date: string): string {
   return new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' }).format(new Date(`${date}T00:00:00+07:00`));
 }
+
+/** An RD transfer's place in the payment queue: every urgent one goes first, then priority 1 to 9. */
+export const formatPlace = (t: { urgent?: boolean; priority?: number }) => `${t.urgent ? 'Urgent' : 'Normal'}, priority ${t.priority ?? 5}`;

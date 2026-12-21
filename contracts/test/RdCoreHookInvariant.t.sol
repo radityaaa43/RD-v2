@@ -111,7 +111,7 @@ contract RdCoreHookInvariantTest is RdCoreHookBase {
         if (balance == 0) return;
         amount = _sen(amount, balance);
         bytes32 id = keccak256(abi.encode("leg", nextId++));
-        if (!_try(_lockCall(id, payer, payee, amount, ""))) return;
+        if (!_try(_lockCall(id, payer, payee, amount, _accepted(payer, payee, amount)))) return;
         if (outcome % 3 == 0) return;
         _onNoto(id, true);
         _transition(notary, _delegateCall(payer, id, atom));

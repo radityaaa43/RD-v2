@@ -3,6 +3,7 @@
 // core hook. Bank BRI's backend enforces its own daily and counterparty limits before anything reaches the ledger.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { OrganizationConfig } from '../src/config.ts';
+import { directTransferData } from '../src/rd-terms.ts';
 import { startIssuanceStacks, until } from './issuance-stacks.ts';
 import { scriptedPaladin, type PaladinScript } from './scripted-paladin.ts';
 import { startStack, type Session } from './stack.ts';
@@ -87,7 +88,7 @@ describe('RD transfer from Bank BRI to Bank Mandiri', () => {
   it('refuses a transfer the RD hook refuses: an ineligible recipient; the Noto transfer reverts and nothing moves (AC-04.1, T5)', async () => {
     const id = await pay('mandiri', RP_100K);
     const failed = await briUntil(id, (t) => t.status === 'FAILED');
-    expect(failed.failure).toMatch(/NotRegistered/);
+    expect(failed.failure).toBe('Its payee cannot receive RD now');
     expect(failed.ledger).toBeNull();
     expect(await env.balance()).toEqual({ wallet: 'bri.rd.settlement', balance: String(20n * RP_100K) });
     expect(await balanceOf(mandiri, mandiriViewer)).toBe('0');
@@ -121,13 +122,13 @@ describe('RD transfer from Bank BRI to Bank Mandiri', () => {
     expect(await balanceOf(bca, bcaViewer)).toBe('0');
   });
 
-  it('puts only a salted commitment in the public Noto data: no amount, Wallet or Organization (AC-04.2)', async () => {
+  it('puts only a salted commitment and the place of the transfer in the Noto data, though nothing waits: no amount, Wallet or Organization (AC-04.2)', async () => {
     const first = await briUntil(await pay('mandiri', RP_100K), (t) => t.status === 'SETTLED');
     const second = await briUntil(await pay('mandiri', RP_100K), (t) => t.status === 'SETTLED');
     for (const t of [first, second]) {
       const data = env.ledger.notoData.get(t.ledger!.transactionHash)!;
-      expect(data).toMatch(/^0x[0-9a-f]{64}$/);
-      expect(data).toBe(t.commitment);
+      expect(t.commitment).toMatch(/^0x[0-9a-f]{64}$/);
+      expect(data).toBe(directTransferData(t.commitment!, false, 5));
       expect(data).not.toContain(BigInt(t.amount).toString(16));
       expect(data).not.toContain(Buffer.from('mandiri').toString('hex'));
     }

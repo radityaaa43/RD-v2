@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { atomSigningIdentity, verifyAtom } from '../src/atoms.ts';
 import { besuAdapter } from '../src/besu.ts';
 import { lockPurposes, paladinAdapter, type PaladinAdapter, type PreparedLock } from '../src/paladin.ts';
-import { besu, type LedgerInstance, nodeOf, rpcTrace, runId, saveEvidence } from './devnet.ts';
+import { acceptedBy, besu, type LedgerInstance, nodeOf, rpcTrace, runId, saveEvidence } from './devnet.ts';
 import { DENOMINATION, deploySettlementFixture, RD_MINTED, SRBI_ISSUED } from './settlement-fixture.ts';
 
 const minutes = (n: number) => n * 60_000;
@@ -56,7 +56,7 @@ describe('Noto lock lifecycle and per-atom Signing Identities between Bank Mandi
   /** Both legs: Bank Mandiri's SRBI, and Bank BRI's RD to Bank Mandiri. */
   const prepareLegs = async (ref: string) => ({
     srbi: await srbiLeg(`${ref}/srbi/lock`),
-    rd: await bri.createTransferLock(`${ref}/rd/lock`, f.rd.noto, briSettlement, [{ to: 'mandiri.rd.settlement@mandiri', amount: PRICE.toString() }], '0x'),
+    rd: await bri.createTransferLock(`${ref}/rd/lock`, f.rd.noto, briSettlement, [{ to: 'mandiri.rd.settlement@mandiri', amount: PRICE.toString() }], (await acceptedBy(mandiri, f.rd.noto, PRICE.toString())).data),
   });
 
   /** Each Organization's per-atom Signing Identity, resolved on its own node; the seller creates the atom with its own. */

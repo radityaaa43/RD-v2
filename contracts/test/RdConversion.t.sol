@@ -220,7 +220,7 @@ contract RdConversionTest is RdCoreHookBase {
         // Its owner could run the burn itself and keep the giro too.
         _refused(notary, _delegateCall(bri, LOCK, bri), _err(TransferLocks.NotRecovery.selector));
         _refused(notary, _backCall(bri, LOCK, mandiri, SEN), _err(CoreHook.Unsupported.selector));
-        _transition(notary, _lockCall("lock 2", bri, mandiri, SEN, ""));
+        _transition(notary, _lockCall("lock 2", bri, mandiri, SEN, _accepted(bri, mandiri, SEN)));
         _refused(notary, _delegateCall(bri, "lock 2", redemptionDelegate), _err(CoreHook.InvalidDelegate.selector));
         // Taken back, it is a burn-lock no more.
         _transition(notary, _backCall(bri, LOCK, bri, SEN));
@@ -260,7 +260,7 @@ contract RdConversionTest is RdCoreHookBase {
 
     function test_theTreasuryBurnsTheSweptProceedsOnceAndNeverAnEventsFunding() public {
         _fund(bri, AMOUNT);
-        _lockAndDelegate(LOCK, bri, treasury, AMOUNT, "");
+        _lockAndDelegate(LOCK, bri, treasury, AMOUNT, _accepted(bri, treasury, AMOUNT));
         _settle(LOCK, treasury, AMOUNT);
         _register("funding", COUPON, treasury, AMOUNT, EVENT);
         _transition(notary, _mintCall(minter, treasury, AMOUNT, "funding"));

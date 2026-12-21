@@ -68,6 +68,13 @@ export interface Config {
   awardPaymentsAddress?: string;
   /** How long before its time a module replacement of RD is approved and announced, at least; 24 hours by default. */
   moduleNoticeMs?: number;
+  /**
+   * When the RD service hours end (WIB, HH:MM), midnight by default: BI's decision, the same on every backend. A bank signs
+   * a queued transfer until then, and BI refuses one that would wait longer.
+   */
+  rdServiceCloses?: string;
+  /** BI only: the purpose codes of which a bank may make an RD transfer urgent; every one when absent. */
+  rdUrgentPurposes?: string[];
   /** How often BI's backend renews the lease (spec §6.2: 5 minutes). */
   leaseRenewMs?: number;
   /** How long a renewed lease holds (spec §6.2: 10 minutes). */
@@ -168,6 +175,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
   const organization = parseOrganizationConfig(JSON.parse(readFileSync(required('ORGANIZATION_CONFIG'), 'utf8')));
   const chainId = required('CHAIN_ID');
   if (!/^[1-9][0-9]{0,15}$/.test(chainId)) throw new Error('CHAIN_ID must be a positive integer');
+  if (env.RD_SERVICE_CLOSES && !/^(([01][0-9]|2[0-3]):[0-5][0-9]|24:00)$/.test(env.RD_SERVICE_CLOSES)) throw new Error('RD_SERVICE_CLOSES must be HH:MM, WIB');
   // BI's backend fails closed around an outage (spec §9.6): with a Paladin node it needs its lease guard, unless turned off on purpose.
   if (organization.role === 'bi' && env.PALADIN_URL && !env.LEASE_GUARD_ADDRESS && env.LEASE_GUARD !== 'off') {
     throw new Error('Missing required configuration LEASE_GUARD_ADDRESS (set LEASE_GUARD=off to run BI without the lease guard)');
@@ -193,6 +201,8 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     mandateGuardAddress: env.MANDATE_GUARD_ADDRESS || undefined,
     awardPaymentsAddress: env.AWARD_PAYMENTS_ADDRESS || undefined,
     moduleNoticeMs: env.MODULE_NOTICE_MS ? Number(env.MODULE_NOTICE_MS) : undefined,
+    rdServiceCloses: env.RD_SERVICE_CLOSES || undefined,
+    rdUrgentPurposes: env.RD_URGENT_PURPOSES === undefined ? undefined : env.RD_URGENT_PURPOSES.split(',').filter(Boolean),
     leaseRenewMs: env.LEASE_RENEW_MS ? Number(env.LEASE_RENEW_MS) : undefined,
     leaseValidMs: env.LEASE_VALID_MS ? Number(env.LEASE_VALID_MS) : undefined,
     reconciliationIntervalMs: env.RECONCILIATION_INTERVAL_MS ? Number(env.RECONCILIATION_INTERVAL_MS) : undefined,

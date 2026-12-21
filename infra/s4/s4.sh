@@ -67,12 +67,11 @@ pin_baseline() {
 }
 
 # A hash of the contracts an S4 deployment keeps across runs: the public ones, the RD hook and the modules no test replaces
-# (ensureRd brings RdPolicy up to this checkout). Each run deploys its own Series, so the DFABI hook and the Cashflow Module are not in it. solc's metadata hash, which changes with a comment, is left out.
+# (ensureRd brings RdPolicy and RdObligation up to this checkout). Each run deploys its own Series, so the DFABI hook and the Cashflow Module are not in it. solc's metadata hash, which changes with a comment, is left out.
 contracts_sum() {
   forge build --root contracts >/dev/null
   jq -r '.bytecode | if type == "object" then .object else . end' \
-    apps/backend/contracts/{AssetRegistry,RestrictedAtomFactory,LeaseGuard,MandateGuard,AwardPayments,RdCoreHook}.json "$@" \
-    apps/backend/contracts/{RdServicing,RdObligation}.json \
+    apps/backend/contracts/{AssetRegistry,RestrictedAtomFactory,LeaseGuard,MandateGuard,AwardPayments,RdCoreHook,RdServicing}.json "$@" \
     contracts/out/SettlementDeadlineGuard.sol/SettlementDeadlineGuard.json |
     sed -E 's/a2646970667358221220[0-9a-f]{64}64736f6c6343[0-9a-f]{6}0033//g' | md5sum | cut -d' ' -f1
 }
@@ -88,12 +87,12 @@ ledger_contracts() {
     [[ $(besu_call eth_getCode "[\"$registry\",\"latest\"]") != 0x ]] \
       || die "the ledger contracts of ConfigMap ledger-contracts are not on this chain: delete ConfigMaps ledger-contracts and noto-baseline in every Organization namespace"
     recorded=$(k bi get configmap ledger-contracts -o jsonpath='{.metadata.annotations.rd-v2/contracts-sum}')
-    # An S4 from before RdPolicy was replaced in place recorded it in the hash too. The same hash with its first version proves
+    # An S4 from before RdObligation was replaced in place recorded it in the hash too. The same hash with its first version proves
     # that nothing else changed, so the record goes on without it.
     # ponytail: for that one S4; drop it, with contracts_sum's arguments, once it was brought up to date.
-    if [[ $recorded != "$sum" && $recorded == $(contracts_sum contracts/test/deployed/RdPolicy.json) ]]; then
+    if [[ $recorded != "$sum" && $recorded == $(contracts_sum contracts/test/deployed/RdObligation.json) ]]; then
       k bi annotate --overwrite configmap ledger-contracts "rd-v2/contracts-sum=$sum" >/dev/null
-      echo "the recorded hash of the ledger contracts matches this checkout but for RdPolicy, which the tests replace: $recorded is now $sum" >&2
+      echo "the recorded hash of the ledger contracts matches this checkout but for RdObligation, which the tests replace: $recorded is now $sum" >&2
       recorded=$sum
     fi
     [[ $recorded == "$sum" ]] \

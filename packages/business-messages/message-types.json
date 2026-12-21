@@ -110,6 +110,91 @@
       "properties": { "replacementId": { "type": "string", "format": "uuid" } }
     }
   },
+  "rd.debit.submitted": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "rd.debit.submitted v1: an RD transfer for the payment queue: the payer lets BI debit it once, exactly as signed, bank to BI",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["transferId", "payee", "urgent", "priority", "amount", "expiry", "purposeCode", "contractRef", "nonce", "signature"],
+      "properties": {
+        "transferId": { "type": "string", "format": "uuid", "description": "The payer's own id of the RD transfer" },
+        "payee": { "type": "string", "pattern": "^[a-z0-9-]+$", "maxLength": 50, "description": "The payee bank" },
+        "urgent": { "type": "boolean" },
+        "priority": { "type": "integer", "minimum": 1, "maximum": 9, "description": "1 goes first" },
+        "amount": { "type": "string", "pattern": "^[1-9][0-9]*00$", "maxLength": 78, "description": "Raw ledger units (scale 4), whole sen" },
+        "expiry": { "type": "integer", "minimum": 1, "description": "Besu time, seconds: not debited from then on" },
+        "purposeCode": { "type": "string", "pattern": "^[A-Z0-9]{4}$" },
+        "contractRef": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The transfer's commitment" },
+        "nonce": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "Random" },
+        "signature": { "type": "string", "pattern": "^0x[0-9a-fA-F]{130}$", "description": "By the sender's RD Settlement Wallet, over the EIP-712 digest the RD obligation module computes" }
+      }
+    }
+  },
+  "rd.debit.reordered": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "rd.debit.reordered v1: the payer changes the place of an entry of its own, bank to BI",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["transferId", "urgent", "priority", "number", "signature"],
+      "properties": {
+        "transferId": { "type": "string", "format": "uuid", "description": "The payer's own id of the RD transfer" },
+        "urgent": { "type": "boolean" },
+        "priority": { "type": "integer", "minimum": 1, "maximum": 9, "description": "1 goes first" },
+        "number": { "type": "integer", "minimum": 1, "description": "The entry's changes of order, this one included" },
+        "signature": { "type": "string", "pattern": "^0x[0-9a-fA-F]{130}$", "description": "By the sender's RD Settlement Wallet, over the EIP-712 digest the RD obligation module computes" }
+      }
+    }
+  },
+  "rd.debit.cancelled": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "rd.debit.cancelled v1: the payer withdraws an entry of its own, bank to BI",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["transferId", "signature"],
+      "properties": {
+        "transferId": { "type": "string", "format": "uuid", "description": "The payer's own id of the RD transfer" },
+        "signature": { "type": "string", "pattern": "^0x[0-9a-fA-F]{130}$", "description": "By the sender's RD Settlement Wallet, over the EIP-712 digest the RD obligation module computes" }
+      }
+    }
+  },
+  "rd.debit.status": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "rd.debit.status v1: what became of an entry of the payment queue, or why it still waits, BI to its payer only",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["transferId", "status", "urgent", "priority", "reason"],
+      "properties": {
+        "transferId": { "type": "string", "format": "uuid", "description": "The payer's own id of the RD transfer" },
+        "status": { "enum": ["WAITING", "SETTLED", "REJECTED", "CANCELLED"] },
+        "urgent": { "type": "boolean" },
+        "priority": { "type": "integer", "minimum": 1, "maximum": 9, "description": "1 goes first" },
+        "reason": { "type": ["string", "null"], "maxLength": 500 },
+        "change": { "enum": ["APPLIED", "REFUSED"], "description": "Present on the answer to a change of order or a cancellation" },
+        "changeReason": { "type": "string", "maxLength": 500, "description": "Why a change was refused" },
+        "transactionHash": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "SETTLED: the payment" }
+      }
+    }
+  },
+  "rd.acceptance.withdrawn": {
+    "1": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "title": "rd.acceptance.withdrawn v1: the payee no longer expects the RD of a DvP whose deadline passed while the payer still held it, bank to BI",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["payer", "amount", "deadline", "nonce", "signature"],
+      "properties": {
+        "payer": { "type": "string", "pattern": "^[a-z0-9-]+$", "maxLength": 50, "description": "The bank that locked the RD" },
+        "amount": { "type": "string", "pattern": "^[1-9][0-9]*00$", "maxLength": 78, "description": "Raw ledger units (scale 4), whole sen" },
+        "deadline": { "type": "integer", "minimum": 1, "description": "The acceptance's, Besu time, seconds" },
+        "nonce": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "The acceptance's" },
+        "signature": { "type": "string", "pattern": "^0x[0-9a-fA-F]{130}$", "description": "By the sender's RD Settlement Wallet, over the EIP-712 digest the RD obligation module computes" }
+      }
+    }
+  },
   "calendar.acknowledgement": {
     "1": {
       "$schema": "http://json-schema.org/draft-07/schema#",
@@ -538,6 +623,13 @@
         "spendCall": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "Noto spendLock calldata: the leg" },
         "cancelCall": { "type": "string", "minLength": 1, "maxLength": 20000, "description": "Noto cancelLock calldata: the return of the lock to its owner" },
         "spendOutputs": { "type": "array", "minItems": 1, "maxItems": 20, "items": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$" } },
+        "rdAcceptance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["nonce", "signature"],
+          "properties": { "nonce": { "type": "string", "pattern": "^0x[0-9a-fA-F]{64}$", "description": "Random" }, "signature": { "type": "string", "pattern": "^0x[0-9a-fA-F]{130}$", "description": "By the sender's RD Settlement Wallet, over the EIP-712 digest the RD obligation module computes" } },
+          "description": "From the seller: it agrees to have the Settlement Amount on its way to it until D_trade. The buyer's RD lock carries it"
+        },
         "executor": { "type": "string", "pattern": "^0x[0-9a-fA-F]{40}$", "description": "The sender's per-atom Signing Identity address: an executor and canceller of the atom" }
       }
     }
